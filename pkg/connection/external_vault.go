@@ -2,11 +2,13 @@ package connection
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
 
 	"github.com/bruin-data/bruin/pkg/config"
+	"github.com/bruin-data/bruin/pkg/mask"
 	"github.com/bruin-data/bruin/pkg/snowflake"
 )
 
@@ -55,7 +57,7 @@ func (m *externalVaultManager) resolve(name string) *externalVaultResult {
 		// ExternalVaultConnection expanded only the file's settings; the item's values are used exactly as stored.
 		manager, errs := buildManager(m.context(), single)
 		if len(errs) > 0 {
-			err = fmt.Errorf("failed to configure connection '%s': %w", name, errs[0])
+			err = fmt.Errorf("failed to configure connection '%s': %w", name, hideSecrets(errs[0], single.SelectedEnvironment.Connections))
 		} else {
 			result.manager = manager
 		}
@@ -141,4 +143,14 @@ func (m *externalVaultManager) GetConnectionType(name string) string {
 		return m.types[name]
 	}
 	return m.base.GetConnectionType(name)
+}
+
+// hideSecrets masks the connection's secrets in a setup error: the error is printed before log masking
+// starts, and values read from a vault were never in the config file it is built from.
+func hideSecrets(err error, connections *config.Connections) error {
+	masked := mask.New(mask.InlineSensitiveValues(connections)).Mask(err.Error())
+	if masked == err.Error() {
+		return err
+	}
+	return errors.New(masked)
 }

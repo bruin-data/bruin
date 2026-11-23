@@ -1,6 +1,7 @@
 package connection
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -184,4 +185,17 @@ func TestManagerKeepsTheSnowflakeWarehouseOverride(t *testing.T) {
 
 	_, err := getter.GetSfConnectionWithWarehouse("broken", "OTHER_WH")
 	require.ErrorContains(t, err, "op://lazyvault/missing")
+}
+
+func TestHideSecretsMasksTheConnectionsSecretsInSetupErrors(t *testing.T) {
+	t.Parallel()
+
+	connections := &config.Connections{Postgres: []config.PostgresConnection{{ConnectionMetadata: config.ConnectionMetadata{Name: "pg"}, Username: "me", Password: "p@ss word"}}}
+
+	hidden := hideSecrets(errors.New(`cannot parse "postgres://me:p%40ss+word@db/x": bad port`), connections)
+	assert.NotContains(t, hidden.Error(), "p%40ss+word")
+	assert.Contains(t, hidden.Error(), "bad port")
+
+	unrelated := errors.New("connection refused")
+	assert.Same(t, unrelated, hideSecrets(unrelated, connections))
 }
