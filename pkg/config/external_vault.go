@@ -216,7 +216,7 @@ func collectExternalVaultReferences(root *yaml.Node) ([]externalVaultConnection,
 
 			for _, node := range seq.Content {
 				conn := resolveYAMLAlias(node)
-				uriNode := yamlMappingValue(conn, externalVaultKey)
+				uriNode, holder := yamlMergedValue(conn, externalVaultKey)
 				if uriNode == nil {
 					continue
 				}
@@ -237,8 +237,8 @@ func collectExternalVaultReferences(root *yaml.Node) ([]externalVaultConnection,
 				}
 				ref.ref = parsed
 				refs = append(refs, ref)
-				if !slices.Contains(linked, conn) {
-					linked = append(linked, conn)
+				if !slices.Contains(linked, holder) {
+					linked = append(linked, holder)
 				}
 			}
 		}
@@ -250,6 +250,28 @@ func collectExternalVaultReferences(root *yaml.Node) ([]externalVaultConnection,
 	}
 
 	return refs, nil
+}
+
+// yamlMergedValue finds key in a mapping or, like YAML merge keys, in the mappings it merges with "<<",
+// and returns the mapping that holds it.
+func yamlMergedValue(node *yaml.Node, key string) (*yaml.Node, *yaml.Node) {
+	if value := yamlMappingValue(node, key); value != nil {
+		return value, node
+	}
+	merged := yamlMappingValue(node, "<<")
+	if merged == nil {
+		return nil, nil
+	}
+	sources := []*yaml.Node{merged}
+	if merged.Kind == yaml.SequenceNode {
+		sources = merged.Content
+	}
+	for _, source := range sources {
+		if value, holder := yamlMergedValue(resolveYAMLAlias(source), key); value != nil {
+			return value, holder
+		}
+	}
+	return nil, nil
 }
 
 // collectFileKeys records a connection's keys, including the ones it inherits through "<<" merge keys.
@@ -378,6 +400,19 @@ func (c *Config) ExternalVaultConnection(ctx context.Context, name string) (*Con
 		SelectedEnvironment:     &env,
 		Environments:            map[string]Environment{c.SelectedEnvironmentName: env},
 	}, nil
+}
+
+// ConnectionsFor returns the connections to read the named one from: the selected environment's, or for a
+// connection that reads from a vault, a set holding only that connection with its vault item applied.
+func (c *Config) ConnectionsFor(ctx context.Context, name string) (*Connections, error) {
+	if !c.UsesExternalVault(name) {
+		return c.SelectedEnvironment.Connections, nil
+	}
+	resolved, err := c.ExternalVaultConnection(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return resolved.SelectedEnvironment.Connections, nil
 }
 
 // ExpandEnvVarPlaceholders replaces ${VAR} in the connections' text settings, using an empty value for unset variables.

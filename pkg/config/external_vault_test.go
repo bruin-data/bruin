@@ -281,6 +281,26 @@ environments:
 	require.ErrorContains(t, err, "connection 'prod_pg' (postgres) in environment 'prod'")
 }
 
+func TestConnectionsForReadsOnlyLinkedConnectionsFromTheVault(t *testing.T) {
+	t.Parallel()
+
+	config := vaultConfig + `
+        - name: plain_pg
+          password: from-file
+`
+	vault, op := fakeVaults(map[string]map[string]string{"op://Private/bruin-my-pg": {"password": "from-1password"}})
+	cfg := loadWithVault(t, config, vault)
+
+	plain, err := cfg.ConnectionsFor(t.Context(), "plain_pg")
+	require.NoError(t, err)
+	assert.Equal(t, "from-file", plain.GetConnection("plain_pg").(*PostgresConnection).Password)
+	assert.Empty(t, op.calls)
+
+	linked, err := cfg.ConnectionsFor(t.Context(), "my_pg")
+	require.NoError(t, err)
+	assert.Equal(t, "from-1password", linked.GetConnection("my_pg").(*PostgresConnection).Password)
+}
+
 func TestWithoutExternalVaultConnections(t *testing.T) {
 	t.Parallel()
 
@@ -667,6 +687,38 @@ environments:
 	assert.Equal(t, 5433, pg.Port)
 	assert.Equal(t, "analytics", pg.Database)
 	assert.Equal(t, "s3cret", pg.Password)
+}
+
+func TestExternalVaultFindsLinksInheritedThroughMergeKeys(t *testing.T) {
+	t.Parallel()
+
+	config := `
+linked: &linked
+  host: db.internal
+  bruin_external_vault: op://Private/bruin-my-pg
+environments:
+  default:
+    connections:
+      postgres:
+        - <<: *linked
+          name: my_pg
+        - <<: [*linked]
+          name: own_link
+          bruin_external_vault: op://Private/own
+`
+	vault, _ := fakeVaults(map[string]map[string]string{
+		"op://Private/bruin-my-pg": {"password": "inherited"},
+		"op://Private/own":         {"password": "own"},
+	})
+	cfg := loadWithVault(t, config, vault)
+
+	assert.Equal(t, map[string]string{
+		"default/my_pg":    "op://Private/bruin-my-pg",
+		"default/own_link": "op://Private/own",
+	}, vaultReferences(cfg))
+	assert.Equal(t, "inherited", vaultPostgres(t, cfg, "my_pg").Password)
+	assert.Equal(t, "db.internal", vaultPostgres(t, cfg, "my_pg").Host)
+	assert.Equal(t, "own", vaultPostgres(t, cfg, "own_link").Password)
 }
 
 func TestExternalVaultIgnoresSettingsTheLoaderFilledIn(t *testing.T) {
