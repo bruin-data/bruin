@@ -353,7 +353,7 @@ default:
 Bruin Cloud reads each failed attempt's logs to find out why it failed:
 
 - **Temporary failure** (timeout, rate limit, dropped connection, 5xx from a database or API): retried up to 100 times in a run. These retries don't count toward `retries`.
-- **Out of memory:** retried on the next larger allowed instance, for that run only. Uses one of the asset's `retries`.
+- **Out of memory:** retried on the next larger allowed instance (or the same one if it's already the largest), for that run only. Uses one of the asset's `retries`.
 - **Failure a retry won't fix** (SQL error, missing connection or permission, invalid config, provider billing limits): not retried. Fix it and rerun.
 - **Anything else:** retried up to `retries` times, as before.
 
