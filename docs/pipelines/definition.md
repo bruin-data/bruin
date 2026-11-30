@@ -339,7 +339,7 @@ retries: 2
 
 ### Smart Retries
 
-Let Bruin Cloud retry failed assets based on why they failed, instead of always retrying up to `retries` times. Turn it on for every asset in the pipeline under [`default`](#default-pipeline-level-defaults):
+Retry a failed asset based on why it failed, instead of always retrying it up to `retries` times. Bruin Cloud only.
 
 ```yaml
 default:
@@ -347,27 +347,25 @@ default:
     enabled: true
 ```
 
-With smart retries enabled, Bruin Cloud reads why each failed attempt failed, and retries it as follows:
-
-- **Temporary failures**, such as a timeout, a rate limit, a dropped connection, or a service error from the database or API: retried right away, or after [`rerun_cooldown`](#rerun-cooldown) if it's set. Up to 100 times in a run, and these retries don't use the asset's `retries`.
-- **Out of memory:** retried on the next larger instance, using one of the asset's `retries`. The larger instance is used for that run only and stays within your team's allowed instances. If the asset already runs on the largest one, it's retried on the same instance.
-- **Failures a retry doesn't fix**, such as a SQL error, a missing connection, missing permissions, an invalid configuration, a dataset in another location, a service account that no longer exists, or billing or plan limits at the provider (billing not enabled, payment required, an ended trial): not retried, even with `retries` left. Fix the cause and rerun the asset.
-- **Anything else:** retried up to `retries` times, as without smart retries.
-
-A few rules apply whatever the failure:
-
-- `retries: 0` still means no retries.
-- An asset isn't retried once its run is over, or after you mark it as failed.
-- Rerunning a run starts over: retries, the temporary-failure count and the instance size reset. An asset you rerun on its own isn't retried automatically, as without smart retries.
-- Quality checks aren't affected; they're retried up to their own [`retries`](../quality/overview.md#retries).
-
-In Bruin Cloud, an asset that uses smart retries shows a **Smart retries** badge on its page and its runs, a pipeline that turns them on under `default:` shows it on the pipeline page, and a banner on the run explains what smart retries did, such as retrying temporary failures or not retrying a SQL error.
-
 - **Type:** `Object`
-- **Fields:**
-  - `enabled` (`Boolean`, default `false`): turns smart retries on.
+- **Fields:** `enabled` (`Boolean`, default `false`)
 
-**Inheritance:** `smart_retries` under `default` applies to every asset in the pipeline; there is no top-level `smart_retries`. An [asset can override it](../assets/definition-schema.md#smart-retries) with its own `smart_retries`; a field the asset leaves out is inherited from `default`.
+Bruin Cloud reads each failed attempt's logs to find out why it failed:
+
+- **Temporary failure** (timeout, rate limit, dropped connection, 5xx from a database or API): retried up to 100 times in a run. These retries don't count toward `retries`.
+- **Out of memory:** retried on the next larger allowed instance, for that run only. Uses one of the asset's `retries`.
+- **Failure a retry won't fix** (SQL error, missing connection or permission, invalid config, provider billing limits): not retried. Fix it and rerun.
+- **Anything else:** retried up to `retries` times, as before.
+
+Also:
+
+- `retries: 0` turns off all retries, temporary failures included.
+- [`rerun_cooldown`](#rerun-cooldown), if set, applies between retries.
+- Assets aren't retried after their run ends or after you mark them failed.
+- Rerunning a run resets the retry counts and the instance size.
+- Quality checks keep their own [`retries`](../quality/overview.md#retries).
+
+**Inheritance:** Set it under `default`; there's no top-level `smart_retries`. An [asset can override it](../assets/definition-schema.md#smart-retries).
 
 ### Rerun Cooldown
 
