@@ -813,10 +813,14 @@ func TestLakehouseAttacher_GenerateIcebergAttach(t *testing.T) {
 					Type:      config.CatalogTypeGlue,
 					CatalogID: "123456789012",
 					Region:    "us-east-1",
+					Auth: config.CatalogAuth{
+						AccessKey: "AKIAEXAMPLE",
+						SecretKey: "secret",
+					},
 				},
 			},
 			alias: "my_iceberg",
-			want:  "ATTACH '123456789012' AS my_iceberg (TYPE 'iceberg', ENDPOINT_TYPE 'glue')",
+			want:  "ATTACH '123456789012' AS my_iceberg (TYPE 'iceberg', ENDPOINT_TYPE 'glue', SECRET 'bruin_my_iceberg_catalog')",
 		},
 		{
 			name: "iceberg with glue catalog no region",
