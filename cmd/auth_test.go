@@ -172,7 +172,8 @@ func TestLogoutRepositoryEnvironment(t *testing.T) { //nolint:paralleltest
 	require.NoError(t, err)
 	assert.Len(t, cm.CloudConnections(), 1)
 
-	require.NoError(t, os.WriteFile(filepath.Join(dir, ".bruin.yml"), []byte(loginExistingConfig+"  prod:\n    connections:\n      bruin:\n        - name: cloud\n          api_token: prod-token\ncloud:\n  default_team: acme\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".bruin.yml"), []byte(loginExistingConfig+"  prod:\n    connections:\n      bruin:\n        - name: cloud\n          api_token: prod-token\n      postgres:\n        - name: pg\n          host: localhost\n          port: ${POSTGRES_PORT}\n          username: u\n          database: d\ncloud:\n  default_team: acme\n"), 0o600))
+	t.Setenv("POSTGRES_PORT", "5432")
 	require.NoError(t, run("--repo", "--environment", "prod"))
 	cm, err = config.LoadFromFileOrEnv(afero.NewOsFs(), filepath.Join(dir, ".bruin.yml"))
 	require.NoError(t, err)

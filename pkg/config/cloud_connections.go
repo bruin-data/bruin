@@ -225,12 +225,8 @@ func RemoveCloudConnection(files afero.Fs, path string, expected []byte, ref Clo
 	if !found {
 		return errors.New("connection no longer exists")
 	}
-	var before Config
-	if err := yaml.Unmarshal(expected, &before); err != nil {
-		return errors.New("invalid repository configuration")
-	}
 	cloud := mappingValue(root, "cloud")
-	if cloud != nil && cloud.Kind == yaml.MappingNode && len(before.CloudConnections()) == 1 {
+	if cloud != nil && cloud.Kind == yaml.MappingNode && !hasBruinConnections(root) {
 		deleteMappingKey(cloud, "default_team")
 	}
 	data, err := yaml.Marshal(&doc)
@@ -238,4 +234,24 @@ func RemoveCloudConnection(files afero.Fs, path string, expected []byte, ref Clo
 		return err
 	}
 	return WriteCloudFile(files, path, expected, data)
+}
+
+func hasBruinConnections(root *yaml.Node) bool {
+	environments := mappingValue(root, "environments")
+	if environments == nil || environments.Kind != yaml.MappingNode {
+		return false
+	}
+	for i := 1; i < len(environments.Content); i += 2 {
+		if environments.Content[i].Kind != yaml.MappingNode {
+			continue
+		}
+		connections := mappingValue(environments.Content[i], "connections")
+		if connections == nil || connections.Kind != yaml.MappingNode {
+			continue
+		}
+		if bruin := mappingValue(connections, "bruin"); bruin != nil && bruin.Kind == yaml.SequenceNode && len(bruin.Content) > 0 {
+			return true
+		}
+	}
+	return false
 }
