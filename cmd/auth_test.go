@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -156,4 +157,27 @@ func TestLogoutRemovesRepositoryConnection(t *testing.T) { //nolint:paralleltest
 	assert.Contains(t, output.String(), "Token revoked in Bruin Cloud")
 	assert.Contains(t, output.String(), "Repository login removed")
 	assert.NotContains(t, output.String(), "original-token")
+}
+
+func TestLogoutRepositoryEnvironment(t *testing.T) { //nolint:paralleltest
+	dir := loginTestRepo(t, loginExistingConfig+"  prod:\n    connections:\n      generic:\n        - name: unrelated\n          value: x\n")
+	isDebug := false
+	run := func(args ...string) error {
+		command := &cli.Command{Name: "bruin", Writer: io.Discard, Commands: []*cli.Command{Cloud(&isDebug)}}
+		return command.Run(t.Context(), append([]string{"bruin", "cloud", "logout"}, args...))
+	}
+	require.ErrorContains(t, run("--global", "--environment", "prod"), "requires repo logout")
+	require.ErrorContains(t, run("--repo", "--environment", "prod"), "no repository login found")
+	cm, err := config.LoadFromFileOrEnv(afero.NewOsFs(), filepath.Join(dir, ".bruin.yml"))
+	require.NoError(t, err)
+	assert.Len(t, cm.CloudConnections(), 1)
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".bruin.yml"), []byte(loginExistingConfig+"  prod:\n    connections:\n      bruin:\n        - name: cloud\n          api_token: prod-token\n      postgres:\n        - name: pg\n          host: localhost\n          port: ${POSTGRES_PORT}\n          username: u\n          database: d\ncloud:\n  default_team: acme\n"), 0o600))
+	t.Setenv("POSTGRES_PORT", "5432")
+	require.NoError(t, run("--repo", "--environment", "prod"))
+	cm, err = config.LoadFromFileOrEnv(afero.NewOsFs(), filepath.Join(dir, ".bruin.yml"))
+	require.NoError(t, err)
+	require.Len(t, cm.CloudConnections(), 1)
+	assert.Equal(t, "default", cm.CloudConnections()[0].Environment)
+	assert.Equal(t, "acme", cm.GetDefaultTeam())
 }

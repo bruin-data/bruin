@@ -110,7 +110,7 @@ func runActAsCLI(t *testing.T, store cloudauth.Store, args ...string) (string, e
 func runActAsCLIWith(t *testing.T, store cloudauth.Store, relogin func(context.Context) error, args ...string) (string, error) {
 	t.Helper()
 	cloud := &cli.Command{Name: "cloud", Commands: []*cli.Command{actAsCommand(func() (cloudauth.Store, error) { return store, nil }, relogin)}}
-	addTeamFlag(cloud)
+	addSharedFlags(cloud)
 	root := &cli.Command{Name: "bruin", Commands: []*cli.Command{cloud}, ExitErrHandler: func(context.Context, *cli.Command, error) {}}
 	return captureStdout(t, func() error {
 		return root.Run(t.Context(), append([]string{"bruin", "cloud", "act-as"}, args...))

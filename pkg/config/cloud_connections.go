@@ -36,8 +36,25 @@ func (c *Config) CloudConnections() []CloudConnectionRef {
 	return refs
 }
 
-func (c *Config) ResolveCloudConnection() (*CloudConnectionRef, error) {
+// ResolveCloudConnection picks the bruin connection Cloud commands use; when several environments have one,
+// the given environment (or default_environment) decides.
+func (c *Config) ResolveCloudConnection(environment string) (*CloudConnectionRef, error) {
 	refs := c.CloudConnections()
+	if len(refs) > 1 {
+		if environment == "" {
+			environment = c.DefaultEnvironmentName
+		}
+		var inEnvironment []CloudConnectionRef
+		for _, ref := range refs {
+			if ref.Environment == environment {
+				inEnvironment = append(inEnvironment, ref)
+			}
+		}
+		if len(inEnvironment) == 0 {
+			return nil, fmt.Errorf("multiple Bruin Cloud connections found and none in environment %q; choose one with --environment", environment)
+		}
+		refs = inEnvironment
+	}
 	switch len(refs) {
 	case 0:
 		return nil, nil
@@ -47,7 +64,7 @@ func (c *Config) ResolveCloudConnection() (*CloudConnectionRef, error) {
 		}
 		return &refs[0], nil
 	default:
-		return nil, errors.New("multiple Bruin Cloud connections found; keep a single bruin connection for Cloud commands")
+		return nil, fmt.Errorf("multiple Bruin Cloud connections found in environment %q; keep a single bruin connection there for Cloud commands", environment)
 	}
 }
 
@@ -209,7 +226,7 @@ func RemoveCloudConnection(files afero.Fs, path string, expected []byte, ref Clo
 		return errors.New("connection no longer exists")
 	}
 	cloud := mappingValue(root, "cloud")
-	if cloud != nil && cloud.Kind == yaml.MappingNode {
+	if cloud != nil && cloud.Kind == yaml.MappingNode && !hasBruinConnections(root) {
 		deleteMappingKey(cloud, "default_team")
 	}
 	data, err := yaml.Marshal(&doc)
@@ -217,4 +234,25 @@ func RemoveCloudConnection(files afero.Fs, path string, expected []byte, ref Clo
 		return err
 	}
 	return WriteCloudFile(files, path, expected, data)
+}
+
+// hasBruinConnections decodes only the bruin lists, so ${VAR} placeholders elsewhere can't fail it while aliases
+// and merge keys still resolve.
+func hasBruinConnections(root *yaml.Node) bool {
+	var parsed struct {
+		Environments map[string]struct {
+			Connections struct {
+				Bruin []any `yaml:"bruin"`
+			} `yaml:"connections"`
+		} `yaml:"environments"`
+	}
+	if err := root.Decode(&parsed); err != nil {
+		return true
+	}
+	for _, environment := range parsed.Environments {
+		if len(environment.Connections.Bruin) > 0 {
+			return true
+		}
+	}
+	return false
 }

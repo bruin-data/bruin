@@ -84,6 +84,8 @@ To skip the menu, remove the login for your current repository:
 bruin cloud logout --repo
 ```
 
+If several environments have a `bruin` connection, this removes the one in `default_environment`; add `--environment <name>` to remove another.
+
 Remove your global login:
 
 ```bash

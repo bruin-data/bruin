@@ -80,7 +80,7 @@ func TestLoginExistingConnectionDoesNotAuthorize(t *testing.T) { //nolint:parall
 	require.NoError(t, command.Run(t.Context(), []string{"login", "--repo"}))
 	cm, err := config.LoadFromFileOrEnv(afero.NewOsFs(), filepath.Join(dir, ".bruin.yml"))
 	require.NoError(t, err)
-	selected, err := cm.ResolveCloudConnection()
+	selected, err := cm.ResolveCloudConnection("")
 	require.NoError(t, err)
 	assert.Equal(t, "original-token", selected.Connection.APIToken)
 	data, err := os.ReadFile(filepath.Join(dir, ".bruin.yml"))
@@ -301,6 +301,18 @@ func TestAuthStatusDoesNotPrintToken(t *testing.T) {
 			assert.NotContains(t, output.String(), "original-token")
 			assert.NotContains(t, output.String(), "flag-token")
 		})
+	}
+}
+
+//nolint:paralleltest
+func TestAuthStatusPicksEnvironmentConnection(t *testing.T) {
+	loginTestRepo(t, loginExistingConfig+"  prod:\n    connections:\n      bruin:\n        - name: cloud\n          api_token: prod-token\n")
+	for args, want := range map[string]string{"": "default/cloud", "--environment prod": "prod/cloud"} {
+		var output bytes.Buffer
+		isDebug := false
+		command := &cli.Command{Name: "bruin", Writer: &output, Commands: []*cli.Command{Cloud(&isDebug)}}
+		require.NoError(t, command.Run(t.Context(), append([]string{"bruin", "cloud", "auth", "status"}, strings.Fields(args)...)))
+		assert.Contains(t, output.String(), "Connection: "+want)
 	}
 }
 

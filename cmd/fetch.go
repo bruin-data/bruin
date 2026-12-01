@@ -578,7 +578,7 @@ func cloudQueryAPIKey(c *cli.Command, cm *config.Config) (string, error) {
 		return apiKey, nil
 	}
 	if cm != nil {
-		ref, err := cm.ResolveCloudConnection()
+		ref, err := cm.ResolveCloudConnection(c.String("environment"))
 		if err != nil {
 			return "", err
 		}
