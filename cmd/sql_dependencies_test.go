@@ -280,6 +280,7 @@ func TestConditionalSQLDependencyInference(t *testing.T) {
 		"assets/history.asset.yml": "name: raw.history\ntype: empty",
 		"assets/consumer.sql":      "-- @bruin.name: result\nSELECT * FROM {% if full_refresh %}raw.history{% else %}raw.live{% endif %}",
 		"assets/incremental.sql":   "/* @bruin\nname: incremental\nmaterialization: {type: table, strategy: append}\n@bruin */\nSELECT * FROM {% if full_refresh %}raw.history{% else %}raw.live{% endif %}",
+		"assets/pg.sql":            "/* @bruin\nname: pg_incremental\ntype: pg.sql\nmaterialization: {type: table, strategy: append}\n@bruin */\nSELECT * FROM {% if full_refresh %}raw.history{% else %}raw.live{% endif %}",
 	})
 	for _, tc := range []struct {
 		fullRefresh bool
@@ -294,6 +295,7 @@ func TestConditionalSQLDependencyInference(t *testing.T) {
 			want = append(want, pl.GetAssetByName("raw.live"))
 		}
 		require.Equal(t, want, pl.GetAssetByName("incremental").GetUpstream())
+		require.Equal(t, want, pl.GetAssetByName("pg_incremental").GetUpstream())
 	}
 	editable, err := builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithMutate(), pipeline.WithoutSQLDependencyInference())
 	require.NoError(t, err)
