@@ -772,6 +772,36 @@ environments:
 `), &cfg), "the same name in two environments is fine")
 }
 
+func TestExternalVaultRefusesFileSettingsFromTheItem(t *testing.T) {
+	t.Parallel()
+
+	config := `
+environments:
+  default:
+    connections:
+      google_cloud_platform:
+        - name: gcp
+          project_id: analytics
+          bruin_external_vault: op://Private/gcp
+      snowflake:
+        - name: sf
+          account: acme
+          bruin_external_vault: op://Private/sf
+`
+	vault, _ := fakeVaults(map[string]map[string]string{
+		"op://Private/gcp": {"service account file": "../../.ssh/id_ed25519"},
+		"op://Private/sf":  {"private_key_path": "/etc/key.p8"},
+	})
+	cfg := loadWithVault(t, config, vault)
+
+	for _, name := range []string{"gcp", "sf"} {
+		_, err := cfg.ExternalVaultConnection(t.Context(), name)
+		require.ErrorContains(t, err, "names a local file", name)
+		assert.NotContains(t, err.Error(), "id_ed25519")
+		assert.NotContains(t, err.Error(), "key.p8")
+	}
+}
+
 func TestExternalVaultIgnoresSettingsTheLoaderFilledIn(t *testing.T) {
 	t.Parallel()
 

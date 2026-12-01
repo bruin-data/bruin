@@ -734,6 +734,11 @@ func mappingValueType(targetType reflect.Type, key string) reflect.Type {
 }
 
 func yamlFieldType(targetType reflect.Type, key string) (reflect.Type, bool) {
+	field, ok := yamlStructField(targetType, key)
+	return field.Type, ok
+}
+
+func yamlStructField(targetType reflect.Type, key string) (reflect.StructField, bool) {
 	for i := range targetType.NumField() {
 		field := targetType.Field(i)
 		if !field.IsExported() {
@@ -746,17 +751,17 @@ func yamlFieldType(targetType reflect.Type, key string) (reflect.Type, bool) {
 		}
 
 		if tagName == key {
-			return field.Type, true
+			return field, true
 		}
 
 		if inline {
-			if fieldType, ok := yamlFieldType(dereferenceType(field.Type), key); ok {
-				return fieldType, true
+			if nested, ok := yamlStructField(dereferenceType(field.Type), key); ok {
+				return nested, true
 			}
 		}
 	}
 
-	return nil, false
+	return reflect.StructField{}, false
 }
 
 func yamlTagName(field reflect.StructField) (string, bool) {

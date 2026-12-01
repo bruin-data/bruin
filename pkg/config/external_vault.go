@@ -508,6 +508,10 @@ func fillFromExternalVault(ctx context.Context, connections *Connections, ref ex
 		if ref.yamlKeys[key] {
 			return fmt.Errorf("%s: '%s' is set both in the config file and in %s, remove it from one of them", ref.where(), key, ref.ref.uri)
 		}
+		// Bruin reads such a file and can send its contents on, so whoever edits the item must not pick the file.
+		if field, _ := yamlStructField(structType, key); field.Tag.Get("sensitive_file") == "true" {
+			return fmt.Errorf("%s: '%s' can't be read from %s because it names a local file; store the file's contents in the item instead", ref.where(), key, ref.ref.uri)
+		}
 
 		fieldType, _ := yamlFieldType(structType, key)
 		value, err := scalarNodeForType(settings[key], dereferenceType(fieldType))
