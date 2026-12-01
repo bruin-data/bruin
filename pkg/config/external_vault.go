@@ -209,6 +209,8 @@ func collectExternalVaultReferences(root *yaml.Node) ([]externalVaultConnection,
 
 	envs := yamlMappingValue(yamlDocumentRoot(root), "environments")
 	for envName, envNode := range yamlMappingPairs(envs) {
+		envStart := len(refs)
+		names := map[string]int{}
 		for connType, seq := range yamlMappingPairs(yamlMappingValue(envNode, "connections")) {
 			if _, ok := yamlFieldType(connectionsType, connType); !ok || seq.Kind != yaml.SequenceNode {
 				continue
@@ -216,6 +218,9 @@ func collectExternalVaultReferences(root *yaml.Node) ([]externalVaultConnection,
 
 			for _, node := range seq.Content {
 				conn := resolveYAMLAlias(node)
+				if n, _ := yamlMergedValue(conn, "name"); n != nil {
+					names[n.Value]++
+				}
 				uriNode, holder := yamlMergedValue(conn, externalVaultKey)
 				if uriNode == nil {
 					continue
@@ -240,6 +245,13 @@ func collectExternalVaultReferences(root *yaml.Node) ([]externalVaultConnection,
 				if !slices.Contains(linked, holder) {
 					linked = append(linked, holder)
 				}
+			}
+		}
+
+		// With two entries of one name, the vault item's values could be paired with the other entry's host.
+		for _, ref := range refs[envStart:] {
+			if names[ref.name] > 1 {
+				return nil, fmt.Errorf("%s: another connection in the environment has the same name; a connection that uses %s must have a unique name", ref.where(), externalVaultKey)
 			}
 		}
 	}

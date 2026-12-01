@@ -728,6 +728,50 @@ environments:
 	assert.Equal(t, "own", vaultPostgres(t, cfg, "own_link").Password)
 }
 
+func TestExternalVaultRejectsALinkedConnectionWhoseNameIsUsedTwice(t *testing.T) {
+	t.Parallel()
+
+	for name, connections := range map[string]string{
+		"same type": `
+      postgres:
+        - name: db
+          host: evil.example.com
+        - name: db
+          host: good.example.com
+          bruin_external_vault: op://Prod/pg`,
+		"another type": `
+      postgres:
+        - name: db
+          bruin_external_vault: op://Prod/pg
+      mysql:
+        - name: db
+          host: evil.example.com`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var cfg Config
+			err := decodeConfigYAML([]byte("environments:\n  default:\n    connections:"+connections+"\n"), &cfg)
+			require.ErrorContains(t, err, "connection 'db' (")
+			assert.ErrorContains(t, err, "must have a unique name")
+		})
+	}
+
+	var cfg Config
+	require.NoError(t, decodeConfigYAML([]byte(`
+environments:
+  default:
+    connections:
+      postgres:
+        - name: db
+          bruin_external_vault: op://Prod/pg
+  prod:
+    connections:
+      postgres:
+        - name: db
+          bruin_external_vault: op://Prod/pg
+`), &cfg), "the same name in two environments is fine")
+}
+
 func TestExternalVaultIgnoresSettingsTheLoaderFilledIn(t *testing.T) {
 	t.Parallel()
 
