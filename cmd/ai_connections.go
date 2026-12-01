@@ -58,10 +58,6 @@ func ensureAIConnections(ctx context.Context, targetRoot string, required []aiCo
 		if aiConfigHasConnection(cm, connection) {
 			continue
 		}
-		// This rewrite goes through config.Config without its loader, which would drop every link.
-		if hasVaultLinks {
-			return result, fmt.Errorf("no %s connection found, and .bruin.yml can't be rewritten here because it links connections to a vault with bruin_external_vault; add it with 'bruin connections add' instead", connection)
-		}
 
 		shouldAdd, err := resolveAIConnectionPrompt(connection, opts)
 		if err != nil {
@@ -70,6 +66,10 @@ func ensureAIConnections(ctx context.Context, targetRoot string, required []aiCo
 		if !shouldAdd {
 			result.Skipped = append(result.Skipped, string(connection))
 			continue
+		}
+		// This rewrite goes through config.Config without its loader, which would drop every link.
+		if hasVaultLinks {
+			return result, fmt.Errorf("can't add the %s connection here because .bruin.yml links connections to a vault with bruin_external_vault; add it with 'bruin connections add' instead", connection)
 		}
 
 		if err := addAIConnection(ctx, cm, connection, targetRoot); err != nil {

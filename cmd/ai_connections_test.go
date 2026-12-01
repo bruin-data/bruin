@@ -58,11 +58,14 @@ environments:
 `)
 	require.NoError(t, os.WriteFile(configPath, original, 0o600))
 
-	_, err := ensureAIConnections(context.Background(), targetRoot, []aiConnectionType{aiConnectionGitHub}, aiConnectionOptions{
-		connectionResolver: func(connection aiConnectionType) (bool, error) {
-			t.Fatal("asked to add a connection that can't be saved")
-			return false, nil
-		},
+	skipped, err := ensureAIConnections(context.Background(), targetRoot, []aiConnectionType{aiConnectionGitHub}, aiConnectionOptions{
+		connectionResolver: func(connection aiConnectionType) (bool, error) { return false, nil },
+	})
+	require.NoError(t, err, "skipping the connection rewrites nothing")
+	require.Equal(t, []string{string(aiConnectionGitHub)}, skipped.Skipped)
+
+	_, err = ensureAIConnections(context.Background(), targetRoot, []aiConnectionType{aiConnectionGitHub}, aiConnectionOptions{
+		connectionResolver: func(connection aiConnectionType) (bool, error) { return true, nil },
 	})
 	require.ErrorContains(t, err, "bruin connections add")
 
