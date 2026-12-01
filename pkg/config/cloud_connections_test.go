@@ -62,3 +62,24 @@ func TestResolveCloudConnection(t *testing.T) {
 	_, err = cm.ResolveCloudConnection("")
 	require.ErrorContains(t, err, "no API token")
 }
+
+func TestRemoveCloudConnectionKeepsTeamForAliasedLogins(t *testing.T) {
+	t.Parallel()
+	for name, prod := range map[string]string{
+		"alias":     "    connections: *shared\n",
+		"merge key": "    connections:\n      <<: *shared\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			files := afero.NewMemMapFs()
+			original := []byte("x-shared: &shared\n  bruin:\n    - name: cloud\n      api_token: prod-token\nenvironments:\n  default:\n    connections:\n      bruin:\n        - name: cloud\n          api_token: default-token\n  prod:\n" + prod + "cloud:\n  default_team: acme\n")
+			require.NoError(t, afero.WriteFile(files, "/repo/.bruin.yml", original, 0o600))
+			ref := CloudConnectionRef{Environment: "default", Connection: BruinCloudConnection{ConnectionMetadata: ConnectionMetadata{Name: "cloud"}}}
+			require.NoError(t, RemoveCloudConnection(files, "/repo/.bruin.yml", original, ref))
+			data, err := afero.ReadFile(files, "/repo/.bruin.yml")
+			require.NoError(t, err)
+			assert.Contains(t, string(data), "default_team: acme")
+			assert.NotContains(t, string(data), "default-token")
+		})
+	}
+}

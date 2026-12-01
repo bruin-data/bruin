@@ -236,20 +236,21 @@ func RemoveCloudConnection(files afero.Fs, path string, expected []byte, ref Clo
 	return WriteCloudFile(files, path, expected, data)
 }
 
+// hasBruinConnections decodes only the bruin lists, so ${VAR} placeholders elsewhere can't fail it while aliases
+// and merge keys still resolve.
 func hasBruinConnections(root *yaml.Node) bool {
-	environments := mappingValue(root, "environments")
-	if environments == nil || environments.Kind != yaml.MappingNode {
-		return false
+	var parsed struct {
+		Environments map[string]struct {
+			Connections struct {
+				Bruin []any `yaml:"bruin"`
+			} `yaml:"connections"`
+		} `yaml:"environments"`
 	}
-	for i := 1; i < len(environments.Content); i += 2 {
-		if environments.Content[i].Kind != yaml.MappingNode {
-			continue
-		}
-		connections := mappingValue(environments.Content[i], "connections")
-		if connections == nil || connections.Kind != yaml.MappingNode {
-			continue
-		}
-		if bruin := mappingValue(connections, "bruin"); bruin != nil && bruin.Kind == yaml.SequenceNode && len(bruin.Content) > 0 {
+	if err := root.Decode(&parsed); err != nil {
+		return true
+	}
+	for _, environment := range parsed.Environments {
+		if len(environment.Connections.Bruin) > 0 {
 			return true
 		}
 	}
