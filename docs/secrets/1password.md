@@ -41,8 +41,7 @@ Each field of the item whose label is a setting name is used for that setting, f
 - 1Password's built-in labels `server` and `hostname` set `host`, so a 1Password **Database** item works as it is.
 - Fields that match no setting, such as notes, are ignored.
 - A setting can't be both in `.bruin.yml` and in the item, and two fields can't set the same setting. Bruin reports either case as an error, without showing the values.
-- Relative file paths read from the item, such as a DuckDB `path`, are resolved against the folder of `.bruin.yml`, like paths written in the file.
-- Settings that point to a credential file, such as `service_account_file` or `private_key_path`, can't come from the item. Store the file's contents instead, in `service_account_json` or `private_key`.
+- Settings that name a local file, such as `service_account_file`, `private_key_path`, the `ssl_*_path` settings or a DuckDB `path`, can't come from the item. Keep them in `.bruin.yml`, or store the file's contents in the item instead, for example in `service_account_json` or `private_key`.
 
 ## When Bruin contacts 1Password
 

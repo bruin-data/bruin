@@ -9,7 +9,6 @@ import (
 	"iter"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"sort"
@@ -408,11 +407,6 @@ func (c *Config) ExternalVaultConnection(ctx context.Context, name string) (*Con
 	if err := fillFromExternalVault(ctx, connections, ref, c.fetcher()); err != nil {
 		return nil, err
 	}
-	if c.path != "" {
-		if absolutePath, err := filepath.Abs(c.path); err == nil {
-			makeConnectionPathsAbsolute(connections, filepath.Dir(absolutePath))
-		}
-	}
 
 	env := *c.SelectedEnvironment
 	env.Connections = connections
@@ -518,9 +512,8 @@ func fillFromExternalVault(ctx context.Context, connections *Connections, ref ex
 		if ref.yamlKeys[key] {
 			return fmt.Errorf("%s: '%s' is set both in the config file and in %s, remove it from one of them", ref.where(), key, ref.ref.uri)
 		}
-		// Bruin reads such a file and can send its contents on, so whoever edits the item must not pick the file.
-		if field, _ := yamlStructField(structType, key); field.Tag.Get("sensitive_file") == "true" {
-			return fmt.Errorf("%s: '%s' can't be read from %s because it names a local file; store the file's contents in the item instead", ref.where(), key, ref.ref.uri)
+		if namesLocalFile(ref.connType, key) {
+			return fmt.Errorf("%s: '%s' can't be read from %s because it names a local file; keep it in the config file, or store the file's contents in the item instead", ref.where(), key, ref.ref.uri)
 		}
 
 		fieldType, _ := yamlFieldType(structType, key)
@@ -535,6 +528,27 @@ func fillFromExternalVault(ctx context.Context, connections *Connections, ref ex
 		return fmt.Errorf("%s: could not apply the fields from %s", ref.where(), ref.ref.uri)
 	}
 	return nil
+}
+
+// localFileSettings name a local file that Bruin opens, and for credentials reads and can send on, for example
+// to Bruin Cloud. They can't come from a vault item, so whoever edits the item can't point Bruin at another file.
+var localFileSettings = map[string]bool{
+	"service_account_file": true,
+	"private_key_path":     true,
+	"key_path":             true,
+	"cert_path":            true,
+	"ssl_ca_path":          true,
+	"ssl_cert_path":        true,
+	"ssl_key_path":         true,
+	"ca_bundle":            true,
+	"trace_file":           true,
+}
+
+// localPathConnections are the connection types whose "path" is a local file; for others it is remote.
+var localPathConnections = map[string]bool{"duckdb": true, "sqlite": true, "csv": true}
+
+func namesLocalFile(connType, key string) bool {
+	return localFileSettings[key] || (key == "path" && localPathConnections[connType])
 }
 
 // labelAliases maps labels of 1Password's built-in item types to Bruin setting names.

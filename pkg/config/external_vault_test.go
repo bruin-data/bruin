@@ -3,7 +3,6 @@ package config
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"testing"
 
 	"github.com/spf13/afero"
@@ -602,37 +601,26 @@ func TestExternalVaultRejectsTwoLabelsForOneSetting(t *testing.T) {
 	assert.NotContains(t, err.Error(), "second")
 }
 
-func TestExternalVaultResolvesRelativePathsAgainstTheConfigFile(t *testing.T) {
+func TestExternalVaultKeepsFilePathsWrittenInTheFile(t *testing.T) {
 	t.Parallel()
 
 	config := `
 environments:
   default:
     connections:
-      duckdb:
-        - name: local
-          bruin_external_vault: op://Private/duck
       snowflake:
         - name: warehouse
-          private_key_path: /keys/already-absolute.p8
+          private_key_path: /keys/warehouse.p8
           bruin_external_vault: op://Private/snow
 `
-	vault, _ := fakeVaults(map[string]map[string]string{
-		"op://Private/duck": {"path": "data/local.db"},
-		"op://Private/snow": {"account": "acme"},
-	})
+	vault, _ := fakeVaults(map[string]map[string]string{"op://Private/snow": {"account": "acme"}})
 	cfg := loadWithVault(t, config, vault)
-	cfg.path = "/project/.bruin.yml"
-	absoluteConfig, err := filepath.Abs(cfg.path)
-	require.NoError(t, err)
 
-	resolved, err := cfg.ExternalVaultConnection(t.Context(), "local")
+	resolved, err := cfg.ExternalVaultConnection(t.Context(), "warehouse")
 	require.NoError(t, err)
-	assert.Equal(t, filepath.Join(filepath.Dir(absoluteConfig), "data", "local.db"), resolved.SelectedEnvironment.Connections.DuckDB[0].Path)
-
-	resolved, err = cfg.ExternalVaultConnection(t.Context(), "warehouse")
-	require.NoError(t, err)
-	assert.Equal(t, "/keys/already-absolute.p8", resolved.SelectedEnvironment.Connections.Snowflake[0].PrivateKeyPath)
+	sf := resolved.SelectedEnvironment.Connections.Snowflake[0]
+	assert.Equal(t, "/keys/warehouse.p8", sf.PrivateKeyPath)
+	assert.Equal(t, "acme", sf.Account)
 }
 
 func TestExternalVaultKeepsLinksOnConnectionsSharedThroughAnchors(t *testing.T) {
@@ -772,7 +760,7 @@ environments:
 `), &cfg), "the same name in two environments is fine")
 }
 
-func TestExternalVaultRefusesFileSettingsFromTheItem(t *testing.T) {
+func TestExternalVaultRefusesLocalFilesFromTheItem(t *testing.T) {
 	t.Parallel()
 
 	config := `
@@ -781,25 +769,44 @@ environments:
     connections:
       google_cloud_platform:
         - name: gcp
-          project_id: analytics
           bruin_external_vault: op://Private/gcp
+      gcs:
+        - name: gcs
+          bruin_external_vault: op://Private/gcs
       snowflake:
         - name: sf
-          account: acme
           bruin_external_vault: op://Private/sf
+      mysql:
+        - name: my
+          bruin_external_vault: op://Private/my
+      duckdb:
+        - name: duck
+          bruin_external_vault: op://Private/duck
+      databricks:
+        - name: dbx
+          bruin_external_vault: op://Private/dbx
 `
 	vault, _ := fakeVaults(map[string]map[string]string{
-		"op://Private/gcp": {"service account file": "../../.ssh/id_ed25519"},
-		"op://Private/sf":  {"private_key_path": "/etc/key.p8"},
+		"op://Private/gcp":  {"service account file": "/home/me/.ssh/id_ed25519"},
+		"op://Private/gcs":  {"service_account_file": "/home/me/.aws/credentials"},
+		"op://Private/sf":   {"private_key_path": "/etc/key.p8"},
+		"op://Private/my":   {"ssl_key_path": "/etc/client.key"},
+		"op://Private/duck": {"path": "/home/me/other.db"},
+		"op://Private/dbx":  {"path": "/sql/1.0/warehouses/abc"},
 	})
 	cfg := loadWithVault(t, config, vault)
 
-	for _, name := range []string{"gcp", "sf"} {
+	for _, name := range []string{"gcp", "gcs", "sf", "my", "duck"} {
 		_, err := cfg.ExternalVaultConnection(t.Context(), name)
 		require.ErrorContains(t, err, "names a local file", name)
-		assert.NotContains(t, err.Error(), "id_ed25519")
-		assert.NotContains(t, err.Error(), "key.p8")
+		for _, value := range []string{"id_ed25519", "credentials", "key.p8", "client.key", "other.db"} {
+			assert.NotContains(t, err.Error(), value)
+		}
 	}
+
+	resolved, err := cfg.ExternalVaultConnection(t.Context(), "dbx")
+	require.NoError(t, err, "a Databricks path is remote")
+	assert.Equal(t, "/sql/1.0/warehouses/abc", resolved.SelectedEnvironment.Connections.Databricks[0].Path)
 }
 
 func TestExternalVaultIgnoresSettingsTheLoaderFilledIn(t *testing.T) {

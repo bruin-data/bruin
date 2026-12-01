@@ -506,7 +506,104 @@ func LoadFromFileOrEnv(fs afero.Fs, path string) (*Config, error) {
 			return nil, fmt.Errorf("environment '%s' has no connections defined", envName)
 		}
 
-		makeConnectionPathsAbsolute(env.Connections, configLocation)
+		// Make duckdb paths absolute
+		for i, conn := range env.Connections.DuckDB {
+			if conn.Quack || filepath.IsAbs(conn.Path) {
+				continue
+			}
+			env.Connections.DuckDB[i].Path = filepath.Join(configLocation, conn.Path)
+		}
+		// Make GoogleCloudPlatform service account file paths absolute
+		for i, conn := range env.Connections.GoogleCloudPlatform {
+			if conn.ServiceAccountFile == "" {
+				continue
+			}
+
+			if isAnchoredLocalPath(conn.ServiceAccountFile) {
+				continue
+			}
+			env.Connections.GoogleCloudPlatform[i].ServiceAccountFile = filepath.Join(configLocation, conn.ServiceAccountFile)
+		}
+		// Make GoogleSheets service account file paths absolute (bruin reads and
+		// embeds these into the ingestr URI, so masking must find the same file).
+		for i, conn := range env.Connections.GoogleSheets {
+			if conn.ServiceAccountFile == "" || isAnchoredLocalPath(conn.ServiceAccountFile) {
+				continue
+			}
+			env.Connections.GoogleSheets[i].ServiceAccountFile = filepath.Join(configLocation, conn.ServiceAccountFile)
+		}
+		// Make MySQL SSL file paths absolute
+		for i, conn := range env.Connections.MySQL {
+			if conn.SslCaPath != "" && !isAnchoredLocalPath(conn.SslCaPath) {
+				env.Connections.MySQL[i].SslCaPath = filepath.Join(configLocation, conn.SslCaPath)
+			}
+
+			if conn.SslCertPath != "" && !isAnchoredLocalPath(conn.SslCertPath) {
+				env.Connections.MySQL[i].SslCertPath = filepath.Join(configLocation, conn.SslCertPath)
+			}
+
+			if conn.SslKeyPath != "" && !isAnchoredLocalPath(conn.SslKeyPath) {
+				env.Connections.MySQL[i].SslKeyPath = filepath.Join(configLocation, conn.SslKeyPath)
+			}
+		}
+
+		// Make Doris SSL file paths absolute
+		for i, conn := range env.Connections.Doris {
+			if conn.SslCaPath != "" && !isAnchoredLocalPath(conn.SslCaPath) {
+				env.Connections.Doris[i].SslCaPath = filepath.Join(configLocation, conn.SslCaPath)
+			}
+
+			if conn.SslCertPath != "" && !isAnchoredLocalPath(conn.SslCertPath) {
+				env.Connections.Doris[i].SslCertPath = filepath.Join(configLocation, conn.SslCertPath)
+			}
+
+			if conn.SslKeyPath != "" && !isAnchoredLocalPath(conn.SslKeyPath) {
+				env.Connections.Doris[i].SslKeyPath = filepath.Join(configLocation, conn.SslKeyPath)
+			}
+		}
+
+		// Make Vitess SSL file paths absolute
+		for i, conn := range env.Connections.Vitess {
+			if conn.SslCaPath != "" && !isAnchoredLocalPath(conn.SslCaPath) {
+				env.Connections.Vitess[i].SslCaPath = filepath.Join(configLocation, conn.SslCaPath)
+			}
+
+			if conn.SslCertPath != "" && !isAnchoredLocalPath(conn.SslCertPath) {
+				env.Connections.Vitess[i].SslCertPath = filepath.Join(configLocation, conn.SslCertPath)
+			}
+
+			if conn.SslKeyPath != "" && !isAnchoredLocalPath(conn.SslKeyPath) {
+				env.Connections.Vitess[i].SslKeyPath = filepath.Join(configLocation, conn.SslKeyPath)
+			}
+		}
+
+		// Make Iceberg local file paths absolute: a sqlite catalog is a file, a
+		// hadoop catalog without a scheme is a directory, and both are read by the
+		// ingestr subprocess, which does not run from the config's directory.
+		for i, conn := range env.Connections.Iceberg {
+			if conn.Catalog.Path != "" && !isAnchoredLocalPath(conn.Catalog.Path) && !hasURIScheme(conn.Catalog.Path) {
+				env.Connections.Iceberg[i].Catalog.Path = filepath.Join(configLocation, conn.Catalog.Path)
+			}
+			if conn.Storage.Path != "" && !isAnchoredLocalPath(conn.Storage.Path) && !hasURIScheme(conn.Storage.Path) {
+				env.Connections.Iceberg[i].Storage.Path = filepath.Join(configLocation, conn.Storage.Path)
+			}
+			if conn.Storage.KeyFile != "" && !isAnchoredLocalPath(conn.Storage.KeyFile) {
+				env.Connections.Iceberg[i].Storage.KeyFile = filepath.Join(configLocation, conn.Storage.KeyFile)
+			}
+		}
+
+		// Make Snowflake private key path absolute
+		for i, conn := range env.Connections.Snowflake {
+			if conn.PrivateKeyPath == "" {
+				continue
+			}
+
+			if isAnchoredLocalPath(conn.PrivateKeyPath) {
+				continue
+			}
+
+			env.Connections.Snowflake[i].PrivateKeyPath = filepath.Join(configLocation, conn.PrivateKeyPath)
+		}
 	}
 
 	err = config.SelectEnvironment(config.DefaultEnvironmentName)
@@ -515,108 +612,6 @@ func LoadFromFileOrEnv(fs afero.Fs, path string) (*Config, error) {
 	}
 
 	return &config, nil
-}
-
-// makeConnectionPathsAbsolute resolves relative file paths in connection settings against the config file's folder.
-func makeConnectionPathsAbsolute(connections *Connections, configLocation string) {
-	// Make duckdb paths absolute
-	for i, conn := range connections.DuckDB {
-		if conn.Quack || filepath.IsAbs(conn.Path) {
-			continue
-		}
-		connections.DuckDB[i].Path = filepath.Join(configLocation, conn.Path)
-	}
-	// Make GoogleCloudPlatform service account file paths absolute
-	for i, conn := range connections.GoogleCloudPlatform {
-		if conn.ServiceAccountFile == "" {
-			continue
-		}
-
-		if isAnchoredLocalPath(conn.ServiceAccountFile) {
-			continue
-		}
-		connections.GoogleCloudPlatform[i].ServiceAccountFile = filepath.Join(configLocation, conn.ServiceAccountFile)
-	}
-	// Make GoogleSheets service account file paths absolute (bruin reads and
-	// embeds these into the ingestr URI, so masking must find the same file).
-	for i, conn := range connections.GoogleSheets {
-		if conn.ServiceAccountFile == "" || isAnchoredLocalPath(conn.ServiceAccountFile) {
-			continue
-		}
-		connections.GoogleSheets[i].ServiceAccountFile = filepath.Join(configLocation, conn.ServiceAccountFile)
-	}
-	// Make MySQL SSL file paths absolute
-	for i, conn := range connections.MySQL {
-		if conn.SslCaPath != "" && !isAnchoredLocalPath(conn.SslCaPath) {
-			connections.MySQL[i].SslCaPath = filepath.Join(configLocation, conn.SslCaPath)
-		}
-
-		if conn.SslCertPath != "" && !isAnchoredLocalPath(conn.SslCertPath) {
-			connections.MySQL[i].SslCertPath = filepath.Join(configLocation, conn.SslCertPath)
-		}
-
-		if conn.SslKeyPath != "" && !isAnchoredLocalPath(conn.SslKeyPath) {
-			connections.MySQL[i].SslKeyPath = filepath.Join(configLocation, conn.SslKeyPath)
-		}
-	}
-
-	// Make Doris SSL file paths absolute
-	for i, conn := range connections.Doris {
-		if conn.SslCaPath != "" && !isAnchoredLocalPath(conn.SslCaPath) {
-			connections.Doris[i].SslCaPath = filepath.Join(configLocation, conn.SslCaPath)
-		}
-
-		if conn.SslCertPath != "" && !isAnchoredLocalPath(conn.SslCertPath) {
-			connections.Doris[i].SslCertPath = filepath.Join(configLocation, conn.SslCertPath)
-		}
-
-		if conn.SslKeyPath != "" && !isAnchoredLocalPath(conn.SslKeyPath) {
-			connections.Doris[i].SslKeyPath = filepath.Join(configLocation, conn.SslKeyPath)
-		}
-	}
-
-	// Make Vitess SSL file paths absolute
-	for i, conn := range connections.Vitess {
-		if conn.SslCaPath != "" && !isAnchoredLocalPath(conn.SslCaPath) {
-			connections.Vitess[i].SslCaPath = filepath.Join(configLocation, conn.SslCaPath)
-		}
-
-		if conn.SslCertPath != "" && !isAnchoredLocalPath(conn.SslCertPath) {
-			connections.Vitess[i].SslCertPath = filepath.Join(configLocation, conn.SslCertPath)
-		}
-
-		if conn.SslKeyPath != "" && !isAnchoredLocalPath(conn.SslKeyPath) {
-			connections.Vitess[i].SslKeyPath = filepath.Join(configLocation, conn.SslKeyPath)
-		}
-	}
-
-	// Make Iceberg local file paths absolute: a sqlite catalog is a file, a
-	// hadoop catalog without a scheme is a directory, and both are read by the
-	// ingestr subprocess, which does not run from the config's directory.
-	for i, conn := range connections.Iceberg {
-		if conn.Catalog.Path != "" && !isAnchoredLocalPath(conn.Catalog.Path) && !hasURIScheme(conn.Catalog.Path) {
-			connections.Iceberg[i].Catalog.Path = filepath.Join(configLocation, conn.Catalog.Path)
-		}
-		if conn.Storage.Path != "" && !isAnchoredLocalPath(conn.Storage.Path) && !hasURIScheme(conn.Storage.Path) {
-			connections.Iceberg[i].Storage.Path = filepath.Join(configLocation, conn.Storage.Path)
-		}
-		if conn.Storage.KeyFile != "" && !isAnchoredLocalPath(conn.Storage.KeyFile) {
-			connections.Iceberg[i].Storage.KeyFile = filepath.Join(configLocation, conn.Storage.KeyFile)
-		}
-	}
-
-	// Make Snowflake private key path absolute
-	for i, conn := range connections.Snowflake {
-		if conn.PrivateKeyPath == "" {
-			continue
-		}
-
-		if isAnchoredLocalPath(conn.PrivateKeyPath) {
-			continue
-		}
-
-		connections.Snowflake[i].PrivateKeyPath = filepath.Join(configLocation, conn.PrivateKeyPath)
-	}
 }
 
 func readConfigYAML(fs afero.Fs, path string) ([]byte, error) {
@@ -734,11 +729,6 @@ func mappingValueType(targetType reflect.Type, key string) reflect.Type {
 }
 
 func yamlFieldType(targetType reflect.Type, key string) (reflect.Type, bool) {
-	field, ok := yamlStructField(targetType, key)
-	return field.Type, ok
-}
-
-func yamlStructField(targetType reflect.Type, key string) (reflect.StructField, bool) {
 	for i := range targetType.NumField() {
 		field := targetType.Field(i)
 		if !field.IsExported() {
@@ -751,17 +741,17 @@ func yamlStructField(targetType reflect.Type, key string) (reflect.StructField, 
 		}
 
 		if tagName == key {
-			return field, true
+			return field.Type, true
 		}
 
 		if inline {
-			if nested, ok := yamlStructField(dereferenceType(field.Type), key); ok {
-				return nested, true
+			if fieldType, ok := yamlFieldType(dereferenceType(field.Type), key); ok {
+				return fieldType, true
 			}
 		}
 	}
 
-	return reflect.StructField{}, false
+	return nil, false
 }
 
 func yamlTagName(field reflect.StructField) (string, bool) {
