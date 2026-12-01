@@ -438,6 +438,38 @@ func TestPersistKeepsVaultReferencesWhenOtherConnectionsChange(t *testing.T) {
 	assert.Equal(t, "pr0d", vaultPassword(t, reloaded, "prod", "prod_pg"))
 }
 
+func TestPersistKeepsFileSettingsThatAreFalseZeroOrEmpty(t *testing.T) {
+	t.Parallel()
+
+	fs := afero.NewMemMapFs()
+	var cfg Config
+	require.NoError(t, decodeConfigYAML([]byte(`
+environments:
+  default:
+    connections:
+      postgres:
+        - name: my_pg
+          read_only: false
+          pool_max_conns: 0
+          schema: ""
+          bruin_external_vault: op://Private/bruin-my-pg
+`), &cfg))
+	require.NoError(t, cfg.SelectEnvironment("default"))
+	cfg.fs = fs
+	cfg.path = "/project/.bruin.yml"
+	require.NoError(t, cfg.AddConnection("default", "other_pg", "postgres", map[string]any{"host": "db"}))
+	require.NoError(t, cfg.Persist())
+
+	saved, err := afero.ReadFile(fs, cfg.path)
+	require.NoError(t, err)
+	vault, _ := fakeVaults(map[string]map[string]string{"op://Private/bruin-my-pg": {"read_only": "true"}})
+	reloaded := loadWithVault(t, string(saved), vault)
+	_, err = reloaded.ExternalVaultConnection(t.Context(), "my_pg")
+	require.ErrorContains(t, err, "'read_only' is set both in the config file and in op://Private/bruin-my-pg", string(saved))
+	assert.Contains(t, string(saved), "pool_max_conns: 0")
+	assert.Contains(t, string(saved), `schema: ""`)
+}
+
 func TestPersistDropsTheReferenceOfADeletedConnection(t *testing.T) {
 	t.Parallel()
 

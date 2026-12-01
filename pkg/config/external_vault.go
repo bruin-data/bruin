@@ -631,11 +631,14 @@ func (c *Config) yamlWithVaultReferences() ([]byte, error) {
 		}
 
 		kept := make([]*yaml.Node, 0, len(conn.Content)+2)
+		written := map[string]bool{}
 		for i := 0; i+1 < len(conn.Content); i += 2 {
-			if ref.yamlKeys[conn.Content[i].Value] {
+			if key := conn.Content[i].Value; ref.yamlKeys[key] {
 				kept = append(kept, conn.Content[i], conn.Content[i+1])
+				written[key] = true
 			}
 		}
+		kept = append(kept, omittedZeroSettings(ref, written)...)
 		kept = append(
 			kept,
 			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: externalVaultKey},
@@ -645,6 +648,45 @@ func (c *Config) yamlWithVaultReferences() ([]byte, error) {
 	}
 
 	return yaml.Marshal(&root)
+}
+
+// omittedZeroSettings brings back file settings that omitempty dropped because they are false, 0 or empty:
+// without them, the vault item could set what the file had pinned.
+func omittedZeroSettings(ref externalVaultConnection, written map[string]bool) []*yaml.Node {
+	list, ok := connectionsFieldByYAMLKey(reflect.ValueOf(&Connections{}).Elem(), ref.connType)
+	if !ok || list.Kind() != reflect.Slice {
+		return nil
+	}
+	structType := list.Type().Elem()
+
+	keys := make([]string, 0, len(ref.yamlKeys))
+	for key := range ref.yamlKeys {
+		if !written[key] {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+
+	var nodes []*yaml.Node
+	for _, key := range keys {
+		fieldType, ok := yamlFieldType(structType, key)
+		if !ok {
+			continue
+		}
+		var value *yaml.Node
+		switch kind := dereferenceType(fieldType).Kind(); {
+		case kind == reflect.String:
+			value = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: ""}
+		case kind == reflect.Bool:
+			value = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "false"}
+		case isYAMLScalarKind(kind):
+			value = &yaml.Node{Kind: yaml.ScalarNode, Value: "0"}
+		default:
+			continue
+		}
+		nodes = append(nodes, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, value)
+	}
+	return nodes
 }
 
 func vaultConnectionNode(environments *yaml.Node, ref externalVaultConnection) *yaml.Node {
