@@ -1101,6 +1101,113 @@ func (c BrevoConnection) GetName() string {
 	return c.Name
 }
 
+type VitallyConnection struct {
+	ConnectionMetadata `yaml:",inline" mapstructure:",squash"`
+	APIKey             string `yaml:"api_key,omitempty" json:"api_key" mapstructure:"api_key" sensitive:"true"`
+	Subdomain          string `yaml:"subdomain,omitempty" json:"subdomain,omitempty" mapstructure:"subdomain"`
+	Region             string `yaml:"region,omitempty" json:"region,omitempty" mapstructure:"region"`
+}
+
+func (c VitallyConnection) GetName() string {
+	return c.Name
+}
+
+type GongConnection struct {
+	ConnectionMetadata `yaml:",inline" mapstructure:",squash"`
+	AccessKey          string `yaml:"access_key,omitempty" json:"access_key,omitempty" mapstructure:"access_key" sensitive:"true"`
+	AccessKeySecret    string `yaml:"access_key_secret,omitempty" json:"access_key_secret,omitempty" mapstructure:"access_key_secret" sensitive:"true"`
+	AccessToken        string `yaml:"access_token,omitempty" json:"access_token,omitempty" mapstructure:"access_token" sensitive:"true"`
+	BaseURL            string `yaml:"base_url,omitempty" json:"base_url,omitempty" mapstructure:"base_url"`
+}
+
+func (c GongConnection) GetName() string {
+	return c.Name
+}
+
+type OutreachConnection struct {
+	ConnectionMetadata `yaml:",inline" mapstructure:",squash"`
+	S2SAppID           string `yaml:"s2s_app_id,omitempty" json:"s2s_app_id,omitempty" mapstructure:"s2s_app_id"`
+	InstallID          string `yaml:"install_id,omitempty" json:"install_id,omitempty" mapstructure:"install_id"`
+	PrivateKey         string `yaml:"private_key,omitempty" json:"private_key,omitempty" mapstructure:"private_key" sensitive:"true"`
+	ClientID           string `yaml:"client_id,omitempty" json:"client_id,omitempty" mapstructure:"client_id"`
+	ClientSecret       string `yaml:"client_secret,omitempty" json:"client_secret,omitempty" mapstructure:"client_secret" sensitive:"true"`
+	RefreshToken       string `yaml:"refresh_token,omitempty" json:"refresh_token,omitempty" mapstructure:"refresh_token" sensitive:"true"`
+	AccessToken        string `yaml:"access_token,omitempty" json:"access_token,omitempty" mapstructure:"access_token" sensitive:"true"`
+	BaseURL            string `yaml:"base_url,omitempty" json:"base_url,omitempty" mapstructure:"base_url"`
+	TokenURL           string `yaml:"token_url,omitempty" json:"token_url,omitempty" mapstructure:"token_url"`
+}
+
+func (c OutreachConnection) GetName() string {
+	return c.Name
+}
+
+type ConfluenceConnection struct {
+	ConnectionMetadata `yaml:",inline" mapstructure:",squash"`
+	Domain             string `yaml:"domain,omitempty" json:"domain,omitempty" mapstructure:"domain"`
+	Email              string `yaml:"email,omitempty" json:"email" mapstructure:"email"`
+	APIToken           string `yaml:"api_token,omitempty" json:"api_token" mapstructure:"api_token" sensitive:"true"`
+	BodyFormat         string `yaml:"body_format,omitempty" json:"body_format,omitempty" mapstructure:"body_format"`
+	CloudID            string `yaml:"cloud_id,omitempty" json:"cloud_id,omitempty" mapstructure:"cloud_id"`
+	BaseURL            string `yaml:"base_url,omitempty" json:"base_url,omitempty" mapstructure:"base_url"`
+}
+
+func (c ConfluenceConnection) GetName() string {
+	return c.Name
+}
+
+type SageIntacctConnection struct {
+	ConnectionMetadata `yaml:",inline" mapstructure:",squash"`
+	ClientID           string `yaml:"client_id,omitempty" json:"client_id,omitempty" mapstructure:"client_id"`
+	ClientSecret       string `yaml:"client_secret,omitempty" json:"client_secret,omitempty" mapstructure:"client_secret" sensitive:"true"`
+	Username           string `yaml:"username,omitempty" json:"username,omitempty" mapstructure:"username"`
+	RefreshToken       string `yaml:"refresh_token,omitempty" json:"refresh_token,omitempty" mapstructure:"refresh_token" sensitive:"true"`
+	AccessToken        string `yaml:"access_token,omitempty" json:"access_token,omitempty" mapstructure:"access_token" sensitive:"true"`
+	Entity             string `yaml:"entity,omitempty" json:"entity,omitempty" mapstructure:"entity"`
+	BaseURL            string `yaml:"base_url,omitempty" json:"base_url,omitempty" mapstructure:"base_url"`
+	TokenURL           string `yaml:"token_url,omitempty" json:"token_url,omitempty" mapstructure:"token_url"`
+}
+
+func (c SageIntacctConnection) GetName() string {
+	return c.Name
+}
+
+type AvalaraConnection struct {
+	ConnectionMetadata `yaml:",inline" mapstructure:",squash"`
+	AccountID          string `yaml:"account_id,omitempty" json:"account_id" mapstructure:"account_id"`
+	LicenseKey         string `yaml:"license_key,omitempty" json:"license_key" mapstructure:"license_key" sensitive:"true"`
+	Environment        string `yaml:"environment,omitempty" json:"environment,omitempty" mapstructure:"environment"`
+	HistoryStart       string `yaml:"history_start,omitempty" json:"history_start,omitempty" mapstructure:"history_start"`
+	BaseURL            string `yaml:"base_url,omitempty" json:"base_url,omitempty" mapstructure:"base_url"`
+}
+
+func (c AvalaraConnection) GetName() string {
+	return c.Name
+}
+
+type ElevenXConnection struct {
+	ConnectionMetadata `yaml:",inline" mapstructure:",squash"`
+	APIKey             string `yaml:"api_key,omitempty" json:"api_key" mapstructure:"api_key" sensitive:"true"`
+	OrgID              string `yaml:"org_id,omitempty" json:"org_id,omitempty" mapstructure:"org_id"`
+	BaseURL            string `yaml:"base_url,omitempty" json:"base_url,omitempty" mapstructure:"base_url"`
+}
+
+func (c ElevenXConnection) GetName() string {
+	return c.Name
+}
+
+type PitchAPIConnection struct {
+	ConnectionMetadata `yaml:",inline" mapstructure:",squash"`
+	APIKey             string `yaml:"api_key,omitempty" json:"api_key" mapstructure:"api_key" sensitive:"true"`
+	Days               *int   `yaml:"days,omitempty" json:"days,omitempty" mapstructure:"days"`
+	League             string `yaml:"league,omitempty" json:"league,omitempty" mapstructure:"league"`
+	Season             string `yaml:"season,omitempty" json:"season,omitempty" mapstructure:"season"`
+	BaseURL            string `yaml:"base_url,omitempty" json:"base_url,omitempty" mapstructure:"base_url"`
+}
+
+func (c PitchAPIConnection) GetName() string {
+	return c.Name
+}
+
 type GranolaConnection struct {
 	ConnectionMetadata `yaml:",inline" mapstructure:",squash"`
 	APIKey             string `yaml:"api_key,omitempty" json:"api_key" mapstructure:"api_key" sensitive:"true"`
@@ -2445,6 +2552,7 @@ type JiraConnection struct {
 	Email              string `yaml:"email,omitempty" json:"email" mapstructure:"email"`
 	APIToken           string `yaml:"api_token,omitempty" json:"api_token" mapstructure:"api_token" sensitive:"true"`
 	CloudID            string `yaml:"cloud_id,omitempty" json:"cloud_id,omitempty" mapstructure:"cloud_id"`
+	BaseURL            string `yaml:"base_url,omitempty" json:"base_url,omitempty" mapstructure:"base_url"`
 }
 
 func (c JiraConnection) GetName() string {

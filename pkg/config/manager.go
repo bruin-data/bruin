@@ -196,6 +196,14 @@ type Connections struct {
 	PeeringDB           []PeeringDBConnection           `yaml:"peeringdb,omitempty" json:"peeringdb,omitempty" mapstructure:"peeringdb"`
 	BreezyHR            []BreezyHRConnection            `yaml:"breezyhr,omitempty" json:"breezyhr,omitempty" mapstructure:"breezyhr"`
 	Brevo               []BrevoConnection               `yaml:"brevo,omitempty" json:"brevo,omitempty" mapstructure:"brevo"`
+	Vitally             []VitallyConnection             `yaml:"vitally,omitempty" json:"vitally,omitempty" mapstructure:"vitally"`
+	Gong                []GongConnection                `yaml:"gong,omitempty" json:"gong,omitempty" mapstructure:"gong"`
+	Outreach            []OutreachConnection            `yaml:"outreach,omitempty" json:"outreach,omitempty" mapstructure:"outreach"`
+	Confluence          []ConfluenceConnection          `yaml:"confluence,omitempty" json:"confluence,omitempty" mapstructure:"confluence"`
+	SageIntacct         []SageIntacctConnection         `yaml:"sageintacct,omitempty" json:"sageintacct,omitempty" mapstructure:"sageintacct"`
+	Avalara             []AvalaraConnection             `yaml:"avalara,omitempty" json:"avalara,omitempty" mapstructure:"avalara"`
+	ElevenX             []ElevenXConnection             `yaml:"11x,omitempty" json:"11x,omitempty" mapstructure:"11x"`
+	PitchAPI            []PitchAPIConnection            `yaml:"pitchapi,omitempty" json:"pitchapi,omitempty" mapstructure:"pitchapi"`
 	byKey               map[string]any
 	typeNameMap         map[string]string
 }
@@ -2030,6 +2038,62 @@ func (c *Config) AddConnection(environmentName, name, connType string, creds map
 		}
 		conn.Name = name
 		env.Connections.Brevo = append(env.Connections.Brevo, conn)
+	case "vitally":
+		var conn VitallyConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Vitally = append(env.Connections.Vitally, conn)
+	case "gong":
+		var conn GongConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Gong = append(env.Connections.Gong, conn)
+	case "outreach":
+		var conn OutreachConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Outreach = append(env.Connections.Outreach, conn)
+	case "confluence":
+		var conn ConfluenceConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Confluence = append(env.Connections.Confluence, conn)
+	case "sageintacct":
+		var conn SageIntacctConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.SageIntacct = append(env.Connections.SageIntacct, conn)
+	case "avalara":
+		var conn AvalaraConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Avalara = append(env.Connections.Avalara, conn)
+	case "11x":
+		var conn ElevenXConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.ElevenX = append(env.Connections.ElevenX, conn)
+	case "pitchapi":
+		var conn PitchAPIConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.PitchAPI = append(env.Connections.PitchAPI, conn)
 	case "breezyhr":
 		var conn BreezyHRConnection
 		if err := mapstructure.Decode(creds, &conn); err != nil {
@@ -2453,6 +2517,22 @@ func (c *Config) DeleteConnection(environmentName, connectionName string) error 
 		env.Connections.PeeringDB = removeConnection(env.Connections.PeeringDB, connectionName)
 	case "brevo":
 		env.Connections.Brevo = removeConnection(env.Connections.Brevo, connectionName)
+	case "vitally":
+		env.Connections.Vitally = removeConnection(env.Connections.Vitally, connectionName)
+	case "gong":
+		env.Connections.Gong = removeConnection(env.Connections.Gong, connectionName)
+	case "outreach":
+		env.Connections.Outreach = removeConnection(env.Connections.Outreach, connectionName)
+	case "confluence":
+		env.Connections.Confluence = removeConnection(env.Connections.Confluence, connectionName)
+	case "sageintacct":
+		env.Connections.SageIntacct = removeConnection(env.Connections.SageIntacct, connectionName)
+	case "avalara":
+		env.Connections.Avalara = removeConnection(env.Connections.Avalara, connectionName)
+	case "11x":
+		env.Connections.ElevenX = removeConnection(env.Connections.ElevenX, connectionName)
+	case "pitchapi":
+		env.Connections.PitchAPI = removeConnection(env.Connections.PitchAPI, connectionName)
 	case "breezyhr":
 		env.Connections.BreezyHR = removeConnection(env.Connections.BreezyHR, connectionName)
 	default:
@@ -2728,6 +2808,14 @@ func (c *Connections) MergeFrom(source *Connections) error {
 	mergeConnectionList(&c.PeeringDB, source.PeeringDB)
 	mergeConnectionList(&c.BreezyHR, source.BreezyHR)
 	mergeConnectionList(&c.Brevo, source.Brevo)
+	mergeConnectionList(&c.Vitally, source.Vitally)
+	mergeConnectionList(&c.Gong, source.Gong)
+	mergeConnectionList(&c.Outreach, source.Outreach)
+	mergeConnectionList(&c.Confluence, source.Confluence)
+	mergeConnectionList(&c.SageIntacct, source.SageIntacct)
+	mergeConnectionList(&c.Avalara, source.Avalara)
+	mergeConnectionList(&c.ElevenX, source.ElevenX)
+	mergeConnectionList(&c.PitchAPI, source.PitchAPI)
 	c.buildConnectionKeyMap()
 	return nil
 }

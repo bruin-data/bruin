@@ -15,14 +15,18 @@ import (
 
 	"github.com/bruin-data/bruin/pkg/abraflexi"
 	"github.com/bruin-data/bruin/pkg/adapty"
+	"github.com/bruin-data/bruin/pkg/avalara"
 	"github.com/bruin-data/bruin/pkg/bamboohr"
 	"github.com/bruin-data/bruin/pkg/bigquery"
 	"github.com/bruin-data/bruin/pkg/clevertap"
 	"github.com/bruin-data/bruin/pkg/config"
+	"github.com/bruin-data/bruin/pkg/confluence"
 	"github.com/bruin-data/bruin/pkg/deel"
+	"github.com/bruin-data/bruin/pkg/elevenx"
 	"github.com/bruin-data/bruin/pkg/emr_serverless"
 	"github.com/bruin-data/bruin/pkg/exchangeratesapi"
 	"github.com/bruin-data/bruin/pkg/fakturoid"
+	"github.com/bruin-data/bruin/pkg/gong"
 	"github.com/bruin-data/bruin/pkg/gorgias"
 	"github.com/bruin-data/bruin/pkg/hana"
 	"github.com/bruin-data/bruin/pkg/lumify"
@@ -31,8 +35,11 @@ import (
 	"github.com/bruin-data/bruin/pkg/mysql"
 	"github.com/bruin-data/bruin/pkg/notion"
 	"github.com/bruin-data/bruin/pkg/okta"
+	"github.com/bruin-data/bruin/pkg/outreach"
 	"github.com/bruin-data/bruin/pkg/personio"
+	"github.com/bruin-data/bruin/pkg/pitchapi"
 	"github.com/bruin-data/bruin/pkg/postgres"
+	"github.com/bruin-data/bruin/pkg/sageintacct"
 	"github.com/bruin-data/bruin/pkg/satismeter"
 	"github.com/bruin-data/bruin/pkg/sharepoint"
 	"github.com/bruin-data/bruin/pkg/shopify"
@@ -40,6 +47,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/snowflake"
 	"github.com/bruin-data/bruin/pkg/sumble"
 	"github.com/bruin-data/bruin/pkg/twenty"
+	"github.com/bruin-data/bruin/pkg/vitally"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
@@ -1278,6 +1286,221 @@ func TestManager_AddBrevoConnectionFromConfig(t *testing.T) {
 	uri, err := m.Brevo["test"].GetIngestrURI()
 	require.NoError(t, err)
 	assert.Equal(t, "brevo://?api_key=xkeysib-abc123", uri)
+}
+
+func TestManager_AddVitallyConnectionFromConfig(t *testing.T) {
+	t.Parallel()
+
+	m := Manager{
+		AllConnectionDetails: map[string]any{},
+		availableConnections: make(map[string]any),
+	}
+
+	configuration := &config.VitallyConnection{
+		ConnectionMetadata: config.ConnectionMetadata{Name: "test"},
+		APIKey:             "sk_live_123",
+		Subdomain:          "acme",
+	}
+
+	require.NoError(t, m.AddVitallyConnectionFromConfig(configuration))
+
+	res, ok := m.GetConnection("test").(*vitally.Client)
+	require.True(t, ok)
+	assert.Same(t, m.Vitally["test"], res)
+	assert.Same(t, configuration, m.GetConnectionDetails("test"))
+
+	uri, err := res.GetIngestrURI()
+	require.NoError(t, err)
+	assert.Equal(t, "vitally://?api_key=sk_live_123&subdomain=acme", uri)
+}
+
+func TestManager_AddGongConnectionFromConfig(t *testing.T) {
+	t.Parallel()
+
+	m := Manager{
+		AllConnectionDetails: map[string]any{},
+		availableConnections: make(map[string]any),
+	}
+
+	configuration := &config.GongConnection{
+		ConnectionMetadata: config.ConnectionMetadata{Name: "test"},
+		AccessKey:          "gong-key",
+		AccessKeySecret:    "gong-secret",
+	}
+
+	require.NoError(t, m.AddGongConnectionFromConfig(configuration))
+
+	res, ok := m.GetConnection("test").(*gong.Client)
+	require.True(t, ok)
+	assert.Same(t, m.Gong["test"], res)
+	assert.Same(t, configuration, m.GetConnectionDetails("test"))
+
+	uri, err := res.GetIngestrURI()
+	require.NoError(t, err)
+	assert.Equal(t, "gong://?access_key=gong-key&access_key_secret=gong-secret", uri)
+}
+
+func TestManager_AddOutreachConnectionFromConfig(t *testing.T) {
+	t.Parallel()
+
+	m := Manager{
+		AllConnectionDetails: map[string]any{},
+		availableConnections: make(map[string]any),
+	}
+
+	configuration := &config.OutreachConnection{
+		ConnectionMetadata: config.ConnectionMetadata{Name: "test"},
+		ClientID:           "cid",
+		ClientSecret:       "csecret",
+		RefreshToken:       "rtoken",
+	}
+
+	require.NoError(t, m.AddOutreachConnectionFromConfig(configuration))
+
+	res, ok := m.GetConnection("test").(*outreach.Client)
+	require.True(t, ok)
+	assert.Same(t, m.Outreach["test"], res)
+	assert.Same(t, configuration, m.GetConnectionDetails("test"))
+
+	uri, err := res.GetIngestrURI()
+	require.NoError(t, err)
+	assert.Equal(t, "outreach://?client_id=cid&client_secret=csecret&refresh_token=rtoken", uri)
+}
+
+func TestManager_AddConfluenceConnectionFromConfig(t *testing.T) {
+	t.Parallel()
+
+	m := Manager{
+		AllConnectionDetails: map[string]any{},
+		availableConnections: make(map[string]any),
+	}
+
+	configuration := &config.ConfluenceConnection{
+		ConnectionMetadata: config.ConnectionMetadata{Name: "test"},
+		Domain:             "company.atlassian.net",
+		Email:              "user@company.com",
+		APIToken:           "conf-token",
+		BodyFormat:         "storage",
+	}
+
+	require.NoError(t, m.AddConfluenceConnectionFromConfig(configuration))
+
+	res, ok := m.GetConnection("test").(*confluence.Client)
+	require.True(t, ok)
+	assert.Same(t, m.Confluence["test"], res)
+	assert.Same(t, configuration, m.GetConnectionDetails("test"))
+
+	uri, err := res.GetIngestrURI()
+	require.NoError(t, err)
+	assert.Equal(t, "confluence://company.atlassian.net?api_token=conf-token&body_format=storage&email=user%40company.com", uri)
+}
+
+func TestManager_AddSageIntacctConnectionFromConfig(t *testing.T) {
+	t.Parallel()
+
+	m := Manager{
+		AllConnectionDetails: map[string]any{},
+		availableConnections: make(map[string]any),
+	}
+
+	configuration := &config.SageIntacctConnection{
+		ConnectionMetadata: config.ConnectionMetadata{Name: "test"},
+		ClientID:           "abc.app.sage.com",
+		ClientSecret:       "csecret",
+		Username:           "api_user@acme",
+		Entity:             "US-100",
+	}
+
+	require.NoError(t, m.AddSageIntacctConnectionFromConfig(configuration))
+
+	res, ok := m.GetConnection("test").(*sageintacct.Client)
+	require.True(t, ok)
+	assert.Same(t, m.SageIntacct["test"], res)
+	assert.Same(t, configuration, m.GetConnectionDetails("test"))
+
+	uri, err := res.GetIngestrURI()
+	require.NoError(t, err)
+	assert.Equal(t, "sageintacct://?client_id=abc.app.sage.com&client_secret=csecret&entity=US-100&username=api_user%40acme", uri)
+}
+
+func TestManager_AddAvalaraConnectionFromConfig(t *testing.T) {
+	t.Parallel()
+
+	m := Manager{
+		AllConnectionDetails: map[string]any{},
+		availableConnections: make(map[string]any),
+	}
+
+	configuration := &config.AvalaraConnection{
+		ConnectionMetadata: config.ConnectionMetadata{Name: "test"},
+		AccountID:          "1100012345",
+		LicenseKey:         "lic-key",
+		Environment:        "sandbox",
+	}
+
+	require.NoError(t, m.AddAvalaraConnectionFromConfig(configuration))
+
+	res, ok := m.GetConnection("test").(*avalara.Client)
+	require.True(t, ok)
+	assert.Same(t, m.Avalara["test"], res)
+	assert.Same(t, configuration, m.GetConnectionDetails("test"))
+
+	uri, err := res.GetIngestrURI()
+	require.NoError(t, err)
+	assert.Equal(t, "avalara://?account_id=1100012345&environment=sandbox&license_key=lic-key", uri)
+}
+
+func TestManager_AddElevenXConnectionFromConfig(t *testing.T) {
+	t.Parallel()
+
+	m := Manager{
+		AllConnectionDetails: map[string]any{},
+		availableConnections: make(map[string]any),
+	}
+
+	configuration := &config.ElevenXConnection{
+		ConnectionMetadata: config.ConnectionMetadata{Name: "test"},
+		APIKey:             "11x-key",
+		OrgID:              "org-1",
+	}
+
+	require.NoError(t, m.AddElevenXConnectionFromConfig(configuration))
+
+	res, ok := m.GetConnection("test").(*elevenx.Client)
+	require.True(t, ok)
+	assert.Same(t, m.ElevenX["test"], res)
+	assert.Same(t, configuration, m.GetConnectionDetails("test"))
+
+	uri, err := res.GetIngestrURI()
+	require.NoError(t, err)
+	assert.Equal(t, "11x://?api_key=11x-key&org_id=org-1", uri)
+}
+
+func TestManager_AddPitchAPIConnectionFromConfig(t *testing.T) {
+	t.Parallel()
+
+	m := Manager{
+		AllConnectionDetails: map[string]any{},
+		availableConnections: make(map[string]any),
+	}
+
+	configuration := &config.PitchAPIConnection{
+		ConnectionMetadata: config.ConnectionMetadata{Name: "test"},
+		APIKey:             "pk_live_abc",
+		League:             "l_B8x2K9",
+		Season:             "2025/2026",
+	}
+
+	require.NoError(t, m.AddPitchAPIConnectionFromConfig(configuration))
+
+	res, ok := m.GetConnection("test").(*pitchapi.Client)
+	require.True(t, ok)
+	assert.Same(t, m.PitchAPI["test"], res)
+	assert.Same(t, configuration, m.GetConnectionDetails("test"))
+
+	uri, err := res.GetIngestrURI()
+	require.NoError(t, err)
+	assert.Equal(t, "pitchapi://?api_key=pk_live_abc&league=l_B8x2K9&season=2025%2F2026", uri)
 }
 
 func TestManager_AddPrivatusConnectionFromConfig(t *testing.T) {

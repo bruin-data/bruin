@@ -490,6 +490,38 @@
         "api_key"
       ]
     },
+    "AvalaraConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "account_id": {
+          "type": "string"
+        },
+        "license_key": {
+          "type": "string"
+        },
+        "environment": {
+          "type": "string"
+        },
+        "history_start": {
+          "type": "string"
+        },
+        "base_url": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "account_id",
+        "license_key"
+      ]
+    },
     "AwsConnection": {
       "properties": {
         "name": {
@@ -1026,6 +1058,41 @@
       "type": "object",
       "required": [
         "name",
+        "api_token"
+      ]
+    },
+    "ConfluenceConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "domain": {
+          "type": "string"
+        },
+        "email": {
+          "type": "string"
+        },
+        "api_token": {
+          "type": "string"
+        },
+        "body_format": {
+          "type": "string"
+        },
+        "cloud_id": {
+          "type": "string"
+        },
+        "base_url": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "email",
         "api_token"
       ]
     },
@@ -2056,6 +2123,54 @@
             "$ref": "#/$defs/BrevoConnection"
           },
           "type": "array"
+        },
+        "vitally": {
+          "items": {
+            "$ref": "#/$defs/VitallyConnection"
+          },
+          "type": "array"
+        },
+        "gong": {
+          "items": {
+            "$ref": "#/$defs/GongConnection"
+          },
+          "type": "array"
+        },
+        "outreach": {
+          "items": {
+            "$ref": "#/$defs/OutreachConnection"
+          },
+          "type": "array"
+        },
+        "confluence": {
+          "items": {
+            "$ref": "#/$defs/ConfluenceConnection"
+          },
+          "type": "array"
+        },
+        "sageintacct": {
+          "items": {
+            "$ref": "#/$defs/SageIntacctConnection"
+          },
+          "type": "array"
+        },
+        "avalara": {
+          "items": {
+            "$ref": "#/$defs/AvalaraConnection"
+          },
+          "type": "array"
+        },
+        "11x": {
+          "items": {
+            "$ref": "#/$defs/ElevenXConnection"
+          },
+          "type": "array"
+        },
+        "pitchapi": {
+          "items": {
+            "$ref": "#/$defs/PitchAPIConnection"
+          },
+          "type": "array"
         }
       },
       "additionalProperties": false,
@@ -2708,6 +2823,31 @@
         "verify_certs"
       ]
     },
+    "ElevenXConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "api_key": {
+          "type": "string"
+        },
+        "org_id": {
+          "type": "string"
+        },
+        "base_url": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "api_key"
+      ]
+    },
     "EspnConnection": {
       "properties": {
         "name": {
@@ -3223,6 +3363,33 @@
       "required": [
         "name",
         "access_token"
+      ]
+    },
+    "GongConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "access_key": {
+          "type": "string"
+        },
+        "access_key_secret": {
+          "type": "string"
+        },
+        "access_token": {
+          "type": "string"
+        },
+        "base_url": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name"
       ]
     },
     "GoogleAdsConnection": {
@@ -3794,6 +3961,9 @@
           "type": "string"
         },
         "cloud_id": {
+          "type": "string"
+        },
+        "base_url": {
           "type": "string"
         }
       },
@@ -4508,6 +4678,48 @@
         "wallet"
       ]
     },
+    "OutreachConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "s2s_app_id": {
+          "type": "string"
+        },
+        "install_id": {
+          "type": "string"
+        },
+        "private_key": {
+          "type": "string"
+        },
+        "client_id": {
+          "type": "string"
+        },
+        "client_secret": {
+          "type": "string"
+        },
+        "refresh_token": {
+          "type": "string"
+        },
+        "access_token": {
+          "type": "string"
+        },
+        "base_url": {
+          "type": "string"
+        },
+        "token_url": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name"
+      ]
+    },
     "PaddleConnection": {
       "properties": {
         "name": {
@@ -4665,6 +4877,37 @@
       "required": [
         "name",
         "api_token"
+      ]
+    },
+    "PitchAPIConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "api_key": {
+          "type": "string"
+        },
+        "days": {
+          "type": "integer"
+        },
+        "league": {
+          "type": "string"
+        },
+        "season": {
+          "type": "string"
+        },
+        "base_url": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "api_key"
       ]
     },
     "PlanetScaleConnection": {
@@ -5301,6 +5544,45 @@
       "required": [
         "name",
         "path"
+      ]
+    },
+    "SageIntacctConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "client_id": {
+          "type": "string"
+        },
+        "client_secret": {
+          "type": "string"
+        },
+        "username": {
+          "type": "string"
+        },
+        "refresh_token": {
+          "type": "string"
+        },
+        "access_token": {
+          "type": "string"
+        },
+        "entity": {
+          "type": "string"
+        },
+        "base_url": {
+          "type": "string"
+        },
+        "token_url": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name"
       ]
     },
     "SailConnection": {
@@ -6359,6 +6641,31 @@
         "host",
         "port",
         "database"
+      ]
+    },
+    "VitallyConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "api_key": {
+          "type": "string"
+        },
+        "subdomain": {
+          "type": "string"
+        },
+        "region": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "api_key"
       ]
     },
     "VitessConnection": {
