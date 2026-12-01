@@ -31,6 +31,14 @@ func TestSourceTables(t *testing.T) {
 			CREATE TEMP VIEW tmp AS SELECT * FROM scratch;
 			INSERT INTO results(id) SELECT id FROM tmp;
 			DROP VIEW tmp; SELECT * FROM tmp`, []string{"raw.events", "scratch", "tmp"}},
+		{"renamed script-local table shadows later reads", "duckdb", `
+			CREATE TEMP TABLE scratch AS SELECT * FROM raw;
+			ALTER TABLE scratch RENAME TO stage;
+			SELECT * FROM stage JOIN scratch ON true`, []string{"raw", "scratch"}},
+		{"renamed qualified table keeps its schema", "postgres", `
+			CREATE TABLE work.scratch AS SELECT * FROM raw;
+			ALTER TABLE work.scratch RENAME TO stage;
+			SELECT * FROM work.stage JOIN stage ON true`, []string{"raw", "stage"}},
 		{"update and delete sources", "postgres", `
 			UPDATE dst SET id = s.id FROM changes s;
 			DELETE FROM dst USING removed r WHERE dst.id = r.id`, []string{"changes", "removed"}},
