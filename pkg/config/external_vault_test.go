@@ -696,6 +696,9 @@ func TestExternalVaultFindsLinksInheritedThroughMergeKeys(t *testing.T) {
 linked: &linked
   host: db.internal
   bruin_external_vault: op://Private/bruin-my-pg
+named: &named
+  name: inherited_name
+  bruin_external_vault: op://Private/named
 environments:
   default:
     connections:
@@ -705,17 +708,21 @@ environments:
         - <<: [*linked]
           name: own_link
           bruin_external_vault: op://Private/own
+        - <<: *named
 `
 	vault, _ := fakeVaults(map[string]map[string]string{
 		"op://Private/bruin-my-pg": {"password": "inherited"},
 		"op://Private/own":         {"password": "own"},
+		"op://Private/named":       {"password": "named"},
 	})
 	cfg := loadWithVault(t, config, vault)
 
 	assert.Equal(t, map[string]string{
-		"default/my_pg":    "op://Private/bruin-my-pg",
-		"default/own_link": "op://Private/own",
+		"default/my_pg":          "op://Private/bruin-my-pg",
+		"default/own_link":       "op://Private/own",
+		"default/inherited_name": "op://Private/named",
 	}, vaultReferences(cfg))
+	assert.Equal(t, "named", vaultPostgres(t, cfg, "inherited_name").Password)
 	assert.Equal(t, "inherited", vaultPostgres(t, cfg, "my_pg").Password)
 	assert.Equal(t, "db.internal", vaultPostgres(t, cfg, "my_pg").Host)
 	assert.Equal(t, "own", vaultPostgres(t, cfg, "own_link").Password)

@@ -222,7 +222,7 @@ func collectExternalVaultReferences(root *yaml.Node) ([]externalVaultConnection,
 				}
 
 				ref := externalVaultConnection{env: envName, connType: connType, yamlKeys: map[string]bool{}}
-				if n := yamlMappingValue(conn, "name"); n != nil {
+				if n, _ := yamlMergedValue(conn, "name"); n != nil {
 					ref.name = n.Value
 				}
 				collectFileKeys(conn, ref.yamlKeys)
