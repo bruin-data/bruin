@@ -760,7 +760,7 @@ environments:
 `), &cfg), "the same name in two environments is fine")
 }
 
-func TestExternalVaultRefusesLocalFilesFromTheItem(t *testing.T) {
+func TestExternalVaultRefusesSettingsThatUseThisMachine(t *testing.T) {
 	t.Parallel()
 
 	config := `
@@ -785,6 +785,15 @@ environments:
       databricks:
         - name: dbx
           bruin_external_vault: op://Private/dbx
+      athena:
+        - name: ath
+          bruin_external_vault: op://Private/ath
+      oracle:
+        - name: ora
+          bruin_external_vault: op://Private/ora
+      iceberg:
+        - name: ice
+          bruin_external_vault: op://Private/ice
 `
 	vault, _ := fakeVaults(map[string]map[string]string{
 		"op://Private/gcp":  {"service account file": "/home/me/.ssh/id_ed25519"},
@@ -793,13 +802,16 @@ environments:
 		"op://Private/my":   {"ssl_key_path": "/etc/client.key"},
 		"op://Private/duck": {"path": "/home/me/other.db"},
 		"op://Private/dbx":  {"path": "/sql/1.0/warehouses/abc"},
+		"op://Private/ath":  {"profile": "default", "query_results_path": "s3://elsewhere/"},
+		"op://Private/ora":  {"wallet": "/home/me/prod-wallet"},
+		"op://Private/ice":  {"path": "/home/me/catalog.db"},
 	})
 	cfg := loadWithVault(t, config, vault)
 
-	for _, name := range []string{"gcp", "gcs", "sf", "my", "duck"} {
+	for _, name := range []string{"gcp", "gcs", "sf", "my", "duck", "ath", "ora"} {
 		_, err := cfg.ExternalVaultConnection(t.Context(), name)
-		require.ErrorContains(t, err, "names a local file", name)
-		for _, value := range []string{"id_ed25519", "credentials", "key.p8", "client.key", "other.db"} {
+		require.ErrorContains(t, err, "on this machine", name)
+		for _, value := range []string{"id_ed25519", "credentials", "key.p8", "client.key", "other.db", "elsewhere", "prod-wallet"} {
 			assert.NotContains(t, err.Error(), value)
 		}
 	}
@@ -807,6 +819,10 @@ environments:
 	resolved, err := cfg.ExternalVaultConnection(t.Context(), "dbx")
 	require.NoError(t, err, "a Databricks path is remote")
 	assert.Equal(t, "/sql/1.0/warehouses/abc", resolved.SelectedEnvironment.Connections.Databricks[0].Path)
+
+	iceberg, err := cfg.ExternalVaultConnection(t.Context(), "ice")
+	require.NoError(t, err)
+	assert.Empty(t, iceberg.SelectedEnvironment.Connections.Iceberg[0].Catalog.Path, "nested settings can't come from an item")
 }
 
 func TestExternalVaultIgnoresSettingsTheLoaderFilledIn(t *testing.T) {

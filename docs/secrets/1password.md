@@ -41,7 +41,9 @@ Each field of the item whose label is a setting name is used for that setting, f
 - 1Password's built-in labels `server` and `hostname` set `host`, so a 1Password **Database** item works as it is.
 - Fields that match no setting, such as notes, are ignored.
 - A setting can't be both in `.bruin.yml` and in the item, and two fields can't set the same setting. Bruin reports either case as an error, without showing the values.
-- Settings that name a local file, such as `service_account_file`, `private_key_path`, the `ssl_*_path` settings or a DuckDB `path`, can't come from the item. Keep them in `.bruin.yml`, or store the file's contents in the item instead, for example in `service_account_json` or `private_key`.
+- Settings that make Bruin use something on your machine can't come from the item: local files such as `service_account_file`, `private_key_path`, the `ssl_*_path` settings, an Oracle `wallet` or a DuckDB `path`, folders such as `temp_directory`, and your own cloud login, such as `profile` or `use_application_default_credentials`. Keep them in `.bruin.yml`, or store a file's contents in the item instead, for example in `service_account_json` or `private_key`.
+
+Anyone who can edit an item decides where its connection points, such as its host, account or bucket, just like anyone who can edit `.bruin.yml`. Share a vault only with people you would let change your connections.
 
 ## When Bruin contacts 1Password
 
