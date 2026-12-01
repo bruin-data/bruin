@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strings"
 
 	"github.com/spf13/afero"
 	"gopkg.in/yaml.v3"
@@ -45,13 +47,17 @@ func (c *Config) ResolveCloudConnection(environment string) (*CloudConnectionRef
 			environment = c.DefaultEnvironmentName
 		}
 		var inEnvironment []CloudConnectionRef
+		var available []string
 		for _, ref := range refs {
 			if ref.Environment == environment {
 				inEnvironment = append(inEnvironment, ref)
 			}
+			if !slices.Contains(available, ref.Environment) {
+				available = append(available, ref.Environment)
+			}
 		}
 		if len(inEnvironment) == 0 {
-			return nil, fmt.Errorf("multiple Bruin Cloud connections found and none in environment %q; choose one with --environment", environment)
+			return nil, fmt.Errorf("no Bruin Cloud connection in environment %q; use --environment with one of: %s", environment, strings.Join(available, ", "))
 		}
 		refs = inEnvironment
 	}
