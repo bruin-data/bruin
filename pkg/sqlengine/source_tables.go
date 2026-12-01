@@ -77,6 +77,22 @@ func SourceTables(query, dialect string) (tables []string, err error) {
 				}
 			}
 		}
+		// Renaming a script-local relation moves it to the new name.
+		if stmt.Is(KAlter) && stmt.This().Is(KTable) && created[localKey(stmt.This())] {
+			for _, action := range stmt.ArgL("actions") {
+				if !action.Is(KAlterRename) || !action.This().Is(KTable) {
+					continue
+				}
+				renamed := action.This().Copy()
+				if renamed.DbName() == "" && renamed.CatalogName() == "" {
+					// An unqualified new name stays in the original schema.
+					renamed = stmt.This().Copy()
+					renamed.Set("this", action.This().This().Copy())
+				}
+				delete(created, localKey(stmt.This()))
+				created[localKey(renamed)] = true
+			}
+		}
 	}
 	return slices.Sorted(maps.Keys(found)), nil
 }
