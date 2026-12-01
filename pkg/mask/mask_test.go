@@ -8,11 +8,13 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"math/rand"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -817,8 +819,8 @@ func TestBufferStaysBounded(t *testing.T) {
 		if _, err := w.Write([]byte("SSSSSSSSSS ordinary log line SSSS\n")); err != nil {
 			t.Fatal(err)
 		}
-		if len(w.buf) > r.maxLen {
-			t.Fatalf("buffer grew to %d, above maxLen %d", len(w.buf), r.maxLen)
+		if len(w.buf) > r.forms.maxLen {
+			t.Fatalf("buffer grew to %d, above maxLen %d", len(w.buf), r.forms.maxLen)
 		}
 	}
 }
@@ -884,5 +886,57 @@ func TestMaskQuotedForms(t *testing.T) {
 		if got := r.Mask(tt.in); got != tt.want {
 			t.Errorf("%s:\n got: %s\nwant: %s", tt.name, got, tt.want)
 		}
+	}
+}
+
+func TestMaskerAddMasksValuesFromThenOn(t *testing.T) {
+	t.Parallel()
+
+	r := New(nil)
+	if !r.Empty() {
+		t.Fatal("a masker without values should be empty")
+	}
+	var out bytes.Buffer
+	w := r.Writer(&out)
+
+	if _, err := w.Write([]byte("before vault-secret-1\n")); err != nil {
+		t.Fatal(err)
+	}
+	r.Add("vault-secret-1")
+	if r.Empty() {
+		t.Fatal("Add should make the masker non-empty")
+	}
+	if _, err := w.Write([]byte("after vault-secret-1\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	if want := "before vault-secret-1\nafter " + Mask + "\n"; out.String() != want {
+		t.Fatalf("got %q, want %q", out.String(), want)
+	}
+	if got := r.Mask("x vault-secret-1"); got != "x "+Mask {
+		t.Fatalf("Mask = %q", got)
+	}
+}
+
+func TestMaskerAddIsSafeWhileWriting(t *testing.T) {
+	t.Parallel()
+
+	r := New([]string{"first-secret"})
+	w := r.Writer(io.Discard)
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			for range 200 {
+				_, _ = w.Write([]byte("line with first-secret and more\n"))
+			}
+		})
+		wg.Go(func() { r.Add(fmt.Sprintf("added-secret-%d", i)) })
+	}
+	wg.Wait()
+	if got := r.Mask("added-secret-7"); got != Mask {
+		t.Fatalf("Mask = %q", got)
 	}
 }

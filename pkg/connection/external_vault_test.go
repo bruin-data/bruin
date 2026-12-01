@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/config"
+	"github.com/bruin-data/bruin/pkg/mask"
 	"github.com/bruin-data/bruin/pkg/snowflake"
 	"github.com/spf13/afero"
 	"github.com/stretchr/testify/assert"
@@ -198,4 +199,33 @@ func TestHideSecretsMasksTheConnectionsSecretsInSetupErrors(t *testing.T) {
 
 	unrelated := errors.New("connection refused")
 	assert.Same(t, unrelated, hideSecrets(unrelated, connections))
+}
+
+//nolint:paralleltest // t.Setenv puts the stand-in op on PATH.
+func TestManagerAddsSecretsReadFromTheVaultToTheMasker(t *testing.T) {
+	fakeOnePasswordCLI(t, map[string]string{
+		"maskvault/early": `{"fields":[{"label":"value","value":"read-before-masking"}]}`,
+		"maskvault/late":  `{"fields":[{"label":"value","value":"read-during-the-run"}]}`,
+	})
+	cm := loadVaultConfig(t, `
+environments:
+  default:
+    connections:
+      generic:
+        - name: early
+          bruin_external_vault: op://maskvault/early
+        - name: late
+          bruin_external_vault: op://maskvault/late
+`)
+	manager, errs := NewManagerFromConfig(cm)
+	require.Empty(t, errs)
+	require.NotNil(t, manager.GetConnection("early"))
+
+	masker := mask.New(nil)
+	manager.(interface{ MaskSecretsWith(*mask.Masker) }).MaskSecretsWith(masker)
+	assert.Equal(t, mask.Mask, masker.Mask("read-before-masking"))
+	assert.Equal(t, "read-during-the-run", masker.Mask("read-during-the-run"), "not read yet")
+
+	require.NotNil(t, manager.GetConnection("late"))
+	assert.Equal(t, mask.Mask, masker.Mask("read-during-the-run"))
 }

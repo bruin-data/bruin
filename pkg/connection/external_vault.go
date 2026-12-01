@@ -22,6 +22,7 @@ type externalVaultManager struct {
 
 	mu       sync.Mutex
 	resolved map[string]*externalVaultResult
+	masker   *mask.Masker
 }
 
 type externalVaultResult struct {
@@ -60,11 +61,33 @@ func (m *externalVaultManager) resolve(name string) *externalVaultResult {
 			err = fmt.Errorf("failed to configure connection '%s': %w", name, hideSecrets(errs[0], single.SelectedEnvironment.Connections))
 		} else {
 			result.manager = manager
+			addSecrets(m.masker, manager, name)
 		}
 	}
 	result.err = err
 	m.resolved[name] = result
 	return result
+}
+
+// MaskSecretsWith adds the secrets of every connection read from the vault to masker, now and as more are read,
+// because a connection can be opened after the masker was built from the connections known up front.
+func (m *externalVaultManager) MaskSecretsWith(masker *mask.Masker) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.masker = masker
+	for name, result := range m.resolved {
+		if result.manager != nil {
+			addSecrets(masker, result.manager, name)
+		}
+	}
+}
+
+func addSecrets(masker *mask.Masker, manager config.ConnectionAndDetailsGetter, name string) {
+	if masker == nil {
+		return
+	}
+	values, _ := mask.SensitiveValues(manager.GetConnectionDetails(name))
+	masker.Add(values...)
 }
 
 // resolveOrReport is for the getters that can only return nil, which callers report as a missing connection.
