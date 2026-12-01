@@ -242,6 +242,10 @@ func collectExternalVaultReferences(root *yaml.Node) ([]externalVaultConnection,
 				collectFileKeys(conn, ref.yamlKeys)
 				delete(ref.yamlKeys, externalVaultKey)
 
+				// bruin login writes the token into this connection and the cloud commands read it from the file.
+				if connType == "bruin" {
+					return nil, fmt.Errorf("%s: Bruin Cloud connections can't use %s yet, keep the token in the config file", ref.where(), externalVaultKey)
+				}
 				if uriNode.Kind != yaml.ScalarNode {
 					return nil, fmt.Errorf("%s: %s must be a string like op://<vault>/<item>", ref.where(), externalVaultKey)
 				}

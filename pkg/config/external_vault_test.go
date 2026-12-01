@@ -857,6 +857,21 @@ environments:
 	assert.Empty(t, iceberg.SelectedEnvironment.Connections.Iceberg[0].Catalog.Path, "nested settings can't come from an item")
 }
 
+func TestExternalVaultRefusesALinkedBruinCloudConnection(t *testing.T) {
+	t.Parallel()
+
+	var cfg Config
+	err := decodeConfigYAML([]byte(`
+environments:
+  default:
+    connections:
+      bruin:
+        - name: cloud
+          bruin_external_vault: op://Private/bruin-cloud
+`), &cfg)
+	require.ErrorContains(t, err, "Bruin Cloud connections can't use bruin_external_vault yet")
+}
+
 func TestExternalVaultIgnoresSettingsTheLoaderFilledIn(t *testing.T) {
 	t.Parallel()
 

@@ -65,4 +65,6 @@ Some settings are read straight from `.bruin.yml` without opening the connection
 - `use_cloud`
 - `query_results_path` for Athena, and `cluster` for ClickHouse
 
+The Bruin Cloud connection (`bruin`) can't be linked yet: `bruin login` and the cloud commands read its token from `.bruin.yml`.
+
 Values in the item are used as they are: `${ENV_VAR}` references in them are not expanded.
