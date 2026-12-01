@@ -171,4 +171,12 @@ func TestLogoutRepositoryEnvironment(t *testing.T) { //nolint:paralleltest
 	cm, err := config.LoadFromFileOrEnv(afero.NewOsFs(), filepath.Join(dir, ".bruin.yml"))
 	require.NoError(t, err)
 	assert.Len(t, cm.CloudConnections(), 1)
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".bruin.yml"), []byte(loginExistingConfig+"  prod:\n    connections:\n      bruin:\n        - name: cloud\n          api_token: prod-token\ncloud:\n  default_team: acme\n"), 0o600))
+	require.NoError(t, run("--repo", "--environment", "prod"))
+	cm, err = config.LoadFromFileOrEnv(afero.NewOsFs(), filepath.Join(dir, ".bruin.yml"))
+	require.NoError(t, err)
+	require.Len(t, cm.CloudConnections(), 1)
+	assert.Equal(t, "default", cm.CloudConnections()[0].Environment)
+	assert.Equal(t, "acme", cm.GetDefaultTeam())
 }

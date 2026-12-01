@@ -225,8 +225,12 @@ func RemoveCloudConnection(files afero.Fs, path string, expected []byte, ref Clo
 	if !found {
 		return errors.New("connection no longer exists")
 	}
+	var before Config
+	if err := yaml.Unmarshal(expected, &before); err != nil {
+		return errors.New("invalid repository configuration")
+	}
 	cloud := mappingValue(root, "cloud")
-	if cloud != nil && cloud.Kind == yaml.MappingNode {
+	if cloud != nil && cloud.Kind == yaml.MappingNode && len(before.CloudConnections()) == 1 {
 		deleteMappingKey(cloud, "default_team")
 	}
 	data, err := yaml.Marshal(&doc)
