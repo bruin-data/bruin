@@ -223,6 +223,45 @@ environments:
       brevo:
         - name: "brevo-1"
           api_key: "brevo-api-key-123"
+      vitally:
+        - name: "vitally-1"
+          api_key: "sk_live_123"
+          subdomain: "acme"
+      gong:
+        - name: "gong-1"
+          access_key: "gong-key"
+          access_key_secret: "gong-secret"
+      outreach:
+        - name: "outreach-1"
+          client_id: "cid"
+          client_secret: "csecret"
+          refresh_token: "rtoken"
+      confluence:
+        - name: "confluence-1"
+          domain: "company.atlassian.net"
+          email: "user@company.com"
+          api_token: "conf-token"
+          body_format: "storage"
+      sageintacct:
+        - name: "sageintacct-1"
+          client_id: "abc.app.sage.com"
+          client_secret: "csecret"
+          username: "api_user@acme"
+          entity: "US-100"
+      avalara:
+        - name: "avalara-1"
+          account_id: "1100012345"
+          license_key: "lic-key"
+          environment: "sandbox"
+      11x:
+        - name: "11x-1"
+          api_key: "11x-key"
+          org_id: "org-1"
+      pitchapi:
+        - name: "pitchapi-1"
+          api_key: "pk_live_abc"
+          league: "l_B8x2K9"
+          season: "2025/2026"
       peeringdb:
         - name: "peeringdb-1"
           api_key: "peeringdb-api-key-123"
@@ -638,6 +677,7 @@ environments:
           email: "user@company.com"
           api_token: "test-api-token"
           cloud_id: "test-cloud-id"
+          base_url: "https://jira-proxy.internal"
       monday:
         - name: "monday-1"
           api_token: "test-api-token"

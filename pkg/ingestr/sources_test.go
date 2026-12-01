@@ -582,3 +582,47 @@ func TestBrevoSourceTables(t *testing.T) {
 	require.Equal(t, "delete+insert", byName["whatsapp_events"].IncStrategy)
 	require.Equal(t, "replace", byName["whatsapp_campaigns"].IncStrategy)
 }
+
+func TestNewIngestrSourceTables(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		source      string
+		tableCount  int
+		table       string
+		primaryKey  string
+		incKey      string
+		incStrategy string
+	}{
+		{"gong", 7, "stats_interaction", "userId,date", "date", "delete+insert"},
+		{"outreach", 12, "prospects", "id", "updatedAt", "merge"},
+		{"confluence", 7, "page_versions", "page_id,number", "createdAt", "merge"},
+		{"sageintacct", 21, "gl_account_activity", "", "entryDate", "delete+insert"},
+		{"avalara", 5, "transactions", "id", "modifiedDate", "merge"},
+		{"11x", 6, "outcomes", "agentId,outcomeDefinitionId", "", "replace"},
+		{"pitchapi", 17, "match_stats", "match_id,period,group_name,key", "date", "delete+insert"},
+		{"vitally", 14, "custom_fields", "", "", "replace"},
+		{"jira", 12, "worklogs", "id", "updated", "merge"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.source, func(t *testing.T) {
+			t.Parallel()
+
+			source, err := GetSourceTables(tt.source)
+			require.NoError(t, err)
+			require.Len(t, source.Tables, tt.tableCount)
+
+			var found *SourceTable
+			for _, table := range source.Tables {
+				if table.Name == tt.table {
+					found = table
+				}
+			}
+			require.NotNil(t, found)
+			require.Equal(t, tt.primaryKey, found.PrimaryKey)
+			require.Equal(t, tt.incKey, found.IncKey)
+			require.Equal(t, tt.incStrategy, found.IncStrategy)
+		})
+	}
+}
