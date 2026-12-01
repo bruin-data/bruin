@@ -1347,7 +1347,7 @@ func Run(isDebug *bool) *cli.Command {
 				masker = mask.New(secrets)
 			}
 			// Connections read from a vault later in the run add their secrets as they are read.
-			vaultSecrets, readsVault := connectionManager.(interface{ MaskSecretsWith(*mask.Masker) })
+			vaultSecrets, readsVault := connectionManager.(interface{ MaskSecretsWith(masker *mask.Masker) })
 			if masker != nil && readsVault {
 				vaultSecrets.MaskSecretsWith(masker)
 			}

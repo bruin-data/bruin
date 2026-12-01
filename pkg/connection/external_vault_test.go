@@ -222,7 +222,7 @@ environments:
 	require.NotNil(t, manager.GetConnection("early"))
 
 	masker := mask.New(nil)
-	manager.(interface{ MaskSecretsWith(*mask.Masker) }).MaskSecretsWith(masker)
+	manager.(interface{ MaskSecretsWith(masker *mask.Masker) }).MaskSecretsWith(masker)
 	assert.Equal(t, mask.Mask, masker.Mask("read-before-masking"))
 	assert.Equal(t, "read-during-the-run", masker.Mask("read-during-the-run"), "not read yet")
 
