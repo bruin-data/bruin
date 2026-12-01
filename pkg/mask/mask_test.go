@@ -114,6 +114,61 @@ func TestMask(t *testing.T) {
 	}
 }
 
+// URI builders TrimSpace secrets, so a whitespace-padded secret reaches logs
+// only in its trimmed form, raw or URL-encoded.
+func TestMaskWhitespacePaddedSecret(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		secret string
+		in     func(trimmed string) string
+	}{
+		{
+			name:   "trailing newline, raw",
+			secret: "tok/en+1\n",
+			in:     func(v string) string { return "authenticating with " + v + " now" },
+		},
+		{
+			name:   "trailing newline, query-escaped in a URI",
+			secret: "tok/en+1\n",
+			in:     func(v string) string { return "gong://?access_token=" + url.QueryEscape(v) + "&base_url=x" },
+		},
+		{
+			name:   "surrounding spaces, raw",
+			secret: "  p@ss w0rd  ",
+			in:     func(v string) string { return "password " + v + " end" },
+		},
+		{
+			name:   "surrounding spaces, query-escaped in a URI",
+			secret: "  p@ss w0rd  ",
+			in:     func(v string) string { return "vitally://?api_key=" + url.QueryEscape(v) + "&region=eu" },
+		},
+		{
+			name:   "surrounding spaces, userinfo in a URI",
+			secret: "  p@ss w0rd  ",
+			in: func(v string) string {
+				return "postgres://user:" + strings.TrimPrefix(url.UserPassword("", v).String(), ":") + "@host/db"
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			trimmed := strings.TrimSpace(tt.secret)
+			in := tt.in(trimmed)
+			out := New([]string{tt.secret}).Mask(in)
+			if !strings.Contains(out, Mask) {
+				t.Fatalf("trimmed secret not masked\n in: %s\nout: %s", in, out)
+			}
+			for _, leaked := range []string{trimmed, url.QueryEscape(trimmed)} {
+				if strings.Contains(out, leaked) {
+					t.Errorf("trimmed secret leaked as %q\nout: %s", leaked, out)
+				}
+			}
+		})
+	}
+}
+
 func TestMaskEmptyMasker(t *testing.T) {
 	t.Parallel()
 	r := New(nil)
