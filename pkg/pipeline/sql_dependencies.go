@@ -203,16 +203,11 @@ func (idx sqlAssetIndex) resolve(ctx context.Context, p *Pipeline, a *Asset, ren
 	return slices.Compact(deps), errors.Join(err, parseErr)
 }
 
+// canBootstrapSQLAsset reports whether a run may switch the asset to its
+// first-run query. Whether the platform creates missing tables is only known
+// from the connection at run time, so every SQL platform is assumed to.
 func canBootstrapSQLAsset(a *Asset) bool {
-	if !a.Materialization.LoadsExistingTable() || len(a.Hooks.Pre) > 0 {
-		return false
-	}
-	switch a.Type {
-	case AssetTypeBigqueryQuery, AssetTypeSnowflakeQuery, AssetTypeDuckDBQuery:
-		return true
-	default:
-		return false
-	}
+	return a.Materialization.LoadsExistingTable() && len(a.Hooks.Pre) == 0
 }
 
 func (b *Builder) inferSQLDependencies(ctx context.Context, p *Pipeline) {
