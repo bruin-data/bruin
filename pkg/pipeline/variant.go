@@ -192,11 +192,15 @@ func (pl *Pipeline) MaterializeVariant(variantName string, makeRenderer func(var
 	})
 }
 
+func containsTemplate(value string) bool {
+	return strings.Contains(value, "{{") || strings.Contains(value, "{%")
+}
+
 func maybeRender(render RenderFunc, fieldPath, value string) (string, error) {
 	if value == "" {
 		return value, nil
 	}
-	if !strings.Contains(value, "{{") && !strings.Contains(value, "{%") {
+	if !containsTemplate(value) {
 		return value, nil
 	}
 	out, err := render(value)
@@ -364,10 +368,16 @@ func copyAssetToDefaultValues(dv *DefaultValues, asset *Asset) {
 func renderAssetStrings(render RenderFunc, a *Asset) error {
 	var err error
 	originalName := a.Name
+	// In dev environments a templated table name gets its schema prefix once
+	// its components are known (a dot inside var.schema is not a separator).
+	renderTable := func(template string) (string, error) {
+		name, err := render(template)
+		return prefixSchemaComponent(name, a.schemaPrefix), err
+	}
 	if err := renderTemplatedBool(render, fmt.Sprintf("asset[%s].enabled", originalName), a.Enabled); err != nil {
 		return err
 	}
-	if a.Name, err = maybeRender(render, fmt.Sprintf("asset[%s].name", originalName), a.Name); err != nil {
+	if a.Name, err = maybeRender(renderTable, fmt.Sprintf("asset[%s].name", originalName), a.Name); err != nil {
 		return err
 	}
 	if a.URI, err = maybeRender(render, fmt.Sprintf("asset[%s].uri", originalName), a.URI); err != nil {
@@ -531,7 +541,11 @@ func renderAssetStrings(render RenderFunc, a *Asset) error {
 
 	for i := range a.Upstreams {
 		u := &a.Upstreams[i]
-		if u.Value, err = maybeRender(render, fmt.Sprintf("asset[%s].depends[%d].value", originalName, i), u.Value); err != nil {
+		renderDependency := render
+		if u.Type == selectorAssetDependencyType {
+			renderDependency = renderTable
+		}
+		if u.Value, err = maybeRender(renderDependency, fmt.Sprintf("asset[%s].depends[%d].value", originalName, i), u.Value); err != nil {
 			return err
 		}
 		for k, v := range u.Metadata {
@@ -579,7 +593,7 @@ func renderAssetStrings(render RenderFunc, a *Asset) error {
 			return err
 		}
 		if c.ForeignKey != nil {
-			if c.ForeignKey.Table, err = maybeRender(render, fmt.Sprintf("asset[%s].columns[%d].foreign_key.table", originalName, i), c.ForeignKey.Table); err != nil {
+			if c.ForeignKey.Table, err = maybeRender(renderTable, fmt.Sprintf("asset[%s].columns[%d].foreign_key.table", originalName, i), c.ForeignKey.Table); err != nil {
 				return err
 			}
 			if c.ForeignKey.Column, err = maybeRender(render, fmt.Sprintf("asset[%s].columns[%d].foreign_key.column", originalName, i), c.ForeignKey.Column); err != nil {

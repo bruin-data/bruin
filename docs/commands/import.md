@@ -6,6 +6,7 @@ The `import` commands allow you to automatically import existing resources as Br
 
 - `bruin import database` - Import database tables as Bruin assets
 - `bruin import bq-scheduled-queries` - Import BigQuery scheduled queries as Bruin assets
+- `bruin import snowflake-tasks` - Import Snowflake tasks as SQL assets. Tasks with predecessors list both the predecessors and matching SQL sources as explicit dependencies. Tasks without predecessors use SQL dependency inference.
 - `bruin import odi` - Import Oracle Data Integrator XML exports as Bruin assets
 - `bruin import ssis` - Import SSIS packages and SQL Server Agent exports as SQL/Python assets
 - `bruin import tableau` - Import Tableau dashboards, workbooks, and data sources as Bruin assets

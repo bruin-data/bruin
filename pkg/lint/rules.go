@@ -23,7 +23,6 @@ import (
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/python"
 	"github.com/bruin-data/bruin/pkg/query"
-	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/bruin-data/bruin/pkg/tablename"
 	"github.com/pkg/errors"
 	"github.com/robfig/cron/v3"
@@ -2510,8 +2509,7 @@ func (g *GlossaryChecker) EnsureParentDomainsExistInGlossary(ctx context.Context
 var ansiEscape = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 
 type UsedTableValidatorRule struct {
-	renderer jinja.RendererInterface
-	parser   sqlparser.Parser
+	findMissing func(context.Context, *pipeline.Pipeline, *pipeline.Asset) ([]string, error)
 }
 
 func (u UsedTableValidatorRule) Name() string {
@@ -2537,12 +2535,7 @@ func (u UsedTableValidatorRule) Validate(ctx context.Context, p *pipeline.Pipeli
 func (u UsedTableValidatorRule) ValidateAsset(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
 	issues := make([]*Issue, 0)
 
-	assetRenderer, err := u.renderer.CloneForAsset(ctx, p, asset)
-	if err != nil {
-		return nil, err
-	}
-
-	missingDeps, err := u.parser.GetMissingDependenciesForAsset(asset, p, assetRenderer)
+	missingDeps, err := u.findMissing(ctx, p, asset)
 	if err != nil {
 		issues = append(issues, &Issue{
 			Task:        asset,

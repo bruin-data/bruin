@@ -11,7 +11,7 @@ import (
 func TestMissingDependenciesContractAcrossAssetTypes(t *testing.T) {
 	t.Parallel()
 	// Exercise the actual asset-to-dialect path, including platform aliases.
-	for assetType := range assetTypeDialectMap {
+	for assetType := range pipeline.SQLAssetDialects {
 		t.Run(string(assetType), func(t *testing.T) {
 			t.Parallel()
 			asset := &pipeline.Asset{
@@ -27,8 +27,8 @@ func TestMissingDependenciesContractAcrossAssetTypes(t *testing.T) {
 			}}
 			got, err := sharedSQLParser.GetMissingDependenciesForAsset(asset, pl, jinja.NewRendererWithYesterday("contract", "test"))
 			require.NoError(t, err)
-			// Matching is case-insensitive, but output retains query spelling.
-			require.Equal(t, []string{"raw.missing"}, got)
+			// Matching is case-insensitive, and dependencies use the asset’s declared spelling.
+			require.Equal(t, []string{"RAW.MISSING"}, got)
 		})
 	}
 }
@@ -72,18 +72,16 @@ func TestMissingDependenciesContractNamesAndDeduplication(t *testing.T) {
 		upstreams              []pipeline.Upstream
 		want                   []string
 	}{
-		// Self suppression compares a lowercased reference with the unnormalized
-		// asset name, so case-insensitive matching is not consistent here.
-		{"mixed case self reported", "Raw.Self", "SELECT * FROM raw.self", nil, []string{"raw.self"}},
+		{"mixed case self excluded", "Raw.Self", "SELECT * FROM raw.self", nil, []string{}},
 		{"exact case self excluded", "Raw.Self", "SELECT * FROM Raw.Self", nil, []string{}},
 		{"lowercase self excluded", "raw.self", "SELECT * FROM RAW.SELF", nil, []string{}},
-		// UsedTables sorts before deduplication; the last spelling survives.
-		{"case duplicate keeps last spelling", "result", "SELECT * FROM RAW.A JOIN raw.a ON 1=1", nil, []string{"raw.a"}},
+		// Repeated references become one edge with the canonical asset name.
+		{"case duplicate resolves to one asset", "result", "SELECT * FROM RAW.A JOIN raw.a ON 1=1", nil, []string{"raw.a"}},
 		{"qualified and unqualified are different", "result", "SELECT * FROM a JOIN raw.a ON 1=1", nil, []string{"raw.a"}},
 		{"unqualified does not match qualified asset", "result", "SELECT * FROM a", nil, []string{}},
 		{"asset upstream case ignored", "result", "SELECT * FROM raw.a", []pipeline.Upstream{{Type: "asset", Value: "RAW.A"}}, []string{}},
 		{"uri upstream does not suppress", "result", "SELECT * FROM raw.a", []pipeline.Upstream{{Type: "uri", Value: "raw.a"}}, []string{"raw.a"}},
-		{"multiple results are an unordered set", "result", "SELECT * FROM raw.b JOIN raw.a ON 1=1 JOIN raw.b b ON 1=1 JOIN external_source ON 1=1", nil, []string{"raw.a", "raw.b"}},
+		{"multiple results in canonical order", "result", "SELECT * FROM raw.b JOIN raw.a ON 1=1 JOIN raw.b b ON 1=1 JOIN external_source ON 1=1", nil, []string{"raw.a", "raw.b"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -92,8 +90,7 @@ func TestMissingDependenciesContractNamesAndDeduplication(t *testing.T) {
 			got, err := sharedSQLParser.GetMissingDependenciesForAsset(asset, pl, jinja.NewRendererWithYesterday("contract", "test"))
 			require.NoError(t, err)
 			require.NotNil(t, got)
-			// The Go map iteration order is not part of the API contract.
-			require.ElementsMatch(t, tc.want, got)
+			require.Equal(t, tc.want, got)
 		})
 	}
 }
