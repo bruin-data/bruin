@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/config"
@@ -17,7 +18,6 @@ import (
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/postgres"
 	"github.com/bruin-data/bruin/pkg/query"
-	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/pkg/errors"
 	"github.com/spf13/afero"
 	"github.com/urfave/cli/v3"
@@ -29,13 +29,8 @@ const (
 	fillStatusFailed  = "failed"
 )
 
-func updateAssetDependencies(ctx context.Context, asset *pipeline.Asset, p *pipeline.Pipeline, sp *sqlparser.SQLParser, renderer *jinja.Renderer) error {
-	assetRenderer, err := renderer.CloneForAsset(ctx, p, asset)
-	if err != nil {
-		return fmt.Errorf("failed to create renderer for asset '%s': %w", asset.Name, err)
-	}
-
-	missingDeps, err := sp.GetMissingDependenciesForAsset(asset, p, assetRenderer)
+func updateAssetDependencies(ctx context.Context, asset *pipeline.Asset, p *pipeline.Pipeline, otherVariants ...*pipeline.Pipeline) error {
+	missingDeps, err := p.MissingSQLDependenciesForAsset(ctx, asset, jinja.RenderSQLForDependencies, true)
 	if err != nil {
 		return fmt.Errorf("failed to get missing dependencies for asset '%s': %w", asset.Name, err)
 	}
@@ -44,25 +39,89 @@ func updateAssetDependencies(ctx context.Context, asset *pipeline.Asset, p *pipe
 		return nil
 	}
 
-	for _, dep := range missingDeps {
-		foundMissingUpstream := p.GetAssetByNameCaseInsensitive(dep)
-		if foundMissingUpstream == nil {
-			continue
+	// The declaration will apply to every variant. A name template can follow
+	// one source file across variants, but cannot choose between different files.
+	sourcePaths := func(pl *pipeline.Pipeline, names []string) []string {
+		paths := make([]string, 0, len(names))
+		for _, name := range names {
+			paths = append(paths, pl.GetAssetByName(name).DefinitionFile.Path)
 		}
-
-		if foundMissingUpstream.Name == asset.Name {
-			continue
+		slices.Sort(paths)
+		return paths
+	}
+	for _, variant := range otherVariants {
+		other, err := dependencyAssetForFile(ctx, variant, asset.DefinitionFile.Path)
+		if err != nil {
+			return err
 		}
-
-		asset.AddUpstream(foundMissingUpstream)
+		deps, err := variant.MissingSQLDependenciesForAsset(ctx, other, jinja.RenderSQLForDependencies, true)
+		if err != nil {
+			return fmt.Errorf("checking dependencies in variant %q: %w", variant.SelectedVariant, err)
+		}
+		if !slices.Equal(sourcePaths(p, missingDeps), sourcePaths(variant, deps)) {
+			return fmt.Errorf("asset %q reads different upstreams in variants %q and %q; keep SQL inference or declare dependencies using a template", asset.Name, p.SelectedVariant, variant.SelectedVariant)
+		}
 	}
 
-	err = asset.Persist(afero.NewOsFs(), p) // Use afero.NewOsFs() for real file system operations
+	// Write only the new declarations to the source definition. The graph
+	// asset may already contain rendered names and other inherited fields.
+	definition, err := readDependencyDefinition(asset, p)
+	if err != nil {
+		return err
+	}
+	for _, dep := range missingDeps {
+		if p.SelectedVariant != "" {
+			upstream, err := readDependencyDefinition(p.GetAssetByName(dep), p)
+			if err != nil {
+				return err
+			}
+			upstream, err = DefaultPipelineBuilder.SetNameFromPath(ctx, upstream, p)
+			if err != nil {
+				return err
+			}
+			dep = upstream.Name
+		}
+		definition.Upstreams = append(definition.Upstreams, pipeline.Upstream{Value: dep, Type: "asset", Mode: pipeline.UpstreamModeFull})
+	}
+
+	err = definition.Persist(afero.NewOsFs())
 	if err != nil {
 		return fmt.Errorf("failed to persist asset '%s': %w", asset.Name, err)
 	}
 
 	return nil
+}
+
+func dependencyAssetForFile(ctx context.Context, p *pipeline.Pipeline, path string) (*pipeline.Asset, error) {
+	if asset := p.GetAssetByPath(path); asset != nil {
+		return asset, nil
+	}
+	// Standalone assets outside the assets directory have no graph entry.
+	asset, err := DefaultPipelineBuilder.CreateAssetFromFile(path, p)
+	if err != nil {
+		return nil, err
+	}
+	if asset == nil {
+		return nil, fmt.Errorf("no asset definition in %q", path)
+	}
+	asset, err = DefaultPipelineBuilder.MutateAsset(ctx, asset, p)
+	if err == nil && p.SelectedVariant != "" {
+		render := jinja.VariantRendererFactory(p.Variables.Value(), p.SelectedVariant)
+		err = pipeline.RenderAssetTemplatedFields(asset, render)
+	}
+	return asset, err
+}
+
+func readDependencyDefinition(asset *pipeline.Asset, p *pipeline.Pipeline) (*pipeline.Asset, error) {
+	file := asset.DefinitionFile.Path
+	definition, err := DefaultPipelineBuilder.CreateAssetFromFile(file, p)
+	if err != nil {
+		return nil, err
+	}
+	if definition == nil {
+		return nil, fmt.Errorf("could not find an asset definition in %q", file)
+	}
+	return definition, nil
 }
 
 // buildOverrideManager builds a connection manager scoped to the given environment.
@@ -254,52 +313,47 @@ func Patch() *cli.Command {
 
 					output := c.String("output")
 					variantName := c.String("variant")
-					variantOpts := []pipeline.CreatePipelineOption{}
+					variantOpts := []pipeline.CreatePipelineOption{pipeline.WithoutSQLDependencyInference()}
 					if variantName != "" {
 						variantOpts = append(variantOpts, pipeline.WithVariant(variantName))
 					}
 
-					sqlParserInstance, err := sqlparser.NewSQLParser(false)
+					singleAsset := isPathReferencingAsset(inputPath)
+					pipelinePath := inputPath
+					if singleAsset {
+						var err error
+						pipelinePath, err = path.GetPipelineRootFromTask(inputPath, PipelineDefinitionFiles)
+						if err != nil {
+							printErrorForOutput(output, err)
+							return cli.Exit("", 1)
+						}
+					}
+					foundPipeline, err := DefaultPipelineBuilder.CreatePipelineFromPath(ctx, pipelinePath, append(variantOpts, pipeline.WithMutate())...)
 					if err != nil {
-						printErrorForOutput(output, fmt.Errorf("failed to create sql parser: %w", err))
+						printErrorForOutput(output, err)
 						return cli.Exit("", 1)
 					}
-					defer sqlParserInstance.Close()
-
-					jinjaRenderer := jinja.NewRendererWithYesterday("test-pipeline", "test-run-id")
-
-					// ctx is already available from function signature
-
-					if isPathReferencingAsset(inputPath) { //nolint
-						pipelinePath, err := path.GetPipelineRootFromTask(inputPath, []string{".bruin.yml", "pipeline.yml"}) // TODO: use shared constant
+					var otherVariants []*pipeline.Pipeline
+					for _, name := range foundPipeline.Variants.Names() {
+						if name == foundPipeline.SelectedVariant {
+							continue
+						}
+						pl, err := DefaultPipelineBuilder.CreatePipelineFromPath(ctx, pipelinePath, pipeline.WithVariant(name), pipeline.WithMutate(), pipeline.WithoutSQLDependencyInference())
 						if err != nil {
-							printErrorForOutput(output, fmt.Errorf("failed to find the pipeline this asset belongs to: '%s': %w", inputPath, err))
+							printErrorForOutput(output, err)
 							return cli.Exit("", 1)
 						}
+						otherVariants = append(otherVariants, pl)
+					}
 
-						foundPipeline, err := DefaultPipelineBuilder.CreatePipelineFromPath(ctx, pipelinePath, append(variantOpts, pipeline.WithMutate())...)
+					if singleAsset {
+						asset, err := dependencyAssetForFile(ctx, foundPipeline, inputPath)
 						if err != nil {
-							printErrorForOutput(output, fmt.Errorf("failed to build pipeline at '%s': %w", pipelinePath, err))
+							printErrorForOutput(output, err)
 							return cli.Exit("", 1)
 						}
 
-						asset, err := DefaultPipelineBuilder.CreateAssetFromFile(inputPath, foundPipeline)
-						if err != nil {
-							printErrorForOutput(output, fmt.Errorf("failed to build asset from file '%s': %w", inputPath, err))
-							return cli.Exit("", 1)
-						}
-
-						asset, err = DefaultPipelineBuilder.MutateAsset(ctx, asset, foundPipeline)
-						if err != nil {
-							printErrorForOutput(output, fmt.Errorf("failed to mutate asset '%s': %w", asset.Name, err))
-							return cli.Exit("", 1)
-						}
-						if asset == nil {
-							printErrorForOutput(output, fmt.Errorf("the given file path doesn't seem to be a Bruin asset definition: '%s'", inputPath))
-							return cli.Exit("", 1)
-						}
-
-						err = updateAssetDependencies(ctx, asset, foundPipeline, sqlParserInstance, jinjaRenderer)
+						err = updateAssetDependencies(ctx, asset, foundPipeline, otherVariants...)
 						if err != nil {
 							printErrorForOutput(output, fmt.Errorf("failed to update asset dependencies: %w", err))
 							return cli.Exit("", 1)
@@ -313,20 +367,12 @@ func Patch() *cli.Command {
 						successPrinter.Printf("Asset dependencies updated successfully for asset '%s'\n", asset.Name)
 						return nil
 					} else {
-						// This is a pipeline path
-						pipelinePath := inputPath
-						foundPipeline, err := DefaultPipelineBuilder.CreatePipelineFromPath(ctx, pipelinePath, append(variantOpts, pipeline.WithMutate())...)
-						if err != nil {
-							printErrorForOutput(output, fmt.Errorf("failed to build pipeline at '%s': %w", pipelinePath, err))
-							return cli.Exit("", 1)
-						}
-
 						failedAssets := make(map[string]error)
 						processedAssets := 0
 						successfulAssets := 0
 						for _, asset := range foundPipeline.Assets {
 							processedAssets++
-							err := updateAssetDependencies(ctx, asset, foundPipeline, sqlParserInstance, jinjaRenderer)
+							err := updateAssetDependencies(ctx, asset, foundPipeline, otherVariants...)
 							if err != nil {
 								failedAssets[asset.Name] = err
 							} else {

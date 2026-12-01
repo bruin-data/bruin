@@ -1116,6 +1116,71 @@ func TestSnowflakeTaskPredecessorAssetNames(t *testing.T) {
 	}
 }
 
+func TestImportSnowflakeTasksLeavesSQLDependenciesImplicit(t *testing.T) {
+	t.Parallel()
+	dir, builder := sqlDependencyPipeline(t, map[string]string{
+		".git/HEAD":    "ref: refs/heads/main",
+		"pipeline.yml": "name: tasks",
+	})
+	err := importSelectedSnowflakeTasks(t.Context(), dir, []SnowflakeTask{
+		{Schema: "analytics", Name: "report", Definition: "SELECT * FROM analytics.raw"},
+		{Schema: "analytics", Name: "gated", Definition: "SELECT * FROM analytics.raw", Predecessors: "report"},
+		{Schema: "analytics", Name: "raw", Definition: "SELECT 1"},
+	}, afero.NewOsFs())
+	require.NoError(t, err)
+
+	content, err := os.ReadFile(filepath.Join(dir, "assets", "analytics", "report.sql"))
+	require.NoError(t, err)
+	require.NotContains(t, string(content), "depends:")
+	pl, err := builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithMutate())
+	require.NoError(t, err)
+	require.Equal(t, []*pipeline.Asset{pl.GetAssetByName("analytics.raw")}, pl.GetAssetByName("analytics.report").GetUpstream())
+	gated := pl.GetAssetByName("analytics.gated")
+	require.ElementsMatch(t, []*pipeline.Asset{pl.GetAssetByName("analytics.report"), pl.GetAssetByName("analytics.raw")}, gated.GetUpstream())
+	for _, edge := range gated.Upstreams {
+		require.False(t, edge.Implicit)
+	}
+}
+
+func TestImportSnowflakeTasksKeepsPredecessorsWhenSQLDetectionFails(t *testing.T) {
+	t.Parallel()
+	dir, builder := sqlDependencyPipeline(t, map[string]string{
+		".git/HEAD":             "ref: refs/heads/main",
+		"pipeline.yml":          "name: tasks",
+		"assets/raw.asset.yml":  "name: analytics.raw\ntype: empty",
+		"assets/gate.asset.yml": "name: analytics.gate\ntype: empty",
+	})
+	require.NoError(t, importSelectedSnowflakeTasks(t.Context(), dir, []SnowflakeTask{
+		{Schema: "analytics", Name: "scripted", Predecessors: "gate", Definition: "BEGIN INSERT INTO analytics.x SELECT * FROM analytics.raw; END"},
+		{Schema: "analytics", Name: "report", Predecessors: "gate", Definition: "SELECT * FROM analytics.raw"},
+	}, afero.NewOsFs()))
+	pl, err := builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithMutate())
+	require.NoError(t, err)
+	gate, raw := pl.GetAssetByName("analytics.gate"), pl.GetAssetByName("analytics.raw")
+	require.Equal(t, []*pipeline.Asset{gate}, pl.GetAssetByName("analytics.scripted").GetUpstream())
+	require.ElementsMatch(t, []*pipeline.Asset{gate, raw}, pl.GetAssetByName("analytics.report").GetUpstream())
+}
+
+func TestImportSnowflakeTaskKeepsInheritedDependencyMode(t *testing.T) {
+	t.Parallel()
+	dir, builder := sqlDependencyPipeline(t, map[string]string{
+		".git/HEAD":             "ref: refs/heads/main",
+		"pipeline.yml":          "name: tasks\ndefault:\n  depends: [{asset: analytics.raw, mode: symbolic}]",
+		"assets/raw.asset.yml":  "name: analytics.raw\ntype: empty",
+		"assets/gate.asset.yml": "name: analytics.gate\ntype: empty",
+	})
+	require.NoError(t, importSelectedSnowflakeTasks(t.Context(), dir, []SnowflakeTask{
+		{Schema: "analytics", Name: "report", Predecessors: "gate", Definition: "SELECT * FROM analytics.raw"},
+	}, afero.NewOsFs()))
+	pl, err := builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithMutate())
+	require.NoError(t, err)
+	edges := pl.GetAssetByName("analytics.report").Upstreams
+	require.Len(t, edges, 2)
+	require.Equal(t, "analytics.raw", edges[1].Value)
+	require.True(t, edges[1].Implicit)
+	require.Equal(t, pipeline.UpstreamModeSymbolic, edges[1].Mode)
+}
+
 func TestImportSelectedSnowflakeTasksSkipsExistingFilePath(t *testing.T) {
 	t.Parallel()
 
