@@ -415,6 +415,14 @@ func (c *Config) Persist() error {
 	return c.PersistToFs(c.fs)
 }
 
+// ToYAML renders the config as Persist writes it, keeping each connection's vault link.
+func (c *Config) ToYAML() ([]byte, error) {
+	if len(c.externalVault) > 0 {
+		return c.yamlWithVaultReferences()
+	}
+	return yaml.Marshal(c)
+}
+
 func (c *Config) PersistToFs(fs afero.Fs) error {
 	if len(c.externalVault) > 0 {
 		buf, err := c.yamlWithVaultReferences()
