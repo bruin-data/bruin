@@ -216,11 +216,12 @@ func collectExternalVaultReferences(root *yaml.Node) ([]externalVaultConnection,
 	// is removed only after every environment has been read.
 	var linked []*yaml.Node
 
-	envs := yamlMappingValue(yamlDocumentRoot(root), "environments")
-	for envName, envNode := range yamlMappingPairs(envs) {
+	envs, _ := yamlMergedValue(yamlDocumentRoot(root), "environments")
+	for envName, envNode := range yamlMergedPairs(envs) {
 		envStart := len(refs)
 		names := map[string]int{}
-		for connType, seq := range yamlMappingPairs(yamlMappingValue(envNode, "connections")) {
+		connections, _ := yamlMergedValue(envNode, "connections")
+		for connType, seq := range yamlMergedPairs(connections) {
 			if _, ok := yamlFieldType(connectionsType, connType); !ok || seq.Kind != yaml.SequenceNode {
 				continue
 			}
@@ -297,6 +298,45 @@ func yamlMergedValue(node *yaml.Node, key string) (*yaml.Node, *yaml.Node) {
 		}
 	}
 	return nil, nil
+}
+
+// yamlMergedPairs yields a mapping's pairs as YAML reads them: its own keys, then keys from the mappings it
+// merges with "<<" that it doesn't set itself.
+func yamlMergedPairs(node *yaml.Node) iter.Seq2[string, *yaml.Node] {
+	return func(yield func(string, *yaml.Node) bool) {
+		seen := map[string]bool{}
+		var walk func(*yaml.Node) bool
+		walk = func(node *yaml.Node) bool {
+			var merged *yaml.Node
+			for key, value := range yamlMappingPairs(node) {
+				if key == "<<" {
+					merged = value
+					continue
+				}
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				if !yield(key, value) {
+					return false
+				}
+			}
+			if merged == nil {
+				return true
+			}
+			sources := []*yaml.Node{merged}
+			if merged.Kind == yaml.SequenceNode {
+				sources = merged.Content
+			}
+			for _, source := range sources {
+				if !walk(resolveYAMLAlias(source)) {
+					return false
+				}
+			}
+			return true
+		}
+		walk(node)
+	}
 }
 
 // collectFileKeys records a connection's keys, including the ones it inherits through "<<" merge keys.
@@ -678,7 +718,10 @@ func omittedZeroSettings(ref externalVaultConnection, written map[string]bool) [
 			continue
 		}
 		var value *yaml.Node
-		switch kind := dereferenceType(fieldType).Kind(); {
+		switch kind := fieldType.Kind(); {
+		case kind == reflect.Pointer:
+			// omitempty drops a pointer only when it is nil, so the file had null.
+			value = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null", Value: "null"}
 		case kind == reflect.String:
 			value = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: ""}
 		case kind == reflect.Bool:

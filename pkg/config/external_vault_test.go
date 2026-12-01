@@ -470,6 +470,64 @@ environments:
 	assert.Contains(t, string(saved), `schema: ""`)
 }
 
+func TestPersistKeepsANullFileSetting(t *testing.T) {
+	t.Parallel()
+
+	fs := afero.NewMemMapFs()
+	var cfg Config
+	require.NoError(t, decodeConfigYAML([]byte(`
+environments:
+  default:
+    connections:
+      postgres:
+        - name: my_pg
+          max_concurrent_assets: null
+          bruin_external_vault: op://Private/bruin-my-pg
+`), &cfg))
+	require.NoError(t, cfg.SelectEnvironment("default"))
+	cfg.fs = fs
+	cfg.path = "/project/.bruin.yml"
+	require.NoError(t, cfg.AddConnection("default", "other_pg", "postgres", map[string]any{"host": "db"}))
+	require.NoError(t, cfg.Persist())
+
+	saved, err := afero.ReadFile(fs, cfg.path)
+	require.NoError(t, err)
+	assert.Contains(t, string(saved), "max_concurrent_assets: null")
+	var reloaded Config
+	require.NoError(t, decodeConfigYAML(saved, &reloaded))
+	assert.Nil(t, reloaded.Environments["default"].Connections.Postgres[0].MaxConcurrentAssets)
+}
+
+func TestExternalVaultFindsLinksInEnvironmentsMergedWithAnchors(t *testing.T) {
+	t.Parallel()
+
+	var cfg Config
+	require.NoError(t, decodeConfigYAML([]byte(`
+environments:
+  dev: &dev
+    connections: &dev_connections
+      postgres:
+        - name: pg
+          bruin_external_vault: op://Private/dev
+  staging:
+    <<: *dev
+    schema_prefix: stg_
+  prod:
+    connections:
+      <<: *dev_connections
+      mysql:
+        - name: my
+          bruin_external_vault: op://Private/my
+`), &cfg))
+
+	assert.Equal(t, map[string]string{
+		"dev/pg":     "op://Private/dev",
+		"staging/pg": "op://Private/dev",
+		"prod/pg":    "op://Private/dev",
+		"prod/my":    "op://Private/my",
+	}, vaultReferences(&cfg))
+}
+
 func TestPersistDropsTheReferenceOfADeletedConnection(t *testing.T) {
 	t.Parallel()
 
