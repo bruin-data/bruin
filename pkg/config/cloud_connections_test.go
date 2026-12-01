@@ -43,7 +43,9 @@ func TestResolveCloudConnection(t *testing.T) {
 		"prod": {Connections: &Connections{BruinCloud: []BruinCloudConnection{{ConnectionMetadata: ConnectionMetadata{Name: "two"}, APIToken: "write"}}}},
 	}}
 	_, err := cm.ResolveCloudConnection("")
-	require.ErrorContains(t, err, "none in environment")
+	require.EqualError(t, err, `no Bruin Cloud connection in environment ""; use --environment with one of: dev, prod`)
+	_, err = cm.ResolveCloudConnection("staging")
+	require.EqualError(t, err, `no Bruin Cloud connection in environment "staging"; use --environment with one of: dev, prod`)
 	ref, err := cm.ResolveCloudConnection("prod")
 	require.NoError(t, err)
 	assert.Equal(t, "write", ref.Connection.APIToken)
