@@ -48,7 +48,7 @@ Each field of the item whose label is a setting name is used for that setting, f
 Bruin reads an item only when a command opens that connection, for example when running an asset that uses it or testing it with `bruin connections test`. Commands that don't open connections, such as `render`, `lineage`, `validate --fast` and `connections list`, never contact 1Password. Each item is read at most once per command.
 
 - `bruin validate` without `--fast` dry-runs queries, so it reads the items of the connections those queries use.
-- `bruin run` also reads the items of every connection used anywhere in the pipeline, even when running a single asset. Values read from an item are hidden in the run's output and log file as soon as they are read. `--mask-credentials=false` turns this off.
+- `bruin run` hides values read from an item in the run's output and log file as soon as they are read. To do that it also reads, before the run starts, the items of every connection used anywhere in the pipeline, even when running a single asset. `--mask-credentials=false` turns both off.
 
 Values read from 1Password are never written back to `.bruin.yml`, and commands that change other connections or environments keep each link as it is.
 
