@@ -43,6 +43,34 @@ environments:
 	require.Len(t, env.Connections.BruinCloud, 1)
 }
 
+func TestEnsureAIConnectionsKeepsAFileWithVaultLinks(t *testing.T) {
+	t.Parallel()
+
+	targetRoot := t.TempDir()
+	configPath := filepath.Join(targetRoot, ".bruin.yml")
+	original := []byte(`default_environment: default
+environments:
+    default:
+        connections:
+            postgres:
+                - name: pg
+                  bruin_external_vault: op://Private/pg
+`)
+	require.NoError(t, os.WriteFile(configPath, original, 0o600))
+
+	_, err := ensureAIConnections(context.Background(), targetRoot, []aiConnectionType{aiConnectionGitHub}, aiConnectionOptions{
+		connectionResolver: func(connection aiConnectionType) (bool, error) {
+			t.Fatal("asked to add a connection that can't be saved")
+			return false, nil
+		},
+	})
+	require.ErrorContains(t, err, "bruin connections add")
+
+	content, err := os.ReadFile(configPath)
+	require.NoError(t, err)
+	require.Equal(t, string(original), string(content))
+}
+
 func TestParseGitHubRemote(t *testing.T) {
 	t.Parallel()
 

@@ -199,6 +199,16 @@ func (c *Config) ExternalVaultReferences() []ExternalVaultReference {
 	return refs
 }
 
+// HasExternalVaultLinks reports whether a config file links any connection to a vault.
+func HasExternalVaultLinks(buf []byte) (bool, error) {
+	var node yaml.Node
+	if err := yaml.Unmarshal(buf, &node); err != nil {
+		return false, err
+	}
+	refs, err := collectExternalVaultReferences(&node)
+	return len(refs) > 0, err
+}
+
 // collectExternalVaultReferences strips bruin_external_vault from every connection; nothing is fetched here.
 func collectExternalVaultReferences(root *yaml.Node) ([]externalVaultConnection, error) {
 	connectionsType := reflect.TypeOf(Connections{})
