@@ -81,6 +81,7 @@ func TestSourceTables(t *testing.T) {
 		{"nested joins", "duckdb", "SELECT * FROM (a JOIN b USING (id))", []string{"a", "b"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			got, err := SourceTables(tc.query, tc.dialect)
 			require.NoError(t, err)
 			require.Equal(t, tc.want, got)

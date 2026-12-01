@@ -59,6 +59,7 @@ func TestPatchClearingUpstreams(t *testing.T) {
 		{"resume inference", []Upstream{{Type: "asset", Value: "raw"}}, `{"upstreams":null}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			a := Asset{Upstreams: tc.initial}
 			require.NoError(t, a.ApplyJSONPatch([]byte(tc.body)))
 			data, err := a.FormatContent()

@@ -104,7 +104,7 @@ func (p *Pipeline) MissingSQLDependencies(a *Asset, renderedSQL string) ([]strin
 
 // CheckSQLDependencies reports whether dependency checking or filling applies.
 func (a *Asset) CheckSQLDependencies() bool {
-	return a != nil && a.IsSQLAsset() && !(a.explicitEmptyDepends && len(a.declaredUpstreams()) == 0)
+	return a != nil && a.IsSQLAsset() && (!a.explicitEmptyDepends || len(a.declaredUpstreams()) > 0)
 }
 
 func (idx sqlAssetIndex) missing(a *Asset, query string) ([]string, error) {
@@ -198,7 +198,7 @@ func (idx sqlAssetIndex) resolve(ctx context.Context, p *Pipeline, a *Asset, ren
 		return deps, errors.Join(err, renderErr)
 	}
 	fullRefreshDeps, parseErr := idx.missing(a, fullRefreshSQL)
-	deps = append(deps, fullRefreshDeps...)
+	deps = slices.Concat(deps, fullRefreshDeps)
 	slices.Sort(deps)
 	return slices.Compact(deps), errors.Join(err, parseErr)
 }

@@ -1466,7 +1466,6 @@ func GetPipelineAndAsset(ctx context.Context, inputPath string, fs afero.Fs, con
 			errorPrinter.Printf("Failed to mutate asset '%s': %v\n", task.Name, err)
 			return nil, err
 		}
-
 	}
 	return &ppInfo{
 		Pipeline: foundPipeline,

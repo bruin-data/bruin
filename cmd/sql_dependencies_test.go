@@ -123,7 +123,7 @@ func TestSQLDependencyInference(t *testing.T) {
 }
 
 // The editor can submit the whole parse response's asset when saving a metadata edit.
-func TestInternalParsePatchKeepsDependencyDeclarations(t *testing.T) {
+func TestInternalParsePatchKeepsDependencyDeclarations(t *testing.T) { //nolint:paralleltest // Writes to the shared process stdout.
 	dir, builder := sqlDependencyPipeline(t, map[string]string{
 		".git/HEAD":            "ref: refs/heads/main",
 		"pipeline.yml":         "name: deps\ndefault:\n  type: duckdb.sql\n  depends: [{uri: other/gate}]",
@@ -132,7 +132,7 @@ func TestInternalParsePatchKeepsDependencyDeclarations(t *testing.T) {
 		"assets/explicit.sql":  "-- @bruin.name: explicit\n-- @bruin.depends: raw\nSELECT id FROM raw",
 		"assets/opted_out.sql": "-- @bruin.name: opted_out\n-- @bruin.depends: []\nSELECT id FROM raw",
 	})
-	for _, tc := range []struct {
+	for _, tc := range []struct { //nolint:paralleltest // Subtests share stdout.
 		name        string
 		wantDepends string
 		wantEdges   int
@@ -180,9 +180,9 @@ func TestInternalParsePatchKeepsDependencyDeclarations(t *testing.T) {
 	}
 }
 
-func TestFillVariantSQLDependencies(t *testing.T) {
+func TestFillVariantSQLDependencies(t *testing.T) { //nolint:paralleltest // Writes to the shared process stdout.
 	const query = "-- @bruin.name: {{ var.schema }}.report\nSELECT * FROM {{ var.schema }}.report UNION ALL SELECT * FROM {{ var.schema }}.orders UNION ALL SELECT * FROM {{ variant }}.items"
-	for _, tt := range []string{"file", "pipeline"} {
+	for _, tt := range []string{"file", "pipeline"} { //nolint:paralleltest // Subtests share stdout.
 		t.Run(tt, func(t *testing.T) {
 			dir, builder := sqlDependencyPipeline(t, map[string]string{
 				".git/HEAD":                            "ref: refs/heads/main",
@@ -211,7 +211,7 @@ func TestFillVariantSQLDependencies(t *testing.T) {
 	}
 }
 
-func TestFillDoesNotFreezeVariantSpecificSource(t *testing.T) {
+func TestFillDoesNotFreezeVariantSpecificSource(t *testing.T) { //nolint:paralleltest // Writes to the shared process stdout.
 	const query = "-- @bruin.name: report\nSELECT * FROM {{ var.source }}"
 	dir, _ := sqlDependencyPipeline(t, map[string]string{
 		".git/HEAD":         "ref: refs/heads/main",
