@@ -13,6 +13,7 @@ import (
 	path2 "path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -60,16 +61,16 @@ func Cloud(isDebug *bool) *cli.Command {
 			CloudConfig(),
 		},
 	}
-	addTeamFlag(cmd)
+	addSharedFlags(cmd)
 	return cmd
 }
 
-// addTeamFlag adds --team to every runnable cloud command, so any of them can
-// target a team other than the token owner's current one. A command is runnable
+// addSharedFlags adds --team and --environment to every runnable cloud command, so any of them can
+// target another team or pick the .bruin.yml environment's token. A command is runnable
 // when it has an action of its own (leaves always, but also parents like
 // "agents connections" that both list and hold subcommands); recurse into any
-// parent so its children get the flag too.
-func addTeamFlag(cmd *cli.Command) {
+// parent so its children get the flags too.
+func addSharedFlags(cmd *cli.Command) {
 	for _, sub := range cmd.Commands {
 		// "cloud config" manages the default team itself; it doesn't act on a
 		// team, so it neither takes --team nor reads the default.
@@ -78,9 +79,12 @@ func addTeamFlag(cmd *cli.Command) {
 		}
 		if sub.Action != nil || len(sub.Commands) == 0 {
 			sub.Flags = append(sub.Flags, teamFlag())
+			if !hasFlag(sub, "environment") {
+				sub.Flags = append(sub.Flags, cloudEnvironmentFlag())
+			}
 		}
 		if len(sub.Commands) > 0 {
-			addTeamFlag(sub)
+			addSharedFlags(sub)
 		}
 	}
 }
@@ -91,6 +95,22 @@ func teamFlag() *cli.StringFlag {
 		Usage:   "act on this team instead of your current one, given as its company prefix (see 'bruin cloud teams list' for available prefixes)",
 		Sources: cli.EnvVars("BRUIN_CLOUD_TEAM"),
 	}
+}
+
+func cloudEnvironmentFlag() *cli.StringFlag {
+	return &cli.StringFlag{
+		Name:  "environment",
+		Usage: "the .bruin.yml environment whose bruin connection to use when several have one (default: default_environment)",
+	}
+}
+
+func hasFlag(cmd *cli.Command, name string) bool {
+	for _, flag := range cmd.Flags {
+		if slices.Contains(flag.Names(), name) {
+			return true
+		}
+	}
+	return false
 }
 
 func apiKeyFlag() *cli.StringFlag {

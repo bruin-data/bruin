@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -156,4 +157,18 @@ func TestLogoutRemovesRepositoryConnection(t *testing.T) { //nolint:paralleltest
 	assert.Contains(t, output.String(), "Token revoked in Bruin Cloud")
 	assert.Contains(t, output.String(), "Repository login removed")
 	assert.NotContains(t, output.String(), "original-token")
+}
+
+func TestLogoutRepositoryEnvironment(t *testing.T) { //nolint:paralleltest
+	dir := loginTestRepo(t, loginExistingConfig+"  prod:\n    connections:\n      generic:\n        - name: unrelated\n          value: x\n")
+	isDebug := false
+	run := func(args ...string) error {
+		command := &cli.Command{Name: "bruin", Writer: io.Discard, Commands: []*cli.Command{Cloud(&isDebug)}}
+		return command.Run(t.Context(), append([]string{"bruin", "cloud", "logout"}, args...))
+	}
+	require.ErrorContains(t, run("--global", "--environment", "prod"), "requires repo logout")
+	require.ErrorContains(t, run("--repo", "--environment", "prod"), "no repository login found")
+	cm, err := config.LoadFromFileOrEnv(afero.NewOsFs(), filepath.Join(dir, ".bruin.yml"))
+	require.NoError(t, err)
+	assert.Len(t, cm.CloudConnections(), 1)
 }

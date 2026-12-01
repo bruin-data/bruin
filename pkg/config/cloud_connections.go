@@ -36,8 +36,25 @@ func (c *Config) CloudConnections() []CloudConnectionRef {
 	return refs
 }
 
-func (c *Config) ResolveCloudConnection() (*CloudConnectionRef, error) {
+// ResolveCloudConnection picks the bruin connection Cloud commands use; when several environments have one,
+// the given environment (or default_environment) decides.
+func (c *Config) ResolveCloudConnection(environment string) (*CloudConnectionRef, error) {
 	refs := c.CloudConnections()
+	if len(refs) > 1 {
+		if environment == "" {
+			environment = c.DefaultEnvironmentName
+		}
+		var inEnvironment []CloudConnectionRef
+		for _, ref := range refs {
+			if ref.Environment == environment {
+				inEnvironment = append(inEnvironment, ref)
+			}
+		}
+		if len(inEnvironment) == 0 {
+			return nil, fmt.Errorf("multiple Bruin Cloud connections found and none in environment %q; choose one with --environment", environment)
+		}
+		refs = inEnvironment
+	}
 	switch len(refs) {
 	case 0:
 		return nil, nil
@@ -47,7 +64,7 @@ func (c *Config) ResolveCloudConnection() (*CloudConnectionRef, error) {
 		}
 		return &refs[0], nil
 	default:
-		return nil, errors.New("multiple Bruin Cloud connections found; keep a single bruin connection for Cloud commands")
+		return nil, fmt.Errorf("multiple Bruin Cloud connections found in environment %q; keep a single bruin connection there for Cloud commands", environment)
 	}
 }
 

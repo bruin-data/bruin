@@ -23,7 +23,7 @@ func TestSaveCloudConnectionPreservesConfig(t *testing.T) {
 	assert.NotContains(t, string(data), "old-token")
 	loaded, err := LoadFromFileOrEnv(files, "/repo/.bruin.yml")
 	require.NoError(t, err)
-	selected, err := loaded.ResolveCloudConnection()
+	selected, err := loaded.ResolveCloudConnection("")
 	require.NoError(t, err)
 	assert.Equal(t, "new-token", selected.Connection.APIToken)
 	assert.Equal(t, "acme", loaded.GetDefaultTeam())
@@ -42,13 +42,23 @@ func TestResolveCloudConnection(t *testing.T) {
 		"dev":  {Connections: &Connections{BruinCloud: []BruinCloudConnection{{ConnectionMetadata: ConnectionMetadata{Name: "one"}, APIToken: "read"}}}},
 		"prod": {Connections: &Connections{BruinCloud: []BruinCloudConnection{{ConnectionMetadata: ConnectionMetadata{Name: "two"}, APIToken: "write"}}}},
 	}}
-	_, err := cm.ResolveCloudConnection()
-	require.ErrorContains(t, err, "multiple")
-	delete(cm.Environments, "prod")
-	ref, err := cm.ResolveCloudConnection()
+	_, err := cm.ResolveCloudConnection("")
+	require.ErrorContains(t, err, "none in environment")
+	ref, err := cm.ResolveCloudConnection("prod")
+	require.NoError(t, err)
+	assert.Equal(t, "write", ref.Connection.APIToken)
+	cm.DefaultEnvironmentName = "dev"
+	ref, err = cm.ResolveCloudConnection("")
 	require.NoError(t, err)
 	assert.Equal(t, "read", ref.Connection.APIToken)
-	cm.Environments["dev"].Connections.BruinCloud[0].APIToken = ""
-	_, err = cm.ResolveCloudConnection()
+	cm.Environments["dev"].Connections.BruinCloud = append(cm.Environments["dev"].Connections.BruinCloud, BruinCloudConnection{ConnectionMetadata: ConnectionMetadata{Name: "three"}, APIToken: "other"})
+	_, err = cm.ResolveCloudConnection("")
+	require.ErrorContains(t, err, `multiple Bruin Cloud connections found in environment "dev"`)
+	delete(cm.Environments, "dev")
+	ref, err = cm.ResolveCloudConnection("dev")
+	require.NoError(t, err)
+	assert.Equal(t, "write", ref.Connection.APIToken)
+	cm.Environments["prod"].Connections.BruinCloud[0].APIToken = ""
+	_, err = cm.ResolveCloudConnection("")
 	require.ErrorContains(t, err, "no API token")
 }

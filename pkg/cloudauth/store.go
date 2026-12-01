@@ -97,7 +97,7 @@ func (s Store) Load() (*Credential, []byte, error) {
 	if err := yaml.Unmarshal(data, &cm); err != nil {
 		return nil, nil, errors.New("invalid global Bruin Cloud configuration")
 	}
-	ref, err := cm.ResolveCloudConnection()
+	ref, err := cm.ResolveCloudConnection("")
 	if err != nil {
 		return nil, nil, err
 	}

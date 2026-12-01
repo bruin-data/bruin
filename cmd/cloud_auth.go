@@ -65,7 +65,7 @@ func resolveCloudAuthWithStore(c *cli.Command, global func() (*cloudauth.Credent
 		return resolvedCloudAuth{}, err
 	}
 	if cm != nil {
-		ref, err := cm.ResolveCloudConnection()
+		ref, err := cm.ResolveCloudConnection(c.String("environment"))
 		if err != nil {
 			return resolvedCloudAuth{}, err
 		}
