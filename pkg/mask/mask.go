@@ -39,25 +39,33 @@ func forms(secret string) []string {
 		seen[s] = struct{}{}
 		out = append(out, s)
 	}
-	b64 := base64.StdEncoding.EncodeToString([]byte(secret))
-	// The full matrix of {raw, base64} x {plain, query-, path-, userinfo-escaped},
-	// so a secret is masked in any URI position whether or not it was base64'd.
-	add(secret)
-	add(url.QueryEscape(secret))
-	add(url.PathEscape(secret))
-	add(strings.TrimPrefix(url.UserPassword("", secret).String(), ":"))
-	add(b64)
-	add(url.QueryEscape(b64))
-	add(url.PathEscape(b64))
-	add(strings.TrimPrefix(url.UserPassword("", b64).String(), ":"))
-	// Escaped inside quoted strings: Go/Python JSON, Go %q, Python repr.
-	add(jsonEscape(secret, true))
-	add(jsonEscape(secret, false))
-	add(unquote(strconv.Quote(secret)))
-	add(pythonJSONEscape(secret))
-	add(strings.ReplaceAll(secret, `\`, `\\`))
-	// SQL string literal: single quotes doubled, as in DuckDB secret statements.
-	add(strings.ReplaceAll(secret, `'`, `''`))
+	addAll := func(secret string) {
+		b64 := base64.StdEncoding.EncodeToString([]byte(secret))
+		// The full matrix of {raw, base64} x {plain, query-, path-, userinfo-escaped},
+		// so a secret is masked in any URI position whether or not it was base64'd.
+		add(secret)
+		add(url.QueryEscape(secret))
+		add(url.PathEscape(secret))
+		add(strings.TrimPrefix(url.UserPassword("", secret).String(), ":"))
+		add(b64)
+		add(url.QueryEscape(b64))
+		add(url.PathEscape(b64))
+		add(strings.TrimPrefix(url.UserPassword("", b64).String(), ":"))
+		// Escaped inside quoted strings: Go/Python JSON, Go %q, Python repr.
+		add(jsonEscape(secret, true))
+		add(jsonEscape(secret, false))
+		add(unquote(strconv.Quote(secret)))
+		add(pythonJSONEscape(secret))
+		add(strings.ReplaceAll(secret, `\`, `\\`))
+		// SQL string literal: single quotes doubled, as in DuckDB secret statements.
+		add(strings.ReplaceAll(secret, `'`, `''`))
+	}
+	addAll(secret)
+	// Connection URI builders strings.TrimSpace secrets, so a value padded with
+	// whitespace (e.g. a trailing newline from an env var) is logged trimmed.
+	if trimmed := strings.TrimSpace(secret); trimmed != "" && trimmed != secret {
+		addAll(trimmed)
+	}
 	return out
 }
 
