@@ -204,10 +204,15 @@ func (idx sqlAssetIndex) resolve(ctx context.Context, p *Pipeline, a *Asset, ren
 }
 
 // canBootstrapSQLAsset reports whether a run may switch the asset to its
-// first-run query. Whether the platform creates missing tables is only known
-// from the connection at run time, so every SQL platform is assumed to.
+// first-run query. Whether a missing table is created is only known from the
+// connection at run time, so only platforms whose runs never do so are excluded.
 func canBootstrapSQLAsset(a *Asset) bool {
-	return a.Materialization.LoadsExistingTable() && len(a.Hooks.Pre) == 0
+	switch a.Type {
+	case AssetTypeDremioQuery, AssetTypeMotherduckQuery:
+		return false
+	default:
+		return a.Materialization.LoadsExistingTable() && len(a.Hooks.Pre) == 0
+	}
 }
 
 func (b *Builder) inferSQLDependencies(ctx context.Context, p *Pipeline) {
