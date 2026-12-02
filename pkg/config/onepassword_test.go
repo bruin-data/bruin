@@ -1,7 +1,11 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,4 +23,37 @@ func TestParseOnePasswordPath(t *testing.T) {
 		_, _, err := parseOnePasswordPath(path)
 		assert.Error(t, err, path)
 	}
+}
+
+// fakeOpCLI puts a stand-in op running script on PATH and shortens the op time limit for the test.
+func fakeOpCLI(t *testing.T, script string, timeout time.Duration) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in op CLI is a shell script")
+	}
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "op"), []byte("#!/bin/sh\n"+script+"\n"), 0o755)) //nolint:gosec // the stand-in CLI has to be executable
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	previous := onePasswordTimeout
+	onePasswordTimeout = timeout
+	t.Cleanup(func() { onePasswordTimeout = previous })
+}
+
+//nolint:paralleltest // it replaces PATH and the op time limit.
+func TestRunOnePasswordStopsWhenOpDoesNotAnswer(t *testing.T) {
+	fakeOpCLI(t, "exec sleep 30", 200*time.Millisecond)
+
+	started := time.Now()
+	_, err := runOnePassword(t.Context(), "item", "get", "pg", "--vault", "Private")
+	require.ErrorContains(t, err, "op item get did not finish within 200ms")
+	require.ErrorContains(t, err, "OP_SERVICE_ACCOUNT_TOKEN")
+	assert.Less(t, time.Since(started), 10*time.Second)
+}
+
+func TestOnePasswordGetsNoInputWithoutATerminal(t *testing.T) {
+	t.Parallel()
+
+	// go test never gives a test a terminal, so op must get no input here.
+	assert.Nil(t, onePasswordInput())
 }
