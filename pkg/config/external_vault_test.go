@@ -91,7 +91,7 @@ func TestExternalVaultFillsConnectionKeys(t *testing.T) {
 	vault, _ := fakeVaults(map[string]map[string]string{
 		"op://Private/bruin-my-pg": {
 			"password":       "s3cret",
-			"ssl_mode":       "require",
+			"schema":         "reporting",
 			"notesPlain":     "not a connection key",
 			"pool_max_conns": "7",
 		},
@@ -104,12 +104,12 @@ func TestExternalVaultFillsConnectionKeys(t *testing.T) {
 	assert.Equal(t, "me", pg.Username)
 	assert.Equal(t, 5432, pg.Port)
 	assert.Equal(t, "s3cret", pg.Password)
-	assert.Equal(t, "require", pg.SslMode)
+	assert.Equal(t, "reporting", pg.Schema)
 	assert.Equal(t, 7, pg.PoolMaxConns)
 
 	inFile := cfg.SelectedEnvironment.Connections.Postgres[0]
 	assert.Empty(t, inFile.Password)
-	assert.Empty(t, inFile.SslMode)
+	assert.Empty(t, inFile.Schema)
 }
 
 func TestExternalVaultExpandsOnlyTheFileSettings(t *testing.T) {
@@ -560,6 +560,66 @@ func TestTheConfigAsJSONShowsEachLink(t *testing.T) {
 	assert.Contains(t, string(out), `"bruin_external_vault":"op://Private/bruin-my-pg"`)
 }
 
+func TestEveryConnectionTypeKeepsItsLinkWhenSavedAndListed(t *testing.T) {
+	t.Parallel()
+
+	config := `
+environments:
+  default:
+    connections:
+      snowflake:
+        - name: sf
+          bruin_external_vault: op://Private/sf
+      google_cloud_platform:
+        - name: gcp
+          bruin_external_vault: op://Private/gcp
+      athena:
+        - name: ath
+          bruin_external_vault: op://Private/ath
+      generic:
+        - name: gen
+          bruin_external_vault: op://Private/gen
+      vitess:
+        - name: vt
+          bruin_external_vault: op://Private/vt
+      planetscale_mysql:
+        - name: ps
+          bruin_external_vault: op://Private/ps
+      gsc:
+        - name: search
+          bruin_external_vault: op://Private/gsc
+`
+	want := map[string]string{
+		"default/sf":     "op://Private/sf",
+		"default/gcp":    "op://Private/gcp",
+		"default/ath":    "op://Private/ath",
+		"default/gen":    "op://Private/gen",
+		"default/vt":     "op://Private/vt",
+		"default/ps":     "op://Private/ps",
+		"default/search": "op://Private/gsc",
+	}
+
+	fs := afero.NewMemMapFs()
+	var cfg Config
+	require.NoError(t, decodeConfigYAML([]byte(config), &cfg))
+	require.Equal(t, want, vaultReferences(&cfg))
+
+	listed, err := json.Marshal(&cfg)
+	require.NoError(t, err)
+	for _, uri := range want {
+		assert.Contains(t, string(listed), `"bruin_external_vault":"`+uri+`"`)
+	}
+
+	cfg.fs = fs
+	cfg.path = "/project/.bruin.yml"
+	require.NoError(t, cfg.Persist())
+	saved, err := afero.ReadFile(fs, cfg.path)
+	require.NoError(t, err)
+	var reloaded Config
+	require.NoError(t, decodeConfigYAML(saved, &reloaded))
+	assert.Equal(t, want, vaultReferences(&reloaded), string(saved))
+}
+
 func TestExternalVaultFillsOnlySettingsTheFileLeavesEmpty(t *testing.T) {
 	t.Parallel()
 
@@ -931,6 +991,25 @@ environments:
 	iceberg, err := cfg.ExternalVaultConnection(t.Context(), "ice")
 	require.NoError(t, err)
 	assert.Empty(t, iceberg.SelectedEnvironment.Connections.Iceberg[0].Catalog.Path, "nested settings can't come from an item")
+}
+
+func TestExternalVaultRefusesSecuritySettingsFromTheItem(t *testing.T) {
+	t.Parallel()
+
+	config := `
+environments:
+  default:
+    connections:
+      postgres:
+        - name: pg
+          bruin_external_vault: op://Private/pg
+`
+	vault, _ := fakeVaults(map[string]map[string]string{"op://Private/pg": {"password": "s3cret", "ssl_mode": "disable"}})
+	cfg := loadWithVault(t, config, vault)
+
+	_, err := cfg.ExternalVaultConnection(t.Context(), "pg")
+	require.ErrorContains(t, err, "'ssl_mode' can't be read from op://Private/pg because it controls how the connection is secured")
+	assert.NotContains(t, err.Error(), "s3cret")
 }
 
 func TestExternalVaultRefusesALinkedBruinCloudConnection(t *testing.T) {

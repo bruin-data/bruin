@@ -3478,6 +3478,9 @@
         "name": {
           "type": "string"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "service_account_file": {
           "type": "string"
         },
@@ -5252,6 +5255,9 @@
     "PlanetScaleConnection": {
       "properties": {
         "name": {
+          "type": "string"
+        },
+        "bruin_external_vault": {
           "type": "string"
         },
         "username": {
@@ -7151,6 +7157,9 @@
     "VitessConnection": {
       "properties": {
         "name": {
+          "type": "string"
+        },
+        "bruin_external_vault": {
           "type": "string"
         },
         "username": {

@@ -439,6 +439,9 @@ func fillFromExternalVault(ctx context.Context, target reflect.Value, ref extern
 		if usesThisMachine(ref.connType, key) {
 			return fmt.Errorf("%s: '%s' can't be read from %s because it makes Bruin use a file, folder or login on this machine; keep it in the config file", ref.where(), key, ref.ref.uri)
 		}
+		if securitySettings[key] {
+			return fmt.Errorf("%s: '%s' can't be read from %s because it controls how the connection is secured; keep it in the config file", ref.where(), key, ref.ref.uri)
+		}
 
 		fieldType, _ := yamlFieldType(structType, key)
 		value, err := scalarNodeForType(settings[key], dereferenceType(fieldType))
@@ -474,6 +477,23 @@ var machineSettings = map[string]bool{
 	"profile":                             true,
 	"use_application_default_credentials": true,
 	"use_azure_default_credential":        true,
+}
+
+// securitySettings turn encryption or certificate checks on or off. A file that leaves one empty or false must
+// not let the vault item weaken the connection, so they stay in the config file.
+var securitySettings = map[string]bool{
+	"ssl":             true,
+	"use_ssl":         true,
+	"rest_use_ssl":    true,
+	"ssl_mode":        true,
+	"ssl_verify":      true,
+	"disable_ssl":     true,
+	"tls":             true,
+	"tlsmode":         true,
+	"grpc_tls":        true,
+	"tls_skip_verify": true,
+	"verify_certs":    true,
+	"secure":          true,
 }
 
 // localPathConnections are the connection types whose "path" is a local file; for others it is remote.

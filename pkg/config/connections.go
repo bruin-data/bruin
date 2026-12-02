@@ -18,15 +18,19 @@ import (
 type ConnectionMetadata struct {
 	Name                string `yaml:"name,omitempty" json:"name" mapstructure:"name"`
 	MaxConcurrentAssets *int   `yaml:"max_concurrent_assets,omitempty" json:"max_concurrent_assets,omitempty" mapstructure:"max_concurrent_assets"`
-	ExternalVault       string `yaml:"bruin_external_vault,omitempty" json:"bruin_external_vault,omitempty" mapstructure:"bruin_external_vault"`
+	ExternalVaultLink   `yaml:",inline" mapstructure:",squash"`
 }
 
 func (c ConnectionMetadata) GetName() string {
 	return c.Name
 }
 
-func (c ConnectionMetadata) GetExternalVault() string {
-	return c.ExternalVault
+type ExternalVaultLink struct {
+	ExternalVault string `yaml:"bruin_external_vault,omitempty" json:"bruin_external_vault,omitempty" mapstructure:"bruin_external_vault"`
+}
+
+func (l ExternalVaultLink) GetExternalVault() string {
+	return l.ExternalVault
 }
 
 func (c ConnectionMetadata) GetMaxConcurrentAssets() *int {
@@ -54,6 +58,9 @@ func addConnectionMetadataToMap(metadata ConnectionMetadata, m map[string]interf
 	if metadata.MaxConcurrentAssets != nil {
 		m["max_concurrent_assets"] = *metadata.MaxConcurrentAssets
 	}
+	if metadata.ExternalVault != "" {
+		m["bruin_external_vault"] = metadata.ExternalVault
+	}
 }
 
 func appendConnectionMetadataYAML(node *yaml.Node, metadata ConnectionMetadata) {
@@ -69,6 +76,13 @@ func appendConnectionMetadataYAML(node *yaml.Node, metadata ConnectionMetadata) 
 			node.Content,
 			&yaml.Node{Kind: yaml.ScalarNode, Value: "max_concurrent_assets"},
 			&yaml.Node{Kind: yaml.ScalarNode, Value: strconv.Itoa(*metadata.MaxConcurrentAssets)},
+		)
+	}
+	if metadata.ExternalVault != "" {
+		node.Content = append(
+			node.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Value: "bruin_external_vault"},
+			&yaml.Node{Kind: yaml.ScalarNode, Value: metadata.ExternalVault},
 		)
 	}
 }
@@ -545,18 +559,19 @@ func (c DorisConnection) GetName() string {
 // connection type rather than a MySQL connection. The grpc_* fields point at vtgate's VStream gRPC
 // endpoint and are only needed for change data capture.
 type VitessConnection struct {
-	Name        string `yaml:"name,omitempty" json:"name" mapstructure:"name"`
-	Username    string `yaml:"username,omitempty" json:"username" mapstructure:"username"`
-	Password    string `yaml:"password,omitempty" json:"password" mapstructure:"password" sensitive:"true"`
-	Host        string `yaml:"host,omitempty"     json:"host" mapstructure:"host"`
-	Port        int    `yaml:"port,omitempty"     json:"port" mapstructure:"port" jsonschema:"default=15306"`
-	Database    string `yaml:"database,omitempty" json:"database" mapstructure:"database"`
-	GrpcPort    int    `yaml:"grpc_port,omitempty" json:"grpc_port,omitempty" mapstructure:"grpc_port"`
-	GrpcHost    string `yaml:"grpc_host,omitempty" json:"grpc_host,omitempty" mapstructure:"grpc_host"`
-	GrpcTLS     bool   `yaml:"grpc_tls,omitempty" json:"grpc_tls,omitempty" mapstructure:"grpc_tls"`
-	SslCaPath   string `yaml:"ssl_ca_path,omitempty" json:"ssl_ca_path,omitempty" mapstructure:"ssl_ca_path"`
-	SslCertPath string `yaml:"ssl_cert_path,omitempty" json:"ssl_cert_path,omitempty" mapstructure:"ssl_cert_path"`
-	SslKeyPath  string `yaml:"ssl_key_path,omitempty" json:"ssl_key_path,omitempty" mapstructure:"ssl_key_path"`
+	Name              string `yaml:"name,omitempty" json:"name" mapstructure:"name"`
+	ExternalVaultLink `yaml:",inline" mapstructure:",squash"`
+	Username          string `yaml:"username,omitempty" json:"username" mapstructure:"username"`
+	Password          string `yaml:"password,omitempty" json:"password" mapstructure:"password" sensitive:"true"`
+	Host              string `yaml:"host,omitempty"     json:"host" mapstructure:"host"`
+	Port              int    `yaml:"port,omitempty"     json:"port" mapstructure:"port" jsonschema:"default=15306"`
+	Database          string `yaml:"database,omitempty" json:"database" mapstructure:"database"`
+	GrpcPort          int    `yaml:"grpc_port,omitempty" json:"grpc_port,omitempty" mapstructure:"grpc_port"`
+	GrpcHost          string `yaml:"grpc_host,omitempty" json:"grpc_host,omitempty" mapstructure:"grpc_host"`
+	GrpcTLS           bool   `yaml:"grpc_tls,omitempty" json:"grpc_tls,omitempty" mapstructure:"grpc_tls"`
+	SslCaPath         string `yaml:"ssl_ca_path,omitempty" json:"ssl_ca_path,omitempty" mapstructure:"ssl_ca_path"`
+	SslCertPath       string `yaml:"ssl_cert_path,omitempty" json:"ssl_cert_path,omitempty" mapstructure:"ssl_cert_path"`
+	SslKeyPath        string `yaml:"ssl_key_path,omitempty" json:"ssl_key_path,omitempty" mapstructure:"ssl_key_path"`
 }
 
 func (c VitessConnection) GetName() string {
@@ -568,12 +583,13 @@ func (c VitessConnection) GetName() string {
 // from PlanetScale's Postgres offering). ingestr routes it through its "ps_mysql" scheme (hosted
 // psdbconnect API) and enables TLS automatically, so no SSL configuration is required.
 type PlanetScaleConnection struct {
-	Name     string `yaml:"name,omitempty" json:"name" mapstructure:"name"`
-	Username string `yaml:"username,omitempty" json:"username" mapstructure:"username"`
-	Password string `yaml:"password,omitempty" json:"password" mapstructure:"password" sensitive:"true"`
-	Host     string `yaml:"host,omitempty"     json:"host" mapstructure:"host"`
-	Port     int    `yaml:"port,omitempty"     json:"port" mapstructure:"port" jsonschema:"default=3306"`
-	Database string `yaml:"database,omitempty" json:"database" mapstructure:"database"`
+	Name              string `yaml:"name,omitempty" json:"name" mapstructure:"name"`
+	ExternalVaultLink `yaml:",inline" mapstructure:",squash"`
+	Username          string `yaml:"username,omitempty" json:"username" mapstructure:"username"`
+	Password          string `yaml:"password,omitempty" json:"password" mapstructure:"password" sensitive:"true"`
+	Host              string `yaml:"host,omitempty"     json:"host" mapstructure:"host"`
+	Port              int    `yaml:"port,omitempty"     json:"port" mapstructure:"port" jsonschema:"default=3306"`
+	Database          string `yaml:"database,omitempty" json:"database" mapstructure:"database"`
 }
 
 func (c PlanetScaleConnection) GetName() string {
@@ -1920,6 +1936,7 @@ func (c GoogleAnalyticsConnection) GetName() string {
 
 type GSCConnection struct {
 	Name               string `yaml:"name,omitempty" json:"name" mapstructure:"name"`
+	ExternalVaultLink  `yaml:",inline" mapstructure:",squash"`
 	ServiceAccountFile string `yaml:"service_account_file,omitempty" json:"service_account_file,omitempty" mapstructure:"service_account_file"`
 	ServiceAccountJSON string `yaml:"service_account_json,omitempty" json:"service_account_json,omitempty" mapstructure:"service_account_json" sensitive:"true"`
 	SiteURL            string `yaml:"site_url,omitempty" json:"site_url" mapstructure:"site_url"`
