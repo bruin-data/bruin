@@ -90,17 +90,15 @@ bruin run demo-payments-clickhouse/pipeline.yml \
   --end-date   "2026-08-24 11:00:59.999999"
 ```
 
-Four things matter:
+Three things matter:
 
-1. **The first run of a fresh warehouse needs `--full-refresh`.** `rollup_txn_1m` uses the
-   `time_interval` strategy, whose delete statement runs before the table exists.
-2. **Windows must be whole UTC minutes**, matching the schedule. A window that starts
+1. **Windows must be whole UTC minutes**, matching the schedule. A window that starts
    mid-minute would leave a partial duplicate of the boundary minute — there is a blocking
    check for exactly that.
-3. **Run windows in chronological order.** Restatements reference the three preceding
+2. **Run windows in chronological order.** Restatements reference the three preceding
    windows, so replaying out of order turns them into late-arriving inserts instead of
    updates.
-4. **`--apply-interval-modifiers` is not optional.** Without it Bruin uses the interval as
+3. **`--apply-interval-modifiers` is not optional.** Without it Bruin uses the interval as
    given and the `interval_modifiers` on the rollup and KPI assets are ignored
    **silently** — the run still succeeds, and late restatements are simply never folded
    in. On a schedule, Bruin Cloud computes the interval and applies the modifiers itself,
