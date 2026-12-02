@@ -59,6 +59,10 @@ func TestConnectionsUpdateReportsErrors(t *testing.T) {
 			[]string{"-n", "analytics_pg", "--new-name", "other_pg", "--credentials", `{}`},
 			`{"error":"failed to update connection: a connection named 'other_pg' already exists in the 'default' environment"}`,
 		},
+		"credentials null": {
+			[]string{"-n", "analytics_pg", "--credentials", `null`},
+			`{"error":"--credentials must be a JSON object"}`,
+		},
 		"credentials not JSON": {
 			[]string{"-n", "analytics_pg", "--credentials", `not json`},
 			`{"error":"failed to parse --credentials as a JSON object: invalid character 'o' in literal null (expecting 'u')"}`,

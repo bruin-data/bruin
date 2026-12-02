@@ -346,6 +346,10 @@ func UpdateConnection() *cli.Command {
 				printErrorForOutput(output, errors2.Wrap(err, "failed to parse --credentials as a JSON object"))
 				return cli.Exit("", 1)
 			}
+			if creds == nil {
+				printErrorForOutput(output, errors.New("--credentials must be a JSON object"))
+				return cli.Exit("", 1)
+			}
 
 			configFilePath := c.String("config-file")
 			if configFilePath == "" {
