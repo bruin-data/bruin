@@ -71,6 +71,16 @@ func TestSavingAfterAnAddKeepsTheOtherConnectionsAsWritten(t *testing.T) {
 }
 
 //nolint:paralleltest // it sets DB_PASSWORD.
+func TestSavingAfterAnUpdateKeepsTheOtherConnectionsAsWritten(t *testing.T) {
+	saved := editAndSave(t, fileWithReferences, func(cfg *Config) error {
+		return cfg.UpdateConnection("default", "other_pg", "renamed_pg", map[string]interface{}{"host": "moved.internal"})
+	})
+	assertUntouchedEntriesKept(t, saved)
+	assert.Contains(t, saved, "name: renamed_pg")
+	assert.Contains(t, saved, "host: moved.internal")
+}
+
+//nolint:paralleltest // it sets DB_PASSWORD.
 func TestSavingAfterEnvironmentChangesKeepsReferencesInEveryCopy(t *testing.T) {
 	saved := editAndSave(t, fileWithReferences, func(cfg *Config) error {
 		if err := cfg.CloneEnvironment("default", "staging", "stg"); err != nil {
