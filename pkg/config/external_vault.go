@@ -329,9 +329,11 @@ func (c *Config) ExternalVaultConnection(ctx context.Context, name string) (*Con
 	list.Set(reflect.Append(reflect.MakeSlice(list.Type(), 0, 1), conn.Elem()))
 	// Only the file's settings are expanded, before the item's values are added, which are used exactly as stored.
 	connections.ExpandEnvVarPlaceholders()
-	if err := fillFromExternalVault(ctx, list.Index(0).Addr(), link, c.fetcher()); err != nil {
+	settings, err := fillFromExternalVault(ctx, list.Index(0).Addr(), link, c.fetcher())
+	if err != nil {
 		return nil, err
 	}
+	c.previews().remember(ref.uri, settings)
 
 	env := *c.SelectedEnvironment
 	env.Connections = connections
@@ -395,18 +397,18 @@ func expandEnvVarPlaceholders(conn reflect.Value) {
 	}
 }
 
-// fillFromExternalVault sets the vault item's values on target, a pointer to the connection.
-func fillFromExternalVault(ctx context.Context, target reflect.Value, ref externalVaultLink, fetcher secretItemFetcher) error {
+// fillFromExternalVault sets the vault item's values on target, a pointer to the connection, and returns them.
+func fillFromExternalVault(ctx context.Context, target reflect.Value, ref externalVaultLink, fetcher secretItemFetcher) (map[string]string, error) {
 	structType := target.Elem().Type()
 
 	fields, err := fetcher.FetchItem(ctx, ref.ref)
 	if err != nil {
-		return fmt.Errorf("%s: failed to read %s: %w", ref.where(), ref.ref.uri, err)
+		return nil, fmt.Errorf("%s: failed to read %s: %w", ref.where(), ref.ref.uri, err)
 	}
 
 	settings, err := vaultItemSettings(structType, fields)
 	if err != nil {
-		return fmt.Errorf("%s: %s: %w", ref.where(), ref.ref.uri, err)
+		return nil, fmt.Errorf("%s: %s: %w", ref.where(), ref.ref.uri, err)
 	}
 
 	keys := make([]string, 0, len(settings))
@@ -418,27 +420,27 @@ func fillFromExternalVault(ctx context.Context, target reflect.Value, ref extern
 	mapping := &yaml.Node{Kind: yaml.MappingNode}
 	for _, key := range keys {
 		if field, ok := yamlFieldValue(target.Elem(), key); ok && !field.IsZero() {
-			return fmt.Errorf("%s: '%s' is set both in the config file and in %s, remove it from one of them", ref.where(), key, ref.ref.uri)
+			return nil, fmt.Errorf("%s: '%s' is set both in the config file and in %s, remove it from one of them", ref.where(), key, ref.ref.uri)
 		}
 		if usesThisMachine(ref.connType, key) {
-			return fmt.Errorf("%s: '%s' can't be read from %s because it makes Bruin use a file, folder or login on this machine; keep it in the config file", ref.where(), key, ref.ref.uri)
+			return nil, fmt.Errorf("%s: '%s' can't be read from %s because it makes Bruin use a file, folder or login on this machine; keep it in the config file", ref.where(), key, ref.ref.uri)
 		}
 		if securitySettings[key] {
-			return fmt.Errorf("%s: '%s' can't be read from %s because it controls how the connection is secured; keep it in the config file", ref.where(), key, ref.ref.uri)
+			return nil, fmt.Errorf("%s: '%s' can't be read from %s because it controls how the connection is secured; keep it in the config file", ref.where(), key, ref.ref.uri)
 		}
 
 		fieldType, _ := yamlFieldType(structType, key)
 		value, err := scalarNodeForType(settings[key], dereferenceType(fieldType))
 		if err != nil {
-			return fmt.Errorf("%s: field '%s' in %s is not a valid %s", ref.where(), key, ref.ref.uri, dereferenceType(fieldType).Kind())
+			return nil, fmt.Errorf("%s: field '%s' in %s is not a valid %s", ref.where(), key, ref.ref.uri, dereferenceType(fieldType).Kind())
 		}
 		mapping.Content = append(mapping.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, value)
 	}
 
 	if err := mapping.Decode(target.Interface()); err != nil {
-		return fmt.Errorf("%s: could not apply the fields from %s", ref.where(), ref.ref.uri)
+		return nil, fmt.Errorf("%s: could not apply the fields from %s", ref.where(), ref.ref.uri)
 	}
-	return nil
+	return settings, nil
 }
 
 // machineSettings make Bruin use something on this machine: a file it opens or uploads, a folder it writes to,

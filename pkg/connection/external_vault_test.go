@@ -37,6 +37,7 @@ func fakeOnePasswordCLI(t *testing.T, items map[string]string) func() []string {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "op"), []byte(script.String()), 0o755)) //nolint:gosec // the stand-in CLI has to be executable
 
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("BRUIN_HOME", t.TempDir())
 	return func() []string {
 		buf, err := os.ReadFile(calls)
 		if os.IsNotExist(err) {
@@ -228,4 +229,38 @@ environments:
 
 	require.NotNil(t, manager.GetConnection("late"))
 	assert.Equal(t, mask.Mask, masker.Mask("read-during-the-run"))
+}
+
+//nolint:paralleltest // t.Setenv puts the stand-in op on PATH.
+func TestPreviewsUseWhatTheLastReadOfTheItemHeld(t *testing.T) {
+	calls := fakeOnePasswordCLI(t, map[string]string{
+		"previewvault/warehouse": `{"fields":[{"label":"host","value":"ch.internal"},{"label":"password","value":"s3cret"},{"label":"cluster","value":"replicas"}]}`,
+	})
+	const content = `
+default_environment: default
+environments:
+  default:
+    connections:
+      clickhouse:
+        - name: warehouse
+          bruin_external_vault: op://previewvault/warehouse
+`
+	first := loadVaultConfig(t, content)
+	assert.Empty(t, first.PreviewOf(first.SelectedEnvironment.Connections.GetConnection("warehouse")).(*config.ClickHouseConnection).Cluster, "nothing is remembered before the item is read")
+
+	_, err := first.ExternalVaultConnection(t.Context(), "warehouse")
+	require.NoError(t, err)
+
+	later := loadVaultConfig(t, content)
+	preview, ok := later.PreviewOf(later.SelectedEnvironment.Connections.GetConnection("warehouse")).(*config.ClickHouseConnection)
+	require.True(t, ok)
+	assert.Equal(t, "replicas", preview.Cluster)
+	assert.Empty(t, preview.Host)
+	assert.Empty(t, preview.Password)
+	assert.Equal(t, []string{"previewvault/warehouse"}, calls(), "previews never read the item")
+
+	remembered, err := os.ReadFile(filepath.Join(os.Getenv("BRUIN_HOME"), "external_vault_previews.json"))
+	require.NoError(t, err)
+	assert.NotContains(t, string(remembered), "s3cret")
+	assert.NotContains(t, string(remembered), "ch.internal")
 }

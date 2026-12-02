@@ -419,7 +419,7 @@ func buildAssetDatabaseMap(inputPath string, foundPipeline *pipeline.Pipeline) m
 		if err != nil || connName == "" {
 			continue
 		}
-		if db := connectionDatabase(cm.SelectedEnvironment.Connections.GetConnection(connName)); db != "" {
+		if db := connectionDatabase(cm.PreviewOf(cm.SelectedEnvironment.Connections.GetConnection(connName))); db != "" {
 			result[asset.Name] = db
 		}
 	}

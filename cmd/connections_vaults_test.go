@@ -22,6 +22,7 @@ func fakeOnePasswordCLI(t *testing.T, script string) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "op"), []byte("#!/bin/sh\n"+script+"\n"), 0o755)) //nolint:gosec // the stand-in CLI has to be executable
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("BRUIN_HOME", t.TempDir())
 }
 
 // runConnectionsCommand runs "bruin connections <args>" and returns its output and exit code.
