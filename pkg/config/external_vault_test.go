@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/spf13/afero"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 // fakeOnePassword stands in for the op CLI; items are keyed by the full op:// reference.
@@ -558,6 +560,36 @@ func TestTheConfigAsJSONShowsEachLink(t *testing.T) {
 	out, err := json.Marshal(cfg)
 	require.NoError(t, err)
 	assert.Contains(t, string(out), `"bruin_external_vault":"op://Private/bruin-my-pg"`)
+}
+
+func TestEveryConnectionTypeCarriesItsLink(t *testing.T) {
+	t.Parallel()
+
+	connectionsType := reflect.TypeOf(Connections{})
+	for i := range connectionsType.NumField() {
+		field := connectionsType.Field(i)
+		if !field.IsExported() || field.Type.Kind() != reflect.Slice {
+			continue
+		}
+		connType, _ := yamlTagName(field)
+		t.Run(connType, func(t *testing.T) {
+			t.Parallel()
+
+			conn := reflect.New(field.Type.Elem())
+			require.NoError(t, yaml.Unmarshal([]byte("name: c\nbruin_external_vault: op://v/i\n"), conn.Interface()), "the type must accept bruin_external_vault")
+			require.Equal(t, "op://v/i", externalVaultOf(conn), "the type must include ExternalVaultLink")
+
+			saved, err := yaml.Marshal(conn.Interface())
+			require.NoError(t, err)
+			reloaded := reflect.New(field.Type.Elem())
+			require.NoError(t, yaml.Unmarshal(saved, reloaded.Interface()))
+			require.Equal(t, "op://v/i", externalVaultOf(reloaded), "saving must keep the link: %s", saved)
+
+			listed, err := json.Marshal(conn.Interface())
+			require.NoError(t, err)
+			require.Contains(t, string(listed), `"bruin_external_vault":"op://v/i"`, "the JSON output must show the link")
+		})
+	}
 }
 
 func TestEveryConnectionTypeKeepsItsLinkWhenSavedAndListed(t *testing.T) {
