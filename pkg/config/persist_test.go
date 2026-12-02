@@ -231,6 +231,46 @@ func TestSavingKeepsTheFilesIndentation(t *testing.T) {
 	assert.Contains(t, saved, "\n  default:\n    connections:\n")
 }
 
+//nolint:paralleltest // it sets DB_PASSWORD.
+func TestSavingSeveralClonesEachUseTheirOwnSource(t *testing.T) {
+	t.Setenv("A_PASSWORD", "same")
+	t.Setenv("B_PASSWORD", "same")
+	content := `default_environment: b
+environments:
+  a:
+    connections:
+      postgres:
+        - name: pg
+          password: ${A_PASSWORD}
+  b:
+    connections:
+      postgres:
+        - name: pg
+          password: ${B_PASSWORD}
+`
+	saved := editAndSave(t, content, func(cfg *Config) error {
+		if err := cfg.CloneEnvironment("a", "copy", ""); err != nil {
+			return err
+		}
+		if err := cfg.DeleteEnvironment("a"); err != nil {
+			return err
+		}
+		return cfg.CloneEnvironment("b", "a", "")
+	})
+	var reloaded struct {
+		Environments map[string]struct {
+			Connections struct {
+				Postgres []struct {
+					Password string `yaml:"password"`
+				} `yaml:"postgres"`
+			} `yaml:"connections"`
+		} `yaml:"environments"`
+	}
+	require.NoError(t, yaml.Unmarshal([]byte(saved), &reloaded), saved)
+	assert.Equal(t, "${A_PASSWORD}", reloaded.Environments["copy"].Connections.Postgres[0].Password, saved)
+	assert.Equal(t, "${B_PASSWORD}", reloaded.Environments["a"].Connections.Postgres[0].Password, saved)
+}
+
 func countOccurrences(s, part string) int {
 	count := 0
 	for i := 0; i+len(part) <= len(s); i++ {

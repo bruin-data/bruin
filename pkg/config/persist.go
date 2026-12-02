@@ -3,6 +3,8 @@ package config
 import (
 	"bytes"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -98,17 +100,31 @@ func copyEnvironmentOrigins(raw, loaded *yaml.Node, origins map[string]string) {
 	if rawEnvs == nil || loadedEnvs == nil || rawEnvs.Kind != yaml.MappingNode || loadedEnvs.Kind != yaml.MappingNode {
 		return
 	}
-	for env, origin := range origins {
+	// Every source is copied before any destination is replaced, since a destination can also be another one's source.
+	type source struct {
+		origin      string
+		raw, loaded *yaml.Node
+	}
+	sources := map[string]source{}
+	envs := slices.Sorted(maps.Keys(origins))
+	for _, env := range envs {
+		origin := origins[env]
 		rawOrigin, loadedOrigin := mappingValue(rawEnvs, origin), mappingValue(loadedEnvs, origin)
-		if env == origin || rawOrigin == nil || loadedOrigin == nil {
+		if env != origin && rawOrigin != nil && loadedOrigin != nil {
+			sources[env] = source{origin, copyYAML(rawOrigin), copyYAML(loadedOrigin)}
+		}
+	}
+	for _, env := range envs {
+		src, ok := sources[env]
+		if !ok {
 			continue
 		}
 		// An environment of that name in the file was deleted before the copy took its place.
 		removeKey(rawEnvs, env)
 		removeKey(loadedEnvs, env)
 		key := yamlKey(env)
-		insertAfterKey(rawEnvs, origin, key, copyYAML(rawOrigin))
-		loadedEnvs.Content = append(loadedEnvs.Content, key, copyYAML(loadedOrigin))
+		insertAfterKey(rawEnvs, src.origin, key, src.raw)
+		loadedEnvs.Content = append(loadedEnvs.Content, key, src.loaded)
 	}
 }
 
