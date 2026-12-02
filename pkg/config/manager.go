@@ -345,6 +345,13 @@ type Config struct {
 
 	vaultFetcher secretItemFetcher
 
+	// rawYAML is the config file as written and loadedYAML the config as loaded from it, so saving rewrites
+	// only what changed.
+	rawYAML        []byte
+	loadedYAML     []byte
+	fromEnvContent bool
+	edits          configEdits
+
 	DefaultEnvironmentName  string                 `yaml:"default_environment" json:"default_environment_name" mapstructure:"default_environment_name"`
 	SelectedEnvironmentName string                 `yaml:"-" json:"selected_environment_name" mapstructure:"selected_environment_name"`
 	SelectedEnvironment     *Environment           `yaml:"-" json:"selected_environment" mapstructure:"selected_environment"`
@@ -415,7 +422,37 @@ func (c *Config) Persist() error {
 }
 
 func (c *Config) PersistToFs(fs afero.Fs) error {
-	return path2.WriteSecretYaml(fs, c.path, c)
+	out, err := c.ToYAML()
+	if err != nil {
+		return err
+	}
+	if err := path2.WriteSecretFile(fs, c.path, out); err != nil {
+		return errors2.Wrapf(err, "failed to write YAML file to %s", c.path)
+	}
+	return nil
+}
+
+// ToYAML renders the config file as saving writes it: entries that didn't change keep the file's own text.
+func (c *Config) ToYAML() ([]byte, error) {
+	if c.fromEnvContent {
+		return nil, errConfigFromEnvironment
+	}
+	current, err := yaml.Marshal(c)
+	if err != nil {
+		return nil, errors2.Wrapf(err, "failed to marshal object to yaml")
+	}
+	if c.rawYAML == nil {
+		return current, nil
+	}
+	return keepUnchangedYAML(c.rawYAML, c.loadedYAML, current, c.edits)
+}
+
+func (c *Config) rememberFile(raw []byte) {
+	loaded, err := yaml.Marshal(c)
+	if err != nil {
+		return
+	}
+	c.rawYAML, c.loadedYAML = raw, loaded
 }
 
 func (c *Config) SelectEnvironment(name string) error {
@@ -464,11 +501,13 @@ func hasAnchoredLocalPathPrefix(path string) bool {
 
 func LoadFromFileOrEnv(fs afero.Fs, path string) (*Config, error) {
 	var config Config
+	var fileYAML []byte
 	envConfig := os.Getenv("BRUIN_CONFIG_FILE_CONTENT")
 	if envConfig != "" {
 		if err := decodeConfigYAML([]byte(envConfig), &config); err != nil {
 			return nil, err
 		}
+		config.fromEnvContent = true
 	} else {
 		buf, err := readConfigYAML(fs, path)
 		if err != nil {
@@ -477,6 +516,7 @@ func LoadFromFileOrEnv(fs afero.Fs, path string) (*Config, error) {
 		if err := decodeConfigYAML(buf, &config); err != nil {
 			return nil, err
 		}
+		fileYAML = buf
 	}
 
 	config.fs = fs
@@ -602,6 +642,10 @@ func LoadFromFileOrEnv(fs afero.Fs, path string) (*Config, error) {
 	err = config.SelectEnvironment(config.DefaultEnvironmentName)
 	if err != nil {
 		return nil, fmt.Errorf("failed to select default environment: %w", err)
+	}
+
+	if fileYAML != nil {
+		config.rememberFile(fileYAML)
 	}
 
 	return &config, nil
@@ -855,6 +899,7 @@ func LoadOrCreateWithoutPathAbsolutization(fs afero.Fs, path string) (*Config, e
 		if err != nil {
 			return nil, fmt.Errorf("failed to select default environment: %w", err)
 		}
+		config.rememberFile(buf)
 
 		return &config, ensureConfigIsInGitignore(fs, path)
 	}
@@ -2122,6 +2167,8 @@ func (c *Config) AddConnection(environmentName, name, connType string, creds map
 		c.SelectedEnvironment.Connections.buildConnectionKeyMap()
 	}
 
+	c.markRewritten(environmentName, connType, name)
+
 	return nil
 }
 
@@ -2906,6 +2953,7 @@ func (c *Config) UpdateEnvironment(oldName, newName, schemaPrefix string) error 
 		c.Environments[newName] = env
 		// Remove old name
 		delete(c.Environments, oldName)
+		c.renameEnvironmentEdits(oldName, newName)
 
 		// Update selected environment if it was the one being renamed
 		if c.SelectedEnvironmentName == oldName {
@@ -3021,6 +3069,7 @@ func (c *Config) CloneEnvironment(sourceName, targetName, schemaPrefix string) e
 	}
 
 	c.Environments[targetName] = targetEnv
+	c.copyEnvironmentEdits(sourceName, targetName)
 
 	return nil
 }
