@@ -1,6 +1,7 @@
 package config
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -63,4 +64,38 @@ func TestUpdateConnectionRefusesWithoutChangingAnything(t *testing.T) {
 			assert.True(t, cfg.Environments["default"].Connections.Exists("plain_pg"))
 		})
 	}
+}
+
+func TestEveryConnectionTypeCanBeAddedUpdatedAndDeleted(t *testing.T) {
+	t.Parallel()
+
+	connectionsType := reflect.TypeOf(Connections{})
+	for i := range connectionsType.NumField() {
+		field := connectionsType.Field(i)
+		if !field.IsExported() || field.Type.Kind() != reflect.Slice {
+			continue
+		}
+		connType, _ := yamlTagName(field)
+		t.Run(connType, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := &Config{Environments: map[string]Environment{"default": {Connections: &Connections{}}}}
+			require.NoError(t, cfg.AddConnection("default", "first", connType, map[string]interface{}{}))
+			require.NoError(t, cfg.UpdateConnection("default", "first", "second", map[string]interface{}{}))
+			require.NoError(t, cfg.DeleteConnection("default", "second"))
+			assert.Empty(t, cfg.Environments["default"].Connections.ConnectionsSummaryList())
+		})
+	}
+}
+
+func TestAFailedUpdateKeepsTheOriginal(t *testing.T) {
+	t.Parallel()
+
+	cfg, _ := loadForEditing(t)
+	creds := map[string]interface{}{"max_concurrent_assets": 0}
+	require.Error(t, cfg.UpdateConnection("default", "my_pg", "", creds))
+	assert.True(t, cfg.Environments["default"].Connections.Exists("my_pg"))
+	assert.Equal(t, map[string]interface{}{"max_concurrent_assets": 0}, creds, "the caller's map is not changed")
+
+	require.NoError(t, cfg.UpdateConnection("default", "plain_pg", "", nil), "nil settings mean an empty connection")
 }

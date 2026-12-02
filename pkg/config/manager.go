@@ -2156,6 +2156,34 @@ func (c *Config) AddConnection(environmentName, name, connType string, creds map
 		}
 		conn.Name = name
 		env.Connections.BreezyHR = append(env.Connections.BreezyHR, conn)
+	case "couchbase":
+		var conn CouchbaseConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Couchbase = append(env.Connections.Couchbase, conn)
+	case "cursor":
+		var conn CursorConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Cursor = append(env.Connections.Cursor, conn)
+	case "allium":
+		var conn AlliumConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Allium = append(env.Connections.Allium, conn)
+	case "socrata":
+		var conn SocrataConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Socrata = append(env.Connections.Socrata, conn)
 	default:
 		return fmt.Errorf("unsupported connection type: %s", connType)
 	}
@@ -2592,6 +2620,16 @@ func (c *Config) DeleteConnection(environmentName, connectionName string) error 
 		env.Connections.PitchAPI = removeConnection(env.Connections.PitchAPI, connectionName)
 	case "breezyhr":
 		env.Connections.BreezyHR = removeConnection(env.Connections.BreezyHR, connectionName)
+	case "couchbase":
+		env.Connections.Couchbase = removeConnection(env.Connections.Couchbase, connectionName)
+	case "cursor":
+		env.Connections.Cursor = removeConnection(env.Connections.Cursor, connectionName)
+	case "allium":
+		env.Connections.Allium = removeConnection(env.Connections.Allium, connectionName)
+	case "socrata":
+		env.Connections.Socrata = removeConnection(env.Connections.Socrata, connectionName)
+	case "revenuecat":
+		env.Connections.RevenueCat = removeConnection(env.Connections.RevenueCat, connectionName)
 	default:
 		return fmt.Errorf("unsupported connection type: %s", connType)
 	}
@@ -2626,19 +2664,26 @@ func (c *Config) UpdateConnection(environmentName, name, newName string, creds m
 	}
 
 	connType := env.Connections.ConnectionsSummaryList()[name]
-	if _, given := creds[externalVaultKey]; !given {
+	settings := maps.Clone(creds)
+	if settings == nil {
+		settings = map[string]interface{}{}
+	}
+	if _, given := settings[externalVaultKey]; !given {
 		if linked, ok := env.Connections.GetConnection(name).(interface{ GetExternalVault() string }); ok && linked.GetExternalVault() != "" {
-			creds[externalVaultKey] = linked.GetExternalVault()
+			settings[externalVaultKey] = linked.GetExternalVault()
 		}
 	}
-	if err := validateExternalVaultCredential(connType, creds); err != nil {
+
+	// The replacement is built on a scratch config first, so a failure leaves the original in place.
+	scratch := Config{Environments: map[string]Environment{environmentName: {Connections: &Connections{}}}}
+	if err := scratch.AddConnection(environmentName, newName, connType, maps.Clone(settings)); err != nil {
 		return err
 	}
 
 	if err := c.DeleteConnection(environmentName, name); err != nil {
 		return err
 	}
-	return c.AddConnection(environmentName, newName, connType, creds)
+	return c.AddConnection(environmentName, newName, connType, settings)
 }
 
 type Named interface {
