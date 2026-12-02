@@ -72,6 +72,12 @@ type vaultInfo struct {
 	Name string `json:"name"`
 }
 
+// accountScoped is the optional part of a vaultProvider whose links depend on which account is used, so the same
+// link can name different items.
+type accountScoped interface {
+	account() string
+}
+
 // vaultLister is the optional part of a vaultProvider that lists the vaults the user can open.
 type vaultLister interface {
 	ListVaults(ctx context.Context) ([]vaultInfo, error)
@@ -333,7 +339,7 @@ func (c *Config) ExternalVaultConnection(ctx context.Context, name string) (*Con
 	if err != nil {
 		return nil, err
 	}
-	c.previews().remember(ref.uri, settings)
+	c.previews().remember(previewKey(ref, list.Index(0).Type()), settings)
 
 	env := *c.SelectedEnvironment
 	env.Connections = connections

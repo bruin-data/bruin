@@ -54,7 +54,8 @@ func TestClickHouseClusterForRender(t *testing.T) {
 func TestClickHouseClusterForRenderUsesTheRememberedCluster(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("BRUIN_HOME", home)
-	remembered := `{"op://Eng/warehouse": {"cluster": "replicas", "password": "planted"}}`
+	t.Setenv("OP_ACCOUNT", "")
+	remembered := `{"ClickHouseConnection op://Eng/warehouse": {"cluster": "replicas", "password": "planted"}}`
 	require.NoError(t, os.WriteFile(filepath.Join(home, "external_vault_previews.json"), []byte(remembered), 0o600))
 
 	cm := &config.Config{SelectedEnvironment: &config.Environment{Connections: &config.Connections{

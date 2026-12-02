@@ -17,6 +17,13 @@ func preview(cfg *Config, name string) any {
 	return cfg.PreviewOf(cfg.SelectedEnvironment.Connections.GetConnection(name))
 }
 
+func keyFor(t *testing.T, uri string, conn any) string {
+	t.Helper()
+	ref, err := parseExternalVaultRef(uri)
+	require.NoError(t, err)
+	return previewKey(ref, reflect.TypeOf(conn))
+}
+
 func memoryPreviewCache() *previewCache {
 	return &previewCache{fs: afero.NewMemMapFs(), path: func() (string, error) { return memoryPreviewCachePath, nil }}
 }
@@ -44,7 +51,7 @@ func TestReadingALinkedItemRemembersOnlyItsPreviewSettings(t *testing.T) {
 	cfg := loadWithVault(t, previewConfig, vault)
 
 	assert.Equal(t, "s3cret", vaultPostgres(t, cfg, "linked_pg").Password)
-	assert.Equal(t, map[string]string{"database": "analytics"}, cfg.previews().recall("op://Private/analytics"))
+	assert.Equal(t, map[string]string{"database": "analytics"}, cfg.previews().recall(keyFor(t, "op://Private/analytics", PostgresConnection{})))
 
 	saved, err := afero.ReadFile(cfg.previewCache.fs, memoryPreviewCachePath)
 	require.NoError(t, err)
@@ -87,8 +94,8 @@ func TestPreviewOfFillsEmptySettingsFromWhatWasRemembered(t *testing.T) {
 	vault, op := fakeVaults(nil)
 	cfg := loadWithVault(t, previewConfig, vault)
 	require.NoError(t, cfg.previewCache.write(map[string]map[string]string{
-		"op://Private/analytics": {"database": "remembered_db", "password": "planted"},
-		"op://Private/other":     {"database": "from_item"},
+		keyFor(t, "op://Private/analytics", PostgresConnection{}): {"database": "remembered_db", "password": "planted"},
+		keyFor(t, "op://Private/other", PostgresConnection{}):     {"database": "from_item"},
 	}))
 
 	linked, ok := preview(cfg, "linked_pg").(*PostgresConnection)
@@ -141,4 +148,44 @@ func TestPreviewSettingsAreNeverSecrets(t *testing.T) {
 	for name := range previewSettings {
 		assert.True(t, found[name], "%s is not a setting of any connection type", name)
 	}
+}
+
+func TestEachConnectionTypeRemembersItsOwnSettingsFromASharedItem(t *testing.T) {
+	t.Parallel()
+
+	config := `
+environments:
+  default:
+    connections:
+      clickhouse:
+        - name: warehouse
+          bruin_external_vault: op://Private/shared
+      athena:
+        - name: lake
+          bruin_external_vault: op://Private/shared
+`
+	vault, _ := fakeVaults(map[string]map[string]string{
+		"op://Private/shared": {"cluster": "replicas", "query_results_path": "s3://results"},
+	})
+	cfg := loadWithVault(t, config, vault)
+	for _, name := range []string{"warehouse", "lake"} {
+		_, err := cfg.ExternalVaultConnection(t.Context(), name)
+		require.NoError(t, err)
+	}
+
+	assert.Equal(t, "replicas", preview(cfg, "warehouse").(*ClickHouseConnection).Cluster)
+	assert.Equal(t, "s3://results", preview(cfg, "lake").(*AthenaConnection).QueryResultsPath)
+}
+
+//nolint:paralleltest // t.Setenv switches the 1Password account.
+func TestPreviewsOfOneAccountAreNotUsedForAnother(t *testing.T) {
+	t.Setenv("OP_ACCOUNT", "work")
+	vault, _ := fakeVaults(map[string]map[string]string{"op://Private/analytics": {"database": "work_db"}})
+	cfg := loadWithVault(t, previewConfig, vault)
+	_, err := cfg.ExternalVaultConnection(t.Context(), "linked_pg")
+	require.NoError(t, err)
+	assert.Equal(t, "work_db", preview(cfg, "linked_pg").(*PostgresConnection).Database)
+
+	t.Setenv("OP_ACCOUNT", "personal")
+	assert.Empty(t, preview(cfg, "linked_pg").(*PostgresConnection).Database)
 }

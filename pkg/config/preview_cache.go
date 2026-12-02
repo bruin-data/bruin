@@ -28,7 +28,7 @@ const (
 	maxPreviewCacheSize = 1 << 20
 )
 
-// previewCache holds each linked item's preview settings, keyed by link, in a file in Bruin's home folder.
+// previewCache holds linked items' preview settings, keyed by previewKey, in a file in Bruin's home folder.
 type previewCache struct {
 	fs   afero.Fs
 	path func() (string, error)
@@ -135,6 +135,16 @@ func (p *previewCache) write(all map[string]map[string]string) error {
 	return nil
 }
 
+// previewKey names an item's entry: the same link can name another item under another account, and each connection
+// type reads its own settings from an item.
+func previewKey(ref externalVaultRef, connType reflect.Type) string {
+	key := connType.Name() + " " + ref.uri
+	if scoped, ok := defaultVaultProviders[ref.scheme].(accountScoped); ok && scoped.account() != "" {
+		key += " account=" + scoped.account()
+	}
+	return key
+}
+
 func (c *Config) previews() *previewCache {
 	if c.previewCache != nil {
 		return c.previewCache
@@ -155,7 +165,7 @@ func (c *Config) PreviewOf(conn any) any {
 	if err != nil {
 		return conn
 	}
-	remembered := c.previews().recall(ref.uri)
+	remembered := c.previews().recall(previewKey(ref, value.Elem().Type()))
 	if len(remembered) == 0 {
 		return conn
 	}

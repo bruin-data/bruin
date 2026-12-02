@@ -72,7 +72,7 @@ Values read from 1Password are never written back to `.bruin.yml`, and commands 
 
 Lineage and `bruin render` read a few settings without opening the connection: `database`, `catalog` and `project_id` for column lineage, `query_results_path` for Athena, `cluster` for ClickHouse and `storage_uri` for BigQuery Iceberg tables. They can live in the item.
 
-Each time Bruin reads an item, it remembers those settings, and only those, in `external_vault_previews.json` in Bruin's home folder (`~/.bruin`, or `BRUIN_HOME`). On macOS and Linux the file is readable only by you. Lineage and render use them from there, so they never contact 1Password. Until Bruin has read the item once, for example with `bruin connections test`, they go without them. After a change in 1Password, they use the old value until Bruin next reads the item.
+Each time Bruin reads an item, it remembers those settings, and only those, in `external_vault_previews.json` in Bruin's home folder (`~/.bruin`, or `BRUIN_HOME`). On macOS and Linux the file is readable only by you. Lineage and render use them from there, so they never contact 1Password. Until Bruin has read the item once, for example with `bruin connections test`, they go without them. After a change in 1Password, they use the old value until Bruin next reads the item. Settings are remembered per 1Password account only when `OP_ACCOUNT` picks the account.
 
 The Bruin Cloud connection (`bruin`) can't be linked yet: `bruin login` and the cloud commands read its token from `.bruin.yml`.
 
