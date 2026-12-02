@@ -168,6 +168,32 @@ environments:
 	require.Contains(t, string(configContent), "bruin_external_vault: op://Private/analytics")
 }
 
+func TestMergeTemplateConfigIntoProjectKeepsReferencesAsWritten(t *testing.T) {
+	t.Setenv("DB_PASSWORD", "sup3r-s3cret")
+	targetRoot := t.TempDir()
+	initGitRepository(t, targetRoot)
+	pipelinePath := createExistingPipeline(t, targetRoot)
+	require.NoError(t, os.WriteFile(filepath.Join(targetRoot, ".bruin.yml"), []byte(`default_environment: default
+environments:
+  default:
+    connections:
+      postgres:
+        - name: analytics_pg
+          password: ${DB_PASSWORD}
+`), 0o600))
+	templateConfig, err := loadTemplateBruinConfig("default")
+	require.NoError(t, err)
+
+	summary, err := mergeTemplateConfigIntoProject(pipelinePath, templateConfig)
+	require.NoError(t, err)
+
+	configContent, err := os.ReadFile(summary.path)
+	require.NoError(t, err)
+	require.Contains(t, string(configContent), "name: duckdb-default")
+	require.Contains(t, string(configContent), "password: ${DB_PASSWORD}")
+	require.NotContains(t, string(configContent), "sup3r-s3cret")
+}
+
 func TestInitMergeRejectsCollisionsBeforeWriting(t *testing.T) {
 	targetRoot := t.TempDir()
 	pipelinePath := createExistingPipeline(t, targetRoot)
