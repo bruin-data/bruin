@@ -6,6 +6,7 @@ import (
 	"github.com/spf13/afero"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 const fileWithReferences = `default_environment: default
@@ -238,4 +239,96 @@ func countOccurrences(s, part string) int {
 		}
 	}
 	return count
+}
+
+//nolint:paralleltest // it sets DB_PASSWORD.
+func TestSavingACloneKeepsTheReferencesOfItsOwnSource(t *testing.T) {
+	t.Setenv("A_PASSWORD", "same")
+	t.Setenv("Z_PASSWORD", "same")
+	content := `default_environment: a
+environments:
+  a:
+    connections:
+      postgres:
+        - name: pg
+          password: ${A_PASSWORD}
+  z:
+    connections:
+      postgres:
+        - name: pg
+          password: ${Z_PASSWORD}
+`
+	saved := editAndSave(t, content, func(cfg *Config) error {
+		if err := cfg.CloneEnvironment("z", "z_copy", ""); err != nil {
+			return err
+		}
+		return cfg.UpdateEnvironment("z_copy", "z_renamed", "")
+	})
+	var reloaded struct {
+		Environments map[string]struct {
+			Connections struct {
+				Postgres []struct {
+					Password string `yaml:"password"`
+				} `yaml:"postgres"`
+			} `yaml:"connections"`
+		} `yaml:"environments"`
+	}
+	require.NoError(t, yaml.Unmarshal([]byte(saved), &reloaded), saved)
+	assert.Equal(t, "${Z_PASSWORD}", reloaded.Environments["z_renamed"].Connections.Postgres[0].Password, saved)
+}
+
+//nolint:paralleltest // it sets DB_PASSWORD.
+func TestSavingKeepsTheReferenceOfTheSurvivingSameNamedConnection(t *testing.T) {
+	content := `environments:
+  default:
+    connections:
+      postgres:
+        - name: a
+          password: literal
+        - name: a
+          password: ${DB_PASSWORD}
+`
+	saved := editAndSave(t, content, func(cfg *Config) error {
+		return cfg.DeleteConnection("default", "a")
+	})
+	assert.Contains(t, saved, "password: ${DB_PASSWORD}")
+	assert.NotContains(t, saved, "literal")
+}
+
+//nolint:paralleltest // it sets DB_PASSWORD.
+func TestSavingTwiceKeepsAnEnvironmentNamedLikeAMergeKey(t *testing.T) {
+	fs := afero.NewMemMapFs()
+	require.NoError(t, afero.WriteFile(fs, "/project/.bruin.yml", []byte(fileWithReferences), 0o600))
+	for range 2 {
+		cfg, err := LoadOrCreate(fs, "/project/.bruin.yml")
+		require.NoError(t, err)
+		if _, ok := cfg.Environments["<<"]; !ok {
+			require.NoError(t, cfg.AddEnvironment("<<", ""))
+		}
+		require.NoError(t, cfg.Persist())
+	}
+	saved, err := afero.ReadFile(fs, "/project/.bruin.yml")
+	require.NoError(t, err)
+	var cfg Config
+	require.NoError(t, decodeConfigYAML(saved, &cfg), string(saved))
+	assert.Contains(t, cfg.Environments, "<<", string(saved))
+	assert.Contains(t, cfg.Environments, "default", string(saved))
+}
+
+//nolint:paralleltest // it sets DB_PASSWORD.
+func TestSavingWritesAReplacedConnectionFromItsNewSettings(t *testing.T) {
+	t.Setenv("DB_PASSWORD", "oldsecret")
+	fs := afero.NewMemMapFs()
+	require.NoError(t, afero.WriteFile(fs, "/project/.bruin.yml", []byte(fileWithReferences), 0o600))
+	cfg, err := LoadOrCreate(fs, "/project/.bruin.yml")
+	require.NoError(t, err)
+
+	require.NoError(t, cfg.DeleteConnection("default", "kept_pg"))
+	require.NoError(t, cfg.AddConnection("default", "kept_pg", "postgres", map[string]interface{}{"host": "db.internal", "password": "oldsecret"}))
+	require.NoError(t, cfg.Persist())
+
+	saved, err := afero.ReadFile(fs, "/project/.bruin.yml")
+	require.NoError(t, err)
+	assert.Contains(t, string(saved), "password: oldsecret", "the value the user gave replaces the reference")
+	assert.NotContains(t, string(saved), "${DB_PASSWORD}")
 }

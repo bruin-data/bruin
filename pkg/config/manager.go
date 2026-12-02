@@ -350,6 +350,7 @@ type Config struct {
 	rawYAML        []byte
 	loadedYAML     []byte
 	fromEnvContent bool
+	edits          configEdits
 
 	DefaultEnvironmentName  string                 `yaml:"default_environment" json:"default_environment_name" mapstructure:"default_environment_name"`
 	SelectedEnvironmentName string                 `yaml:"-" json:"selected_environment_name" mapstructure:"selected_environment_name"`
@@ -428,7 +429,6 @@ func (c *Config) PersistToFs(fs afero.Fs) error {
 	if err := path2.WriteSecretFile(fs, c.path, out); err != nil {
 		return errors2.Wrapf(err, "failed to write YAML file to %s", c.path)
 	}
-	c.rememberFile(out)
 	return nil
 }
 
@@ -444,7 +444,7 @@ func (c *Config) ToYAML() ([]byte, error) {
 	if c.rawYAML == nil {
 		return current, nil
 	}
-	return keepUnchangedYAML(c.rawYAML, c.loadedYAML, current)
+	return keepUnchangedYAML(c.rawYAML, c.loadedYAML, current, c.edits)
 }
 
 func (c *Config) rememberFile(raw []byte) {
@@ -2167,6 +2167,8 @@ func (c *Config) AddConnection(environmentName, name, connType string, creds map
 		c.SelectedEnvironment.Connections.buildConnectionKeyMap()
 	}
 
+	c.markRewritten(environmentName, connType, name)
+
 	return nil
 }
 
@@ -2951,6 +2953,7 @@ func (c *Config) UpdateEnvironment(oldName, newName, schemaPrefix string) error 
 		c.Environments[newName] = env
 		// Remove old name
 		delete(c.Environments, oldName)
+		c.renameEnvironmentEdits(oldName, newName)
 
 		// Update selected environment if it was the one being renamed
 		if c.SelectedEnvironmentName == oldName {
@@ -3066,6 +3069,7 @@ func (c *Config) CloneEnvironment(sourceName, targetName, schemaPrefix string) e
 	}
 
 	c.Environments[targetName] = targetEnv
+	c.copyEnvironmentEdits(sourceName, targetName)
 
 	return nil
 }

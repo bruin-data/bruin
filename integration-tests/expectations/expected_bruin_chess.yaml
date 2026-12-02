@@ -2,9 +2,6 @@ default_environment: default
 environments:
     default:
         connections:
-            duckdb:
-                - name: duckdb-default
-                  path: duckdb.db
             clickhouse:
                 - name: clickhouse-default
                   username: username
@@ -12,6 +9,9 @@ environments:
                   host: 127.0.0.1
                   port: 19000
                   database: default
+            duckdb:
+                - name: duckdb-default
+                  path: duckdb.db
             chess:
                 - name: chess-default
                   players:
