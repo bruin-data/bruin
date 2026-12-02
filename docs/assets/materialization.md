@@ -762,7 +762,7 @@ Strategies fall into four groups:
 - **Data Vault** (`datavault_hub`, `datavault_link`, `datavault_satellite`) load a Raw Data Vault.
 
 > [!IMPORTANT]
-> Incremental and SCD2 strategies write into an existing table. When the table does not exist yet, Bruin creates it from the query on the [first run](#first-run), on every platform except Dremio. On Dremio, do the first run with `--full-refresh`. The Data Vault strategies always create their target.
+> Incremental and SCD2 strategies write into an existing table. When the table does not exist yet, Bruin creates it from the query on the [first run](#first-run). The Data Vault strategies always create their target.
 
 ### Full rebuilds
 
@@ -1673,7 +1673,7 @@ Every platform below supports views and the `create+replace`, `truncate+insert`,
 | [Doris](../platforms/doris.md) | ✅ | ✅ | ❌ | ❌ | ❌ | ✅ |
 | [StarRocks](../platforms/starrocks.md) | ✅ | ✅ | ❌ | ❌ | ❌ | ✅ |
 | [Trino](../platforms/trino.md) | ❌ | ✅ | ❌ | ❌ | ❌ | ✅ |
-| [Dremio](../platforms/dremio.md) | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| [Dremio](../platforms/dremio.md) | ❌ | ✅ | ❌ | ❌ | ❌ | ✅ |
 | [Sail](../platforms/sail.md) | ❌ | ✅ | ❌ | ❌ | ❌ | ✅ |
 
 ### Platform notes
@@ -1706,6 +1706,7 @@ On the [first run](#first-run):
 - **Vertica** counts a one-part asset name as existing when any schema has a relation with that name, because Vertica resolves the name through the `search_path`. Use a `schema.table` name to have Bruin create the table.
 - **Doris and StarRocks** check for the table only when the session is in the `internal` (Doris) or `default_catalog` (StarRocks) catalog. In other catalogs, Bruin runs the strategy as usual, so do the first run with `--full-refresh`.
 - **Vitess and PlanetScale** connections are not checked; do the first run with `--full-refresh`.
+- **Dremio** looks for the table by selecting zero rows from its path. If Dremio reports that the path or one of its folders is not found, Bruin confirms in `information_schema` that nothing is listed there before creating the table. Assets with a one-part name are not checked, because Dremio resolves them against a context Bruin does not set; use a `folder.table` name.
 
 Other differences:
 

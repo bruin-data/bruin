@@ -2310,7 +2310,7 @@ func SetupExecutors(
 		}
 		dremioOperator := dremio.NewBasicOperator(conn, dremioFileExtractor, fullRefresh, hoister, parser)
 		dremioCheckRunner := athena.NewColumnCheckOperator(conn)
-		mainExecutors[pipeline.AssetTypeDremioQuery][scheduler.TaskInstanceTypeMain] = dremioOperator
+		mainExecutors[pipeline.AssetTypeDremioQuery][scheduler.TaskInstanceTypeMain] = autocreate.Wrap(dremioOperator, conn)
 		mainExecutors[pipeline.AssetTypeDremioQuery][scheduler.TaskInstanceTypeColumnCheck] = dremioCheckRunner
 		mainExecutors[pipeline.AssetTypeDremioQuery][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 
