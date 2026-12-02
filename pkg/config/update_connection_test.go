@@ -99,3 +99,17 @@ func TestAFailedUpdateKeepsTheOriginal(t *testing.T) {
 
 	require.NoError(t, cfg.UpdateConnection("default", "plain_pg", "", nil), "nil settings mean an empty connection")
 }
+
+func TestUpdateConnectionRefusesANameUsedTwice(t *testing.T) {
+	t.Parallel()
+
+	cfg := &Config{Environments: map[string]Environment{"default": {Connections: &Connections{
+		Postgres: []PostgresConnection{
+			{ConnectionMetadata: ConnectionMetadata{Name: "db"}, Host: "first"},
+			{ConnectionMetadata: ConnectionMetadata{Name: "db"}, Host: "second"},
+		},
+	}}}}
+	err := cfg.UpdateConnection("default", "db", "", map[string]interface{}{"bruin_external_vault": "op://Private/db"})
+	require.ErrorContains(t, err, "connection 'db' is defined more than once in environment 'default'")
+	assert.Len(t, cfg.Environments["default"].Connections.Postgres, 2)
+}

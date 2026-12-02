@@ -2656,6 +2656,15 @@ func (c *Config) UpdateConnection(environmentName, name, newName string, creds m
 	if env.Connections == nil || !env.Connections.Exists(name) {
 		return fmt.Errorf("connection '%s' does not exist in environment '%s'", name, environmentName)
 	}
+	sameName := 0
+	for _, conn := range env.Connections.all() {
+		if nameOf(conn) == name {
+			sameName++
+		}
+	}
+	if sameName > 1 {
+		return fmt.Errorf("connection '%s' is defined more than once in environment '%s', edit .bruin.yml by hand", name, environmentName)
+	}
 	if newName == "" {
 		newName = name
 	}
