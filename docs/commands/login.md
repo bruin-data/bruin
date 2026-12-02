@@ -27,7 +27,7 @@ From any directory in your Git repository, save the login for that repository:
 bruin cloud login --repo
 ```
 
-Repository login works in any Git repository, including worktrees. Existing `.bruin.yml` or pipeline files are not required. When `.bruin.yml` is missing, `bruin cloud login` offers **This repository (create .bruin.yml)** and **Global**. Choosing repository login creates the file at the repository or worktree root after successful authorization and adds it to `.gitignore`. All pipelines in that repository share the login.
+Repository login works in any Git repository, including worktrees. Existing `.bruin.yml` or pipeline files are not required. When `.bruin.yml` is missing, `bruin cloud login` offers **This repository (create .bruin.yml)** and **Global**. Choosing repository login creates the file at the repository or worktree root after successful authorization and adds it to `.gitignore`. All pipelines in that repository share the login. In Bruin Cloud's token list, the login's token is named after the repository's `origin` remote, such as **Bruin CLI (bruin-data/cloud)**; a global login's is **Bruin CLI (global)**.
 
 `--repo` selects repository login directly and also creates `.bruin.yml` if needed. Outside a Git repository, Bruin asks you to run from one or explicitly use `--global`; it does not automatically switch to global login.
 
