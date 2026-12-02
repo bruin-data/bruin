@@ -99,16 +99,25 @@ func copyEnvironmentOrigins(raw, loaded *yaml.Node, origins map[string]string) {
 		return
 	}
 	for env, origin := range origins {
-		if mappingValue(rawEnvs, env) != nil {
-			continue
-		}
 		rawOrigin, loadedOrigin := mappingValue(rawEnvs, origin), mappingValue(loadedEnvs, origin)
-		if rawOrigin == nil || loadedOrigin == nil {
+		if env == origin || rawOrigin == nil || loadedOrigin == nil {
 			continue
 		}
+		// An environment of that name in the file was deleted before the copy took its place.
+		removeKey(rawEnvs, env)
+		removeKey(loadedEnvs, env)
 		key := yamlKey(env)
 		insertAfterKey(rawEnvs, origin, key, copyYAML(rawOrigin))
 		loadedEnvs.Content = append(loadedEnvs.Content, key, copyYAML(loadedOrigin))
+	}
+}
+
+func removeKey(mapping *yaml.Node, key string) {
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		if mapping.Content[i].Value == key {
+			mapping.Content = append(mapping.Content[:i], mapping.Content[i+2:]...)
+			return
+		}
 	}
 }
 
@@ -189,7 +198,7 @@ func (m yamlMerger) merge(path []string, raw, loaded, current *yaml.Node) *yaml.
 	if raw == nil || loaded == nil {
 		return current
 	}
-	if sameYAML(loaded, current) {
+	if sameYAML(loaded, current) && !m.holdsRewritten(path) {
 		return raw
 	}
 
@@ -201,6 +210,20 @@ func (m yamlMerger) merge(path []string, raw, loaded, current *yaml.Node) *yaml.
 	default:
 		return current
 	}
+}
+
+// holdsRewritten reports whether the node at path contains a connection added or replaced since loading, which must
+// be written from its new settings even if they equal the old ones.
+func (m yamlMerger) holdsRewritten(path []string) bool {
+	if len(path) > 4 || (len(path) > 0 && path[0] != "environments") || (len(path) > 2 && path[2] != "connections") {
+		return false
+	}
+	for key := range m.rewritten {
+		if (len(path) < 2 || key.env == path[1]) && (len(path) < 4 || key.connType == path[3]) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m yamlMerger) mergeMappings(path []string, raw, loaded, current *yaml.Node) *yaml.Node {

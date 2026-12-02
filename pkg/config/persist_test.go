@@ -332,3 +332,55 @@ func TestSavingWritesAReplacedConnectionFromItsNewSettings(t *testing.T) {
 	assert.Contains(t, string(saved), "password: oldsecret", "the value the user gave replaces the reference")
 	assert.NotContains(t, string(saved), "${DB_PASSWORD}")
 }
+
+//nolint:paralleltest // it sets DB_PASSWORD.
+func TestSavingWritesAReAddedConnectionWithTheSameValuesAsGiven(t *testing.T) {
+	t.Setenv("DB_PASSWORD", "oldsecret")
+	content := `environments:
+  default:
+    connections:
+      postgres:
+        - name: only_pg
+          password: ${DB_PASSWORD}
+`
+	fs := afero.NewMemMapFs()
+	require.NoError(t, afero.WriteFile(fs, "/project/.bruin.yml", []byte(content), 0o600))
+	cfg, err := LoadOrCreate(fs, "/project/.bruin.yml")
+	require.NoError(t, err)
+
+	require.NoError(t, cfg.DeleteConnection("default", "only_pg"))
+	require.NoError(t, cfg.AddConnection("default", "only_pg", "postgres", map[string]interface{}{"password": "oldsecret"}))
+	require.NoError(t, cfg.Persist())
+
+	saved, err := afero.ReadFile(fs, "/project/.bruin.yml")
+	require.NoError(t, err)
+	assert.Contains(t, string(saved), "password: oldsecret", "the value the user gave replaces the reference")
+	assert.NotContains(t, string(saved), "${DB_PASSWORD}")
+}
+
+//nolint:paralleltest // it sets DB_PASSWORD.
+func TestSavingACloneIntoADeletedEnvironmentsNameUsesItsSource(t *testing.T) {
+	t.Setenv("A_PASSWORD", "same")
+	t.Setenv("Z_PASSWORD", "same")
+	content := `default_environment: z
+environments:
+  a:
+    connections:
+      postgres:
+        - name: pg
+          password: ${A_PASSWORD}
+  z:
+    connections:
+      postgres:
+        - name: pg
+          password: ${Z_PASSWORD}
+`
+	saved := editAndSave(t, content, func(cfg *Config) error {
+		if err := cfg.DeleteEnvironment("a"); err != nil {
+			return err
+		}
+		return cfg.CloneEnvironment("z", "a", "")
+	})
+	assert.Equal(t, 2, countOccurrences(saved, "password: ${Z_PASSWORD}"), saved)
+	assert.NotContains(t, saved, "A_PASSWORD")
+}
