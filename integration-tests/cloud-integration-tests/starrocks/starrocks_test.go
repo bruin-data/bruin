@@ -248,6 +248,11 @@ environments:
 						"SELECT COUNT(*) AS old_status_count FROM `bruin_test`.`delete_insert_orders` WHERE order_status = 'will-update'",
 						"0",
 					),
+					queryContains(
+						"delete+insert: verify the table layout was kept",
+						"SELECT CONCAT(TABLE_MODEL, ':', DISTRIBUTE_TYPE, ':', DISTRIBUTE_KEY, ':', DISTRIBUTE_BUCKET) AS layout FROM information_schema.tables_config WHERE TABLE_SCHEMA = 'bruin_test' AND TABLE_NAME = 'delete_insert_orders'",
+						"DUP_KEYS:HASH:`order_id`:3",
+					),
 				},
 			},
 		},
@@ -291,7 +296,7 @@ environments:
 			workflow: e2e.Workflow{
 				Name: "truncate-insert-missing-target-materialization",
 				Steps: []e2e.Task{
-					runAssetWithArgs("truncate+insert: create missing target from staged replacement", "truncate-insert-updated-pipeline/assets/snapshots.sql"),
+					runAssetWithArgs("truncate+insert: create missing target on the first run", "truncate-insert-updated-pipeline/assets/snapshots.sql"),
 					queryContains(
 						"truncate+insert missing target: query final row count",
 						"SELECT COUNT(*) AS row_count FROM `bruin_test`.`truncate_insert_snapshots`",
@@ -301,6 +306,11 @@ environments:
 						"truncate+insert missing target: verify replacement rows were inserted",
 						"SELECT snapshot_name FROM `bruin_test`.`truncate_insert_snapshots` ORDER BY snapshot_id",
 						"replacement-one", "replacement-two",
+					),
+					queryContains(
+						"truncate+insert missing target: verify the table layout was kept",
+						"SELECT CONCAT(TABLE_MODEL, ':', DISTRIBUTE_TYPE, ':', DISTRIBUTE_KEY, ':', DISTRIBUTE_BUCKET) AS layout FROM information_schema.tables_config WHERE TABLE_SCHEMA = 'bruin_test' AND TABLE_NAME = 'truncate_insert_snapshots'",
+						"DUP_KEYS:HASH:`snapshot_id`:3",
 					),
 				},
 			},
@@ -326,6 +336,11 @@ environments:
 						"truncate+insert: verify replacement rows were inserted",
 						"SELECT snapshot_name FROM `bruin_test`.`truncate_insert_snapshots` ORDER BY snapshot_id",
 						"replacement-one", "replacement-two",
+					),
+					queryContains(
+						"truncate+insert: verify the table layout was kept",
+						"SELECT CONCAT(TABLE_MODEL, ':', DISTRIBUTE_TYPE, ':', DISTRIBUTE_KEY, ':', DISTRIBUTE_BUCKET) AS layout FROM information_schema.tables_config WHERE TABLE_SCHEMA = 'bruin_test' AND TABLE_NAME = 'truncate_insert_snapshots'",
+						"DUP_KEYS:HASH:`snapshot_id`:3",
 					),
 				},
 			},

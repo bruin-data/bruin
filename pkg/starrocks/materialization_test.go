@@ -67,7 +67,7 @@ func TestMaterializer_Render(t *testing.T) {
 			want:  "INSERT INTO `analytics`.`orders` SELECT * FROM staging;",
 		},
 		{
-			name: "truncate insert swaps replacement table",
+			name: "truncate insert overwrites the table",
 			asset: &pipeline.Asset{
 				Name: "analytics.orders",
 				Materialization: pipeline.Materialization{
@@ -76,14 +76,7 @@ func TestMaterializer_Render(t *testing.T) {
 				},
 			},
 			query: "SELECT * FROM staging",
-			want: "DROP TABLE IF EXISTS `analytics`.`__bruin_tmp_orders_abcefghi_replacement`;\n" +
-				"CREATE TABLE `analytics`.`__bruin_tmp_orders_abcefghi_replacement`\n" +
-				"PROPERTIES (\"replication_num\" = \"1\")\n" +
-				"AS\n" +
-				"SELECT * FROM staging;\n" +
-				"CREATE TABLE IF NOT EXISTS `analytics`.`orders` LIKE `analytics`.`__bruin_tmp_orders_abcefghi_replacement`;\n" +
-				"ALTER TABLE `analytics`.`orders` SWAP WITH `__bruin_tmp_orders_abcefghi_replacement`;\n" +
-				"DROP TABLE IF EXISTS `analytics`.`__bruin_tmp_orders_abcefghi_replacement`;",
+			want:  "INSERT OVERWRITE `analytics`.`orders` SELECT * FROM staging;",
 		},
 		{
 			name: "incremental requires key",
@@ -114,16 +107,106 @@ func TestMaterializer_Render(t *testing.T) {
 				"AS\n" +
 				"SELECT id, value FROM source;\n" +
 				"DROP TABLE IF EXISTS `analytics`.`__bruin_tmp_orders_abcefghi_replacement`;\n" +
-				"CREATE TABLE `analytics`.`__bruin_tmp_orders_abcefghi_replacement`\n" +
-				"PROPERTIES (\"replication_num\" = \"1\")\n" +
-				"AS\n" +
+				"CREATE TABLE IF NOT EXISTS `analytics`.`__bruin_tmp_orders_abcefghi_replacement` LIKE `analytics`.`orders`;\n" +
+				"INSERT INTO `analytics`.`__bruin_tmp_orders_abcefghi_replacement`\n" +
 				"SELECT `target`.*\n" +
 				"FROM `analytics`.`orders` AS `target`\n" +
-				"WHERE NOT EXISTS (\n" +
-				"  SELECT 1\n" +
-				"  FROM `analytics`.`__bruin_tmp_orders_abcefghi_new` AS `new_rows`\n" +
-				"  WHERE (`target`.`id` = `new_rows`.`id` OR (`target`.`id` IS NULL AND `new_rows`.`id` IS NULL))\n" +
-				")\n" +
+				"LEFT ANTI JOIN `analytics`.`__bruin_tmp_orders_abcefghi_new` AS `new_rows`\n" +
+				"  ON `target`.`id` <=> `new_rows`.`id`\n" +
+				"UNION ALL\n" +
+				"SELECT * FROM `analytics`.`__bruin_tmp_orders_abcefghi_new`;\n" +
+				"ALTER TABLE `analytics`.`orders` SWAP WITH `__bruin_tmp_orders_abcefghi_replacement`;\n" +
+				"DROP TABLE IF EXISTS `analytics`.`__bruin_tmp_orders_abcefghi_replacement`;\n" +
+				"DROP TABLE IF EXISTS `analytics`.`__bruin_tmp_orders_abcefghi_new`;",
+		},
+		{
+			name: "truncate insert names declared columns, which can differ from the key-first table order",
+			asset: &pipeline.Asset{
+				Name: "analytics.orders",
+				Materialization: pipeline.Materialization{
+					Type:     pipeline.MaterializationTypeTable,
+					Strategy: pipeline.MaterializationStrategyTruncateInsert,
+				},
+				Columns: []pipeline.Column{
+					{Name: "amount", Type: "INT"},
+					{Name: "id", Type: "INT"},
+				},
+				StarRocks: pipeline.StarRocksConfig{Keys: []string{"id"}},
+			},
+			query: "SELECT amount, id FROM staging",
+			want:  "INSERT OVERWRITE `analytics`.`orders` (`amount`, `id`) SELECT amount, id FROM staging;",
+		},
+		{
+			name: "incremental names declared columns, which can differ from the key-first table order",
+			asset: &pipeline.Asset{
+				Name: "analytics.orders",
+				Materialization: pipeline.Materialization{
+					Type:           pipeline.MaterializationTypeTable,
+					Strategy:       pipeline.MaterializationStrategyDeleteInsert,
+					IncrementalKey: "id",
+				},
+				Columns: []pipeline.Column{
+					{Name: "amount", Type: "INT"},
+					{Name: "id", Type: "INT"},
+				},
+				StarRocks: pipeline.StarRocksConfig{Keys: []string{"id"}},
+			},
+			query: "SELECT amount, id FROM source",
+			want: "DROP TABLE IF EXISTS `analytics`.`__bruin_tmp_orders_abcefghi_new`;\n" +
+				"CREATE TABLE `analytics`.`__bruin_tmp_orders_abcefghi_new`\n" +
+				"PROPERTIES (\"replication_num\" = \"1\")\n" +
+				"AS\n" +
+				"SELECT amount, id FROM source;\n" +
+				"DROP TABLE IF EXISTS `analytics`.`__bruin_tmp_orders_abcefghi_replacement`;\n" +
+				"CREATE TABLE IF NOT EXISTS `analytics`.`__bruin_tmp_orders_abcefghi_replacement` LIKE `analytics`.`orders`;\n" +
+				"INSERT INTO `analytics`.`__bruin_tmp_orders_abcefghi_replacement` (`amount`, `id`)\n" +
+				"SELECT `target`.`amount`, `target`.`id`\n" +
+				"FROM `analytics`.`orders` AS `target`\n" +
+				"LEFT ANTI JOIN `analytics`.`__bruin_tmp_orders_abcefghi_new` AS `new_rows`\n" +
+				"  ON `target`.`id` <=> `new_rows`.`id`\n" +
+				"UNION ALL\n" +
+				"SELECT `amount`, `id` FROM `analytics`.`__bruin_tmp_orders_abcefghi_new`;\n" +
+				"ALTER TABLE `analytics`.`orders` SWAP WITH `__bruin_tmp_orders_abcefghi_replacement`;\n" +
+				"DROP TABLE IF EXISTS `analytics`.`__bruin_tmp_orders_abcefghi_replacement`;\n" +
+				"DROP TABLE IF EXISTS `analytics`.`__bruin_tmp_orders_abcefghi_new`;",
+		},
+		{
+			name: "truncate insert does not name columns of a table created from the query",
+			asset: &pipeline.Asset{
+				Name: "analytics.orders",
+				Materialization: pipeline.Materialization{
+					Type:     pipeline.MaterializationTypeTable,
+					Strategy: pipeline.MaterializationStrategyTruncateInsert,
+				},
+				Columns: []pipeline.Column{{Name: "id"}},
+			},
+			query: "SELECT id, amount, status FROM staging",
+			want:  "INSERT OVERWRITE `analytics`.`orders` SELECT id, amount, status FROM staging;",
+		},
+		{
+			name: "incremental does not name columns of a table created from the query",
+			asset: &pipeline.Asset{
+				Name: "analytics.orders",
+				Materialization: pipeline.Materialization{
+					Type:           pipeline.MaterializationTypeTable,
+					Strategy:       pipeline.MaterializationStrategyDeleteInsert,
+					IncrementalKey: "id",
+				},
+				Columns: []pipeline.Column{{Name: "id"}},
+			},
+			query: "SELECT id, amount, status FROM source",
+			want: "DROP TABLE IF EXISTS `analytics`.`__bruin_tmp_orders_abcefghi_new`;\n" +
+				"CREATE TABLE `analytics`.`__bruin_tmp_orders_abcefghi_new`\n" +
+				"PROPERTIES (\"replication_num\" = \"1\")\n" +
+				"AS\n" +
+				"SELECT id, amount, status FROM source;\n" +
+				"DROP TABLE IF EXISTS `analytics`.`__bruin_tmp_orders_abcefghi_replacement`;\n" +
+				"CREATE TABLE IF NOT EXISTS `analytics`.`__bruin_tmp_orders_abcefghi_replacement` LIKE `analytics`.`orders`;\n" +
+				"INSERT INTO `analytics`.`__bruin_tmp_orders_abcefghi_replacement`\n" +
+				"SELECT `target`.*\n" +
+				"FROM `analytics`.`orders` AS `target`\n" +
+				"LEFT ANTI JOIN `analytics`.`__bruin_tmp_orders_abcefghi_new` AS `new_rows`\n" +
+				"  ON `target`.`id` <=> `new_rows`.`id`\n" +
 				"UNION ALL\n" +
 				"SELECT * FROM `analytics`.`__bruin_tmp_orders_abcefghi_new`;\n" +
 				"ALTER TABLE `analytics`.`orders` SWAP WITH `__bruin_tmp_orders_abcefghi_replacement`;\n" +
@@ -142,7 +225,7 @@ func TestMaterializer_Render(t *testing.T) {
 				},
 			},
 			query: "SELECT * FROM staging",
-			want: "DELETE FROM `analytics`.`orders` WHERE `event_time` BETWEEN '{{start_timestamp}}' AND '{{end_timestamp}}';\n" +
+			want: "DELETE FROM `analytics`.`orders` WHERE `event_time` >= '{{start_timestamp}}' AND `event_time` <= '{{end_timestamp}}';\n" +
 				"INSERT INTO `analytics`.`orders` SELECT * FROM staging;",
 		},
 		{
@@ -163,7 +246,7 @@ func TestMaterializer_Render(t *testing.T) {
 				"`description` VARCHAR(255) COMMENT 'product info'\n" +
 				")\n" +
 				"DUPLICATE KEY(`id`)\n" +
-				"DISTRIBUTED BY HASH(`id`) BUCKETS 1\n" +
+				"DISTRIBUTED BY HASH(`id`)\n" +
 				"PROPERTIES (\"replication_num\" = \"1\");",
 		},
 		{
@@ -212,8 +295,8 @@ func TestMaterializer_Render(t *testing.T) {
 				"`event_ts` DATETIME\n" +
 				")\n" +
 				"DUPLICATE KEY(`id`)\n" +
-				"PARTITION BY (date_trunc('day', event_ts))\n" +
-				"DISTRIBUTED BY HASH(`id`) BUCKETS 1\n" +
+				"PARTITION BY date_trunc('day', event_ts)\n" +
+				"DISTRIBUTED BY HASH(`id`)\n" +
 				"PROPERTIES (\"replication_num\" = \"1\");",
 		},
 		{
@@ -237,7 +320,7 @@ func TestMaterializer_Render(t *testing.T) {
 				"`amount` INT\n" +
 				")\n" +
 				"PRIMARY KEY(`id`)\n" +
-				"DISTRIBUTED BY HASH(`id`) BUCKETS 1\n" +
+				"DISTRIBUTED BY HASH(`id`)\n" +
 				"PROPERTIES (\"replication_num\" = \"1\");\n" +
 				"INSERT INTO `analytics`.`accounts` (`id`, `status`, `amount`)\n" +
 				"SELECT id, status, amount FROM staging;",
@@ -321,6 +404,169 @@ func TestMaterializer_Render(t *testing.T) {
 				"PROPERTIES (\"compression\" = \"zstd\", \"replication_num\" = \"1\");\n" +
 				"INSERT INTO `analytics`.`accounts` (`status`, `account_id`, `balance`)\n" +
 				"SELECT status, account_id, balance FROM staging;",
+		},
+		{
+			name: "create replace emits the layout on a table built from the query",
+			asset: &pipeline.Asset{
+				Name: "analytics.product_names",
+				Materialization: pipeline.Materialization{
+					Type:      pipeline.MaterializationTypeTable,
+					Strategy:  pipeline.MaterializationStrategyCreateReplace,
+					ClusterBy: []string{"product_code"},
+				},
+				StarRocks: pipeline.StarRocksConfig{
+					TableModel: "duplicate",
+					Keys:       []string{"product_code"},
+					Buckets:    8,
+					Properties: map[string]string{
+						"compression":      "LZ4",
+						"datacache.enable": "true",
+						"storage_volume":   "shared_volume",
+					},
+				},
+			},
+			query: "SELECT product_code, name FROM source",
+			want: "DROP TABLE IF EXISTS `analytics`.`product_names`;\n" +
+				"CREATE TABLE `analytics`.`product_names`\n" +
+				"DUPLICATE KEY(`product_code`)\n" +
+				"DISTRIBUTED BY HASH(`product_code`) BUCKETS 8\n" +
+				"PROPERTIES (\"compression\" = \"LZ4\", \"datacache.enable\" = \"true\", \"replication_num\" = \"1\", \"storage_volume\" = \"shared_volume\")\n" +
+				"AS\n" +
+				"SELECT product_code, name FROM source;",
+		},
+		{
+			name: "truncate insert first run creates the table with its layout",
+			asset: (&pipeline.Asset{
+				Name: "analytics.orders",
+				Materialization: pipeline.Materialization{
+					Type:        pipeline.MaterializationTypeTable,
+					Strategy:    pipeline.MaterializationStrategyTruncateInsert,
+					PartitionBy: "order_date",
+				},
+				StarRocks: pipeline.StarRocksConfig{Keys: []string{"order_id"}},
+			}).FirstRun(),
+			query: "SELECT order_id, order_date FROM staging",
+			want: "DROP TABLE IF EXISTS `analytics`.`orders`;\n" +
+				"CREATE TABLE `analytics`.`orders`\n" +
+				"DUPLICATE KEY(`order_id`)\n" +
+				"PARTITION BY (order_date)\n" +
+				"DISTRIBUTED BY HASH(`order_id`)\n" +
+				"PROPERTIES (\"replication_num\" = \"1\")\n" +
+				"AS\n" +
+				"SELECT order_id, order_date FROM staging;",
+		},
+		{
+			name: "create replace distributes randomly when only buckets are set",
+			asset: &pipeline.Asset{
+				Name:            "analytics.orders",
+				Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable},
+				StarRocks:       pipeline.StarRocksConfig{Buckets: 4},
+			},
+			query: "SELECT * FROM source",
+			want: "DROP TABLE IF EXISTS `analytics`.`orders`;\n" +
+				"CREATE TABLE `analytics`.`orders`\n" +
+				"DISTRIBUTED BY RANDOM BUCKETS 4\n" +
+				"PROPERTIES (\"replication_num\" = \"1\")\n" +
+				"AS\n" +
+				"SELECT * FROM source;",
+		},
+		{
+			name: "create replace builds a primary key table from the query",
+			asset: &pipeline.Asset{
+				Name:            "analytics.orders",
+				Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable},
+				StarRocks:       pipeline.StarRocksConfig{TableModel: "primary_key", Keys: []string{"id"}},
+			},
+			query: "SELECT id, status FROM source",
+			want: "DROP TABLE IF EXISTS `analytics`.`orders`;\n" +
+				"CREATE TABLE `analytics`.`orders`\n" +
+				"PRIMARY KEY(`id`)\n" +
+				"DISTRIBUTED BY HASH(`id`)\n" +
+				"PROPERTIES (\"replication_num\" = \"1\")\n" +
+				"AS\n" +
+				"SELECT id, status FROM source;",
+		},
+		{
+			name: "create replace from the query needs the primary key columns",
+			asset: &pipeline.Asset{
+				Name:            "analytics.orders",
+				Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable},
+				StarRocks:       pipeline.StarRocksConfig{TableModel: "primary_key"},
+			},
+			query:   "SELECT id FROM source",
+			wantErr: "requires `starrocks.keys` or at least one column with `primary_key: true`",
+		},
+		{
+			name: "create replace from the query rejects unique key tables",
+			asset: &pipeline.Asset{
+				Name:            "analytics.orders",
+				Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable},
+				StarRocks:       pipeline.StarRocksConfig{TableModel: "unique_key", Keys: []string{"id"}},
+			},
+			query:   "SELECT id FROM source",
+			wantErr: "cannot create unique key tables from a query",
+		},
+		{
+			name: "ddl puts explicit keys first in key order",
+			asset: &pipeline.Asset{
+				Name: "analytics.orders",
+				Materialization: pipeline.Materialization{
+					Type:     pipeline.MaterializationTypeTable,
+					Strategy: pipeline.MaterializationStrategyDDL,
+				},
+				StarRocks: pipeline.StarRocksConfig{Keys: []string{"region", "id"}},
+				Columns: []pipeline.Column{
+					{Name: "amount", Type: "INT"},
+					{Name: "id", Type: "INT"},
+					{Name: "region", Type: "VARCHAR(16)"},
+				},
+			},
+			want: "CREATE TABLE IF NOT EXISTS `analytics`.`orders` (\n" +
+				"`region` VARCHAR(16),\n" +
+				"`id` INT,\n" +
+				"`amount` INT\n" +
+				")\n" +
+				"DUPLICATE KEY(`region`, `id`)\n" +
+				"DISTRIBUTED BY HASH(`region`, `id`)\n" +
+				"PROPERTIES (\"replication_num\" = \"1\");",
+		},
+		{
+			name: "ddl rejects keys that are not declared columns",
+			asset: &pipeline.Asset{
+				Name: "analytics.orders",
+				Materialization: pipeline.Materialization{
+					Type:     pipeline.MaterializationTypeTable,
+					Strategy: pipeline.MaterializationStrategyDDL,
+				},
+				StarRocks: pipeline.StarRocksConfig{Keys: []string{"missing"}},
+				Columns:   []pipeline.Column{{Name: "id", Type: "INT"}},
+			},
+			wantErr: "starrocks key column \"missing\" is not one of the asset's `columns`",
+		},
+		{
+			name: "merge accepts starrocks keys instead of primary key flags",
+			asset: &pipeline.Asset{
+				Name: "analytics.accounts",
+				Materialization: pipeline.Materialization{
+					Type:     pipeline.MaterializationTypeTable,
+					Strategy: pipeline.MaterializationStrategyMerge,
+				},
+				StarRocks: pipeline.StarRocksConfig{Keys: []string{"id"}},
+				Columns: []pipeline.Column{
+					{Name: "status", Type: "VARCHAR(20)"},
+					{Name: "id", Type: "INT"},
+				},
+			},
+			query: "SELECT status, id FROM staging",
+			want: "CREATE TABLE IF NOT EXISTS `analytics`.`accounts` (\n" +
+				"`id` INT NOT NULL,\n" +
+				"`status` VARCHAR(20)\n" +
+				")\n" +
+				"PRIMARY KEY(`id`)\n" +
+				"DISTRIBUTED BY HASH(`id`)\n" +
+				"PROPERTIES (\"replication_num\" = \"1\");\n" +
+				"INSERT INTO `analytics`.`accounts` (`status`, `id`)\n" +
+				"SELECT status, id FROM staging;",
 		},
 		{
 			name: "scd2 by column is not supported",

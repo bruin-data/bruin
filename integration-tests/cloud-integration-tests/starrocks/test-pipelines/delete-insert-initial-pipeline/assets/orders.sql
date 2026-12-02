@@ -6,6 +6,10 @@ materialization:
   type: table
   strategy: delete+insert
   incremental_key: order_id
+
+starrocks:
+  keys: [order_id]
+  buckets: 3
 @bruin */
 
 SELECT 1 AS order_id, 'kept' AS order_status

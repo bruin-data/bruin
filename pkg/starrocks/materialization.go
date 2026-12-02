@@ -94,17 +94,23 @@ func buildIncrementalQuery(asset *pipeline.Asset, query string) (string, error) 
 	incrementalKey := quoteColumnName(asset.Materialization.IncrementalKey)
 	targetAlias := quoteColumnName("target")
 	newRowsAlias := quoteColumnName("new_rows")
-	nullSafeJoin := fmt.Sprintf(
-		"(%s.%s = %s.%s OR (%s.%s IS NULL AND %s.%s IS NULL))",
-		targetAlias,
-		incrementalKey,
-		newRowsAlias,
-		incrementalKey,
-		targetAlias,
-		incrementalKey,
-		newRowsAlias,
-		incrementalKey,
-	)
+
+	// A table created from typed columns puts its key columns first, so its
+	// order can differ from the query's. For such a table, name the declared
+	// columns instead of matching the tables' columns by position.
+	insertColumns := ""
+	targetColumns := targetAlias + ".*"
+	newRowsColumns := "*"
+	if createsTypedTable(asset) {
+		quoted := quoteColumnNames(asset.ColumnNames())
+		qualified := make([]string, 0, len(quoted))
+		for _, column := range quoted {
+			qualified = append(qualified, targetAlias+"."+column)
+		}
+		insertColumns = " (" + strings.Join(quoted, ", ") + ")"
+		targetColumns = strings.Join(qualified, ", ")
+		newRowsColumns = strings.Join(quoted, ", ")
+	}
 
 	queries := []string{
 		"DROP TABLE IF EXISTS " + quoteIdentifier(newRowsTable),
@@ -113,26 +119,31 @@ PROPERTIES ("replication_num" = "1")
 AS
 %s`, quoteIdentifier(newRowsTable), trimmedQuery),
 		"DROP TABLE IF EXISTS " + quoteIdentifier(replacementTable),
+		// The replacement copies the target's definition, so the swap keeps its
+		// key model, partitioning, distribution and properties.
+		createTableLikeQuery(replacementTable, asset.Name),
+		// StarRocks rejects a correlated NOT EXISTS whose predicate is not a plain
+		// equality, so the rows to keep come from a null-safe anti join.
 		fmt.Sprintf(
-			`CREATE TABLE %s
-PROPERTIES ("replication_num" = "1")
-AS
-SELECT %s.*
+			`INSERT INTO %s%s
+SELECT %s
 FROM %s AS %s
-WHERE NOT EXISTS (
-  SELECT 1
-  FROM %s AS %s
-  WHERE %s
-)
+LEFT ANTI JOIN %s AS %s
+  ON %s.%s <=> %s.%s
 UNION ALL
-SELECT * FROM %s`,
+SELECT %s FROM %s`,
 			quoteIdentifier(replacementTable),
-			targetAlias,
+			insertColumns,
+			targetColumns,
 			quoteIdentifier(asset.Name),
 			targetAlias,
 			quoteIdentifier(newRowsTable),
 			newRowsAlias,
-			nullSafeJoin,
+			targetAlias,
+			incrementalKey,
+			newRowsAlias,
+			incrementalKey,
+			newRowsColumns,
 			quoteIdentifier(newRowsTable),
 		),
 		replaceTableQuery(asset.Name, replacementTable),
@@ -142,25 +153,27 @@ SELECT * FROM %s`,
 	return strings.Join(queries, ";\n") + ";", nil
 }
 
+// buildTruncateInsertQuery replaces the table's rows with INSERT OVERWRITE,
+// which StarRocks runs atomically and which keeps the table's definition. A
+// missing table is created by the first run, which uses create+replace. When
+// that creates the table from typed columns, the insert names them, because
+// such a table puts its key columns first.
 func buildTruncateInsertQuery(asset *pipeline.Asset, query string) (string, error) {
-	runID := temporaryTableRunID()
-	replacementTable := temporaryTableName(asset.Name, runID, "replacement")
-	queries := []string{
-		"DROP TABLE IF EXISTS " + quoteIdentifier(replacementTable),
-		fmt.Sprintf(`CREATE TABLE %s
-PROPERTIES (%s)
-AS
-%s`, quoteIdentifier(replacementTable), buildStarRocksProperties(asset), strings.TrimSuffix(strings.TrimSpace(query), ";")),
-		createTableLikeQuery(asset.Name, replacementTable),
-		replaceTableQuery(asset.Name, replacementTable),
+	columns := ""
+	if createsTypedTable(asset) {
+		columns = " (" + strings.Join(quoteColumnNames(asset.ColumnNames()), ", ") + ")"
 	}
-
-	return strings.Join(queries, ";\n") + ";", nil
+	return fmt.Sprintf(
+		"INSERT OVERWRITE %s%s %s;",
+		quoteIdentifier(asset.Name),
+		columns,
+		strings.TrimSuffix(strings.TrimSpace(query), ";"),
+	), nil
 }
 
 func buildCreateReplaceQuery(asset *pipeline.Asset, query string) (string, error) {
 	trimmedQuery := strings.TrimSuffix(strings.TrimSpace(query), ";")
-	if requiresTypedCreateTable(asset) {
+	if createsTypedTable(asset) {
 		createTable, err := buildCreateTableStatement(asset, false)
 		if err != nil {
 			return "", err
@@ -179,15 +192,19 @@ INSERT INTO %s (%s)
 		), nil
 	}
 
+	layout, err := buildQueryTableLayout(asset)
+	if err != nil {
+		return "", err
+	}
+
 	return fmt.Sprintf(
 		`DROP TABLE IF EXISTS %s;
 CREATE TABLE %s
-PROPERTIES (%s)
-AS
+%sAS
 %s;`,
 		quoteIdentifier(asset.Name),
 		quoteIdentifier(asset.Name),
-		buildStarRocksProperties(asset),
+		layout,
 		trimmedQuery,
 	), nil
 }
@@ -247,12 +264,16 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 		endVar = "{{end_date}}"
 	}
 
+	// StarRocks rejects BETWEEN in a DELETE on duplicate key tables, but accepts
+	// the same range as two comparisons.
+	incrementalKey := quoteColumnName(asset.Materialization.IncrementalKey)
 	queries := []string{
 		fmt.Sprintf(
-			"DELETE FROM %s WHERE %s BETWEEN '%s' AND '%s'",
+			"DELETE FROM %s WHERE %s >= '%s' AND %s <= '%s'",
 			quoteIdentifier(asset.Name),
-			quoteColumnName(asset.Materialization.IncrementalKey),
+			incrementalKey,
 			startVar,
+			incrementalKey,
 			endVar,
 		),
 		fmt.Sprintf("INSERT INTO %s %s", quoteIdentifier(asset.Name), strings.TrimSuffix(strings.TrimSpace(query), ";")),
@@ -270,9 +291,17 @@ func buildDDLQuery(asset *pipeline.Asset, _ string) (string, error) {
 	return statement + ";", nil
 }
 
+// createsTypedTable reports whether create+replace creates the table from the
+// declared columns, with its key columns first, rather than from the query.
+// Only then do the table's columns match the declared ones.
+func createsTypedTable(asset *pipeline.Asset) bool {
+	return len(asset.Columns) > 0 && requiresTypedCreateTable(asset)
+}
+
 func requiresTypedCreateTable(asset *pipeline.Asset) bool {
 	return asset.Materialization.Strategy == pipeline.MaterializationStrategyMerge ||
 		strings.TrimSpace(asset.StarRocks.TableModel) != "" ||
+		len(asset.StarRocks.Keys) > 0 ||
 		len(asset.Materialization.ClusterBy) > 0 ||
 		strings.TrimSpace(asset.Materialization.PartitionBy) != "" ||
 		asset.StarRocks.Buckets != 0
@@ -285,8 +314,8 @@ func validateMergeAsset(asset *pipeline.Asset) error {
 	if len(asset.Columns) == 0 {
 		return fmt.Errorf("materialization strategy %s requires the `columns` field to be set", asset.Materialization.Strategy)
 	}
-	if len(asset.ColumnNamesWithPrimaryKey()) == 0 {
-		return fmt.Errorf("materialization strategy %s requires the `primary_key` field to be set on at least one column", asset.Materialization.Strategy)
+	if len(declaredKeyColumns(asset, starRocksTableModelPrimaryKey)) == 0 {
+		return fmt.Errorf("materialization strategy %s requires the `primary_key` field to be set on at least one column, or `starrocks.keys`", asset.Materialization.Strategy)
 	}
 	return validateColumnDefinitions(asset, starRocksTableModelPrimaryKey)
 }
@@ -303,22 +332,18 @@ func buildCreateTableStatement(asset *pipeline.Asset, ifNotExists bool) (string,
 		return "", err
 	}
 
-	orderedColumns := starRocksColumnOrder(asset, model)
 	keyColumns, err := starRocksKeyColumns(asset, model)
 	if err != nil {
 		return "", err
 	}
-	distributedBy, err := starRocksDistributedByColumns(asset, keyColumns)
-	if err != nil {
-		return "", err
-	}
-	buckets, err := starRocksBuckets(asset)
+	layout, err := buildTableLayout(asset, model, keyColumns)
 	if err != nil {
 		return "", err
 	}
 
-	columnDefs := make([]string, 0, len(orderedColumns))
 	keyColumnSet := columnSet(keyColumns)
+	orderedColumns := starRocksColumnOrder(asset, keyColumns)
+	columnDefs := make([]string, 0, len(orderedColumns))
 	for _, col := range orderedColumns {
 		columnDefs = append(columnDefs, starRocksColumnDefinition(col, model, keyColumnSet[col.Name]))
 	}
@@ -328,31 +353,98 @@ func buildCreateTableStatement(asset *pipeline.Asset, ifNotExists bool) (string,
 		createPrefix += "IF NOT EXISTS "
 	}
 
-	// StarRocks partitioning comes from the materialization's `partition_by`,
-	// which is a free-form expression (a column or an expression such as
-	// date_trunc('day', ts)) mirroring how the other platforms treat it.
-	partitionClause := ""
-	if partitionBy := strings.TrimSpace(asset.Materialization.PartitionBy); partitionBy != "" {
-		partitionClause = fmt.Sprintf("PARTITION BY (%s)\n", partitionBy)
-	}
-
 	return fmt.Sprintf(
-		`%s%s (
-%s
-)
-%s(%s)
-%sDISTRIBUTED BY HASH(%s) BUCKETS %d
-PROPERTIES (%s)`,
+		"%s%s (\n%s\n)\n%s",
 		createPrefix,
 		quoteIdentifier(asset.Name),
 		strings.Join(columnDefs, ",\n"),
-		starRocksKeyClause(model),
-		strings.Join(quoteColumnNames(keyColumns), ", "),
-		partitionClause,
-		strings.Join(quoteColumnNames(distributedBy), ", "),
-		buckets,
-		buildStarRocksProperties(asset),
+		strings.TrimSuffix(layout, "\n"),
 	), nil
+}
+
+// buildQueryTableLayout returns the layout clauses of a table created from the
+// asset query with CREATE TABLE ... AS SELECT, which takes the column types
+// from the query. Only the clauses the asset sets are emitted, and StarRocks
+// picks the rest.
+func buildQueryTableLayout(asset *pipeline.Asset) (string, error) {
+	model, err := starRocksTableModel(asset)
+	if err != nil {
+		return "", err
+	}
+	if model == starRocksTableModelUniqueKey {
+		return "", fmt.Errorf("starrocks table_model %q requires typed `columns`: StarRocks cannot create unique key tables from a query", model)
+	}
+
+	keyColumns := declaredKeyColumns(asset, model)
+	if len(keyColumns) == 0 && modelUsesPrimaryKeyColumns(model) {
+		return "", fmt.Errorf("starrocks table_model %q requires `starrocks.keys` or at least one column with `primary_key: true`", model)
+	}
+
+	return buildTableLayout(asset, model, keyColumns)
+}
+
+// buildTableLayout renders the clauses that follow the column list of a
+// CREATE TABLE statement: the key, partitioning, distribution and properties,
+// each on its own line. The key clause is left out when keyColumns is empty.
+func buildTableLayout(asset *pipeline.Asset, model string, keyColumns []string) (string, error) {
+	if err := validateColumnNames("starrocks.keys", keyColumns); err != nil {
+		return "", err
+	}
+	if err := validateColumnNames("cluster_by", asset.Materialization.ClusterBy); err != nil {
+		return "", err
+	}
+	if asset.StarRocks.Buckets < 0 {
+		return "", errors.New("starrocks buckets must be greater than zero")
+	}
+
+	var layout strings.Builder
+	if len(keyColumns) > 0 {
+		fmt.Fprintf(&layout, "%s(%s)\n", starRocksKeyClause(model), strings.Join(quoteColumnNames(keyColumns), ", "))
+	}
+	if partitionBy := strings.TrimSpace(asset.Materialization.PartitionBy); partitionBy != "" {
+		fmt.Fprintf(&layout, "PARTITION BY %s\n", starRocksPartitionExpression(partitionBy))
+	}
+
+	// The hash distribution comes from the materialization's `cluster_by`, the
+	// same notion of how rows are laid out used on the other platforms, and
+	// falls back to the key columns.
+	distributedBy := asset.Materialization.ClusterBy
+	if len(distributedBy) == 0 {
+		distributedBy = keyColumns
+	}
+	buckets := ""
+	if asset.StarRocks.Buckets > 0 {
+		buckets = fmt.Sprintf(" BUCKETS %d", asset.StarRocks.Buckets)
+	}
+	switch {
+	case len(distributedBy) > 0:
+		fmt.Fprintf(&layout, "DISTRIBUTED BY HASH(%s)%s\n", strings.Join(quoteColumnNames(distributedBy), ", "), buckets)
+	case buckets != "":
+		fmt.Fprintf(&layout, "DISTRIBUTED BY RANDOM%s\n", buckets)
+	}
+
+	fmt.Fprintf(&layout, "PROPERTIES (%s)\n", buildStarRocksProperties(asset))
+	return layout.String(), nil
+}
+
+// starRocksPartitionExpression wraps column names in the parentheses StarRocks
+// requires around them. Anything with parentheses of its own, such as
+// date_trunc('day', ts) or RANGE(dt) (...), is emitted verbatim, because
+// StarRocks rejects a function call wrapped in parentheses.
+func starRocksPartitionExpression(partitionBy string) string {
+	if strings.Contains(partitionBy, "(") {
+		return partitionBy
+	}
+	return "(" + partitionBy + ")"
+}
+
+func validateColumnNames(field string, columns []string) error {
+	for _, column := range columns {
+		if strings.TrimSpace(column) == "" {
+			return fmt.Errorf("starrocks %s columns cannot be empty", strings.TrimPrefix(field, "starrocks."))
+		}
+	}
+	return nil
 }
 
 func starRocksKeyClause(model string) string {
@@ -421,74 +513,66 @@ func validateColumnDefinitions(asset *pipeline.Asset, model string) error {
 		}
 	}
 
-	if modelUsesPrimaryKeyColumns(model) && len(asset.ColumnNamesWithPrimaryKey()) == 0 {
-		return fmt.Errorf("starrocks table_model %q requires at least one column with `primary_key: true`", model)
+	if modelUsesPrimaryKeyColumns(model) && len(declaredKeyColumns(asset, model)) == 0 {
+		return fmt.Errorf("starrocks table_model %q requires `starrocks.keys` or at least one column with `primary_key: true`", model)
+	}
+
+	declared := columnSet(asset.ColumnNames())
+	for _, key := range asset.StarRocks.Keys {
+		if !declared[key] {
+			return fmt.Errorf("starrocks key column %q is not one of the asset's `columns`", key)
+		}
 	}
 
 	return nil
 }
 
-func starRocksColumnOrder(asset *pipeline.Asset, model string) []pipeline.Column {
-	if !modelUsesPrimaryKeyColumns(model) {
-		return asset.Columns
+// starRocksColumnOrder puts the key columns first, in key order, because
+// StarRocks requires the key to be the leading columns of the table.
+func starRocksColumnOrder(asset *pipeline.Asset, keyColumns []string) []pipeline.Column {
+	byName := make(map[string]pipeline.Column, len(asset.Columns))
+	for _, col := range asset.Columns {
+		byName[col.Name] = col
 	}
 
 	ordered := make([]pipeline.Column, 0, len(asset.Columns))
-	for _, col := range asset.Columns {
-		if col.PrimaryKey {
-			ordered = append(ordered, col)
-		}
+	for _, key := range keyColumns {
+		ordered = append(ordered, byName[key])
 	}
+	keySet := columnSet(keyColumns)
 	for _, col := range asset.Columns {
-		if !col.PrimaryKey {
+		if !keySet[col.Name] {
 			ordered = append(ordered, col)
 		}
 	}
 	return ordered
 }
 
-func starRocksKeyColumns(asset *pipeline.Asset, model string) ([]string, error) {
-	if modelUsesPrimaryKeyColumns(model) {
-		primaryKeys := asset.ColumnNamesWithPrimaryKey()
-		if len(primaryKeys) == 0 {
-			return nil, fmt.Errorf("starrocks table_model %q requires at least one column with `primary_key: true`", model)
-		}
-		return primaryKeys, nil
+// declaredKeyColumns returns the key columns the asset sets: `starrocks.keys`,
+// or for unique and primary key models the columns marked `primary_key`.
+func declaredKeyColumns(asset *pipeline.Asset, model string) []string {
+	if len(asset.StarRocks.Keys) > 0 {
+		return asset.StarRocks.Keys
 	}
+	if modelUsesPrimaryKeyColumns(model) {
+		return asset.ColumnNamesWithPrimaryKey()
+	}
+	return nil
+}
 
+// starRocksKeyColumns returns the key of a table created from typed columns.
+// A duplicate key table without declared keys is keyed on its first column.
+func starRocksKeyColumns(asset *pipeline.Asset, model string) ([]string, error) {
+	if keys := declaredKeyColumns(asset, model); len(keys) > 0 {
+		return keys, nil
+	}
+	if modelUsesPrimaryKeyColumns(model) {
+		return nil, fmt.Errorf("starrocks table_model %q requires `starrocks.keys` or at least one column with `primary_key: true`", model)
+	}
 	if len(asset.Columns) == 0 {
 		return nil, errors.New("DDL strategy requires `columns` to be specified")
 	}
 	return []string{asset.Columns[0].Name}, nil
-}
-
-// starRocksDistributedByColumns resolves the hash distribution columns for
-// `DISTRIBUTED BY HASH(...)`. StarRocks' data distribution is expressed through
-// the materialization's `cluster_by` field, which is the same notion of "the
-// columns that decide how rows are laid out" used across the other platforms.
-// It falls back to the table's key columns when `cluster_by` is unset.
-func starRocksDistributedByColumns(asset *pipeline.Asset, keyColumns []string) ([]string, error) {
-	if len(asset.Materialization.ClusterBy) == 0 {
-		return keyColumns, nil
-	}
-
-	for _, column := range asset.Materialization.ClusterBy {
-		if strings.TrimSpace(column) == "" {
-			return nil, errors.New("starrocks cluster_by columns cannot be empty")
-		}
-	}
-
-	return asset.Materialization.ClusterBy, nil
-}
-
-func starRocksBuckets(asset *pipeline.Asset) (int, error) {
-	if asset.StarRocks.Buckets < 0 {
-		return 0, errors.New("starrocks buckets must be greater than zero")
-	}
-	if asset.StarRocks.Buckets == 0 {
-		return 1, nil
-	}
-	return asset.StarRocks.Buckets, nil
 }
 
 func starRocksColumnDefinition(col pipeline.Column, model string, isKeyColumn bool) string {

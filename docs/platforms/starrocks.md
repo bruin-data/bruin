@@ -53,14 +53,16 @@ Supported table materialization strategies:
 - `time_interval`
 - `ddl`
 
-View materialization is also supported. For local and single-node StarRocks clusters, Bruin creates StarRocks-managed tables with `PROPERTIES ("replication_num" = "1")`. Atomic replacements (`create+replace`, `delete+insert`, `truncate+insert`, seeds) use StarRocks' `ALTER TABLE ... SWAP WITH ...`.
+View materialization is also supported. For local and single-node StarRocks clusters, Bruin creates StarRocks-managed tables with `PROPERTIES ("replication_num" = "1")`. `delete+insert` and seeds replace the table atomically with StarRocks' `ALTER TABLE ... SWAP WITH ...`; `delete+insert` builds its replacement with `CREATE TABLE ... LIKE` the target, so the table keeps its definition.
+
+`truncate+insert` runs `INSERT OVERWRITE`, which StarRocks applies atomically and which keeps the table's definition, including changes made outside Bruin. When the table does not exist yet, Bruin creates it on the [first run](../assets/materialization.md#first-run) with the layout below. `truncate+insert` and `delete+insert` insert into the existing table. When Bruin creates the table from typed `columns`, which happens when the asset declares `columns` and sets `starrocks.keys`, `starrocks.table_model`, `starrocks.buckets`, `cluster_by` or `partition_by`, it names those columns in the insert, so the query returns them in the declared order even though the table puts its key columns first. Otherwise, the query has to return the table's columns in order. After changing the columns, run the asset once with `--full-refresh` to rebuild the table.
 
 #### Table layout
 
 Distribution and partitioning are taken from the standard materialization fields, so they work the same way as on the other platforms:
 
 - `materialization.cluster_by` → `DISTRIBUTED BY HASH(...)` (defaults to the key columns)
-- `materialization.partition_by` → `PARTITION BY (...)` (a column or expression such as `date_trunc('day', event_date)`)
+- `materialization.partition_by` → `PARTITION BY` (columns such as `event_date` become `PARTITION BY (event_date)`; an expression such as `date_trunc('day', event_date)` is emitted as written)
 
 `partition_by` is emitted verbatim so that expressions work, so it is **not** automatically backtick-quoted. If you partition on a single column whose name is a StarRocks reserved word (e.g. `date`, `value`, `key`), quote it yourself: `partition_by: "`date`"`.
 
@@ -75,18 +77,42 @@ materialization:
 
 starrocks:
   table_model: primary_key          # duplicate_key | unique_key | primary_key
-  buckets: 8                         # defaults to 1
+  keys: [account_id]                # key columns, in order
+  buckets: 8                        # StarRocks picks the number when unset
   properties:
     replication_num: "1"
 ```
 
-When any of these are set (or `columns` are declared), Bruin emits a typed `CREATE TABLE` with the key clause, `PARTITION BY`, `DISTRIBUTED BY HASH(...) BUCKETS`, and `PROPERTIES`. Otherwise it falls back to `CREATE TABLE ... AS SELECT`.
+`keys` sets the columns of the table's key clause (`DUPLICATE KEY`, `UNIQUE KEY` or `PRIMARY KEY`). Without it, unique and primary key tables use the columns marked `primary_key: true`, and duplicate key tables use the first declared column, or let StarRocks choose when the asset declares no `columns`. When neither `cluster_by` nor a key is set, `buckets` alone gives `DISTRIBUTED BY RANDOM BUCKETS n`.
+
+When the asset declares typed `columns` and any of these settings, Bruin creates the table with a typed `CREATE TABLE` and the key columns first, then inserts the query. Otherwise it runs `CREATE TABLE ... AS SELECT` with the same clauses. In that case:
+
+- the key columns have to be the first columns the query returns, in key order, because StarRocks requires the key to lead the table;
+- `unique_key` tables need typed `columns`, because StarRocks cannot create them from a query.
+
+For example, a duplicate key table keyed and distributed on one column, overwritten on every run:
+
+```yaml
+name: analytics.product_names
+type: starrocks.sql
+materialization:
+  type: table
+  strategy: truncate+insert
+  cluster_by: [product_code]
+starrocks:
+  table_model: duplicate_key
+  keys: [product_code]
+  buckets: 8
+  properties:
+    compression: LZ4
+    replication_num: "1"
+```
 
 #### Merge materialization
 
 StarRocks has no `MERGE INTO` statement. Bruin implements `merge` with a StarRocks **PRIMARY KEY** table: matching rows are replaced and new rows inserted by a plain `INSERT`. Bruin infers `starrocks.table_model: primary_key` for merge assets, creates the table if it does not exist, and upserts on the primary key.
 
-Merge assets must declare typed `columns` and at least one `primary_key` column. Per-column `merge_sql` expressions are not supported (StarRocks upserts whole rows on the primary key) — encode that logic in the asset query instead.
+Merge assets must declare typed `columns` and their key, either with `primary_key: true` columns or with `starrocks.keys`. Per-column `merge_sql` expressions are not supported (StarRocks upserts whole rows on the primary key) — encode that logic in the asset query instead.
 
 ```bruin-sql
 /* @bruin

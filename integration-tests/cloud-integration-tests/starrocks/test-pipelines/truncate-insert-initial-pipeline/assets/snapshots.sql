@@ -5,6 +5,11 @@ type: starrocks.sql
 materialization:
   type: table
   strategy: truncate+insert
+
+starrocks:
+  table_model: duplicate_key
+  keys: [snapshot_id]
+  buckets: 3
 @bruin */
 
 SELECT 1 AS snapshot_id, 'old-one' AS snapshot_name
