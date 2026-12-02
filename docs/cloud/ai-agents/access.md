@@ -51,6 +51,8 @@ bruin cloud act-as --agent-id 12
 
 Cloud commands now use the agent's permissions and reach only the agent's own dashboards, scheduled agents and data apps. The session lasts an hour and renews on its own. If the agent isn't allowed to do something, the command fails and names the missing permission: ask the agent's owner to add it rather than switching back to your own login.
 
+An API key takes priority over the agent session: if `BRUIN_CLOUD_API_KEY` is set or a command passes `--api-key`, Cloud commands use that key and its access, not the agent's. Unset the variable and leave out `--api-key` while acting as an agent. [`bruin cloud auth status`](/commands/cloud#auth-status) shows which credential commands use.
+
 ```bash
 bruin cloud act-as --stop   # use your own login again
 ```
