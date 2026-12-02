@@ -15,6 +15,7 @@ import (
 // externalVaultManager builds the connections that read from an external vault the first time they are asked
 // for, so a command that never opens one never contacts the vault.
 type externalVaultManager struct {
+	// A function, not a context field: the containedctx linter forbids storing contexts in structs.
 	context func() context.Context
 	cm      *config.Config
 	base    config.ConnectionAndDetailsGetter

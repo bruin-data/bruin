@@ -365,12 +365,6 @@ func (m *maskForms) mask(s string) string {
 
 // pendingPrefix returns how many trailing bytes of s must be held back: the
 // longest suffix that is a proper prefix of a form, i.e. a half-arrived secret.
-func (r *Masker) pendingPrefix(s []byte) int {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.forms.pendingPrefix(s)
-}
-
 func (m *maskForms) pendingPrefix(s []byte) int {
 	start := 0
 	if len(s) > m.maxLen-1 {

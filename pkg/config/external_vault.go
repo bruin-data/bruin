@@ -208,40 +208,37 @@ func HasExternalVaultLinks(buf []byte) (bool, error) {
 	return len(refs) > 0, err
 }
 
-// collectExternalVaultReferences strips bruin_external_vault from every connection; nothing is fetched here.
+// collectExternalVaultReferences records each linked connection's link and file keys; nothing is fetched here.
 func collectExternalVaultReferences(root *yaml.Node) ([]externalVaultConnection, error) {
 	connectionsType := reflect.TypeOf(Connections{})
 	var refs []externalVaultConnection
-	// A connection reused through a YAML anchor is one node in several environments, so the key
-	// is removed only after every environment has been read.
-	var linked []*yaml.Node
 
-	envs, _ := yamlMergedValue(yamlDocumentRoot(root), "environments")
-	for envName, envNode := range yamlMergedPairs(envs) {
+	for envName, envNode := range yamlMergedPairs(yamlMergedValue(yamlDocumentRoot(root), "environments")) {
 		envStart := len(refs)
 		names := map[string]int{}
-		connections, _ := yamlMergedValue(envNode, "connections")
-		for connType, seq := range yamlMergedPairs(connections) {
+		for connType, seq := range yamlMergedPairs(yamlMergedValue(envNode, "connections")) {
 			if _, ok := yamlFieldType(connectionsType, connType); !ok || seq.Kind != yaml.SequenceNode {
 				continue
 			}
 
 			for _, node := range seq.Content {
 				conn := resolveYAMLAlias(node)
-				if n, _ := yamlMergedValue(conn, "name"); n != nil {
-					names[n.Value]++
+				var name string
+				if n := yamlMergedValue(conn, "name"); n != nil {
+					name = n.Value
+					names[name]++
 				}
-				uriNode, holder := yamlMergedValue(conn, externalVaultKey)
+				uriNode := yamlMergedValue(conn, externalVaultKey)
 				if uriNode == nil {
 					continue
 				}
 
-				ref := externalVaultConnection{env: envName, connType: connType, yamlKeys: map[string]bool{}}
-				if n, _ := yamlMergedValue(conn, "name"); n != nil {
-					ref.name = n.Value
+				ref := externalVaultConnection{env: envName, connType: connType, name: name, yamlKeys: map[string]bool{}}
+				for key := range yamlMergedPairs(conn) {
+					if key != externalVaultKey {
+						ref.yamlKeys[key] = true
+					}
 				}
-				collectFileKeys(conn, ref.yamlKeys)
-				delete(ref.yamlKeys, externalVaultKey)
 
 				// bruin login writes the token into this connection and the cloud commands read it from the file.
 				if connType == "bruin" {
@@ -256,9 +253,6 @@ func collectExternalVaultReferences(root *yaml.Node) ([]externalVaultConnection,
 				}
 				ref.ref = parsed
 				refs = append(refs, ref)
-				if !slices.Contains(linked, holder) {
-					linked = append(linked, holder)
-				}
 			}
 		}
 
@@ -270,34 +264,17 @@ func collectExternalVaultReferences(root *yaml.Node) ([]externalVaultConnection,
 		}
 	}
 
-	for _, conn := range linked {
-		idx := yamlMappingKeyIndex(conn, externalVaultKey)
-		conn.Content = slices.Delete(conn.Content, idx, idx+2)
-	}
-
 	return refs, nil
 }
 
-// yamlMergedValue finds key in a mapping or, like YAML merge keys, in the mappings it merges with "<<",
-// and returns the mapping that holds it.
-func yamlMergedValue(node *yaml.Node, key string) (*yaml.Node, *yaml.Node) {
-	if value := yamlMappingValue(node, key); value != nil {
-		return value, node
-	}
-	merged := yamlMappingValue(node, "<<")
-	if merged == nil {
-		return nil, nil
-	}
-	sources := []*yaml.Node{merged}
-	if merged.Kind == yaml.SequenceNode {
-		sources = merged.Content
-	}
-	for _, source := range sources {
-		if value, holder := yamlMergedValue(resolveYAMLAlias(source), key); value != nil {
-			return value, holder
+// yamlMergedValue finds key in a mapping the way YAML reads it, following "<<" merge keys.
+func yamlMergedValue(node *yaml.Node, key string) *yaml.Node {
+	for k, value := range yamlMergedPairs(node) {
+		if k == key {
+			return value
 		}
 	}
-	return nil, nil
+	return nil
 }
 
 // yamlMergedPairs yields a mapping's pairs as YAML reads them: its own keys, then keys from the mappings it
@@ -336,23 +313,6 @@ func yamlMergedPairs(node *yaml.Node) iter.Seq2[string, *yaml.Node] {
 			return true
 		}
 		walk(node)
-	}
-}
-
-// collectFileKeys records a connection's keys, including the ones it inherits through "<<" merge keys.
-func collectFileKeys(conn *yaml.Node, keys map[string]bool) {
-	for key, value := range yamlMappingPairs(conn) {
-		if key != "<<" {
-			keys[key] = true
-			continue
-		}
-		if value.Kind == yaml.SequenceNode {
-			for _, merged := range value.Content {
-				collectFileKeys(resolveYAMLAlias(merged), keys)
-			}
-			continue
-		}
-		collectFileKeys(value, keys)
 	}
 }
 
@@ -430,25 +390,23 @@ func (c *Config) ExternalVaultConnection(ctx context.Context, name string) (*Con
 		return nil, fmt.Errorf("connection '%s' does not use %s in environment '%s'", name, externalVaultKey, c.SelectedEnvironmentName)
 	}
 
-	source, ok := connectionsFieldByYAMLKey(reflect.ValueOf(c.SelectedEnvironment.Connections).Elem(), ref.connType)
-	if !ok {
+	connections := &Connections{}
+	list, ok := connectionsFieldByYAMLKey(reflect.ValueOf(connections).Elem(), ref.connType)
+	if !ok || list.Kind() != reflect.Slice {
 		return nil, fmt.Errorf("%s: unknown connection type", ref.where())
 	}
-	item, ok := connectionByName(source, name)
-	if !ok {
+	item := reflect.ValueOf(c.SelectedEnvironment.Connections.GetConnection(name))
+	if !item.IsValid() || item.Type() != reflect.PointerTo(list.Type().Elem()) {
 		return nil, fmt.Errorf("%s: could not find the connection", ref.where())
 	}
 
 	// The loader fills in some settings the file left out, like a DuckDB path that would clash with quack.
 	fileOnly := reflect.New(item.Elem().Type()).Elem()
 	copyFileSettings(fileOnly, item.Elem(), ref.yamlKeys)
-
-	connections := &Connections{}
-	target, _ := connectionsFieldByYAMLKey(reflect.ValueOf(connections).Elem(), ref.connType)
-	target.Set(reflect.Append(reflect.MakeSlice(target.Type(), 0, 1), fileOnly))
+	list.Set(reflect.Append(reflect.MakeSlice(list.Type(), 0, 1), fileOnly))
 	// Only the file's settings are expanded, before the item's values are added, which are used exactly as stored.
 	connections.ExpandEnvVarPlaceholders()
-	if err := fillFromExternalVault(ctx, connections, ref, c.fetcher()); err != nil {
+	if err := fillFromExternalVault(ctx, list.Index(0).Addr(), ref, c.fetcher()); err != nil {
 		return nil, err
 	}
 
@@ -524,15 +482,8 @@ func copyFileSettings(dst, src reflect.Value, keys map[string]bool) {
 	}
 }
 
-func fillFromExternalVault(ctx context.Context, connections *Connections, ref externalVaultConnection, fetcher secretItemFetcher) error {
-	list, ok := connectionsFieldByYAMLKey(reflect.ValueOf(connections).Elem(), ref.connType)
-	if !ok || list.Kind() != reflect.Slice {
-		return fmt.Errorf("%s: could not find the connection to fill from %s", ref.where(), ref.ref.uri)
-	}
-	target, ok := connectionByName(list, ref.name)
-	if !ok {
-		return fmt.Errorf("%s: could not find the connection to fill from %s", ref.where(), ref.ref.uri)
-	}
+// fillFromExternalVault sets the vault item's values on target, a pointer to the connection.
+func fillFromExternalVault(ctx context.Context, target reflect.Value, ref externalVaultConnection, fetcher secretItemFetcher) error {
 	structType := target.Elem().Type()
 
 	fields, err := fetcher.FetchItem(ctx, ref.ref)
@@ -647,16 +598,6 @@ func settingKeyForLabel(structType reflect.Type, label string) string {
 		return ""
 	}
 	return key
-}
-
-func connectionByName(list reflect.Value, name string) (reflect.Value, bool) {
-	for i := range list.Len() {
-		item := list.Index(i).Addr()
-		if named, ok := item.Interface().(interface{ GetName() string }); ok && named.GetName() == name {
-			return item, true
-		}
-	}
-	return reflect.Value{}, false
 }
 
 // yamlWithVaultReferences renders the config with each vault-backed connection reduced to the keys its
@@ -806,24 +747,12 @@ func resolveYAMLAlias(node *yaml.Node) *yaml.Node {
 	return node
 }
 
-func yamlMappingKeyIndex(node *yaml.Node, key string) int {
-	if node == nil || node.Kind != yaml.MappingNode {
-		return -1
-	}
-	for i := 0; i+1 < len(node.Content); i += 2 {
-		if node.Content[i].Value == key {
-			return i
-		}
-	}
-	return -1
-}
-
+// yamlMappingValue is mappingValue for any node, following aliases.
 func yamlMappingValue(node *yaml.Node, key string) *yaml.Node {
-	idx := yamlMappingKeyIndex(node, key)
-	if idx < 0 {
+	if node == nil || node.Kind != yaml.MappingNode {
 		return nil
 	}
-	return resolveYAMLAlias(node.Content[idx+1])
+	return resolveYAMLAlias(mappingValue(node, key))
 }
 
 func yamlMappingPairs(node *yaml.Node) iter.Seq2[string, *yaml.Node] {

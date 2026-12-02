@@ -750,7 +750,7 @@ func TestPendingPrefix(t *testing.T) {
 		{"empty", "", 0},
 	}
 	for _, tt := range tests {
-		if got := r.pendingPrefix([]byte(tt.in)); got != tt.want {
+		if got := r.forms.pendingPrefix([]byte(tt.in)); got != tt.want {
 			t.Errorf("%s: pendingPrefix(%q) = %d, want %d", tt.name, tt.in, got, tt.want)
 		}
 	}
