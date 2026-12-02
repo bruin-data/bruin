@@ -434,3 +434,20 @@ environments:
 	assert.Equal(t, 2, countOccurrences(saved, "password: ${Z_PASSWORD}"), saved)
 	assert.NotContains(t, saved, "A_PASSWORD")
 }
+
+//nolint:paralleltest // it sets DB_PASSWORD.
+func TestSavingAfterAnUpdateUsesTheValuesGiven(t *testing.T) {
+	t.Setenv("DB_PASSWORD", "oldsecret")
+	fs := afero.NewMemMapFs()
+	require.NoError(t, afero.WriteFile(fs, "/project/.bruin.yml", []byte(fileWithReferences), 0o600))
+	cfg, err := LoadOrCreate(fs, "/project/.bruin.yml")
+	require.NoError(t, err)
+
+	require.NoError(t, cfg.UpdateConnection("default", "kept_pg", "", map[string]interface{}{"host": "db.internal", "password": "oldsecret"}))
+	require.NoError(t, cfg.Persist())
+
+	saved, err := afero.ReadFile(fs, "/project/.bruin.yml")
+	require.NoError(t, err)
+	assert.Contains(t, string(saved), "password: oldsecret")
+	assert.NotContains(t, string(saved), "${DB_PASSWORD}")
+}
