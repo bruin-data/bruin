@@ -116,6 +116,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/notion"
 	"github.com/bruin-data/bruin/pkg/odoo"
 	"github.com/bruin-data/bruin/pkg/okta"
+	"github.com/bruin-data/bruin/pkg/omnigraph"
 	"github.com/bruin-data/bruin/pkg/onelake"
 	"github.com/bruin-data/bruin/pkg/oracle"
 	"github.com/bruin-data/bruin/pkg/outreach"
@@ -350,6 +351,7 @@ type Manager struct {
 	Vertica              map[string]*vertica.DB
 	CustomerIo           map[string]*customerio.Client
 	CleverTap            map[string]*clevertap.Client
+	Omnigraph            map[string]*omnigraph.Client
 	Sendgrid             map[string]*sendgrid.Client
 	Twilio               map[string]*twilio.Client
 	Braze                map[string]*braze.Client
@@ -4109,6 +4111,38 @@ func (m *Manager) AddCustomerIoConnectionFromConfig(connection *config.CustomerI
 	return nil
 }
 
+func (m *Manager) AddOmnigraphConnectionFromConfig(connection *config.OmnigraphConnection) error {
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	if m.Omnigraph == nil {
+		m.Omnigraph = make(map[string]*omnigraph.Client)
+	}
+
+	client, err := omnigraph.NewClient(omnigraph.Config{
+		Host:              connection.Host,
+		Port:              connection.Port,
+		Graph:             connection.Graph,
+		Branch:            connection.Branch,
+		Secure:            connection.Secure,
+		Token:             connection.Token,
+		ClientID:          connection.ClientID,
+		ClientSecret:      connection.ClientSecret,
+		TokenEndpoint:     connection.TokenEndpoint,
+		Scope:             connection.Scope,
+		Audience:          connection.Audience,
+		Atomic:            connection.Atomic,
+		AllowPartialMerge: connection.AllowPartialMerge,
+		Pin:               connection.Pin,
+	})
+	if err != nil {
+		return err
+	}
+	m.Omnigraph[connection.Name] = client
+	m.availableConnections[connection.Name] = client
+	m.AllConnectionDetails[connection.Name] = connection
+	return nil
+}
+
 func (m *Manager) AddCleverTapConnectionFromConfig(connection *config.CleverTapConnection) error {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
@@ -5178,6 +5212,7 @@ func NewManagerFromConfigWithContext(ctx context.Context, cm *config.Config) (co
 	processConnections(cm.SelectedEnvironment.Connections.Vertica, connectionManager.AddVerticaConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.CustomerIo, connectionManager.AddCustomerIoConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.CleverTap, connectionManager.AddCleverTapConnectionFromConfig, &wg, &errList, &mu)
+	processConnections(cm.SelectedEnvironment.Connections.Omnigraph, connectionManager.AddOmnigraphConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.Sendgrid, connectionManager.AddSendgridConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.Twilio, connectionManager.AddTwilioConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.Braze, connectionManager.AddBrazeConnectionFromConfig, &wg, &errList, &mu)

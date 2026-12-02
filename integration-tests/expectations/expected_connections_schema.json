@@ -2028,6 +2028,12 @@
           },
           "type": "array"
         },
+        "omnigraph": {
+          "items": {
+            "$ref": "#/$defs/OmnigraphConnection"
+          },
+          "type": "array"
+        },
         "sendgrid": {
           "items": {
             "$ref": "#/$defs/SendgridConnection"
@@ -4572,6 +4578,65 @@
         "name",
         "domain",
         "api_key"
+      ]
+    },
+    "OmnigraphConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer"
+        },
+        "graph": {
+          "type": "string"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "secure": {
+          "type": "string"
+        },
+        "token": {
+          "type": "string"
+        },
+        "client_id": {
+          "type": "string"
+        },
+        "client_secret": {
+          "type": "string"
+        },
+        "token_endpoint": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string"
+        },
+        "audience": {
+          "type": "string"
+        },
+        "atomic": {
+          "type": "string"
+        },
+        "allow_partial_merge": {
+          "type": "string"
+        },
+        "pin": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "host",
+        "graph"
       ]
     },
     "OneLakeConnection": {

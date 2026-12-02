@@ -1120,6 +1120,16 @@ func TestLoadFromFile(t *testing.T) {
 					Timezone:           "Asia/Kolkata",
 				},
 			},
+			Omnigraph: []OmnigraphConnection{
+				{
+					ConnectionMetadata: ConnectionMetadata{Name: "omnigraph-1"},
+					Host:               "omnigraph.example.com",
+					Port:               8080,
+					Graph:              "crm",
+					Branch:             "main",
+					Token:              "test-token",
+				},
+			},
 			Okta: []OktaConnection{
 				{
 					ConnectionMetadata: ConnectionMetadata{Name: "okta-1"},
@@ -4029,6 +4039,7 @@ func TestConnections_MergeFrom(t *testing.T) {
 				Indeed:              []IndeedConnection{{ConnectionMetadata: ConnectionMetadata{Name: "indeed1"}}},
 				CustomerIo:          []CustomerIoConnection{{ConnectionMetadata: ConnectionMetadata{Name: "customerio1"}}},
 				CleverTap:           []CleverTapConnection{{ConnectionMetadata: ConnectionMetadata{Name: "clevertap1"}}},
+				Omnigraph:           []OmnigraphConnection{{ConnectionMetadata: ConnectionMetadata{Name: "omnigraph1"}}},
 				Okta:                []OktaConnection{{ConnectionMetadata: ConnectionMetadata{Name: "okta1"}}},
 				Sendgrid:            []SendgridConnection{{ConnectionMetadata: ConnectionMetadata{Name: "sendgrid1"}}},
 				Twilio:              []TwilioConnection{{ConnectionMetadata: ConnectionMetadata{Name: "twilio1"}}},
@@ -4195,6 +4206,7 @@ func TestConnections_MergeFrom(t *testing.T) {
 				Indeed:              []IndeedConnection{{ConnectionMetadata: ConnectionMetadata{Name: "indeed1"}}},
 				CustomerIo:          []CustomerIoConnection{{ConnectionMetadata: ConnectionMetadata{Name: "customerio1"}}},
 				CleverTap:           []CleverTapConnection{{ConnectionMetadata: ConnectionMetadata{Name: "clevertap1"}}},
+				Omnigraph:           []OmnigraphConnection{{ConnectionMetadata: ConnectionMetadata{Name: "omnigraph1"}}},
 				Okta:                []OktaConnection{{ConnectionMetadata: ConnectionMetadata{Name: "okta1"}}},
 				Sendgrid:            []SendgridConnection{{ConnectionMetadata: ConnectionMetadata{Name: "sendgrid1"}}},
 				Twilio:              []TwilioConnection{{ConnectionMetadata: ConnectionMetadata{Name: "twilio1"}}},

@@ -61,6 +61,15 @@ func TestGetIngestrDestinationType(t *testing.T) {
 			want: pipeline.AssetTypeCleverTap,
 		},
 		{
+			name: "omnigraph",
+			asset: &pipeline.Asset{
+				Parameters: pipeline.ParameterMap{
+					"destination": "omnigraph",
+				},
+			},
+			want: pipeline.AssetTypeOmnigraph,
+		},
+		{
 			name: "not found",
 			asset: &pipeline.Asset{
 				Parameters: pipeline.ParameterMap{

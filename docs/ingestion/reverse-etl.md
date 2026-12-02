@@ -27,6 +27,7 @@ Two things follow from this:
 | [Salesforce](/ingestion/salesforce#salesforce-as-a-destination) | Records of any standard or custom object, and the links between them |
 | [CleverTap](/ingestion/clevertap#clevertap-as-a-destination) | User profiles and events |
 | [Attio](/ingestion/attio#attio-as-a-destination) | Records of any standard or custom object (people, companies, deals, …), and the links between them |
+| [Omnigraph](/ingestion/omnigraph#configuration) (beta) | Nodes and edges of a graph, with `append`, `merge` and `replace` |
 
 Each destination's page has its own connection setup, object types, and quirks. This page covers what they share.
 

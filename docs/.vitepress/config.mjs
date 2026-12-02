@@ -411,6 +411,7 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
                                     {text: "Notion", link: "/ingestion/notion"},
                                     {text: "Odoo", link: "/ingestion/odoo"},
                                     {text: "Okta", link: "/ingestion/okta"},
+                                    {text: "Omnigraph", link: "/ingestion/omnigraph"},
                                     {text: "Outreach", link: "/ingestion/outreach"},
                                     {text: "Paddle", link: "/ingestion/paddle"},
                                     {text: "Payrails", link: "/ingestion/payrails"},

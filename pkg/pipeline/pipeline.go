@@ -77,6 +77,7 @@ const (
 	AssetTypeGoodData                  = AssetType("gooddata")
 	AssetTypeIceberg                   = AssetType("ingestr.iceberg")   // ingestr-only mapping key (not an executable asset type)
 	AssetTypeCleverTap                 = AssetType("ingestr.clevertap") // ingestr-only mapping key (not an executable asset type)
+	AssetTypeOmnigraph                 = AssetType("ingestr.omnigraph") // ingestr-only mapping key (not an executable asset type)
 	AssetTypeGoogleSheets              = AssetType("gsheets")
 	AssetTypeGrafana                   = AssetType("grafana")
 	AssetTypeIngestr                   = AssetType("ingestr")
@@ -221,6 +222,7 @@ var defaultMapping = map[string]string{
 	"doris":                 "doris-default",
 	"duckdb":                "duckdb-default",
 	"clevertap":             "clevertap-default",
+	"omnigraph":             "omnigraph-default",
 	"clickhouse":            "clickhouse-default",
 	"hubspot":               "hubspot-default",
 	"google_sheets":         "google-sheets-default",
@@ -1071,6 +1073,7 @@ var AssetTypeConnectionMapping = map[AssetType]string{
 	AssetTypeDuckDBQuery:               "duckdb",
 	AssetTypeIceberg:                   "iceberg",
 	AssetTypeCleverTap:                 "clevertap",
+	AssetTypeOmnigraph:                 "omnigraph",
 	AssetTypeDuckDBSeed:                "duckdb",
 	AssetTypeDuckDBQuerySensor:         "duckdb",
 	AssetTypeDuckDBSource:              "duckdb",
@@ -1159,6 +1162,7 @@ var IngestrTypeConnectionMapping = map[string]AssetType{
 	"vertica":       AssetTypeVerticaQuery,
 	"iceberg":       AssetTypeIceberg,
 	"clevertap":     AssetTypeCleverTap,
+	"omnigraph":     AssetTypeOmnigraph,
 }
 
 // IngestrCheckTypeMapping covers destinations that only accept SQL for quality checks,

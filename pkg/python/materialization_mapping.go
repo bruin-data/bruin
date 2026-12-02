@@ -109,6 +109,7 @@ var ReverseETLIngestrDestinations = map[string][]string{
 	"attio":      {"merge", "update", "append", "delete", "replace"},
 	"clevertap":  {"merge", "append"},
 	"hubspot":    {"merge", "update", "append", "delete", "replace"},
+	"omnigraph":  {"merge", "append", "replace"},
 	"salesforce": {"merge", "update", "append", "delete", "replace"},
 }
 

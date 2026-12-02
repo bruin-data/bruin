@@ -66,6 +66,15 @@ func TestSklikSourceTables(t *testing.T) {
 	require.True(t, hasSearchQueries)
 }
 
+func TestOmnigraphSourceTables(t *testing.T) {
+	t.Parallel()
+
+	source, err := GetSourceTables("omnigraph")
+	require.NoError(t, err)
+	require.Equal(t, "omnigraph", source.Name)
+	require.Empty(t, source.Tables, "tables are the node and edge types of the graph's own schema")
+}
+
 func TestCleverTapSourceTables(t *testing.T) {
 	t.Parallel()
 

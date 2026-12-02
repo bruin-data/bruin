@@ -180,6 +180,7 @@ type Connections struct {
 	Indeed              []IndeedConnection              `yaml:"indeed,omitempty" json:"indeed,omitempty" mapstructure:"indeed"`
 	CustomerIo          []CustomerIoConnection          `yaml:"customerio,omitempty" json:"customerio,omitempty" mapstructure:"customerio"`
 	CleverTap           []CleverTapConnection           `yaml:"clevertap,omitempty" json:"clevertap,omitempty" mapstructure:"clevertap"`
+	Omnigraph           []OmnigraphConnection           `yaml:"omnigraph,omitempty" json:"omnigraph,omitempty" mapstructure:"omnigraph"`
 	Sendgrid            []SendgridConnection            `yaml:"sendgrid,omitempty" json:"sendgrid,omitempty" mapstructure:"sendgrid"`
 	Twilio              []TwilioConnection              `yaml:"twilio,omitempty" json:"twilio,omitempty" mapstructure:"twilio"`
 	Braze               []BrazeConnection               `yaml:"braze,omitempty" json:"braze,omitempty" mapstructure:"braze"`
@@ -1926,6 +1927,13 @@ func (c *Config) AddConnection(environmentName, name, connType string, creds map
 		}
 		conn.Name = name
 		env.Connections.CustomerIo = append(env.Connections.CustomerIo, conn)
+	case "omnigraph":
+		var conn OmnigraphConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Omnigraph = append(env.Connections.Omnigraph, conn)
 	case "clevertap":
 		var conn CleverTapConnection
 		if err := mapstructure.Decode(creds, &conn); err != nil {
@@ -2485,6 +2493,8 @@ func (c *Config) DeleteConnection(environmentName, connectionName string) error 
 		env.Connections.Indeed = removeConnection(env.Connections.Indeed, connectionName)
 	case "customerio":
 		env.Connections.CustomerIo = removeConnection(env.Connections.CustomerIo, connectionName)
+	case "omnigraph":
+		env.Connections.Omnigraph = removeConnection(env.Connections.Omnigraph, connectionName)
 	case "clevertap":
 		env.Connections.CleverTap = removeConnection(env.Connections.CleverTap, connectionName)
 	case "sendgrid":
@@ -2792,6 +2802,7 @@ func (c *Connections) MergeFrom(source *Connections) error {
 	mergeConnectionList(&c.Indeed, source.Indeed)
 	mergeConnectionList(&c.CustomerIo, source.CustomerIo)
 	mergeConnectionList(&c.CleverTap, source.CleverTap)
+	mergeConnectionList(&c.Omnigraph, source.Omnigraph)
 	mergeConnectionList(&c.Sendgrid, source.Sendgrid)
 	mergeConnectionList(&c.Twilio, source.Twilio)
 	mergeConnectionList(&c.Braze, source.Braze)

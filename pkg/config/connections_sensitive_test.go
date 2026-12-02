@@ -64,6 +64,7 @@ var safeNonSecretKeys = map[string]bool{
 	"clob_token_ids":                      true, // Polymarket market ids, not auth
 	"personal_access_token_name":          true, // identifier, paired with *_secret
 	"token_url":                           true, // OAuth token endpoint URL
+	"token_endpoint":                      true, // OAuth token endpoint URL
 }
 
 func TestConnectionSensitiveTagsComplete(t *testing.T) {

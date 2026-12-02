@@ -707,6 +707,13 @@ environments:
           passcode: "test-passcode"
           region: "eu1"
           timezone: "Asia/Kolkata"
+      omnigraph:
+        - name: "omnigraph-1"
+          host: "omnigraph.example.com"
+          port: 8080
+          graph: "crm"
+          branch: "main"
+          token: "test-token"
       okta:
         - name: "okta-1"
           domain: "dev-123456.okta.com"

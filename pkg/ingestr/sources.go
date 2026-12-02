@@ -396,6 +396,9 @@ var SourceTablesRegistry = map[string][]*SourceTable{
 		{Name: "annotations", PrimaryKey: "id", IncKey: "updated_at", IncStrategy: "merge"},
 	},
 
+	// Omnigraph - graph database; each node type and edge type is a table (user-defined)
+	"omnigraph": {},
+
 	// CleverTap - Customer engagement and retention analytics
 	"clevertap": {
 		{Name: "events", PrimaryKey: "", IncKey: "ts", IncStrategy: "delete+insert"},

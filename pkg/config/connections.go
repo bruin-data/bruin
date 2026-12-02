@@ -2618,6 +2618,28 @@ func (c CustomerIoConnection) GetName() string {
 	return c.Name
 }
 
+type OmnigraphConnection struct {
+	ConnectionMetadata `yaml:",inline" mapstructure:",squash"`
+	Host               string `yaml:"host,omitempty" json:"host" mapstructure:"host"`
+	Port               int    `yaml:"port,omitempty" json:"port,omitempty" mapstructure:"port"`
+	Graph              string `yaml:"graph,omitempty" json:"graph" mapstructure:"graph"`
+	Branch             string `yaml:"branch,omitempty" json:"branch,omitempty" mapstructure:"branch" default:"main"`
+	Secure             string `yaml:"secure,omitempty" json:"secure,omitempty" mapstructure:"secure" default:"true"`
+	Token              string `yaml:"token,omitempty" json:"token,omitempty" mapstructure:"token" sensitive:"true"`
+	ClientID           string `yaml:"client_id,omitempty" json:"client_id,omitempty" mapstructure:"client_id"`
+	ClientSecret       string `yaml:"client_secret,omitempty" json:"client_secret,omitempty" mapstructure:"client_secret" sensitive:"true"`
+	TokenEndpoint      string `yaml:"token_endpoint,omitempty" json:"token_endpoint,omitempty" mapstructure:"token_endpoint"`
+	Scope              string `yaml:"scope,omitempty" json:"scope,omitempty" mapstructure:"scope"`
+	Audience           string `yaml:"audience,omitempty" json:"audience,omitempty" mapstructure:"audience"`
+	Atomic             string `yaml:"atomic,omitempty" json:"atomic,omitempty" mapstructure:"atomic"`
+	AllowPartialMerge  string `yaml:"allow_partial_merge,omitempty" json:"allow_partial_merge,omitempty" mapstructure:"allow_partial_merge"`
+	Pin                string `yaml:"pin,omitempty" json:"pin,omitempty" mapstructure:"pin"`
+}
+
+func (c OmnigraphConnection) GetName() string {
+	return c.Name
+}
+
 type CleverTapConnection struct {
 	ConnectionMetadata `yaml:",inline" mapstructure:",squash"`
 	AccountID          string `yaml:"account_id,omitempty" json:"account_id" mapstructure:"account_id"`

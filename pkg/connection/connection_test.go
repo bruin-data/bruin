@@ -35,6 +35,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/mysql"
 	"github.com/bruin-data/bruin/pkg/notion"
 	"github.com/bruin-data/bruin/pkg/okta"
+	"github.com/bruin-data/bruin/pkg/omnigraph"
 	"github.com/bruin-data/bruin/pkg/outreach"
 	"github.com/bruin-data/bruin/pkg/personio"
 	"github.com/bruin-data/bruin/pkg/pitchapi"
@@ -823,6 +824,36 @@ func Test_AddDeelConnectionFromConfig(t *testing.T) {
 	assert.Contains(t, uri, "deel://?")
 	assert.Contains(t, uri, "api_key=deel_abc123")
 	assert.Contains(t, uri, "environment=sandbox")
+	assert.Equal(t, configuration, m.GetConnectionDetails("test"))
+}
+
+func Test_AddOmnigraphConnectionFromConfig(t *testing.T) {
+	t.Parallel()
+
+	m := Manager{
+		AllConnectionDetails: map[string]any{},
+		availableConnections: make(map[string]any),
+	}
+
+	configuration := &config.OmnigraphConnection{
+		ConnectionMetadata: config.ConnectionMetadata{Name: "test"},
+		Host:               "127.0.0.1",
+		Port:               8080,
+		Graph:              "crm",
+		Secure:             "false",
+		Token:              "test-token",
+	}
+
+	err := m.AddOmnigraphConnectionFromConfig(configuration)
+	require.NoError(t, err)
+
+	res, ok := m.GetConnection("test").(*omnigraph.Client)
+	require.True(t, ok)
+	require.NotNil(t, res)
+
+	uri, err := res.GetIngestrURI()
+	require.NoError(t, err)
+	assert.Equal(t, "omnigraph://127.0.0.1:8080/crm?secure=false&token=test-token", uri)
 	assert.Equal(t, configuration, m.GetConnectionDetails("test"))
 }
 
