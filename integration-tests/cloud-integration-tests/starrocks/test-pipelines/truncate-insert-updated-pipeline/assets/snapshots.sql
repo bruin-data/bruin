@@ -5,11 +5,14 @@ type: starrocks.sql
 materialization:
   type: table
   strategy: truncate+insert
+  partition_by: snapshot_id
 
 starrocks:
   table_model: duplicate_key
   keys: [snapshot_id]
   buckets: 3
+  properties:
+    compression: ZSTD
 @bruin */
 
 SELECT 10 AS snapshot_id, 'replacement-one' AS snapshot_name

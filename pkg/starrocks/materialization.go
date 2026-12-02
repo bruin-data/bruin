@@ -72,8 +72,9 @@ func viewMaterializer(asset *pipeline.Asset, query string) (string, error) {
 
 func buildAppendQuery(asset *pipeline.Asset, query string) (string, error) {
 	return fmt.Sprintf(
-		"INSERT INTO %s %s;",
+		"INSERT INTO %s%s %s;",
 		quoteIdentifier(asset.Name),
+		typedTableInsertColumns(asset),
 		strings.TrimSuffix(strings.TrimSpace(query), ";"),
 	), nil
 }
@@ -96,20 +97,19 @@ func buildIncrementalQuery(asset *pipeline.Asset, query string) (string, error) 
 	newRowsAlias := quoteColumnName("new_rows")
 
 	// A table created from typed columns puts its key columns first, so its
-	// order can differ from the query's. For such a table, name the declared
-	// columns instead of matching the tables' columns by position.
-	insertColumns := ""
+	// order can differ from the query's. For such a table, the insert names the
+	// declared columns and reads the target's by name. The staged rows keep the
+	// query's own column names, which may differ from the declared ones, so they
+	// are read by position: the query returns the declared columns in order.
+	insertColumns := typedTableInsertColumns(asset)
 	targetColumns := targetAlias + ".*"
-	newRowsColumns := "*"
 	if createsTypedTable(asset) {
 		quoted := quoteColumnNames(asset.ColumnNames())
 		qualified := make([]string, 0, len(quoted))
 		for _, column := range quoted {
 			qualified = append(qualified, targetAlias+"."+column)
 		}
-		insertColumns = " (" + strings.Join(quoted, ", ") + ")"
 		targetColumns = strings.Join(qualified, ", ")
-		newRowsColumns = strings.Join(quoted, ", ")
 	}
 
 	queries := []string{
@@ -131,7 +131,7 @@ FROM %s AS %s
 LEFT ANTI JOIN %s AS %s
   ON %s.%s <=> %s.%s
 UNION ALL
-SELECT %s FROM %s`,
+SELECT * FROM %s`,
 			quoteIdentifier(replacementTable),
 			insertColumns,
 			targetColumns,
@@ -143,7 +143,6 @@ SELECT %s FROM %s`,
 			incrementalKey,
 			newRowsAlias,
 			incrementalKey,
-			newRowsColumns,
 			quoteIdentifier(newRowsTable),
 		),
 		replaceTableQuery(asset.Name, replacementTable),
@@ -159,14 +158,10 @@ SELECT %s FROM %s`,
 // that creates the table from typed columns, the insert names them, because
 // such a table puts its key columns first.
 func buildTruncateInsertQuery(asset *pipeline.Asset, query string) (string, error) {
-	columns := ""
-	if createsTypedTable(asset) {
-		columns = " (" + strings.Join(quoteColumnNames(asset.ColumnNames()), ", ") + ")"
-	}
 	return fmt.Sprintf(
 		"INSERT OVERWRITE %s%s %s;",
 		quoteIdentifier(asset.Name),
-		columns,
+		typedTableInsertColumns(asset),
 		strings.TrimSuffix(strings.TrimSpace(query), ";"),
 	), nil
 }
@@ -276,7 +271,12 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 			incrementalKey,
 			endVar,
 		),
-		fmt.Sprintf("INSERT INTO %s %s", quoteIdentifier(asset.Name), strings.TrimSuffix(strings.TrimSpace(query), ";")),
+		fmt.Sprintf(
+			"INSERT INTO %s%s %s",
+			quoteIdentifier(asset.Name),
+			typedTableInsertColumns(asset),
+			strings.TrimSuffix(strings.TrimSpace(query), ";"),
+		),
 	}
 
 	return strings.Join(queries, ";\n") + ";", nil
@@ -296,6 +296,18 @@ func buildDDLQuery(asset *pipeline.Asset, _ string) (string, error) {
 // Only then do the table's columns match the declared ones.
 func createsTypedTable(asset *pipeline.Asset) bool {
 	return len(asset.Columns) > 0 && requiresTypedCreateTable(asset)
+}
+
+// typedTableInsertColumns returns the column list, with a leading space, that
+// an insert into the asset's table names. A table created from typed columns
+// puts its key columns first, so its order can differ from the declared order
+// the query returns; naming the declared columns maps each one to its own
+// table column. A table created from the query needs no list, so it is empty.
+func typedTableInsertColumns(asset *pipeline.Asset) string {
+	if !createsTypedTable(asset) {
+		return ""
+	}
+	return " (" + strings.Join(quoteColumnNames(asset.ColumnNames()), ", ") + ")"
 }
 
 func requiresTypedCreateTable(asset *pipeline.Asset) bool {

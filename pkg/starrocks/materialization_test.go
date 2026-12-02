@@ -137,7 +137,7 @@ func TestMaterializer_Render(t *testing.T) {
 			want:  "INSERT OVERWRITE `analytics`.`orders` (`amount`, `id`) SELECT amount, id FROM staging;",
 		},
 		{
-			name: "incremental names declared columns, which can differ from the key-first table order",
+			name: "incremental names declared columns, which can differ from the key-first table order, and reads staged rows by position",
 			asset: &pipeline.Asset{
 				Name: "analytics.orders",
 				Materialization: pipeline.Materialization{
@@ -151,12 +151,14 @@ func TestMaterializer_Render(t *testing.T) {
 				},
 				StarRocks: pipeline.StarRocksConfig{Keys: []string{"id"}},
 			},
-			query: "SELECT amount, id FROM source",
+			// The staged rows take the query's names, so `total` rather than
+			// `amount`; they are read by position.
+			query: "SELECT total, id FROM source",
 			want: "DROP TABLE IF EXISTS `analytics`.`__bruin_tmp_orders_abcefghi_new`;\n" +
 				"CREATE TABLE `analytics`.`__bruin_tmp_orders_abcefghi_new`\n" +
 				"PROPERTIES (\"replication_num\" = \"1\")\n" +
 				"AS\n" +
-				"SELECT amount, id FROM source;\n" +
+				"SELECT total, id FROM source;\n" +
 				"DROP TABLE IF EXISTS `analytics`.`__bruin_tmp_orders_abcefghi_replacement`;\n" +
 				"CREATE TABLE IF NOT EXISTS `analytics`.`__bruin_tmp_orders_abcefghi_replacement` LIKE `analytics`.`orders`;\n" +
 				"INSERT INTO `analytics`.`__bruin_tmp_orders_abcefghi_replacement` (`amount`, `id`)\n" +
@@ -165,7 +167,7 @@ func TestMaterializer_Render(t *testing.T) {
 				"LEFT ANTI JOIN `analytics`.`__bruin_tmp_orders_abcefghi_new` AS `new_rows`\n" +
 				"  ON `target`.`id` <=> `new_rows`.`id`\n" +
 				"UNION ALL\n" +
-				"SELECT `amount`, `id` FROM `analytics`.`__bruin_tmp_orders_abcefghi_new`;\n" +
+				"SELECT * FROM `analytics`.`__bruin_tmp_orders_abcefghi_new`;\n" +
 				"ALTER TABLE `analytics`.`orders` SWAP WITH `__bruin_tmp_orders_abcefghi_replacement`;\n" +
 				"DROP TABLE IF EXISTS `analytics`.`__bruin_tmp_orders_abcefghi_replacement`;\n" +
 				"DROP TABLE IF EXISTS `analytics`.`__bruin_tmp_orders_abcefghi_new`;",
@@ -227,6 +229,73 @@ func TestMaterializer_Render(t *testing.T) {
 			query: "SELECT * FROM staging",
 			want: "DELETE FROM `analytics`.`orders` WHERE `event_time` >= '{{start_timestamp}}' AND `event_time` <= '{{end_timestamp}}';\n" +
 				"INSERT INTO `analytics`.`orders` SELECT * FROM staging;",
+		},
+		{
+			name: "append names declared columns, which can differ from the key-first table order",
+			asset: &pipeline.Asset{
+				Name: "analytics.orders",
+				Materialization: pipeline.Materialization{
+					Type:     pipeline.MaterializationTypeTable,
+					Strategy: pipeline.MaterializationStrategyAppend,
+				},
+				Columns: []pipeline.Column{
+					{Name: "amount", Type: "INT"},
+					{Name: "id", Type: "INT"},
+				},
+				StarRocks: pipeline.StarRocksConfig{Keys: []string{"id"}},
+			},
+			query: "SELECT amount, id FROM staging",
+			want:  "INSERT INTO `analytics`.`orders` (`amount`, `id`) SELECT amount, id FROM staging;",
+		},
+		{
+			name: "append does not name columns of a table created from the query",
+			asset: &pipeline.Asset{
+				Name: "analytics.orders",
+				Materialization: pipeline.Materialization{
+					Type:     pipeline.MaterializationTypeTable,
+					Strategy: pipeline.MaterializationStrategyAppend,
+				},
+				Columns: []pipeline.Column{{Name: "id", Type: "INT"}},
+			},
+			query: "SELECT id, amount FROM staging",
+			want:  "INSERT INTO `analytics`.`orders` SELECT id, amount FROM staging;",
+		},
+		{
+			name: "time interval names declared columns, which can differ from the key-first table order",
+			asset: &pipeline.Asset{
+				Name: "analytics.orders",
+				Materialization: pipeline.Materialization{
+					Type:            pipeline.MaterializationTypeTable,
+					Strategy:        pipeline.MaterializationStrategyTimeInterval,
+					IncrementalKey:  "event_date",
+					TimeGranularity: pipeline.MaterializationTimeGranularityDate,
+				},
+				Columns: []pipeline.Column{
+					{Name: "event_date", Type: "DATE"},
+					{Name: "amount", Type: "INT"},
+					{Name: "id", Type: "INT"},
+				},
+				StarRocks: pipeline.StarRocksConfig{Keys: []string{"id"}},
+			},
+			query: "SELECT event_date, amount, id FROM staging",
+			want: "DELETE FROM `analytics`.`orders` WHERE `event_date` >= '{{start_date}}' AND `event_date` <= '{{end_date}}';\n" +
+				"INSERT INTO `analytics`.`orders` (`event_date`, `amount`, `id`) SELECT event_date, amount, id FROM staging;",
+		},
+		{
+			name: "time interval does not name columns of a table created from the query",
+			asset: &pipeline.Asset{
+				Name: "analytics.orders",
+				Materialization: pipeline.Materialization{
+					Type:            pipeline.MaterializationTypeTable,
+					Strategy:        pipeline.MaterializationStrategyTimeInterval,
+					IncrementalKey:  "event_date",
+					TimeGranularity: pipeline.MaterializationTimeGranularityDate,
+				},
+				Columns: []pipeline.Column{{Name: "event_date", Type: "DATE"}},
+			},
+			query: "SELECT event_date, amount FROM staging",
+			want: "DELETE FROM `analytics`.`orders` WHERE `event_date` >= '{{start_date}}' AND `event_date` <= '{{end_date}}';\n" +
+				"INSERT INTO `analytics`.`orders` SELECT event_date, amount FROM staging;",
 		},
 		{
 			name: "ddl builds duplicate key table",
