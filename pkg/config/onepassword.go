@@ -68,8 +68,8 @@ func (onePasswordCLI) FetchItem(ctx context.Context, path string) (map[string]st
 // onePasswordTimeout bounds each op call, so a sign-in prompt nobody answers can't hold the command forever.
 var onePasswordTimeout = 2 * time.Minute
 
-func runOnePassword(ctx context.Context, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, onePasswordTimeout)
+func runOnePassword(parent context.Context, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(parent, onePasswordTimeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, "op", args...)
@@ -83,6 +83,9 @@ func runOnePassword(ctx context.Context, args ...string) ([]byte, error) {
 			return nil, errors.New("the 1Password CLI (op) is not installed or not on PATH, see https://developer.1password.com/docs/cli/get-started/")
 		}
 		action := strings.Join(args[:min(2, len(args))], " ")
+		if parentErr := parent.Err(); parentErr != nil {
+			return nil, fmt.Errorf("op %s stopped: %w", action, parentErr)
+		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return nil, fmt.Errorf("op %s did not finish within %s: approve the 1Password prompt, sign in with 'op signin', or set OP_SERVICE_ACCOUNT_TOKEN", action, onePasswordTimeout)
 		}

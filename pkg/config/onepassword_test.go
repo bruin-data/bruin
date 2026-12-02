@@ -1,6 +1,7 @@
 package config
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -49,6 +50,17 @@ func TestRunOnePasswordStopsWhenOpDoesNotAnswer(t *testing.T) {
 	require.ErrorContains(t, err, "op item get did not finish within 200ms")
 	require.ErrorContains(t, err, "OP_SERVICE_ACCOUNT_TOKEN")
 	assert.Less(t, time.Since(started), 10*time.Second)
+}
+
+//nolint:paralleltest // it replaces PATH and the op time limit.
+func TestRunOnePasswordReportsTheCallersDeadline(t *testing.T) {
+	fakeOpCLI(t, "exec sleep 30", time.Minute)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	_, err := runOnePassword(ctx, "item", "get", "pg", "--vault", "Private")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.NotContains(t, err.Error(), "did not finish within")
 }
 
 func TestOnePasswordGetsNoInputWithoutATerminal(t *testing.T) {
