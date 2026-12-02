@@ -182,6 +182,28 @@ With `-o json`, each vault has an `id`, a `name` and the `uri` to use in `bruin_
 [{"id":"q2w3e4","name":"Private","uri":"op://Private"}]
 ```
 
+## Update Connection
+
+To replace the settings of a connection, and optionally rename it:
+
+```bash
+bruin connections update --env default --name analytics_pg --new-name warehouse_pg \
+  --credentials '{"host": "db.internal", "database": "analytics"}'
+```
+
+`--credentials` holds all of the connection's settings: settings left out are removed. The connection keeps its `bruin_external_vault` link unless `--credentials` sets one; an empty `bruin_external_vault` removes it. The command doesn't contact the vault.
+
+### Flags
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--environment`, `-e`, `--env` | str | - | The environment of the connection. |
+| `--name`, `-n` | str | - | The name of the connection to update. |
+| `--new-name` | str | - | A new name for the connection. |
+| `--credentials` | str | - | JSON object with all of the connection's settings. |
+| `--output`, `-o` | str | `plain` | Output format: `plain` or `json`. |
+| `--config-file` | str | - | The path to the `.bruin.yml` file. |
+
 ## Test Connection
 
 To test if a connection is valid, you can use the test command. This command runs a simple validation check for the connection.

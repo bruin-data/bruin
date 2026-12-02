@@ -2608,6 +2608,39 @@ func (c *Config) DeleteConnection(environmentName, connectionName string) error 
 	return nil
 }
 
+// UpdateConnection replaces a connection's settings with creds, optionally renaming it. Without
+// bruin_external_vault in creds the connection keeps its link; an empty one removes it.
+func (c *Config) UpdateConnection(environmentName, name, newName string, creds map[string]interface{}) error {
+	env, exists := c.Environments[environmentName]
+	if !exists {
+		return fmt.Errorf("environment '%s' does not exist", environmentName)
+	}
+	if env.Connections == nil || !env.Connections.Exists(name) {
+		return fmt.Errorf("connection '%s' does not exist in environment '%s'", name, environmentName)
+	}
+	if newName == "" {
+		newName = name
+	}
+	if newName != name && env.Connections.Exists(newName) {
+		return fmt.Errorf("a connection named '%s' already exists in the '%s' environment", newName, environmentName)
+	}
+
+	connType := env.Connections.ConnectionsSummaryList()[name]
+	if _, given := creds[externalVaultKey]; !given {
+		if linked, ok := env.Connections.GetConnection(name).(interface{ GetExternalVault() string }); ok && linked.GetExternalVault() != "" {
+			creds[externalVaultKey] = linked.GetExternalVault()
+		}
+	}
+	if err := validateExternalVaultCredential(connType, creds); err != nil {
+		return err
+	}
+
+	if err := c.DeleteConnection(environmentName, name); err != nil {
+		return err
+	}
+	return c.AddConnection(environmentName, newName, connType, creds)
+}
+
 type Named interface {
 	GetName() string
 }

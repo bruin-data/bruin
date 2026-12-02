@@ -28,6 +28,7 @@ func Connections() *cli.Command {
 			ListConnections(),
 			AddConnection(),
 			DeleteConnection(),
+			UpdateConnection(),
 			PingConnection(),
 			ListVaults(),
 		},
@@ -291,6 +292,103 @@ func DeleteConnection() *cli.Command {
 			}
 
 			infoPrinter.Printf("Successfully deleted connection: %s from environment: %s\n", name, environment)
+			return nil
+		},
+	}
+}
+
+func UpdateConnection() *cli.Command {
+	return &cli.Command{
+		Name:  "update",
+		Usage: "Replace the settings of a connection, keeping its bruin_external_vault link",
+		Flags: []cli.Flag{
+			&cli.StringFlag{
+				Name:     "environment",
+				Aliases:  []string{"e", "env"},
+				Usage:    "the name of the environment of the connection",
+				Required: true,
+			},
+			&cli.StringFlag{
+				Name:     "name",
+				Aliases:  []string{"n"},
+				Usage:    "the name of the connection to update",
+				Required: true,
+			},
+			&cli.StringFlag{
+				Name:  "new-name",
+				Usage: "rename the connection",
+			},
+			&cli.StringFlag{
+				Name:     "credentials",
+				Usage:    "JSON object with all of the connection's settings; without bruin_external_vault the link is kept",
+				Required: true,
+			},
+			&cli.StringFlag{
+				Name:        "output",
+				Aliases:     []string{"o"},
+				DefaultText: "plain",
+				Usage:       "the output type, possible values are: plain, json",
+			},
+			&cli.StringFlag{
+				Name:    "config-file",
+				Sources: cli.EnvVars("BRUIN_CONFIG_FILE"),
+				Usage:   "the path to the .bruin.yml file",
+			},
+		},
+		Action: func(ctx context.Context, c *cli.Command) error {
+			defer RecoverFromPanic()
+			environment := c.String("environment")
+			name := c.String("name")
+			output := c.String("output")
+
+			var creds map[string]interface{}
+			if err := json.Unmarshal([]byte(c.String("credentials")), &creds); err != nil {
+				printErrorForOutput(output, errors2.Wrap(err, "failed to parse --credentials as a JSON object"))
+				return cli.Exit("", 1)
+			}
+
+			configFilePath := c.String("config-file")
+			if configFilePath == "" {
+				repoRoot, err := git.FindRepoFromPath(".")
+				if err != nil {
+					printErrorForOutput(output, errors2.Wrap(err, "failed to find the git repository root"))
+					return cli.Exit("", 1)
+				}
+
+				configFilePath = path2.Join(repoRoot.Path, ".bruin.yml")
+			}
+
+			cm, err := loadConfig(afero.NewOsFs(), configFilePath, c.String("config-file") != "")
+			if err != nil {
+				printErrorForOutput(output, errors2.Wrap(err, "failed to load or create config"))
+				return cli.Exit("", 1)
+			}
+
+			if err := cm.UpdateConnection(environment, name, c.String("new-name"), creds); err != nil {
+				printErrorForOutput(output, errors2.Wrap(err, "failed to update connection"))
+				return cli.Exit("", 1)
+			}
+
+			if err := cm.Persist(); err != nil {
+				printErrorForOutput(output, errors2.Wrap(err, "failed to persist config"))
+				return cli.Exit("", 1)
+			}
+
+			message := fmt.Sprintf("Successfully updated connection: %s in environment: %s", name, environment)
+			if newName := c.String("new-name"); newName != "" && newName != name {
+				message = fmt.Sprintf("Successfully updated connection: %s, now named %s, in environment: %s", name, newName, environment)
+			}
+			if output == "json" {
+				jsonBytes, err := json.Marshal(map[string]string{"status": "success", "message": message})
+				if err != nil {
+					printErrorForOutput(output, errors2.Wrap(err, "failed to marshal JSON"))
+					return cli.Exit("", 1)
+				}
+				fmt.Println(string(jsonBytes))
+				return nil
+			}
+
+			infoPrinter.Println(message)
 			return nil
 		},
 	}
