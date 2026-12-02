@@ -1346,7 +1346,15 @@ func Run(isDebug *bool) *cli.Command {
 				}
 				masker = mask.New(secrets)
 			}
-			maskingActive := !masker.Empty()
+			// Connections read from a vault later in the run add their secrets as they are read.
+			vaultSecrets, readsVault := connectionManager.(interface{ MaskSecretsWith(masker *mask.Masker) })
+			if masker != nil && readsVault {
+				vaultSecrets.MaskSecretsWith(masker)
+			}
+			maskingActive := !masker.Empty() || (masker != nil && readsVault)
+			if !maskingActive {
+				masker = nil
+			}
 
 			// Pass ingestr output through verbatim (keeping \r) for live progress bars;
 			// needs a bare terminal: single worker, no TUI/log-file/masking.
@@ -3046,7 +3054,7 @@ func logOutput(logPath string, terminalWriter io.Writer, masker *mask.Masker) (f
 	// or the log file; everything written during the run funnels through this sink.
 	sink := sinkTarget
 	var lineMasker *mask.LineWriter
-	if !masker.Empty() {
+	if masker != nil {
 		lineMasker = masker.Writer(sinkTarget)
 		sink = lineMasker
 	}

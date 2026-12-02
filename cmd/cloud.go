@@ -4704,7 +4704,11 @@ func connectionFromConfig(ctx context.Context, name, environment, configFile str
 	}
 
 	connType := env.Connections.ConnectionsSummaryList()[name]
-	credentials, err := connectionCredentialsMap(env.Connections.GetConnection(name))
+	connections, err := cm.ConnectionsFor(ctx, name)
+	if err != nil {
+		return "", nil, err
+	}
+	credentials, err := connectionCredentialsMap(connections.GetConnection(name))
 	if err != nil {
 		return "", nil, err
 	}

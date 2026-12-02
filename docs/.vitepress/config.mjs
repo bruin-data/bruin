@@ -576,6 +576,7 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
                     {text: "AWS Secrets Manager", link: "/secrets/aws-secrets-manager"},
                     {text: "Azure Key Vault", link: "/secrets/azure-key-vault"},
                     {text: "GCP Secret Manager", link: "/secrets/gcp-secret-manager"},
+                    {text: "1Password", link: "/secrets/1password"},
                 ]
             },
             {

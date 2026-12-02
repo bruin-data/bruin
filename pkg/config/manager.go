@@ -343,6 +343,8 @@ type Config struct {
 	fs   afero.Fs
 	path string
 
+	vaultFetcher secretItemFetcher
+
 	DefaultEnvironmentName  string                 `yaml:"default_environment" json:"default_environment_name" mapstructure:"default_environment_name"`
 	SelectedEnvironmentName string                 `yaml:"-" json:"selected_environment_name" mapstructure:"selected_environment_name"`
 	SelectedEnvironment     *Environment           `yaml:"-" json:"selected_environment" mapstructure:"selected_environment"`
@@ -498,7 +500,8 @@ func LoadFromFileOrEnv(fs afero.Fs, path string) (*Config, error) {
 
 		// Make duckdb paths absolute
 		for i, conn := range env.Connections.DuckDB {
-			if conn.Quack || filepath.IsAbs(conn.Path) {
+			// A linked connection without a path may get quack and host from its vault item instead.
+			if conn.Quack || filepath.IsAbs(conn.Path) || (conn.Path == "" && conn.ExternalVault != "") {
 				continue
 			}
 			env.Connections.DuckDB[i].Path = filepath.Join(configLocation, conn.Path)
@@ -623,7 +626,11 @@ func decodeConfigYAML(buf []byte, config *Config) error {
 		return err
 	}
 
-	return node.Decode(config)
+	if err := node.Decode(config); err != nil {
+		return err
+	}
+
+	return checkExternalVaultLinks(config)
 }
 
 func expandEnvVarsInYAMLValues(node *yaml.Node, targetType reflect.Type) error {
@@ -883,6 +890,9 @@ func (c *Config) AddConnection(environmentName, name, connType string, creds map
 	env, exists := c.Environments[environmentName]
 	if !exists {
 		return fmt.Errorf("environment '%s' does not exist", environmentName)
+	}
+	if err := validateExternalVaultCredential(connType, creds); err != nil {
+		return err
 	}
 	if err := validateMaxConcurrentAssetsCredential(creds); err != nil {
 		return err
