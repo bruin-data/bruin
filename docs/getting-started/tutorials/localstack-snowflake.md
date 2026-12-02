@@ -85,7 +85,7 @@ jobs:
       - name: Start LocalStack for Snowflake
         run: |
           npm install -g @localstack/lstk
-          lstk start --type snowflake --image localstack/snowflake-next --non-interactive
+          lstk start --type snowflake --non-interactive
         env:
           LOCALSTACK_AUTH_TOKEN: ${{ secrets.LOCALSTACK_AUTH_TOKEN }}
 
@@ -116,14 +116,14 @@ For your own pipeline, replace `localstack-snowflake-nyc-taxi` with its folder, 
 
 Here's what the steps do:
 
-- **Start LocalStack for Snowflake** is the setup from LocalStack's [Snowflake CI guide](https://docs.localstack.cloud/snowflake/getting-started/ci-cd/). `lstk start` returns once the emulator is ready. `--image` picks the `snowflake-next` emulator, which runs this pipeline.
+- **Start LocalStack for Snowflake** is the setup from LocalStack's [Snowflake CI guide](https://docs.localstack.cloud/snowflake/getting-started/ci-cd/). `lstk start` returns once the emulator is ready.
 - **`setup-bruin`** installs the latest Bruin. The `token` avoids "API rate limit exceeded" errors.
 - **Create the warehouse and database.** The emulator starts empty, and Bruin can't log in until they exist. Bruin creates the schemas itself.
 - **Create Bruin config** writes the `BRUIN_CONFIG` secret to `.bruin.yml`, where `bruin run` looks for it. Passing it through `env` keeps quotes in the config from breaking the command.
 - **Run the pipeline.** `--full-refresh` builds every table from scratch, which incremental assets need on an empty emulator. Quality checks run as part of `bruin run`.
 
 > [!TIP]
-> `localstack/snowflake-next` tracks `latest`, which changes often. Once your workflow passes, pin `--image` to a digest, like `localstack/snowflake-next@sha256:…`.
+> The emulator image changes often. Once your workflow passes, pin the image to a digest with `--image localstack/snowflake@sha256:…`.
 
 ## Step 5: Open a pull request
 
@@ -178,7 +178,7 @@ To debug a failed job, start the emulator locally with a [developer auth token](
 ```bash
 export LOCALSTACK_AUTH_TOKEN=<your-token>
 docker run -d --name localstack-snowflake -p 127.0.0.1:4566:4566 \
-  -e LOCALSTACK_AUTH_TOKEN localstack/snowflake-next:latest
+  -e LOCALSTACK_AUTH_TOKEN localstack/snowflake:latest
 ```
 
 Save the config from Step 3 as `emulator.yml` (it only holds the emulator's test login), run the workflow's `snow sql` command, then:
