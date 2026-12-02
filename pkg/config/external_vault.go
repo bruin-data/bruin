@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -171,171 +170,114 @@ func (c *cachingFetcher) FetchItem(ctx context.Context, ref externalVaultRef) (m
 	return fields, nil
 }
 
-type externalVaultConnection struct {
+type externalVaultLink struct {
 	env      string
 	connType string
 	name     string
 	ref      externalVaultRef
-	yamlKeys map[string]bool
 }
 
-func (v externalVaultConnection) where() string {
-	return fmt.Sprintf("connection '%s' (%s) in environment '%s'", v.name, v.connType, v.env)
+func (l externalVaultLink) where() string {
+	return fmt.Sprintf("connection '%s' (%s) in environment '%s'", l.name, l.connType, l.env)
 }
 
-type ExternalVaultReference struct {
-	Environment string
-	Type        string
-	Name        string
-	Reference   string
-}
-
-func (c *Config) ExternalVaultReferences() []ExternalVaultReference {
-	refs := make([]ExternalVaultReference, 0, len(c.externalVault))
-	for _, ref := range c.externalVault {
-		refs = append(refs, ExternalVaultReference{Environment: ref.env, Type: ref.connType, Name: ref.name, Reference: ref.ref.uri})
-	}
-	return refs
-}
-
-// HasExternalVaultLinks reports whether a config file links any connection to a vault.
-func HasExternalVaultLinks(buf []byte) (bool, error) {
-	var node yaml.Node
-	if err := yaml.Unmarshal(buf, &node); err != nil {
-		return false, err
-	}
-	refs, err := collectExternalVaultReferences(&node)
-	return len(refs) > 0, err
-}
-
-// collectExternalVaultReferences records each linked connection's link and file keys; nothing is fetched here.
-func collectExternalVaultReferences(root *yaml.Node) ([]externalVaultConnection, error) {
-	connectionsType := reflect.TypeOf(Connections{})
-	var refs []externalVaultConnection
-
-	for envName, envNode := range yamlMergedPairs(yamlMergedValue(yamlDocumentRoot(root), "environments")) {
-		envStart := len(refs)
-		names := map[string]int{}
-		for connType, seq := range yamlMergedPairs(yamlMergedValue(envNode, "connections")) {
-			if _, ok := yamlFieldType(connectionsType, connType); !ok || seq.Kind != yaml.SequenceNode {
+// all yields every connection with its type, as a pointer to the connection.
+func (c *Connections) all() iter.Seq2[string, reflect.Value] {
+	return func(yield func(string, reflect.Value) bool) {
+		value := reflect.ValueOf(c).Elem()
+		for i := range value.NumField() {
+			field := value.Type().Field(i)
+			list := value.Field(i)
+			if !field.IsExported() || list.Kind() != reflect.Slice {
 				continue
 			}
-
-			for _, node := range seq.Content {
-				conn := resolveYAMLAlias(node)
-				var name string
-				if n := yamlMergedValue(conn, "name"); n != nil {
-					name = n.Value
-					names[name]++
+			connType, _ := yamlTagName(field)
+			for j := range list.Len() {
+				if !yield(connType, list.Index(j).Addr()) {
+					return
 				}
-				uriNode := yamlMergedValue(conn, externalVaultKey)
-				if uriNode == nil {
-					continue
-				}
-
-				ref := externalVaultConnection{env: envName, connType: connType, name: name, yamlKeys: map[string]bool{}}
-				for key := range yamlMergedPairs(conn) {
-					if key != externalVaultKey {
-						ref.yamlKeys[key] = true
-					}
-				}
-
-				// bruin login writes the token into this connection and the cloud commands read it from the file.
-				if connType == "bruin" {
-					return nil, fmt.Errorf("%s: Bruin Cloud connections can't use %s yet, keep the token in the config file", ref.where(), externalVaultKey)
-				}
-				if uriNode.Kind != yaml.ScalarNode {
-					return nil, fmt.Errorf("%s: %s must be a string like op://<vault>/<item>", ref.where(), externalVaultKey)
-				}
-				parsed, err := parseExternalVaultRef(uriNode.Value)
-				if err != nil {
-					return nil, fmt.Errorf("%s: %w", ref.where(), err)
-				}
-				ref.ref = parsed
-				refs = append(refs, ref)
-			}
-		}
-
-		// With two entries of one name, the vault item's values could be paired with the other entry's host.
-		for _, ref := range refs[envStart:] {
-			if names[ref.name] > 1 {
-				return nil, fmt.Errorf("%s: another connection in the environment has the same name; a connection that uses %s must have a unique name", ref.where(), externalVaultKey)
 			}
 		}
 	}
-
-	return refs, nil
 }
 
-// yamlMergedValue finds key in a mapping the way YAML reads it, following "<<" merge keys.
-func yamlMergedValue(node *yaml.Node, key string) *yaml.Node {
-	for k, value := range yamlMergedPairs(node) {
-		if k == key {
-			return value
+func externalVaultOf(conn reflect.Value) string {
+	if linked, ok := conn.Interface().(interface{ GetExternalVault() string }); ok {
+		return linked.GetExternalVault()
+	}
+	return ""
+}
+
+func nameOf(conn reflect.Value) string {
+	if named, ok := conn.Interface().(Named); ok {
+		return named.GetName()
+	}
+	return ""
+}
+
+// checkExternalVaultLinks rejects links Bruin can't use when the config loads; nothing is fetched here.
+func checkExternalVaultLinks(config *Config) error {
+	envNames := make([]string, 0, len(config.Environments))
+	for name := range config.Environments {
+		envNames = append(envNames, name)
+	}
+	sort.Strings(envNames)
+
+	for _, envName := range envNames {
+		connections := config.Environments[envName].Connections
+		if connections == nil {
+			continue
+		}
+		names := map[string]int{}
+		for _, conn := range connections.all() {
+			names[nameOf(conn)]++
+		}
+		for connType, conn := range connections.all() {
+			uri := externalVaultOf(conn)
+			if uri == "" {
+				continue
+			}
+			link := externalVaultLink{env: envName, connType: connType, name: nameOf(conn)}
+			if err := checkExternalVaultLink(connType, uri); err != nil {
+				return fmt.Errorf("%s: %w", link.where(), err)
+			}
+			// With two entries of one name, the vault item's values could be paired with the other entry's host.
+			if names[link.name] > 1 {
+				return fmt.Errorf("%s: another connection in the environment has the same name; a connection that uses %s must have a unique name", link.where(), externalVaultKey)
+			}
 		}
 	}
 	return nil
 }
 
-// yamlMergedPairs yields a mapping's pairs as YAML reads them: its own keys, then keys from the mappings it
-// merges with "<<" that it doesn't set itself.
-func yamlMergedPairs(node *yaml.Node) iter.Seq2[string, *yaml.Node] {
-	return func(yield func(string, *yaml.Node) bool) {
-		seen := map[string]bool{}
-		var walk func(*yaml.Node) bool
-		walk = func(node *yaml.Node) bool {
-			var merged *yaml.Node
-			for key, value := range yamlMappingPairs(node) {
-				if key == "<<" {
-					merged = value
-					continue
-				}
-				if seen[key] {
-					continue
-				}
-				seen[key] = true
-				if !yield(key, value) {
-					return false
-				}
-			}
-			if merged == nil {
-				return true
-			}
-			sources := []*yaml.Node{merged}
-			if merged.Kind == yaml.SequenceNode {
-				sources = merged.Content
-			}
-			for _, source := range sources {
-				if !walk(resolveYAMLAlias(source)) {
-					return false
-				}
-			}
-			return true
-		}
-		walk(node)
+func checkExternalVaultLink(connType, uri string) error {
+	// bruin login writes the token into this connection and the cloud commands read it from the file.
+	if connType == "bruin" {
+		return fmt.Errorf("the Bruin Cloud connection can't use %s yet, keep its token in the config file", externalVaultKey)
 	}
+	_, err := parseExternalVaultRef(uri)
+	return err
 }
 
-func (c *Config) fetcher() secretItemFetcher {
-	if c.vaultFetcher != nil {
-		return c.vaultFetcher
+func validateExternalVaultCredential(connType string, creds map[string]any) error {
+	value, ok := creds[externalVaultKey]
+	if !ok {
+		return nil
 	}
-	return defaultExternalVaultFetcher
-}
-
-func (c *Config) selectedExternalVaultRef(name string) (externalVaultConnection, bool) {
-	for _, ref := range c.externalVault {
-		if ref.env == c.SelectedEnvironmentName && ref.name == name {
-			return ref, true
-		}
+	uri, ok := value.(string)
+	if !ok {
+		return fmt.Errorf("%s must be a string like op://<vault>/<item>", externalVaultKey)
 	}
-	return externalVaultConnection{}, false
+	return checkExternalVaultLink(connType, uri)
 }
 
 // HasExternalVaultConnections reports whether any connection of the selected environment reads from a vault.
 func (c *Config) HasExternalVaultConnections() bool {
-	for _, ref := range c.externalVault {
-		if ref.env == c.SelectedEnvironmentName {
+	if c.SelectedEnvironment == nil || c.SelectedEnvironment.Connections == nil {
+		return false
+	}
+	for _, conn := range c.SelectedEnvironment.Connections.all() {
+		if externalVaultOf(conn) != "" {
 			return true
 		}
 	}
@@ -344,8 +286,11 @@ func (c *Config) HasExternalVaultConnections() bool {
 
 // UsesExternalVault reports whether the named connection of the selected environment reads from a vault.
 func (c *Config) UsesExternalVault(name string) bool {
-	_, ok := c.selectedExternalVaultRef(name)
-	return ok
+	if c.SelectedEnvironment == nil || c.SelectedEnvironment.Connections == nil {
+		return false
+	}
+	conn := reflect.ValueOf(c.SelectedEnvironment.Connections.GetConnection(name))
+	return conn.IsValid() && externalVaultOf(conn) != ""
 }
 
 // WithoutExternalVaultConnections returns a copy of the config whose selected environment leaves out the
@@ -355,58 +300,52 @@ func (c *Config) WithoutExternalVaultConnections() *Config {
 	connections.byKey = nil
 	connections.typeNameMap = nil
 	value := reflect.ValueOf(&connections).Elem()
-
-	for _, ref := range c.externalVault {
-		if ref.env != c.SelectedEnvironmentName {
-			continue
-		}
-		list, ok := connectionsFieldByYAMLKey(value, ref.connType)
-		if !ok || list.Kind() != reflect.Slice {
+	for i := range value.NumField() {
+		list := value.Field(i)
+		if !value.Type().Field(i).IsExported() || list.Kind() != reflect.Slice {
 			continue
 		}
 		kept := reflect.MakeSlice(list.Type(), 0, list.Len())
-		for i := range list.Len() {
-			if named, ok := list.Index(i).Addr().Interface().(interface{ GetName() string }); ok && named.GetName() == ref.name {
-				continue
+		for j := range list.Len() {
+			if externalVaultOf(list.Index(j).Addr()) == "" {
+				kept = reflect.Append(kept, list.Index(j))
 			}
-			kept = reflect.Append(kept, list.Index(i))
 		}
-		list.Set(kept)
+		if kept.Len() != list.Len() {
+			list.Set(kept)
+		}
 	}
 
 	env := *c.SelectedEnvironment
 	env.Connections = &connections
 	filtered := *c
 	filtered.SelectedEnvironment = &env
-	filtered.externalVault = nil
 	return &filtered
 }
 
 // ExternalVaultConnection reads the named connection's vault item and returns a config that holds only that
 // connection, complete. The receiver is not changed, so fetched secrets never reach a config that gets saved.
 func (c *Config) ExternalVaultConnection(ctx context.Context, name string) (*Config, error) {
-	ref, ok := c.selectedExternalVaultRef(name)
-	if !ok {
+	if !c.UsesExternalVault(name) {
 		return nil, fmt.Errorf("connection '%s' does not use %s in environment '%s'", name, externalVaultKey, c.SelectedEnvironmentName)
 	}
+	conn := reflect.ValueOf(c.SelectedEnvironment.Connections.GetConnection(name))
+	link := externalVaultLink{env: c.SelectedEnvironmentName, connType: c.SelectedEnvironment.Connections.ConnectionsSummaryList()[name], name: name}
+	ref, err := parseExternalVaultRef(externalVaultOf(conn))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", link.where(), err)
+	}
+	link.ref = ref
 
 	connections := &Connections{}
-	list, ok := connectionsFieldByYAMLKey(reflect.ValueOf(connections).Elem(), ref.connType)
+	list, ok := connectionsFieldByYAMLKey(reflect.ValueOf(connections).Elem(), link.connType)
 	if !ok || list.Kind() != reflect.Slice {
-		return nil, fmt.Errorf("%s: unknown connection type", ref.where())
+		return nil, fmt.Errorf("%s: unknown connection type", link.where())
 	}
-	item := reflect.ValueOf(c.SelectedEnvironment.Connections.GetConnection(name))
-	if !item.IsValid() || item.Type() != reflect.PointerTo(list.Type().Elem()) {
-		return nil, fmt.Errorf("%s: could not find the connection", ref.where())
-	}
-
-	// The loader fills in some settings the file left out, like a DuckDB path that would clash with quack.
-	fileOnly := reflect.New(item.Elem().Type()).Elem()
-	copyFileSettings(fileOnly, item.Elem(), ref.yamlKeys)
-	list.Set(reflect.Append(reflect.MakeSlice(list.Type(), 0, 1), fileOnly))
+	list.Set(reflect.Append(reflect.MakeSlice(list.Type(), 0, 1), conn.Elem()))
 	// Only the file's settings are expanded, before the item's values are added, which are used exactly as stored.
 	connections.ExpandEnvVarPlaceholders()
-	if err := fillFromExternalVault(ctx, list.Index(0).Addr(), ref, c.fetcher()); err != nil {
+	if err := fillFromExternalVault(ctx, list.Index(0).Addr(), link, c.fetcher()); err != nil {
 		return nil, err
 	}
 
@@ -431,6 +370,13 @@ func (c *Config) ConnectionsFor(ctx context.Context, name string) (*Connections,
 		return nil, err
 	}
 	return resolved.SelectedEnvironment.Connections, nil
+}
+
+func (c *Config) fetcher() secretItemFetcher {
+	if c.vaultFetcher != nil {
+		return c.vaultFetcher
+	}
+	return defaultExternalVaultFetcher
 }
 
 // ExpandEnvVarPlaceholders replaces ${VAR} in the connections' text settings, using an empty value for unset variables.
@@ -465,25 +411,8 @@ func expandEnvVarPlaceholders(conn reflect.Value) {
 	}
 }
 
-func copyFileSettings(dst, src reflect.Value, keys map[string]bool) {
-	for i := range src.NumField() {
-		field := src.Type().Field(i)
-		if !field.IsExported() {
-			continue
-		}
-		name, inline := yamlTagName(field)
-		if inline && field.Type.Kind() == reflect.Struct {
-			copyFileSettings(dst.Field(i), src.Field(i), keys)
-			continue
-		}
-		if keys[name] {
-			dst.Field(i).Set(src.Field(i))
-		}
-	}
-}
-
 // fillFromExternalVault sets the vault item's values on target, a pointer to the connection.
-func fillFromExternalVault(ctx context.Context, target reflect.Value, ref externalVaultConnection, fetcher secretItemFetcher) error {
+func fillFromExternalVault(ctx context.Context, target reflect.Value, ref externalVaultLink, fetcher secretItemFetcher) error {
 	structType := target.Elem().Type()
 
 	fields, err := fetcher.FetchItem(ctx, ref.ref)
@@ -504,7 +433,7 @@ func fillFromExternalVault(ctx context.Context, target reflect.Value, ref extern
 
 	mapping := &yaml.Node{Kind: yaml.MappingNode}
 	for _, key := range keys {
-		if ref.yamlKeys[key] {
+		if field, ok := yamlFieldValue(target.Elem(), key); ok && !field.IsZero() {
 			return fmt.Errorf("%s: '%s' is set both in the config file and in %s, remove it from one of them", ref.where(), key, ref.ref.uri)
 		}
 		if usesThisMachine(ref.connType, key) {
@@ -594,105 +523,10 @@ func settingKeyForLabel(structType reflect.Type, label string) string {
 	}
 
 	fieldType, ok := yamlFieldType(structType, key)
-	if !ok || key == "name" || !isYAMLScalarKind(dereferenceType(fieldType).Kind()) {
+	if !ok || key == "name" || key == externalVaultKey || !isYAMLScalarKind(dereferenceType(fieldType).Kind()) {
 		return ""
 	}
 	return key
-}
-
-// yamlWithVaultReferences renders the config with each vault-backed connection reduced to the keys its
-// file entry had, plus its reference, so saving never adds keys that would clash with the vault item.
-func (c *Config) yamlWithVaultReferences() ([]byte, error) {
-	var root yaml.Node
-	if err := root.Encode(c); err != nil {
-		return nil, err
-	}
-
-	environments := yamlMappingValue(&root, "environments")
-	for _, ref := range c.externalVault {
-		conn := vaultConnectionNode(environments, ref)
-		if conn == nil {
-			return nil, fmt.Errorf("refusing to write %s: %s would lose its %s reference", c.path, ref.where(), externalVaultKey)
-		}
-
-		kept := make([]*yaml.Node, 0, len(conn.Content)+2)
-		written := map[string]bool{}
-		for i := 0; i+1 < len(conn.Content); i += 2 {
-			if key := conn.Content[i].Value; ref.yamlKeys[key] {
-				kept = append(kept, conn.Content[i], conn.Content[i+1])
-				written[key] = true
-			}
-		}
-		kept = append(kept, omittedZeroSettings(ref, written)...)
-		kept = append(
-			kept,
-			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: externalVaultKey},
-			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: ref.ref.uri},
-		)
-		conn.Content = kept
-	}
-
-	return yaml.Marshal(&root)
-}
-
-// omittedZeroSettings brings back file settings that omitempty dropped because they are false, 0 or empty:
-// without them, the vault item could set what the file had pinned.
-func omittedZeroSettings(ref externalVaultConnection, written map[string]bool) []*yaml.Node {
-	list, ok := connectionsFieldByYAMLKey(reflect.ValueOf(&Connections{}).Elem(), ref.connType)
-	if !ok || list.Kind() != reflect.Slice {
-		return nil
-	}
-	structType := list.Type().Elem()
-
-	keys := make([]string, 0, len(ref.yamlKeys))
-	for key := range ref.yamlKeys {
-		if !written[key] {
-			keys = append(keys, key)
-		}
-	}
-	sort.Strings(keys)
-
-	var nodes []*yaml.Node
-	for _, key := range keys {
-		fieldType, ok := yamlFieldType(structType, key)
-		if !ok {
-			continue
-		}
-		var value *yaml.Node
-		switch kind := fieldType.Kind(); {
-		case kind == reflect.Pointer:
-			// omitempty drops a pointer only when it is nil, so the file had null.
-			value = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null", Value: "null"}
-		case kind == reflect.String:
-			value = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: ""}
-		case kind == reflect.Bool:
-			value = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "false"}
-		case isYAMLScalarKind(kind):
-			value = &yaml.Node{Kind: yaml.ScalarNode, Value: "0"}
-		default:
-			continue
-		}
-		nodes = append(nodes, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, value)
-	}
-	return nodes
-}
-
-func vaultConnectionNode(environments *yaml.Node, ref externalVaultConnection) *yaml.Node {
-	connections := yamlMappingValue(yamlMappingValue(environments, ref.env), "connections")
-	list := yamlMappingValue(connections, ref.connType)
-	if list == nil || list.Kind != yaml.SequenceNode {
-		return nil
-	}
-	for _, conn := range list.Content {
-		if name := yamlMappingValue(conn, "name"); name != nil && name.Value == ref.name {
-			return conn
-		}
-	}
-	return nil
-}
-
-func (c *Config) dropVaultReferences(drop func(externalVaultConnection) bool) {
-	c.externalVault = slices.DeleteFunc(c.externalVault, drop)
 }
 
 func connectionsFieldByYAMLKey(connections reflect.Value, key string) (reflect.Value, bool) {
@@ -733,37 +567,21 @@ func isYAMLScalarKind(kind reflect.Kind) bool {
 	}
 }
 
-func yamlDocumentRoot(node *yaml.Node) *yaml.Node {
-	if node != nil && node.Kind == yaml.DocumentNode && len(node.Content) > 0 {
-		return resolveYAMLAlias(node.Content[0])
-	}
-	return node
-}
-
-func resolveYAMLAlias(node *yaml.Node) *yaml.Node {
-	for node != nil && node.Kind == yaml.AliasNode {
-		node = node.Alias
-	}
-	return node
-}
-
-// yamlMappingValue is mappingValue for any node, following aliases.
-func yamlMappingValue(node *yaml.Node, key string) *yaml.Node {
-	if node == nil || node.Kind != yaml.MappingNode {
-		return nil
-	}
-	return resolveYAMLAlias(mappingValue(node, key))
-}
-
-func yamlMappingPairs(node *yaml.Node) iter.Seq2[string, *yaml.Node] {
-	return func(yield func(string, *yaml.Node) bool) {
-		if node == nil || node.Kind != yaml.MappingNode {
-			return
+func yamlFieldValue(conn reflect.Value, key string) (reflect.Value, bool) {
+	for i := range conn.NumField() {
+		field := conn.Type().Field(i)
+		if !field.IsExported() {
+			continue
 		}
-		for i := 0; i+1 < len(node.Content); i += 2 {
-			if !yield(node.Content[i].Value, resolveYAMLAlias(node.Content[i+1])) {
-				return
+		name, inline := yamlTagName(field)
+		if name == key {
+			return conn.Field(i), true
+		}
+		if inline && field.Type.Kind() == reflect.Struct {
+			if nested, ok := yamlFieldValue(conn.Field(i), key); ok {
+				return nested, true
 			}
 		}
 	}
+	return reflect.Value{}, false
 }

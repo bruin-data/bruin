@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -409,8 +410,12 @@ func loadForEditing(t *testing.T) (*Config, func() *Config) {
 
 func vaultReferences(cfg *Config) map[string]string {
 	refs := map[string]string{}
-	for _, ref := range cfg.ExternalVaultReferences() {
-		refs[ref.Environment+"/"+ref.Name] = ref.Reference
+	for envName, env := range cfg.Environments {
+		for _, conn := range env.Connections.all() {
+			if uri := externalVaultOf(conn); uri != "" {
+				refs[envName+"/"+nameOf(conn)] = uri
+			}
+		}
 	}
 	return refs
 }
@@ -438,38 +443,6 @@ func TestPersistKeepsVaultReferencesWhenOtherConnectionsChange(t *testing.T) {
 	assert.Equal(t, "pr0d", vaultPassword(t, reloaded, "prod", "prod_pg"))
 }
 
-func TestPersistKeepsFileSettingsThatAreFalseZeroOrEmpty(t *testing.T) {
-	t.Parallel()
-
-	fs := afero.NewMemMapFs()
-	var cfg Config
-	require.NoError(t, decodeConfigYAML([]byte(`
-environments:
-  default:
-    connections:
-      postgres:
-        - name: my_pg
-          read_only: false
-          pool_max_conns: 0
-          schema: ""
-          bruin_external_vault: op://Private/bruin-my-pg
-`), &cfg))
-	require.NoError(t, cfg.SelectEnvironment("default"))
-	cfg.fs = fs
-	cfg.path = "/project/.bruin.yml"
-	require.NoError(t, cfg.AddConnection("default", "other_pg", "postgres", map[string]any{"host": "db"}))
-	require.NoError(t, cfg.Persist())
-
-	saved, err := afero.ReadFile(fs, cfg.path)
-	require.NoError(t, err)
-	vault, _ := fakeVaults(map[string]map[string]string{"op://Private/bruin-my-pg": {"read_only": "true"}})
-	reloaded := loadWithVault(t, string(saved), vault)
-	_, err = reloaded.ExternalVaultConnection(t.Context(), "my_pg")
-	require.ErrorContains(t, err, "'read_only' is set both in the config file and in op://Private/bruin-my-pg", string(saved))
-	assert.Contains(t, string(saved), "pool_max_conns: 0")
-	assert.Contains(t, string(saved), `schema: ""`)
-}
-
 func TestPersistKeepsANullFileSetting(t *testing.T) {
 	t.Parallel()
 
@@ -492,7 +465,6 @@ environments:
 
 	saved, err := afero.ReadFile(fs, cfg.path)
 	require.NoError(t, err)
-	assert.Contains(t, string(saved), "max_concurrent_assets: null")
 	var reloaded Config
 	require.NoError(t, decodeConfigYAML(saved, &reloaded))
 	assert.Nil(t, reloaded.Environments["default"].Connections.Postgres[0].MaxConcurrentAssets)
@@ -567,6 +539,52 @@ func TestAddConnectionRejectsAnInvalidVaultLink(t *testing.T) {
 	})
 	require.ErrorContains(t, err, "not a vault reference")
 	assert.False(t, cfg.Environments["default"].Connections.Exists("new_pg"))
+}
+
+func TestAddConnectionRejectsALinkedBruinCloudConnection(t *testing.T) {
+	t.Parallel()
+
+	cfg, _ := loadForEditing(t)
+	err := cfg.AddConnection("default", "cloud", "bruin", map[string]interface{}{
+		"bruin_external_vault": "op://Private/bruin-cloud",
+	})
+	require.ErrorContains(t, err, "the Bruin Cloud connection can't use bruin_external_vault yet")
+}
+
+func TestTheConfigAsJSONShowsEachLink(t *testing.T) {
+	t.Parallel()
+
+	cfg := loadWithVault(t, vaultConfig, nil)
+	out, err := json.Marshal(cfg)
+	require.NoError(t, err)
+	assert.Contains(t, string(out), `"bruin_external_vault":"op://Private/bruin-my-pg"`)
+}
+
+func TestExternalVaultFillsOnlySettingsTheFileLeavesEmpty(t *testing.T) {
+	t.Parallel()
+
+	config := `
+environments:
+  default:
+    connections:
+      postgres:
+        - name: empty_schema
+          schema: ""
+          bruin_external_vault: op://Private/schema
+        - name: set_port
+          port: 5432
+          bruin_external_vault: op://Private/port
+`
+	vault, _ := fakeVaults(map[string]map[string]string{
+		"op://Private/schema": {"schema": "from_item"},
+		"op://Private/port":   {"port": "6543"},
+	})
+	cfg := loadWithVault(t, config, vault)
+
+	assert.Equal(t, "from_item", vaultPostgres(t, cfg, "empty_schema").Schema)
+	_, err := cfg.ExternalVaultConnection(t.Context(), "set_port")
+	require.ErrorContains(t, err, "'port' is set both in the config file and in op://Private/port")
+	assert.NotContains(t, err.Error(), "6543")
 }
 
 func TestPersistKeepsVaultReferencesThroughEnvironmentChanges(t *testing.T) {
@@ -927,10 +945,10 @@ environments:
         - name: cloud
           bruin_external_vault: op://Private/bruin-cloud
 `), &cfg)
-	require.ErrorContains(t, err, "Bruin Cloud connections can't use bruin_external_vault yet")
+	require.ErrorContains(t, err, "the Bruin Cloud connection can't use bruin_external_vault yet")
 }
 
-func TestExternalVaultIgnoresSettingsTheLoaderFilledIn(t *testing.T) {
+func TestExternalVaultDuckDBWithoutAPathTakesQuackFromTheItem(t *testing.T) {
 	t.Parallel()
 
 	fs := afero.NewMemMapFs()
@@ -945,7 +963,7 @@ environments:
 	require.NoError(t, afero.WriteFile(fs, "/project/.bruin.yml", []byte(config), 0o600))
 	cfg, err := LoadFromFileOrEnv(fs, "/project/.bruin.yml")
 	require.NoError(t, err)
-	require.NotEmpty(t, cfg.SelectedEnvironment.Connections.DuckDB[0].Path, "the loader gives a DuckDB connection without a path a default one")
+	require.Empty(t, cfg.SelectedEnvironment.Connections.DuckDB[0].Path, "the loader must not invent a path for a linked connection")
 
 	vault, _ := fakeVaults(map[string]map[string]string{
 		"op://Private/quack": {"quack": "true", "host": "quack.internal", "token": "t0ken"},

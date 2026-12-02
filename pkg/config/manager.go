@@ -343,8 +343,7 @@ type Config struct {
 	fs   afero.Fs
 	path string
 
-	externalVault []externalVaultConnection
-	vaultFetcher  secretItemFetcher
+	vaultFetcher secretItemFetcher
 
 	DefaultEnvironmentName  string                 `yaml:"default_environment" json:"default_environment_name" mapstructure:"default_environment_name"`
 	SelectedEnvironmentName string                 `yaml:"-" json:"selected_environment_name" mapstructure:"selected_environment_name"`
@@ -415,22 +414,7 @@ func (c *Config) Persist() error {
 	return c.PersistToFs(c.fs)
 }
 
-// ToYAML renders the config as Persist writes it, keeping each connection's vault link.
-func (c *Config) ToYAML() ([]byte, error) {
-	if len(c.externalVault) > 0 {
-		return c.yamlWithVaultReferences()
-	}
-	return yaml.Marshal(c)
-}
-
 func (c *Config) PersistToFs(fs afero.Fs) error {
-	if len(c.externalVault) > 0 {
-		buf, err := c.yamlWithVaultReferences()
-		if err != nil {
-			return err
-		}
-		return path2.WriteSecretFile(fs, c.path, buf)
-	}
 	return path2.WriteSecretYaml(fs, c.path, c)
 }
 
@@ -516,7 +500,8 @@ func LoadFromFileOrEnv(fs afero.Fs, path string) (*Config, error) {
 
 		// Make duckdb paths absolute
 		for i, conn := range env.Connections.DuckDB {
-			if conn.Quack || filepath.IsAbs(conn.Path) {
+			// A linked connection without a path may get quack and host from its vault item instead.
+			if conn.Quack || filepath.IsAbs(conn.Path) || (conn.Path == "" && conn.ExternalVault != "") {
 				continue
 			}
 			env.Connections.DuckDB[i].Path = filepath.Join(configLocation, conn.Path)
@@ -641,17 +626,11 @@ func decodeConfigYAML(buf []byte, config *Config) error {
 		return err
 	}
 
-	refs, err := collectExternalVaultReferences(&node)
-	if err != nil {
-		return err
-	}
-
 	if err := node.Decode(config); err != nil {
 		return err
 	}
-	config.externalVault = refs
 
-	return nil
+	return checkExternalVaultLinks(config)
 }
 
 func expandEnvVarsInYAMLValues(node *yaml.Node, targetType reflect.Type) error {
@@ -905,54 +884,15 @@ func LoadOrCreateWithoutPathAbsolutization(fs afero.Fs, path string) (*Config, e
 	return &config, ensureConfigIsInGitignore(fs, path)
 }
 
-func (c *Config) AddConnection(environmentName, name, connType string, creds map[string]interface{}) error {
-	link, linked := creds[externalVaultKey]
-	if !linked {
-		return c.addConnection(environmentName, name, connType, creds)
-	}
-
-	uri, ok := link.(string)
-	if !ok {
-		return fmt.Errorf("%s must be a string like op://<vault>/<item>", externalVaultKey)
-	}
-	ref, err := parseExternalVaultRef(uri)
-	if err != nil {
-		return err
-	}
-	if _, ok := yamlFieldType(reflect.TypeOf(Connections{}), connType); !ok {
-		return fmt.Errorf("unsupported connection type: %s", connType)
-	}
-
-	// Empty values are left out so the file doesn't hide the item's values for them.
-	fileCreds := make(map[string]interface{}, len(creds))
-	for key, value := range creds {
-		if key != externalVaultKey && value != nil && value != "" {
-			fileCreds[key] = value
-		}
-	}
-	if connType == "aws" {
-		fileCreds = populateAwsConfigAliases(fileCreds)
-	}
-	yamlKeys := map[string]bool{"name": true}
-	for key, value := range fileCreds {
-		if value != nil {
-			yamlKeys[key] = true
-		}
-	}
-
-	if err := c.addConnection(environmentName, name, connType, fileCreds); err != nil {
-		return err
-	}
-	c.externalVault = append(c.externalVault, externalVaultConnection{env: environmentName, connType: connType, name: name, ref: ref, yamlKeys: yamlKeys})
-	return nil
-}
-
 //nolint:maintidx
-func (c *Config) addConnection(environmentName, name, connType string, creds map[string]interface{}) error {
+func (c *Config) AddConnection(environmentName, name, connType string, creds map[string]interface{}) error {
 	// Check if the environment exists
 	env, exists := c.Environments[environmentName]
 	if !exists {
 		return fmt.Errorf("environment '%s' does not exist", environmentName)
+	}
+	if err := validateExternalVaultCredential(connType, creds); err != nil {
+		return err
 	}
 	if err := validateMaxConcurrentAssetsCredential(creds); err != nil {
 		return err
@@ -2617,9 +2557,6 @@ func (c *Config) DeleteConnection(environmentName, connectionName string) error 
 	}
 
 	delete(env.Connections.typeNameMap, connectionName)
-	c.dropVaultReferences(func(ref externalVaultConnection) bool {
-		return ref.env == environmentName && ref.name == connectionName
-	})
 
 	return nil
 }
@@ -2970,12 +2907,6 @@ func (c *Config) UpdateEnvironment(oldName, newName, schemaPrefix string) error 
 		// Remove old name
 		delete(c.Environments, oldName)
 
-		for i := range c.externalVault {
-			if c.externalVault[i].env == oldName {
-				c.externalVault[i].env = newName
-			}
-		}
-
 		// Update selected environment if it was the one being renamed
 		if c.SelectedEnvironmentName == oldName {
 			c.SelectedEnvironmentName = newName
@@ -3014,7 +2945,6 @@ func (c *Config) DeleteEnvironment(name string) error {
 	}
 
 	delete(c.Environments, name)
-	c.dropVaultReferences(func(ref externalVaultConnection) bool { return ref.env == name })
 
 	// If deleting the selected environment, select the first available one
 	if c.SelectedEnvironmentName == name {
@@ -3091,12 +3021,6 @@ func (c *Config) CloneEnvironment(sourceName, targetName, schemaPrefix string) e
 	}
 
 	c.Environments[targetName] = targetEnv
-	for _, ref := range c.externalVault {
-		if ref.env == sourceName {
-			ref.env = targetName
-			c.externalVault = append(c.externalVault, ref)
-		}
-	}
 
 	return nil
 }

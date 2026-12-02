@@ -49,7 +49,7 @@ func ensureAIConnections(ctx context.Context, targetRoot string, required []aiCo
 	}
 
 	configPath := filepath.Join(targetRoot, ".bruin.yml")
-	cm, hasVaultLinks, err := loadAIConfig(configPath)
+	cm, err := loadAIConfig(configPath)
 	if err != nil {
 		return result, err
 	}
@@ -66,10 +66,6 @@ func ensureAIConnections(ctx context.Context, targetRoot string, required []aiCo
 		if !shouldAdd {
 			result.Skipped = append(result.Skipped, string(connection))
 			continue
-		}
-		// This rewrite goes through config.Config without its loader, which would drop every link.
-		if hasVaultLinks {
-			return result, fmt.Errorf("can't add the %s connection here because .bruin.yml links connections to a vault with bruin_external_vault; add it with 'bruin connections add' instead", connection)
 		}
 
 		if err := addAIConnection(ctx, cm, connection, targetRoot); err != nil {
@@ -93,7 +89,7 @@ func ensureAIConnections(ctx context.Context, targetRoot string, required []aiCo
 	return result, nil
 }
 
-func loadAIConfig(configPath string) (*config.Config, bool, error) {
+func loadAIConfig(configPath string) (*config.Config, error) {
 	content, err := os.ReadFile(configPath) //nolint:gosec
 	if errors.Is(err, os.ErrNotExist) {
 		defaultEnv := config.Environment{Connections: &config.Connections{}}
@@ -102,19 +98,15 @@ func loadAIConfig(configPath string) (*config.Config, bool, error) {
 			Environments: map[string]config.Environment{
 				"default": defaultEnv,
 			},
-		}, false, nil
+		}, nil
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("could not read .bruin.yml: %w", err)
+		return nil, fmt.Errorf("could not read .bruin.yml: %w", err)
 	}
 
 	var cm config.Config
 	if err := yaml.Unmarshal(content, &cm); err != nil {
-		return nil, false, fmt.Errorf("could not parse .bruin.yml: %w", err)
-	}
-	hasVaultLinks, err := config.HasExternalVaultLinks(content)
-	if err != nil {
-		return nil, false, fmt.Errorf("could not parse .bruin.yml: %w", err)
+		return nil, fmt.Errorf("could not parse .bruin.yml: %w", err)
 	}
 	if cm.DefaultEnvironmentName == "" {
 		cm.DefaultEnvironmentName = "default"
@@ -126,7 +118,7 @@ func loadAIConfig(configPath string) (*config.Config, bool, error) {
 		cm.Environments[cm.DefaultEnvironmentName] = config.Environment{Connections: &config.Connections{}}
 	}
 
-	return &cm, hasVaultLinks, nil
+	return &cm, nil
 }
 
 func aiConfigHasConnection(cm *config.Config, connection aiConnectionType) bool {

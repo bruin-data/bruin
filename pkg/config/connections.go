@@ -18,10 +18,15 @@ import (
 type ConnectionMetadata struct {
 	Name                string `yaml:"name,omitempty" json:"name" mapstructure:"name"`
 	MaxConcurrentAssets *int   `yaml:"max_concurrent_assets,omitempty" json:"max_concurrent_assets,omitempty" mapstructure:"max_concurrent_assets"`
+	ExternalVault       string `yaml:"bruin_external_vault,omitempty" json:"bruin_external_vault,omitempty" mapstructure:"bruin_external_vault"`
 }
 
 func (c ConnectionMetadata) GetName() string {
 	return c.Name
+}
+
+func (c ConnectionMetadata) GetExternalVault() string {
+	return c.ExternalVault
 }
 
 func (c ConnectionMetadata) GetMaxConcurrentAssets() *int {
