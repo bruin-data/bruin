@@ -153,6 +153,35 @@ Delete a connection named "test-connection" from the "staging" environment:
 bruin connections delete -e staging -n test-connection -o json
 ```
 
+## List Vaults
+
+To list the vaults you can link connections to with `bruin_external_vault`, together with the link prefix for each:
+
+```bash
+bruin connections vaults
+```
+
+```
+op://z9x8c7         Clients/Acme
+op://Private        Private
+op://lessmore_dev   lessmore_dev
+```
+
+Each vault is linked by its name. A vault whose name another vault shares, or that can't be used in a link, such as one containing `/`, is linked by its ID instead. The command runs `op vault list`, so 1Password may ask you to approve access.
+
+### Flags
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--provider` | str | `op` | The vault provider. `op` (1Password) is the only one so far. |
+| `--output`, `-o` | str | `plain` | Output format: `plain` or `json`. |
+
+With `-o json`, each vault has an `id`, a `name` and the `uri` to use in `bruin_external_vault`, followed by `/<item>`:
+
+```json
+[{"id":"q2w3e4","name":"Private","uri":"op://Private"}]
+```
+
 ## Test Connection
 
 To test if a connection is valid, you can use the test command. This command runs a simple validation check for the connection.

@@ -67,6 +67,63 @@ func (p vaultProviders) FetchItem(ctx context.Context, ref externalVaultRef) (ma
 	return provider.FetchItem(ctx, ref.path)
 }
 
+type vaultInfo struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// vaultLister is the optional part of a vaultProvider that lists the vaults the user can open.
+type vaultLister interface {
+	ListVaults(ctx context.Context) ([]vaultInfo, error)
+}
+
+type Vault struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	URI  string `json:"uri"`
+}
+
+// ListVaults returns the vaults of one provider, such as "op", that the user can open; it may prompt for sign-in.
+func ListVaults(ctx context.Context, scheme string) ([]Vault, error) {
+	return defaultVaultProviders.listVaults(ctx, scheme)
+}
+
+func (p vaultProviders) listVaults(ctx context.Context, scheme string) ([]Vault, error) {
+	provider, err := p.provider(scheme)
+	if err != nil {
+		return nil, err
+	}
+	lister, ok := provider.(vaultLister)
+	if !ok {
+		return nil, fmt.Errorf("vaults can't be listed for %s:// yet", scheme)
+	}
+	found, err := lister.ListVaults(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	sameName := map[string]int{}
+	for _, vault := range found {
+		sameName[vault.Name]++
+	}
+	vaults := make([]Vault, 0, len(found))
+	for _, vault := range found {
+		// A link names the vault, but a name that is shared, has "/" or starts with "-" can't, so the ID is used.
+		ref := vault.Name
+		if ref == "" || sameName[ref] > 1 || strings.Contains(ref, "/") || strings.HasPrefix(ref, "-") {
+			ref = vault.ID
+		}
+		vaults = append(vaults, Vault{ID: vault.ID, Name: vault.Name, URI: scheme + "://" + ref})
+	}
+	sort.Slice(vaults, func(i, j int) bool {
+		if vaults[i].Name != vaults[j].Name {
+			return vaults[i].Name < vaults[j].Name
+		}
+		return vaults[i].ID < vaults[j].ID
+	})
+	return vaults, nil
+}
+
 // cachingFetcher fetches each item once per process; failures are not cached so a later load can retry.
 type cachingFetcher struct {
 	next  secretItemFetcher

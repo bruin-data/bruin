@@ -69,3 +69,20 @@ func TestOnePasswordGetsNoInputWithoutATerminal(t *testing.T) {
 	// go test never gives a test a terminal, so op must get no input here.
 	assert.Nil(t, onePasswordInput())
 }
+
+//nolint:paralleltest // it replaces PATH and the op time limit.
+func TestOnePasswordListsVaults(t *testing.T) {
+	fakeOpCLI(t, `echo '[{"id":"abc","name":"Private","content_version":3},{"id":"def","name":"Shared"}]'`, 5*time.Second)
+
+	vaults, err := onePasswordCLI{}.ListVaults(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, []vaultInfo{{ID: "abc", Name: "Private"}, {ID: "def", Name: "Shared"}}, vaults)
+}
+
+//nolint:paralleltest // it replaces PATH and the op time limit.
+func TestOnePasswordListVaultsRejectsOutputItCantRead(t *testing.T) {
+	fakeOpCLI(t, "echo 'not json'", 5*time.Second)
+
+	_, err := onePasswordCLI{}.ListVaults(t.Context())
+	require.EqualError(t, err, "could not parse the output of op vault list")
+}
