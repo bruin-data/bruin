@@ -6,9 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
+	"time"
+
+	"golang.org/x/term"
 )
 
 type onePasswordCLI struct{}
@@ -61,10 +65,15 @@ func (onePasswordCLI) FetchItem(ctx context.Context, path string) (map[string]st
 	return fields, nil
 }
 
-// runOnePassword runs op with the terminal as stdin so it can prompt for sign-in.
-func runOnePassword(ctx context.Context, args ...string) ([]byte, error) {
+// onePasswordTimeout bounds each op call, so a sign-in prompt nobody answers can't hold the command forever.
+var onePasswordTimeout = 2 * time.Minute
+
+func runOnePassword(parent context.Context, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(parent, onePasswordTimeout)
+	defer cancel()
+
 	cmd := exec.CommandContext(ctx, "op", args...)
-	cmd.Stdin = os.Stdin
+	cmd.Stdin = onePasswordInput()
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -74,6 +83,12 @@ func runOnePassword(ctx context.Context, args ...string) ([]byte, error) {
 			return nil, errors.New("the 1Password CLI (op) is not installed or not on PATH, see https://developer.1password.com/docs/cli/get-started/")
 		}
 		action := strings.Join(args[:min(2, len(args))], " ")
+		if parentErr := parent.Err(); parentErr != nil {
+			return nil, fmt.Errorf("op %s stopped: %w", action, parentErr)
+		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, fmt.Errorf("op %s did not finish within %s: approve the 1Password prompt, sign in with 'op signin', or set OP_SERVICE_ACCOUNT_TOKEN", action, onePasswordTimeout)
+		}
 		if msg := strings.TrimSpace(stderr.String()); msg != "" {
 			return nil, fmt.Errorf("op %s failed: %s", action, msg)
 		}
@@ -81,4 +96,13 @@ func runOnePassword(ctx context.Context, args ...string) ([]byte, error) {
 	}
 
 	return stdout.Bytes(), nil
+}
+
+// onePasswordInput is the terminal when there is one. Without one op gets no input, so it fails at once
+// instead of waiting for a password nobody can type.
+func onePasswordInput() io.Reader {
+	if term.IsTerminal(int(os.Stdin.Fd())) { //nolint:gosec // G115: safe uintptr->int for terminal check
+		return os.Stdin
+	}
+	return nil
 }

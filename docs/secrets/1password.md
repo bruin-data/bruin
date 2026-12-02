@@ -10,6 +10,13 @@ A connection in [`.bruin.yml`](./bruinyml) can read some or all of its settings 
 
 Bruin reads items with the [1Password CLI](https://developer.1password.com/docs/cli/get-started/) (`op`), so `op` must be installed and signed in. The simplest way is to turn on **Settings → Developer → Integrate with 1Password CLI** in the 1Password desktop app; 1Password then asks you to approve access when Bruin first reads an item. Any other way `op` can sign in, such as a service account token, works too.
 
+### Scripts, CI and other tools
+
+- Without a terminal, for example when another tool or a CI job runs Bruin, `op` can't ask for a password, so Bruin gives it no input and `op` fails right away instead of waiting. Approval in the 1Password desktop app still works.
+- For CI and other unattended runs, set `OP_SERVICE_ACCOUNT_TOKEN` to a [service account](https://developer.1password.com/docs/service-accounts/) token. `op` then reads items without any prompt.
+- Each call to `op` is stopped after 2 minutes, for example when a 1Password prompt is never answered, and Bruin reports which step timed out.
+- If you are signed in to several 1Password accounts, set `OP_ACCOUNT` to the one to read from.
+
 ## Linking a connection to an item
 
 Add `bruin_external_vault` to the connection and remove the settings that are now in the item:
