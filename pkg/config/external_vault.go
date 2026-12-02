@@ -102,16 +102,25 @@ func (p vaultProviders) listVaults(ctx context.Context, scheme string) ([]Vault,
 		return nil, err
 	}
 
+	sameName := map[string]int{}
+	for _, vault := range found {
+		sameName[vault.Name]++
+	}
 	vaults := make([]Vault, 0, len(found))
 	for _, vault := range found {
-		// A link names the vault, but a name with "/" or a leading "-" can't be used in one, so the ID is.
+		// A link names the vault, but a name that is shared, has "/" or starts with "-" can't, so the ID is used.
 		ref := vault.Name
-		if ref == "" || strings.Contains(ref, "/") || strings.HasPrefix(ref, "-") {
+		if ref == "" || sameName[ref] > 1 || strings.Contains(ref, "/") || strings.HasPrefix(ref, "-") {
 			ref = vault.ID
 		}
 		vaults = append(vaults, Vault{ID: vault.ID, Name: vault.Name, URI: scheme + "://" + ref})
 	}
-	sort.Slice(vaults, func(i, j int) bool { return vaults[i].Name < vaults[j].Name })
+	sort.Slice(vaults, func(i, j int) bool {
+		if vaults[i].Name != vaults[j].Name {
+			return vaults[i].Name < vaults[j].Name
+		}
+		return vaults[i].ID < vaults[j].ID
+	})
 	return vaults, nil
 }
 

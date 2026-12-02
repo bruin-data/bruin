@@ -1112,6 +1112,8 @@ func TestListVaultsLinksByNameUnlessTheNameCantBeUsed(t *testing.T) {
 		{ID: "id-slash", Name: "Clients/Acme"},
 		{ID: "id-dash", Name: "-dev"},
 		{ID: "id-private", Name: "Private"},
+		{ID: "id-team-1", Name: "Team"},
+		{ID: "id-team-2", Name: "Team"},
 	}}
 	vaults, err := providers.listVaults(t.Context(), "op")
 	require.NoError(t, err)
@@ -1120,6 +1122,8 @@ func TestListVaultsLinksByNameUnlessTheNameCantBeUsed(t *testing.T) {
 		{ID: "id-slash", Name: "Clients/Acme", URI: "op://id-slash"},
 		{ID: "id-private", Name: "Private", URI: "op://Private"},
 		{ID: "id-shared", Name: "Shared", URI: "op://Shared"},
+		{ID: "id-team-1", Name: "Team", URI: "op://id-team-1"},
+		{ID: "id-team-2", Name: "Team", URI: "op://id-team-2"},
 	}, vaults)
 
 	_, err = vaultProviders{"op": fakeProvider{}}.listVaults(t.Context(), "op")

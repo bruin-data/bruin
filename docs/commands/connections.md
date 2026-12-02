@@ -167,7 +167,7 @@ op://Private        Private
 op://lessmore_dev   lessmore_dev
 ```
 
-Each vault is linked by its name. A name that can't be used in a link, such as one containing `/`, is linked by its ID instead. The command runs `op vault list`, so 1Password may ask you to approve access.
+Each vault is linked by its name. A vault whose name another vault shares, or that can't be used in a link, such as one containing `/`, is linked by its ID instead. The command runs `op vault list`, so 1Password may ask you to approve access.
 
 ### Flags
 
