@@ -34,6 +34,19 @@ type onePasswordItem struct {
 	} `json:"fields"`
 }
 
+func (onePasswordCLI) ListVaults(ctx context.Context) ([]vaultInfo, error) {
+	stdout, err := runOnePassword(ctx, "vault", "list", "--format", "json")
+	if err != nil {
+		return nil, err
+	}
+
+	var vaults []vaultInfo
+	if err := json.Unmarshal(stdout, &vaults); err != nil {
+		return nil, errors.New("could not parse the output of op vault list")
+	}
+	return vaults, nil
+}
+
 func (onePasswordCLI) FetchItem(ctx context.Context, path string) (map[string]string, error) {
 	vault, item, err := parseOnePasswordPath(path)
 	if err != nil {

@@ -1093,3 +1093,37 @@ environments:
 	assert.Equal(t, "quack.internal", duck.Host)
 	assert.Empty(t, duck.Path)
 }
+
+type fakeVaultLister []vaultInfo
+
+func (fakeVaultLister) FetchItem(context.Context, string) (map[string]string, error) {
+	return nil, errors.New("not used")
+}
+
+func (l fakeVaultLister) ListVaults(context.Context) ([]vaultInfo, error) {
+	return l, nil
+}
+
+func TestListVaultsLinksByNameUnlessTheNameCantBeUsed(t *testing.T) {
+	t.Parallel()
+
+	providers := vaultProviders{"op": fakeVaultLister{
+		{ID: "id-shared", Name: "Shared"},
+		{ID: "id-slash", Name: "Clients/Acme"},
+		{ID: "id-dash", Name: "-dev"},
+		{ID: "id-private", Name: "Private"},
+	}}
+	vaults, err := providers.listVaults(t.Context(), "op")
+	require.NoError(t, err)
+	assert.Equal(t, []Vault{
+		{ID: "id-dash", Name: "-dev", URI: "op://id-dash"},
+		{ID: "id-slash", Name: "Clients/Acme", URI: "op://id-slash"},
+		{ID: "id-private", Name: "Private", URI: "op://Private"},
+		{ID: "id-shared", Name: "Shared", URI: "op://Shared"},
+	}, vaults)
+
+	_, err = vaultProviders{"op": fakeProvider{}}.listVaults(t.Context(), "op")
+	require.ErrorContains(t, err, "vaults can't be listed for op:// yet")
+	_, err = providers.listVaults(t.Context(), "doppler")
+	require.ErrorContains(t, err, `unsupported vault scheme "doppler"`)
+}
