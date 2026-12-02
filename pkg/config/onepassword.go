@@ -1,0 +1,84 @@
+package config
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+)
+
+type onePasswordCLI struct{}
+
+func parseOnePasswordPath(path string) (string, string, error) {
+	vault, item, ok := strings.Cut(path, "/")
+	// A leading "-" would reach op as a flag rather than a name.
+	if !ok || vault == "" || item == "" || strings.Contains(item, "/") ||
+		strings.HasPrefix(vault, "-") || strings.HasPrefix(item, "-") {
+		return "", "", errors.New("not a valid 1Password reference, expected op://<vault>/<item>")
+	}
+	return vault, item, nil
+}
+
+type onePasswordItem struct {
+	Fields []struct {
+		Label string `json:"label"`
+		Value string `json:"value"`
+	} `json:"fields"`
+}
+
+func (onePasswordCLI) FetchItem(ctx context.Context, path string) (map[string]string, error) {
+	vault, item, err := parseOnePasswordPath(path)
+	if err != nil {
+		return nil, err
+	}
+
+	stdout, err := runOnePassword(ctx, "item", "get", item, "--vault", vault, "--format", "json", "--reveal")
+	if err != nil {
+		return nil, err
+	}
+
+	var parsed onePasswordItem
+	// The decode error is dropped because it can quote the item's contents.
+	if err := json.Unmarshal(stdout, &parsed); err != nil {
+		return nil, errors.New("could not parse the output of op item get")
+	}
+
+	fields := make(map[string]string, len(parsed.Fields))
+	for _, f := range parsed.Fields {
+		if f.Label == "" || f.Value == "" {
+			continue
+		}
+		if _, ok := fields[f.Label]; ok {
+			return nil, fmt.Errorf("the item has more than one field labelled %q", f.Label)
+		}
+		fields[f.Label] = f.Value
+	}
+
+	return fields, nil
+}
+
+// runOnePassword runs op with the terminal as stdin so it can prompt for sign-in.
+func runOnePassword(ctx context.Context, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "op", args...)
+	cmd.Stdin = os.Stdin
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	if err := cmd.Run(); err != nil {
+		if errors.Is(err, exec.ErrNotFound) {
+			return nil, errors.New("the 1Password CLI (op) is not installed or not on PATH, see https://developer.1password.com/docs/cli/get-started/")
+		}
+		action := strings.Join(args[:min(2, len(args))], " ")
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return nil, fmt.Errorf("op %s failed: %s", action, msg)
+		}
+		return nil, fmt.Errorf("op %s failed: %w", action, err)
+	}
+
+	return stdout.Bytes(), nil
+}
