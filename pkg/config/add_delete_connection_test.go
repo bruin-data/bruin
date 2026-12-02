@@ -21,10 +21,14 @@ func TestEveryConnectionTypeCanBeAddedAndDeleted(t *testing.T) {
 		t.Run(connType, func(t *testing.T) {
 			t.Parallel()
 
-			cfg := &Config{Environments: map[string]Environment{"default": {Connections: &Connections{}}}}
+			conns := &Connections{}
+			cfg := &Config{Environments: map[string]Environment{"default": {Connections: conns}}}
+			stored := func() int { return reflect.ValueOf(conns).Elem().Field(i).Len() }
+
 			require.NoError(t, cfg.AddConnection("default", "conn", connType, map[string]interface{}{}))
+			assert.Equal(t, 1, stored())
 			require.NoError(t, cfg.DeleteConnection("default", "conn"))
-			assert.Empty(t, cfg.Environments["default"].Connections.ConnectionsSummaryList())
+			assert.Equal(t, 0, stored())
 		})
 	}
 }
