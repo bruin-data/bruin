@@ -268,6 +268,9 @@ func validateExternalVaultCredential(connType string, creds map[string]any) erro
 	if !ok {
 		return fmt.Errorf("%s must be a string like op://<vault>/<item>", externalVaultKey)
 	}
+	if uri == "" {
+		return nil
+	}
 	return checkExternalVaultLink(connType, uri)
 }
 

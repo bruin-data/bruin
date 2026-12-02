@@ -543,6 +543,25 @@ func TestAddConnectionRejectsAnInvalidVaultLink(t *testing.T) {
 	assert.False(t, cfg.Environments["default"].Connections.Exists("new_pg"))
 }
 
+func TestAddConnectionTreatsAnEmptyLinkAsNoLink(t *testing.T) {
+	t.Parallel()
+
+	cfg, _ := loadForEditing(t)
+	require.NoError(t, cfg.AddConnection("default", "plain", "postgres", map[string]interface{}{
+		"host":                 "db",
+		"bruin_external_vault": "",
+	}))
+	assert.False(t, cfg.UsesExternalVault("plain"))
+}
+
+func TestTheInteractiveFormLeavesOutTheLink(t *testing.T) {
+	t.Parallel()
+
+	for _, field := range GetConnectionFieldsForType("postgres") {
+		assert.NotEqual(t, externalVaultKey, field.Name)
+	}
+}
+
 func TestAddConnectionRejectsALinkedBruinCloudConnection(t *testing.T) {
 	t.Parallel()
 
