@@ -343,6 +343,16 @@ type Config struct {
 	fs   afero.Fs
 	path string
 
+	vaultFetcher secretItemFetcher
+	previewCache *previewCache
+
+	// rawYAML is the config file as written and loadedYAML the config as loaded from it, so saving rewrites
+	// only what changed.
+	rawYAML        []byte
+	loadedYAML     []byte
+	fromEnvContent bool
+	edits          configEdits
+
 	DefaultEnvironmentName  string                 `yaml:"default_environment" json:"default_environment_name" mapstructure:"default_environment_name"`
 	SelectedEnvironmentName string                 `yaml:"-" json:"selected_environment_name" mapstructure:"selected_environment_name"`
 	SelectedEnvironment     *Environment           `yaml:"-" json:"selected_environment" mapstructure:"selected_environment"`
@@ -413,7 +423,37 @@ func (c *Config) Persist() error {
 }
 
 func (c *Config) PersistToFs(fs afero.Fs) error {
-	return path2.WriteSecretYaml(fs, c.path, c)
+	out, err := c.ToYAML()
+	if err != nil {
+		return err
+	}
+	if err := path2.WriteSecretFile(fs, c.path, out); err != nil {
+		return errors2.Wrapf(err, "failed to write YAML file to %s", c.path)
+	}
+	return nil
+}
+
+// ToYAML renders the config file as saving writes it: entries that didn't change keep the file's own text.
+func (c *Config) ToYAML() ([]byte, error) {
+	if c.fromEnvContent {
+		return nil, errConfigFromEnvironment
+	}
+	current, err := yaml.Marshal(c)
+	if err != nil {
+		return nil, errors2.Wrapf(err, "failed to marshal object to yaml")
+	}
+	if c.rawYAML == nil {
+		return current, nil
+	}
+	return keepUnchangedYAML(c.rawYAML, c.loadedYAML, current, c.edits)
+}
+
+func (c *Config) rememberFile(raw []byte) {
+	loaded, err := yaml.Marshal(c)
+	if err != nil {
+		return
+	}
+	c.rawYAML, c.loadedYAML = raw, loaded
 }
 
 func (c *Config) SelectEnvironment(name string) error {
@@ -462,11 +502,13 @@ func hasAnchoredLocalPathPrefix(path string) bool {
 
 func LoadFromFileOrEnv(fs afero.Fs, path string) (*Config, error) {
 	var config Config
+	var fileYAML []byte
 	envConfig := os.Getenv("BRUIN_CONFIG_FILE_CONTENT")
 	if envConfig != "" {
 		if err := decodeConfigYAML([]byte(envConfig), &config); err != nil {
 			return nil, err
 		}
+		config.fromEnvContent = true
 	} else {
 		buf, err := readConfigYAML(fs, path)
 		if err != nil {
@@ -475,6 +517,7 @@ func LoadFromFileOrEnv(fs afero.Fs, path string) (*Config, error) {
 		if err := decodeConfigYAML(buf, &config); err != nil {
 			return nil, err
 		}
+		fileYAML = buf
 	}
 
 	config.fs = fs
@@ -498,7 +541,8 @@ func LoadFromFileOrEnv(fs afero.Fs, path string) (*Config, error) {
 
 		// Make duckdb paths absolute
 		for i, conn := range env.Connections.DuckDB {
-			if conn.Quack || filepath.IsAbs(conn.Path) {
+			// A linked connection without a path may get quack and host from its vault item instead.
+			if conn.Quack || filepath.IsAbs(conn.Path) || (conn.Path == "" && conn.ExternalVault != "") {
 				continue
 			}
 			env.Connections.DuckDB[i].Path = filepath.Join(configLocation, conn.Path)
@@ -601,6 +645,10 @@ func LoadFromFileOrEnv(fs afero.Fs, path string) (*Config, error) {
 		return nil, fmt.Errorf("failed to select default environment: %w", err)
 	}
 
+	if fileYAML != nil {
+		config.rememberFile(fileYAML)
+	}
+
 	return &config, nil
 }
 
@@ -623,7 +671,11 @@ func decodeConfigYAML(buf []byte, config *Config) error {
 		return err
 	}
 
-	return node.Decode(config)
+	if err := node.Decode(config); err != nil {
+		return err
+	}
+
+	return checkExternalVaultLinks(config)
 }
 
 func expandEnvVarsInYAMLValues(node *yaml.Node, targetType reflect.Type) error {
@@ -709,6 +761,11 @@ func mappingValueType(targetType reflect.Type, key string) reflect.Type {
 }
 
 func yamlFieldType(targetType reflect.Type, key string) (reflect.Type, bool) {
+	field, ok := yamlStructField(targetType, key)
+	return field.Type, ok
+}
+
+func yamlStructField(targetType reflect.Type, key string) (reflect.StructField, bool) {
 	for i := range targetType.NumField() {
 		field := targetType.Field(i)
 		if !field.IsExported() {
@@ -721,17 +778,17 @@ func yamlFieldType(targetType reflect.Type, key string) (reflect.Type, bool) {
 		}
 
 		if tagName == key {
-			return field.Type, true
+			return field, true
 		}
 
 		if inline {
-			if fieldType, ok := yamlFieldType(dereferenceType(field.Type), key); ok {
-				return fieldType, true
+			if found, ok := yamlStructField(dereferenceType(field.Type), key); ok {
+				return found, true
 			}
 		}
 	}
 
-	return nil, false
+	return reflect.StructField{}, false
 }
 
 func yamlTagName(field reflect.StructField) (string, bool) {
@@ -848,6 +905,7 @@ func LoadOrCreateWithoutPathAbsolutization(fs afero.Fs, path string) (*Config, e
 		if err != nil {
 			return nil, fmt.Errorf("failed to select default environment: %w", err)
 		}
+		config.rememberFile(buf)
 
 		return &config, ensureConfigIsInGitignore(fs, path)
 	}
@@ -883,6 +941,9 @@ func (c *Config) AddConnection(environmentName, name, connType string, creds map
 	env, exists := c.Environments[environmentName]
 	if !exists {
 		return fmt.Errorf("environment '%s' does not exist", environmentName)
+	}
+	if err := validateExternalVaultCredential(connType, creds); err != nil {
+		return err
 	}
 	if err := validateMaxConcurrentAssetsCredential(creds); err != nil {
 		return err
@@ -2101,6 +2162,34 @@ func (c *Config) AddConnection(environmentName, name, connType string, creds map
 		}
 		conn.Name = name
 		env.Connections.BreezyHR = append(env.Connections.BreezyHR, conn)
+	case "couchbase":
+		var conn CouchbaseConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Couchbase = append(env.Connections.Couchbase, conn)
+	case "cursor":
+		var conn CursorConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Cursor = append(env.Connections.Cursor, conn)
+	case "allium":
+		var conn AlliumConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Allium = append(env.Connections.Allium, conn)
+	case "socrata":
+		var conn SocrataConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Socrata = append(env.Connections.Socrata, conn)
 	default:
 		return fmt.Errorf("unsupported connection type: %s", connType)
 	}
@@ -2111,6 +2200,8 @@ func (c *Config) AddConnection(environmentName, name, connType string, creds map
 		c.SelectedEnvironment = &env
 		c.SelectedEnvironment.Connections.buildConnectionKeyMap()
 	}
+
+	c.markRewritten(environmentName, connType, name)
 
 	return nil
 }
@@ -2535,6 +2626,16 @@ func (c *Config) DeleteConnection(environmentName, connectionName string) error 
 		env.Connections.PitchAPI = removeConnection(env.Connections.PitchAPI, connectionName)
 	case "breezyhr":
 		env.Connections.BreezyHR = removeConnection(env.Connections.BreezyHR, connectionName)
+	case "couchbase":
+		env.Connections.Couchbase = removeConnection(env.Connections.Couchbase, connectionName)
+	case "cursor":
+		env.Connections.Cursor = removeConnection(env.Connections.Cursor, connectionName)
+	case "allium":
+		env.Connections.Allium = removeConnection(env.Connections.Allium, connectionName)
+	case "socrata":
+		env.Connections.Socrata = removeConnection(env.Connections.Socrata, connectionName)
+	case "revenuecat":
+		env.Connections.RevenueCat = removeConnection(env.Connections.RevenueCat, connectionName)
 	default:
 		return fmt.Errorf("unsupported connection type: %s", connType)
 	}
@@ -2896,6 +2997,7 @@ func (c *Config) UpdateEnvironment(oldName, newName, schemaPrefix string) error 
 		c.Environments[newName] = env
 		// Remove old name
 		delete(c.Environments, oldName)
+		c.renameEnvironmentEdits(oldName, newName)
 
 		// Update selected environment if it was the one being renamed
 		if c.SelectedEnvironmentName == oldName {
@@ -3011,6 +3113,7 @@ func (c *Config) CloneEnvironment(sourceName, targetName, schemaPrefix string) e
 	}
 
 	c.Environments[targetName] = targetEnv
+	c.copyEnvironmentEdits(sourceName, targetName)
 
 	return nil
 }

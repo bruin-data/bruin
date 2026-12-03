@@ -29,6 +29,8 @@ func Connections() *cli.Command {
 			AddConnection(),
 			DeleteConnection(),
 			PingConnection(),
+			ListVaults(),
+			MoveConnectionToVault(),
 		},
 	}
 }
@@ -537,6 +539,51 @@ func PingConnection() *cli.Command {
 				infoPrinter.Printf("Successfully tested connection '%s' in environment: %s\n", name, environment)
 			}
 
+			return nil
+		},
+	}
+}
+
+func ListVaults() *cli.Command {
+	return &cli.Command{
+		Name:  "vaults",
+		Usage: "list the vaults you can link connections to with bruin_external_vault",
+		Flags: []cli.Flag{
+			&cli.StringFlag{
+				Name:  "provider",
+				Value: "op",
+				Usage: "the vault provider: op for 1Password",
+			},
+			&cli.StringFlag{
+				Name:        "output",
+				Aliases:     []string{"o"},
+				DefaultText: "plain",
+				Usage:       "the output type, possible values are: plain, json",
+			},
+		},
+		Action: func(ctx context.Context, c *cli.Command) error {
+			defer RecoverFromPanic()
+			output := c.String("output")
+
+			vaults, err := config.ListVaults(ctx, c.String("provider"))
+			if err != nil {
+				printErrorForOutput(output, err)
+				return cli.Exit("", 1)
+			}
+
+			if output == "json" {
+				js, err := json.Marshal(vaults)
+				if err != nil {
+					printErrorJSON(err)
+					return cli.Exit("", 1)
+				}
+				fmt.Println(string(js))
+				return nil
+			}
+
+			for _, vault := range vaults {
+				fmt.Printf("%s\t%s\n", vault.URI, vault.Name)
+			}
 			return nil
 		},
 	}

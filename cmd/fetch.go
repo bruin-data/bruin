@@ -552,7 +552,7 @@ func prepareCloudQueryExecution(c *cli.Command, cm *config.Config) (string, inte
 		return "", nil, "", "", nil, errors.New("cloud query mode requires both --connection and --query")
 	}
 
-	apiKey, err := cloudQueryAPIKey(c, cm)
+	apiKey, team, err := cloudQueryAPIKey(c, cm)
 	if err != nil {
 		return "", nil, "", "", nil, err
 	}
@@ -562,8 +562,12 @@ func prepareCloudQueryExecution(c *cli.Command, cm *config.Config) (string, inte
 		return "", nil, "", "", nil, errors.New("cloud query mode requires a Bruin Cloud connection set id (--cloud-connection-set-id or BRUIN_CLOUD_CONNECTION_SET_ID)")
 	}
 
+	client := bruincloud.NewAPIClient(apiKey)
+	if team != "" {
+		client.SetTeam(team)
+	}
 	querier := &cloudQuerier{
-		client:          bruincloud.NewAPIClient(apiKey),
+		client:          client,
 		connectionSetID: connectionSetID,
 		connectionName:  connectionName,
 		limit:           c.Int64("limit"),
@@ -573,23 +577,24 @@ func prepareCloudQueryExecution(c *cli.Command, cm *config.Config) (string, inte
 }
 
 // cloudQueryAPIKey falls back to the bruin connection in .bruin.yml, like the cloud commands do.
-func cloudQueryAPIKey(c *cli.Command, cm *config.Config) (string, error) {
+// The team is the connection's own team, and only applies when its token is used.
+func cloudQueryAPIKey(c *cli.Command, cm *config.Config) (string, string, error) {
 	if apiKey := c.String("cloud-api-key"); apiKey != "" {
-		return apiKey, nil
+		return apiKey, "", nil
 	}
 	if cm != nil {
 		ref, err := cm.ResolveCloudConnection(c.String("environment"))
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		if ref != nil {
 			if err := cloudauth.CheckDestination(ref.Connection.APIURL, cloudauth.APIURL()); err != nil {
-				return "", err
+				return "", "", err
 			}
-			return ref.Connection.APIToken, nil
+			return ref.Connection.APIToken, ref.Connection.Team, nil
 		}
 	}
-	return "", errors.New("cloud query mode requires a Bruin Cloud API key (--cloud-api-key, BRUIN_CLOUD_API_KEY, or a bruin connection in .bruin.yml)")
+	return "", "", errors.New("cloud query mode requires a Bruin Cloud API key (--cloud-api-key, BRUIN_CLOUD_API_KEY, or a bruin connection in .bruin.yml)")
 }
 
 func prepareQueryExecution(ctx context.Context, c *cli.Command, fs afero.Fs, vars map[string]any) (string, interface{}, string, string, *ppInfo, error) {

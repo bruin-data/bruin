@@ -1466,7 +1466,9 @@ func (d DorisConfig) IsZero() bool {
 // they are intentionally absent here.
 type StarRocksConfig struct {
 	TableModel string            `json:"table_model,omitempty" yaml:"table_model,omitempty" mapstructure:"table_model"`
+	Keys       []string          `json:"keys,omitempty" yaml:"keys,omitempty" mapstructure:"keys"`
 	Buckets    int               `json:"buckets,omitempty" yaml:"buckets,omitempty" mapstructure:"buckets"`
+	OrderBy    []string          `json:"order_by,omitempty" yaml:"order_by,omitempty" mapstructure:"order_by"`
 	Properties map[string]string `json:"properties,omitempty" yaml:"properties,omitempty" mapstructure:"properties"`
 }
 
@@ -1480,7 +1482,7 @@ func (s StarRocksConfig) MarshalJSON() ([]byte, error) {
 }
 
 func (s StarRocksConfig) IsZero() bool {
-	return s.TableModel == "" && s.Buckets == 0 && len(s.Properties) == 0
+	return s.TableModel == "" && len(s.Keys) == 0 && s.Buckets == 0 && len(s.OrderBy) == 0 && len(s.Properties) == 0
 }
 
 type RoutingConfig struct {
@@ -3833,8 +3835,14 @@ func mergeStarRocksDefaults(target *StarRocksConfig, defaults StarRocksConfig) {
 	if target.TableModel == "" {
 		target.TableModel = defaults.TableModel
 	}
+	if len(target.Keys) == 0 && len(defaults.Keys) > 0 {
+		target.Keys = append([]string(nil), defaults.Keys...)
+	}
 	if target.Buckets == 0 {
 		target.Buckets = defaults.Buckets
+	}
+	if len(target.OrderBy) == 0 && len(defaults.OrderBy) > 0 {
+		target.OrderBy = append([]string(nil), defaults.OrderBy...)
 	}
 	if len(defaults.Properties) > 0 {
 		if target.Properties == nil {

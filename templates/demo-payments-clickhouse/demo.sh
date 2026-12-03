@@ -125,8 +125,8 @@ print(t.hour * 60 + t.minute)
   [ "$minutes" -ge 1 ] || die "no full minute has elapsed today (UTC) yet; try again in a minute"
 
   step "Bootstrapping (full refresh, creates the tables)"
-  # time_interval issues its delete before the table exists, so the very first
-  # run of a fresh warehouse has to be a full refresh.
+  # The first window runs as a full refresh, which rebuilds every table from
+  # scratch, so a replay into a warehouse with earlier data starts clean.
   run_window "$(anchor_minus $((24 * 60 + HISTORY_MINUTES)))" --full-refresh
 
   step "Replaying $HISTORY_MINUTES minute(s) on the previous UTC day (sealed history)"

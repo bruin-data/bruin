@@ -197,12 +197,13 @@ func loadCloudConfig() (*config.Config, error) {
 	return config.LoadFromFileOrEnv(afero.NewOsFs(), configFilePath)
 }
 
-// resolveTeam picks the team a cloud command acts on, in precedence order:
+// resolveTeam returns the team from config alone, in precedence order:
 //  1. --team flag (explicit; its flag source also covers BRUIN_CLOUD_TEAM)
 //  2. cloud.default_team from the CLI config
-//  3. none — no header is sent and the API resolves the team from the token
+//  3. none
 //
 // An empty --team ("") is treated as unset and falls through to the default.
+// effectiveTeam layers the bruin connection's team between the two.
 func resolveTeam(c *cli.Command) string {
 	if team := c.String("team"); team != "" {
 		return team
@@ -287,6 +288,8 @@ func printFormattedLogs(result json.RawMessage) {
 		return
 	}
 	for _, section := range logResp.Logs.Sections {
+		// The API returns each page newest first.
+		slices.Reverse(section.Rows)
 		for _, row := range section.Rows {
 			if row.Message != "" {
 				msg := ansiEscapeRegex.ReplaceAllString(row.Message, "")
@@ -1085,7 +1088,7 @@ func cloudRunsList() *cli.Command {
 			offsetFlag(),
 			&cli.StringFlag{
 				Name:  "status",
-				Usage: "filter by status (e.g. failed, success, running)",
+				Usage: "filter by status before pagination (queued, running, success, failed)",
 			},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
@@ -1105,20 +1108,10 @@ func cloudRunsList() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			runs, err := client.ListRuns(ctx, project, pipeline, c.Int("limit"), c.Int("offset"))
+			runs, err := client.ListRuns(ctx, project, pipeline, c.Int("limit"), c.Int("offset"), c.String("status"))
 			if err != nil {
 				printError(err, output, "Failed to list runs")
 				return cli.Exit("", 1)
-			}
-
-			if statusFilter := c.String("status"); statusFilter != "" {
-				var filtered []bruincloud.PipelineRun
-				for _, r := range runs {
-					if r.Status == statusFilter {
-						filtered = append(filtered, r)
-					}
-				}
-				runs = filtered
 			}
 
 			if output == "json" {
@@ -4704,7 +4697,11 @@ func connectionFromConfig(ctx context.Context, name, environment, configFile str
 	}
 
 	connType := env.Connections.ConnectionsSummaryList()[name]
-	credentials, err := connectionCredentialsMap(env.Connections.GetConnection(name))
+	connections, err := cm.ConnectionsFor(ctx, name)
+	if err != nil {
+		return "", nil, err
+	}
+	credentials, err := connectionCredentialsMap(connections.GetConnection(name))
 	if err != nil {
 		return "", nil, err
 	}

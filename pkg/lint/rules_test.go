@@ -2044,6 +2044,47 @@ func TestEnsureMaterializationValuesAreValid(t *testing.T) {
 			},
 		},
 		{
+			name: "starrocks merge accepts starrocks.keys instead of primary_key columns",
+			assets: []*pipeline.Asset{
+				{
+					Name: "task1",
+					Type: pipeline.AssetTypeStarRocksQuery,
+					Materialization: pipeline.Materialization{
+						Type:     pipeline.MaterializationTypeTable,
+						Strategy: pipeline.MaterializationStrategyMerge,
+					},
+					Columns: []pipeline.Column{
+						{Name: "dt"},
+						{Name: "abc"},
+					},
+					StarRocks: pipeline.StarRocksConfig{Keys: []string{"dt"}},
+				},
+			},
+			wantErr: assert.NoError,
+		},
+		{
+			name: "starrocks.keys does not satisfy merge on other platforms",
+			assets: []*pipeline.Asset{
+				{
+					Name: "task1",
+					Type: pipeline.AssetTypeDuckDBQuery,
+					Materialization: pipeline.Materialization{
+						Type:     pipeline.MaterializationTypeTable,
+						Strategy: pipeline.MaterializationStrategyMerge,
+					},
+					Columns: []pipeline.Column{
+						{Name: "dt"},
+						{Name: "abc"},
+					},
+					StarRocks: pipeline.StarRocksConfig{Keys: []string{"dt"}},
+				},
+			},
+			wantErr: assert.NoError,
+			want: []string{
+				"Materialization strategy 'merge' requires the 'primary_key' field to be set on at least one column",
+			},
+		},
+		{
 			name: "table materialization has merge and it is successful",
 			assets: []*pipeline.Asset{
 				{

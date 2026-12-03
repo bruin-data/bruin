@@ -3,6 +3,8 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -46,6 +48,28 @@ func TestClickHouseClusterForRender(t *testing.T) {
 			require.Equal(t, tc.want, cluster)
 		})
 	}
+}
+
+//nolint:paralleltest // t.Setenv points Bruin's home folder at a temporary one.
+func TestClickHouseClusterForRenderUsesTheRememberedCluster(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BRUIN_HOME", home)
+	t.Setenv("OP_ACCOUNT", "")
+	remembered := `{"ClickHouseConnection op://Eng/warehouse": {"cluster": "replicas", "password": "planted"}}`
+	require.NoError(t, os.WriteFile(filepath.Join(home, "external_vault_previews.json"), []byte(remembered), 0o600))
+
+	cm := &config.Config{SelectedEnvironment: &config.Environment{Connections: &config.Connections{
+		ClickHouse: []config.ClickHouseConnection{{ConnectionMetadata: config.ConnectionMetadata{
+			Name:              "warehouse",
+			ExternalVaultLink: config.ExternalVaultLink{ExternalVault: "op://Eng/warehouse"},
+		}}},
+	}}}
+	pl := &pipeline.Pipeline{DefaultConnections: pipeline.EmptyStringMap{"clickhouse": "warehouse"}}
+
+	cluster, err := clickHouseClusterForRender(cm, pl, &pipeline.Asset{Type: pipeline.AssetTypeClickHouse})
+	require.NoError(t, err)
+	require.Equal(t, "replicas", cluster)
+	require.Empty(t, cm.SelectedEnvironment.Connections.ClickHouse[0].Cluster)
 }
 
 func TestRenderCommandClickHouseClusterHooks(t *testing.T) {

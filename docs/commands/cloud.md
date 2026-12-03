@@ -36,7 +36,10 @@ environments:
       bruin:
         - name: "cloud"
           api_token: "your-api-key-here"
+          team: "acme" # optional: the team (company prefix) this connection acts on
 ```
+
+`team` is optional. Set it when the token belongs to more than one team and this repository should always act on one of them. A `--team` flag still overrides it. See [how the team is resolved](#config).
 
 Then run Cloud commands from that repository:
 
@@ -51,7 +54,7 @@ These flags are available on Cloud API subcommands. `cloud login` and `cloud log
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `--api-key` | str | - | Bruin Cloud API key. Also reads from `BRUIN_CLOUD_API_KEY` env var or `.bruin.yml`. |
-| `--team` | str | - | Act on this team (company prefix) instead of your current team. Also reads from `BRUIN_CLOUD_TEAM`. Only applies to personal API keys, and only for teams you belong to. Omit it to fall back to the default set with [`cloud config set-team`](#config). |
+| `--team` | str | - | Act on this team (company prefix) instead of your current team. Also reads from `BRUIN_CLOUD_TEAM`. Only applies to personal API keys, and only for teams you belong to. Omit it to fall back to the `team` on the repository's `bruin` connection, then the default set with [`cloud config set-team`](#config). |
 | `--environment` | str | `default_environment` | The `.bruin.yml` environment whose `bruin` connection to use when several environments have one. |
 | `--output`, `-o` | str | `plain` | Output format: `plain` or `json`. Use `json` for scripting. |
 
@@ -185,11 +188,12 @@ bruin cloud config unset-team
 
 **How the team is resolved.** For every command that targets a team, Bruin picks, in order:
 
-1. the `--team` flag (or `BRUIN_CLOUD_TEAM`) — always wins
-2. the `cloud.default_team` from `.bruin.yml`
-3. nothing — the API infers the team from your token
+1. the `--team` flag (or `BRUIN_CLOUD_TEAM`), which always wins
+2. the `team` on the repository's `bruin` connection, when the command uses that connection's token
+3. the `cloud.default_team` from `.bruin.yml`
+4. nothing, in which case the API infers the team from your token
 
-So a single-team token needs no default at all; a multi-team token can either pass `--team` each time or set a default once and forget it.
+So a single-team token needs no default at all. A multi-team token can pass `--team` each time, pin a team on the `bruin` connection, or set a default once and forget it. An [act-as](#act-as) session always stays on the team it started on.
 
 ---
 
@@ -311,7 +315,7 @@ List recent runs for a pipeline:
 bruin cloud runs list --project-id <project-id> --pipeline <pipeline-name>
 ```
 
-You can filter by status to quickly find failures:
+Status filtering happens on the server before `--limit` and `--offset`, so `--status failed --limit 3` returns the three most recent failed runs:
 
 ```bash
 bruin cloud runs list --project-id <project-id> --pipeline <pipeline-name> --status failed
@@ -321,7 +325,7 @@ bruin cloud runs list --project-id <project-id> --pipeline <pipeline-name> --sta
 |------|------|---------|-------------|
 | `--project-id`, `-p` | str | - | Project ID (required) |
 | `--pipeline` | str | - | Pipeline name (required) |
-| `--status` | str | - | Filter by status: `running`, `succeeded`, `failed` |
+| `--status` | str | - | Filter by status: `queued`, `running`, `success`, `failed` |
 | `--limit` | int | `20` | Maximum number of results |
 | `--offset` | int | `0` | Number of results to skip |
 
@@ -664,6 +668,8 @@ bruin cloud instances logs \
 #### `failed-logs`
 
 A shortcut to get logs for all failed assets in a run — no need to figure out which assets failed first:
+
+Log lines within each returned page are printed oldest first.
 
 ```bash
 bruin cloud instances failed-logs --project-id <project-id> --run-id <run-id>

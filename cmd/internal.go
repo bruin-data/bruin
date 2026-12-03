@@ -414,12 +414,18 @@ func buildAssetDatabaseMap(inputPath string, foundPipeline *pipeline.Pipeline) m
 	if err != nil || cm.SelectedEnvironment == nil {
 		return result
 	}
+	databases := map[string]string{}
 	for _, asset := range foundPipeline.Assets {
 		connName, err := foundPipeline.GetConnectionNameForAsset(asset)
 		if err != nil || connName == "" {
 			continue
 		}
-		if db := connectionDatabase(cm.SelectedEnvironment.Connections.GetConnection(connName)); db != "" {
+		db, seen := databases[connName]
+		if !seen {
+			db = connectionDatabase(cm.PreviewOf(cm.SelectedEnvironment.Connections.GetConnection(connName)))
+			databases[connName] = db
+		}
+		if db != "" {
 			result[asset.Name] = db
 		}
 	}

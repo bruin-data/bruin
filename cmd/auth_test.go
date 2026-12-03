@@ -54,8 +54,9 @@ func TestLogoutDestination(t *testing.T) {
 			revocations := make(chan string, 4)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, http.MethodPost, r.Method)
-				assert.Equal(t, "/cli/oauth/revoke", r.URL.Path)
-				revocations <- r.Header.Get("Authorization")
+				assert.Equal(t, "/oauth/revoke", r.URL.Path)
+				assert.Equal(t, cloudauth.ClientID, r.PostFormValue("client_id"))
+				revocations <- r.PostFormValue("token")
 				status := tc.revokeStatus
 				if status == 0 {
 					status = http.StatusNoContent
@@ -126,7 +127,7 @@ func TestLogoutDestination(t *testing.T) {
 				if tc.target == "global" {
 					token = "global-token"
 				}
-				assert.Equal(t, "Bearer "+token, <-revocations)
+				assert.Equal(t, token, <-revocations)
 			} else {
 				assert.Empty(t, revocations)
 			}
@@ -139,8 +140,9 @@ func TestLogoutRemovesRepositoryConnection(t *testing.T) { //nolint:paralleltest
 	revocations := make(chan string, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodPost, r.Method)
-		assert.Equal(t, "/cli/oauth/revoke", r.URL.Path)
-		revocations <- r.Header.Get("Authorization")
+		assert.Equal(t, "/oauth/revoke", r.URL.Path)
+		assert.Equal(t, cloudauth.ClientID, r.PostFormValue("client_id"))
+		revocations <- r.PostFormValue("token")
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer server.Close()
@@ -150,7 +152,7 @@ func TestLogoutRemovesRepositoryConnection(t *testing.T) { //nolint:paralleltest
 	command := &cli.Command{Name: "bruin", Writer: &output, Commands: []*cli.Command{Cloud(&isDebug)}}
 	require.NoError(t, command.Run(t.Context(), []string{"bruin", "cloud", "logout", "--repo", "--revoke"}))
 	require.Len(t, revocations, 1)
-	assert.Equal(t, "Bearer original-token", <-revocations)
+	assert.Equal(t, "original-token", <-revocations)
 	cm, err := config.LoadFromFileOrEnv(afero.NewOsFs(), filepath.Join(dir, ".bruin.yml"))
 	require.NoError(t, err)
 	assert.Empty(t, cm.CloudConnections())

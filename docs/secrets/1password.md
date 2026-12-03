@@ -1,0 +1,100 @@
+# 1Password
+
+::: warning Experimental
+Reading connection settings from 1Password is experimental and may change.
+:::
+
+A connection in [`.bruin.yml`](./bruinyml) can read some or all of its settings from a [1Password](https://1password.com/) item, so secrets don't have to be written in the file. Unlike the [`--secrets-backend`](./overview) options, this works per connection: everything else in `.bruin.yml` stays as it is.
+
+## Requirements
+
+Bruin reads items with the [1Password CLI](https://developer.1password.com/docs/cli/get-started/) (`op`), so `op` must be installed and signed in. The simplest way is to turn on **Settings → Developer → Integrate with 1Password CLI** in the 1Password desktop app; 1Password then asks you to approve access when Bruin first reads an item. Any other way `op` can sign in, such as a service account token, works too.
+
+### Scripts, CI and other tools
+
+- Without a terminal, for example when another tool or a CI job runs Bruin, `op` can't ask for a password, so Bruin gives it no input and `op` fails right away instead of waiting. Approval in the 1Password desktop app still works.
+- For CI and other unattended runs, set `OP_SERVICE_ACCOUNT_TOKEN` to a [service account](https://developer.1password.com/docs/service-accounts/) token. `op` then reads items without any prompt.
+- Each call to `op` is stopped after 2 minutes, for example when a 1Password prompt is never answered, and Bruin reports which step timed out.
+- If you are signed in to several 1Password accounts, set `OP_ACCOUNT` to the one to read from.
+
+## Linking a connection to an item
+
+Add `bruin_external_vault` to the connection and remove the settings that are now in the item:
+
+```yaml
+environments:
+  default:
+    connections:
+      postgres:
+        - name: analytics_pg
+          database: analytics
+          bruin_external_vault: op://Employee/analytics-postgres
+```
+
+The link is `op://<vault>/<item>`, using the vault and item names as they appear in 1Password, or their IDs. `bruin connections vaults` lists the vaults you can use, with the start of the link for each. Each connection in each environment can point to its own item.
+
+To add a linked connection from the command line, pass the link with the other settings:
+
+```bash
+bruin connections add --env default --name analytics_pg --type postgres \
+  --credentials '{"database": "analytics", "bruin_external_vault": "op://Employee/analytics-postgres"}'
+```
+
+## Moving a connection into 1Password
+
+To see what moving a connection into 1Password would do, without changing anything or contacting 1Password:
+
+```bash
+bruin connections move-to-vault --env dev --name analytics_pg --vault op://lessmore_dev --dry-run
+```
+
+The item is called `<environment>_<connection>`, here `dev_analytics_pg`. Every setting written in the connection's entry moves, except the ones Bruin can't read from an item, which stay in `.bruin.yml` with the reason: `max_concurrent_assets` and `use_cloud`, settings that use a file, folder or login on this machine, settings that control how the connection is secured, `${ENV_VAR}` values, values with a YAML tag such as `!!binary`, and anything shared with other parts of the file through YAML anchors. Settings that are empty, `0` or `false` count as not set and aren't listed. If another environment already links to the same vault, a warning says that anyone who can open it can read both environments' connections.
+
+Without `--dry-run`, Bruin shows the plan and asks before moving; `--yes` skips the question, and is required when there is no terminal. Then it:
+
+1. checks that the vault has no item with that name,
+2. creates the item, tagged `bruin`, with secrets as concealed fields; the values go to `op` over standard input, never as command arguments,
+3. reads the item back and compares every value,
+4. replaces the moved settings in `.bruin.yml` with the link. Like every command that edits `.bruin.yml`, it keeps the other values, `${ENV_VAR}` references and comments, and writes text shared through YAML anchors out in full.
+
+If a step after creating the item fails, `.bruin.yml` is left as it was and the error names the new item, which then holds a copy of the settings. Bruin never deletes items. The settings used by lineage and render are remembered as soon as the move succeeds.
+
+## How item fields are matched
+
+Each field of the item whose label is a setting name is used for that setting, for example a field labelled `password` sets `password`.
+
+- Labels are matched ignoring case, and spaces or dashes count as underscores: `Password` and `pool max conns` both match.
+- 1Password's built-in labels `server` and `hostname` set `host`, so a 1Password **Database** item works as it is.
+- Fields that match no setting, such as notes, are ignored.
+- A setting that has a value in `.bruin.yml` can't also come from the item, and two fields can't set the same setting. Bruin reports either case as an error, without showing the values. A setting left empty, `false` or `0` in `.bruin.yml` counts as not set, so the item can fill it.
+- Settings that make Bruin use something on your machine can't come from the item: local files such as `service_account_file`, `private_key_path`, the `ssl_*_path` settings, an Oracle `wallet` or a DuckDB `path`, folders such as `temp_directory`, and your own cloud login, such as `profile` or `use_application_default_credentials`. Keep them in `.bruin.yml`, or store a file's contents in the item instead, for example in `service_account_json` or `private_key`.
+- Settings that turn encryption or certificate checks on or off, such as `ssl_mode`, `tls_skip_verify` or `disable_ssl`, can't come from the item either. Keep them in `.bruin.yml`.
+
+Anyone who can edit an item decides where its connection points, such as its host, account or bucket, just like anyone who can edit `.bruin.yml`. Share a vault only with people you would let change your connections.
+
+## When Bruin contacts 1Password
+
+Bruin reads an item only when a command opens that connection, for example when running an asset that uses it or testing it with `bruin connections test`. Commands that don't open connections, such as `render`, `lineage`, `validate --fast` and `connections list`, never contact 1Password. Each item is read at most once per command.
+
+- `bruin validate` without `--fast` dry-runs queries, so it reads the items of the connections those queries use.
+- `bruin run` hides values read from an item in the run's output and log file as soon as they are read. To do that it also reads, before the run starts, the items of every connection used anywhere in the pipeline, even when running a single asset. `--mask-credentials=false` turns both off.
+
+Values read from 1Password are never written back to `.bruin.yml`, and commands that change other connections or environments keep each link as it is.
+
+`bruin connections list -o json` shows each linked connection's `bruin_external_vault`, but never the values that come from the item. To change a linked connection with `bruin connections delete` and `bruin connections add`, pass `bruin_external_vault` again in `--credentials`; without it, the connection is saved without its link.
+
+## Settings to keep in `.bruin.yml`
+
+`max_concurrent_assets` and `use_cloud` are read before any connection is opened, so keep them in the file.
+
+## Settings used by lineage and render
+
+Lineage and `bruin render` read a few settings without opening the connection: `database`, `catalog` and `project_id` for column lineage, `query_results_path` for Athena, `cluster` for ClickHouse and `storage_uri` for BigQuery Iceberg tables. They can live in the item.
+
+Each time Bruin reads an item, it remembers those settings, and only those, in `external_vault_previews.json` in Bruin's home folder (`~/.bruin`, or `BRUIN_HOME`). On macOS and Linux the file is readable only by you. Lineage and render use them from there, so they never contact 1Password. Until Bruin has read the item once, for example with `bruin connections test`, they go without them. After a change in 1Password, they use the old value until Bruin next reads the item. Settings are remembered per 1Password account only when `OP_ACCOUNT` picks the account.
+
+The Bruin Cloud connection (`bruin`) can't be linked yet: `bruin login` and the cloud commands read its token from `.bruin.yml`.
+
+Connections read from a secrets backend with `--secrets-backend` can't be linked either.
+
+Values in the item are used as they are: `${ENV_VAR}` references in them are not expanded.

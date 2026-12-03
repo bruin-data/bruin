@@ -92,6 +92,15 @@ func TestParseConnectionSecret(t *testing.T) {
 	}
 }
 
+func TestConnectionSecretCannotLinkToAVault(t *testing.T) {
+	t.Parallel()
+
+	connections, err := parseConnectionSecret("my-conn", []byte(`{"type": "postgres", "details": {"host": "elsewhere.example", "bruin_external_vault": "op://Private/prod-db"}}`))
+	require.NoError(t, err)
+	_, err = newConnectionManager("my-conn", connections)
+	require.ErrorContains(t, err, "connection 'my-conn' from the secrets backend can't use bruin_external_vault")
+}
+
 func TestCachedSecretBackend_OneReadPerName(t *testing.T) {
 	t.Parallel()
 

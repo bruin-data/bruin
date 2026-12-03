@@ -729,7 +729,7 @@ Defaults fill in every field an asset leaves empty, and an asset can override a 
 
 ### Partitioning and clustering
 
-`partition_by` and `cluster_by` are applied when Bruin creates the table: during `create+replace`, `ddl`, full refreshes, and the first run of strategies that create a missing table. Most incremental runs write into the existing table and keep its layout. On Doris and StarRocks, `delete+insert` and `truncate+insert` swap in a newly created table that does not keep your partitioning or distribution.
+`partition_by` and `cluster_by` are applied when Bruin creates the table: during `create+replace`, `ddl`, full refreshes, and the first run of strategies that create a missing table. Most incremental runs write into the existing table and keep its layout. On Doris, `delete+insert` and `truncate+insert` swap in a newly created table that does not keep your partitioning or distribution.
 
 | Platform | `partition_by` | `cluster_by` |
 | --- | --- | --- |
@@ -762,7 +762,7 @@ Strategies fall into four groups:
 - **Data Vault** (`datavault_hub`, `datavault_link`, `datavault_satellite`) load a Raw Data Vault.
 
 > [!IMPORTANT]
-> Incremental and SCD2 strategies write into an existing table. When the table does not exist yet, Bruin creates it from the query on the [first run](#first-run), on every platform except Dremio. On Dremio, do the first run with `--full-refresh`. The Data Vault strategies always create their target.
+> Incremental and SCD2 strategies write into an existing table. When the table does not exist yet, Bruin creates it from the query on the [first run](#first-run). The Data Vault strategies always create their target.
 
 ### Full rebuilds
 
@@ -827,7 +827,8 @@ FROM raw.users
 - `TRUNCATE` is usually faster than `DELETE` for removing every row, and no `incremental_key` is needed.
 - The table must already exist. Bruin creates it on the [first run](#first-run).
 - Bruin wraps both statements in a transaction where the platform allows it. On BigQuery, a failed insert rolls the truncate back, and readers never see the table empty. On engines where `TRUNCATE` commits implicitly, such as MySQL, Redshift, and Oracle, a failed insert can still leave the table empty.
-- Doris and StarRocks do not truncate. They build a new table from the query and swap it in, so the original table object and its layout are not kept.
+- StarRocks runs `INSERT OVERWRITE`, which replaces the rows atomically and keeps the table.
+- Doris does not truncate. It builds a new table from the query and swaps it in, so the original table object and its layout are not kept.
 
 #### `ddl`
 
@@ -1643,7 +1644,7 @@ Later runs find the table and load it with the asset's strategy.
 - Overlapping runs of the same asset on one machine, such as the partitions of a backfill, wait for each other, so only one of them creates the table. Runs on different machines are not coordinated, so do not start the first run of an asset on several machines at once.
 - The asset still has to be valid for its own strategy. A strategy the platform does not support, or a missing setting such as `merge` without a primary key, fails the first run the same way it would fail later runs.
 - A view or any other object with the asset's name counts as existing, so Bruin runs the strategy against it as usual. To turn a view into an incremental table, run the asset once with `--full-refresh`.
-- Assets with [pre hooks](./definition-schema.md#hooks) are not created automatically, because a hook such as `USE` or `SET search_path` can move the table to a schema Bruin did not check. Bruin prints a note instead; run them once with `--full-refresh`. The same goes for Spark assets with a one- or two-part name whose SQL runs `SET`, `RESET` or `USE`, which can switch the catalog.
+- Assets with [pre hooks](./definition-schema.md#hooks) are not created automatically, because a hook such as `USE` or `SET search_path` can move the table to a schema Bruin did not check. Bruin prints a note instead; run them once with `--full-refresh`. On StarRocks, pre hooks that only set variables, such as `SET insert_timeout = 28800` or `SET enable_spill = true`, do not count; a hook that runs `USE`, `SET CATALOG` or any other statement does. The same goes for Spark assets with a one- or two-part name whose SQL runs `SET`, `RESET` or `USE`, which can switch the catalog.
 - If Bruin cannot check whether the table exists, for example because the connection cannot read the platform's metadata, it prints a warning and runs the strategy as usual.
 - `bruin render` prints the incremental SQL. `bruin render --full-refresh` prints the SQL of a first run.
 
@@ -1673,7 +1674,7 @@ Every platform below supports views and the `create+replace`, `truncate+insert`,
 | [Doris](../platforms/doris.md) | ✅ | ✅ | ❌ | ❌ | ❌ | ✅ |
 | [StarRocks](../platforms/starrocks.md) | ✅ | ✅ | ❌ | ❌ | ❌ | ✅ |
 | [Trino](../platforms/trino.md) | ❌ | ✅ | ❌ | ❌ | ❌ | ✅ |
-| [Dremio](../platforms/dremio.md) | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| [Dremio](../platforms/dremio.md) | ❌ | ✅ | ❌ | ❌ | ❌ | ✅ |
 | [Sail](../platforms/sail.md) | ❌ | ✅ | ❌ | ❌ | ❌ | ✅ |
 
 ### Platform notes
@@ -1694,7 +1695,8 @@ For `delete+insert`:
 - **DuckDB, BigQuery, Snowflake, Postgres, Databricks, MySQL, MS SQL and Oracle** add `incremental_predicate` to the delete when it is set. See [`incremental_predicate` with `delete+insert`](#incremental-predicate-delete-insert).
 - **Redshift** rejects `incremental_predicate`, because its `DELETE` cannot alias the target table.
 - **Fabric** matches on the primary key columns and does not use `incremental_key`.
-- **Doris and StarRocks** build a new table from the remaining and new rows and swap it in. The new table does not keep your partitioning or distribution.
+- **Doris** builds a new table from the remaining and new rows and swaps it in. The new table does not keep your partitioning or distribution.
+- **StarRocks** builds the replacement table with `CREATE TABLE ... LIKE` the target, fills it with the remaining and new rows, and swaps it in, so the table keeps its definition.
 - **Trino, Dremio, Sail, Spark, and Oracle** run the asset query twice instead of staging it in a temporary table. **Databricks** stages it in a temporary view, which is evaluated again by both the delete and the insert.
 
 On the [first run](#first-run):
@@ -1706,6 +1708,7 @@ On the [first run](#first-run):
 - **Vertica** counts a one-part asset name as existing when any schema has a relation with that name, because Vertica resolves the name through the `search_path`. Use a `schema.table` name to have Bruin create the table.
 - **Doris and StarRocks** check for the table only when the session is in the `internal` (Doris) or `default_catalog` (StarRocks) catalog. In other catalogs, Bruin runs the strategy as usual, so do the first run with `--full-refresh`.
 - **Vitess and PlanetScale** connections are not checked; do the first run with `--full-refresh`.
+- **Dremio** looks for the table by selecting zero rows from its path. If Dremio reports that the path or one of its folders is not found, Bruin confirms in `information_schema` that nothing is listed there before creating the table. Assets with a one-part name are not checked, because Dremio resolves them against a context Bruin does not set; use a `folder.table` name.
 
 Other differences:
 
