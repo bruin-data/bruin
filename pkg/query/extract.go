@@ -405,8 +405,8 @@ func splitQueries(fileContent string, preserveSessionStatements bool) []*Query {
 }
 
 // SplitQueriesPreservingSessionStatements splits an already-rendered SQL
-// script while retaining statements that configure the current SQL session. It is
-// only used by Spark, which escapes with backslashes.
+// script while retaining statements that configure the current SQL session. It
+// treats backslashes as escapes, as Spark and StarRocks do.
 func SplitQueriesPreservingSessionStatements(content string) []*Query {
 	cleanedUpQueries := stripSQLComments(content, true)
 	return splitQueries(cleanedUpQueries, true)
