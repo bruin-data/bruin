@@ -334,7 +334,7 @@ func TestCloudCommand_Help(t *testing.T) {
 	cmd := Cloud(&isDebug)
 	require.NotNil(t, cmd)
 	assert.Equal(t, "cloud", cmd.Name)
-	assert.Len(t, cmd.Commands, 25)
+	assert.Len(t, cmd.Commands, 26)
 
 	subNames := make([]string, len(cmd.Commands))
 	for i, sub := range cmd.Commands {
@@ -594,7 +594,7 @@ func TestCloudPipelinesCommand_Help(t *testing.T) {
 	cmd := CloudPipelines()
 	require.NotNil(t, cmd)
 	assert.Equal(t, "pipelines", cmd.Name)
-	require.Len(t, cmd.Commands, 6)
+	require.Len(t, cmd.Commands, 8)
 }
 
 func TestCloudRunsCommand_Help(t *testing.T) {
@@ -602,7 +602,7 @@ func TestCloudRunsCommand_Help(t *testing.T) {
 	cmd := CloudRuns()
 	require.NotNil(t, cmd)
 	assert.Equal(t, "runs", cmd.Name)
-	require.Len(t, cmd.Commands, 6)
+	require.Len(t, cmd.Commands, 11)
 
 	subNames := make([]string, len(cmd.Commands))
 	for i, sub := range cmd.Commands {
@@ -702,7 +702,7 @@ func TestCloudAssetsCommand_Help(t *testing.T) {
 	cmd := CloudAssets()
 	require.NotNil(t, cmd)
 	assert.Equal(t, "assets", cmd.Name)
-	require.Len(t, cmd.Commands, 2)
+	require.Len(t, cmd.Commands, 9)
 }
 
 func TestCloudInstancesCommand_Help(t *testing.T) {
@@ -710,7 +710,7 @@ func TestCloudInstancesCommand_Help(t *testing.T) {
 	cmd := CloudInstances()
 	require.NotNil(t, cmd)
 	assert.Equal(t, "instances", cmd.Name)
-	require.Len(t, cmd.Commands, 4)
+	require.Len(t, cmd.Commands, 6)
 }
 
 func TestCloudGlossaryCommand_Help(t *testing.T) {
@@ -1155,7 +1155,7 @@ func TestCloudDashboardsCommand_Help(t *testing.T) {
 	cmd := CloudDashboards()
 	require.NotNil(t, cmd)
 	assert.Equal(t, "dashboards", cmd.Name)
-	require.Len(t, cmd.Commands, 11)
+	require.Len(t, cmd.Commands, 12)
 
 	subNames := make([]string, len(cmd.Commands))
 	for i, sub := range cmd.Commands {

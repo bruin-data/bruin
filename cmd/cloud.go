@@ -53,6 +53,7 @@ func Cloud(isDebug *bool) *cli.Command {
 			CloudDashboards(),
 			CloudDataApps(),
 			CloudSemanticLayers(),
+			CloudSemanticModels(),
 			CloudScheduledAgents(),
 			CloudNotificationRules(),
 			CloudSkills(),
@@ -269,7 +270,14 @@ func resolveProjectID(projectID string, listProjects func() ([]bruincloud.Projec
 
 func printFormattedLogs(result json.RawMessage) {
 	var logResp struct {
-		Logs struct {
+		Order     string `json:"order"`
+		TryNumber int    `json:"try_number"`
+		Logs      struct {
+			Pagination struct {
+				Page     int  `json:"page"`
+				PageSize int  `json:"pageSize"`
+				HasMore  bool `json:"hasMorePages"`
+			} `json:"pagination"`
 			Sections []struct {
 				Metadata struct {
 					Name string `json:"name"`
@@ -286,15 +294,27 @@ func printFormattedLogs(result json.RawMessage) {
 		fmt.Println(string(result))
 		return
 	}
+	if logResp.Order == "" {
+		logResp.Order = "desc"
+	}
 	for _, section := range logResp.Logs.Sections {
 		// The API returns each page newest first.
-		slices.Reverse(section.Rows)
+		if logResp.Order != "asc" {
+			slices.Reverse(section.Rows)
+		}
 		for _, row := range section.Rows {
 			if row.Message != "" {
 				msg := ansiEscapeRegex.ReplaceAllString(row.Message, "")
 				fmt.Printf("  [%s] %s\n", row.Level, msg)
 			}
 		}
+	}
+	if logResp.Logs.Pagination.HasMore {
+		fmt.Printf("More logs: --page %d --page-size %d --order %s", logResp.Logs.Pagination.Page+1, logResp.Logs.Pagination.PageSize, logResp.Order)
+		if logResp.TryNumber > 0 {
+			fmt.Printf(" --try-number %d", logResp.TryNumber)
+		}
+		fmt.Println()
 	}
 }
 
@@ -756,6 +776,8 @@ func CloudPipelines() *cli.Command {
 		Usage: "Manage Bruin Cloud pipelines",
 		Commands: []*cli.Command{
 			cloudPipelinesList(),
+			cloudPipelineSearch(),
+			cloudValidationErrorSearch(),
 			cloudPipelinesGet(),
 			cloudPipelinesErrors(),
 			cloudPipelinesDelete(),
@@ -1065,11 +1087,16 @@ func CloudRuns() *cli.Command {
 		Usage: "Manage pipeline runs",
 		Commands: []*cli.Command{
 			cloudRunsList(),
+			cloudRunSearch(),
 			cloudRunsGet(),
 			cloudRunsTrigger(),
 			cloudRunsRerun(),
 			cloudRunsMarkStatus(),
 			cloudRunsDiagnose(),
+			cloudRunDelete(),
+			cloudRunNote(),
+			cloudRunTags(),
+			cloudMarkExternalDependency(),
 		},
 	}
 }
@@ -1082,6 +1109,10 @@ func cloudRunsList() *cli.Command {
 			apiKeyFlag(),
 			outputFlag(),
 			projectFlag(),
+			&cli.StringSliceFlag{Name: "pipelines", Usage: "filter multiple pipelines"},
+			&cli.StringSliceFlag{Name: "tag", Usage: "filter run tags"},
+			&cli.StringFlag{Name: "start-date", Usage: "range start"},
+			&cli.StringFlag{Name: "end-date", Usage: "range end"},
 			pipelineFlag(),
 			limitFlag(),
 			offsetFlag(),
@@ -1093,6 +1124,9 @@ func cloudRunsList() *cli.Command {
 		Action: func(ctx context.Context, c *cli.Command) error {
 			defer RecoverFromPanic()
 			output := c.String("output")
+			if c.IsSet("pipelines") || c.IsSet("tag") || c.IsSet("start-date") || c.IsSet("end-date") || c.String("pipeline") == "" || c.String("project-id") == "" {
+				return cloudRunSearch().Action(ctx, c)
+			}
 
 			project := c.String("project-id")
 			pipeline := c.String("pipeline")
@@ -1259,6 +1293,9 @@ func cloudRunsTrigger() *cli.Command {
 		Flags: []cli.Flag{
 			apiKeyFlag(),
 			outputFlag(),
+			&cli.IntFlag{Name: "priority", Usage: "run priority (-10 to 10)"},
+			&cli.StringFlag{Name: "run-id", Usage: "custom run ID (cannot be combined with --split)"},
+			&cli.StringFlag{Name: "asset-overrides", Usage: "per-asset overrides as a JSON object"},
 			projectFlag(),
 			pipelineFlag(),
 			&cli.StringFlag{
@@ -1319,6 +1356,25 @@ func cloudRunsTrigger() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
+			var priority *int
+			if c.IsSet("priority") {
+				value := c.Int("priority")
+				if value < -10 || value > 10 {
+					return errors.New("priority must be between -10 and 10")
+				}
+				priority = &value
+			}
+			var overrides map[string]any
+			if raw := c.String("asset-overrides"); raw != "" {
+				decoder := json.NewDecoder(strings.NewReader(raw))
+				decoder.UseNumber()
+				if err := decoder.Decode(&overrides); err != nil || overrides == nil || !json.Valid([]byte(raw)) {
+					return errors.New("asset-overrides must be a JSON object")
+				}
+			}
+			if c.IsSet("run-id") && c.IsSet("split") {
+				return errors.New("run-id cannot be combined with split")
+			}
 			client, err := newCloudClient(c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
@@ -1350,6 +1406,7 @@ func cloudRunsTrigger() *cli.Command {
 			}
 
 			opts := bruincloud.TriggerRunOptions{
+				Priority: priority, RunID: c.String("run-id"), AssetOverrides: overrides,
 				Assets:      c.StringSlice("asset"),
 				Downstream:  c.Bool("downstream"),
 				FullRefresh: c.Bool("full-refresh"),
@@ -1520,7 +1577,8 @@ var errorLinePatterns = regexp.MustCompile(`(?i)^(error:|result:.*\(expected:)`)
 
 func extractErrorLines(result json.RawMessage) []string {
 	var logResp struct {
-		Logs struct {
+		Order string `json:"order"`
+		Logs  struct {
 			Sections []struct {
 				Rows []struct {
 					Level   string `json:"level"`
@@ -1536,6 +1594,9 @@ func extractErrorLines(result json.RawMessage) []string {
 	var errorLines []string
 	var allLines []string
 	for _, section := range logResp.Logs.Sections {
+		if logResp.Order == "desc" {
+			slices.Reverse(section.Rows)
+		}
 		for _, row := range section.Rows {
 			if row.Message == "" {
 				continue
@@ -1571,10 +1632,15 @@ func cloudRunsDiagnose() *cli.Command {
 			pipelineFlag(),
 			runIDFlag(),
 			latestFlag(),
+			&cli.IntFlag{Name: "max-failed-steps", Value: 5, Usage: "maximum failed steps to fetch logs for (1–20)"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			defer RecoverFromPanic()
 			output := c.String("output")
+			maxFailed := c.Int("max-failed-steps")
+			if maxFailed < 1 || maxFailed > 20 {
+				return errors.New("max-failed-steps must be between 1 and 20")
+			}
 
 			pipeline := c.String("pipeline")
 			if pipeline == "" {
@@ -1624,38 +1690,48 @@ func cloudRunsDiagnose() *cli.Command {
 				stepName  string
 				stepID    string
 				tryNumber int
+				status    string
 			}
 			var failedSteps []failedStepInfo
+			latestSteps := map[string]failedStepInfo{}
+			record := func(asset, label string, step bruincloud.StepInstance) {
+				key := asset + "\x00" + step.StepID
+				old, ok := latestSteps[key]
+				if !ok || step.TryNumber >= old.tryNumber {
+					latestSteps[key] = failedStepInfo{asset: asset, stepName: label, stepID: step.StepID, tryNumber: step.TryNumber, status: step.Status}
+				}
+			}
+			blocked := []string{}
 
 			for _, inst := range instances.AssetInstances {
-				if inst.Status != stepStatusFailed && inst.Status != "checks_failed" {
+				if inst.Status == "upstream_failed" {
+					blocked = append(blocked, inst.Asset)
+				}
+				if inst.Status != stepStatusFailed && inst.Status != "checks_failed" && inst.Status != "degraded" {
 					continue
 				}
 				for _, step := range inst.Steps.Main {
-					if step.Status == stepStatusFailed {
-						failedSteps = append(failedSteps, failedStepInfo{
-							asset: inst.Asset, stepName: step.Name,
-							stepID: step.StepID, tryNumber: step.TryNumber,
-						})
-					}
+					record(inst.Asset, step.Name, step)
 				}
 				for _, check := range inst.Steps.Checks.Custom {
-					if check.Instance.Status == stepStatusFailed {
-						failedSteps = append(failedSteps, failedStepInfo{
-							asset: inst.Asset, stepName: "custom check: " + check.Name,
-							stepID: check.Instance.StepID, tryNumber: check.Instance.TryNumber,
-						})
-					}
+					record(inst.Asset, "custom check: "+check.Name, check.Instance)
 				}
 				for _, check := range inst.Steps.Checks.Column {
-					if check.Instance.Status == stepStatusFailed {
-						failedSteps = append(failedSteps, failedStepInfo{
-							asset: inst.Asset, stepName: "column check: " + check.Name,
-							stepID: check.Instance.StepID, tryNumber: check.Instance.TryNumber,
-						})
-					}
+					record(inst.Asset, "column check: "+check.Name, check.Instance)
 				}
 			}
+			for _, step := range latestSteps {
+				if step.status == stepStatusFailed {
+					failedSteps = append(failedSteps, step)
+				}
+			}
+			sort.Slice(failedSteps, func(i, j int) bool {
+				if failedSteps[i].asset != failedSteps[j].asset {
+					return failedSteps[i].asset < failedSteps[j].asset
+				}
+				return failedSteps[i].stepID < failedSteps[j].stepID
+			})
+			sort.Strings(blocked)
 
 			// 4. Fetch error logs for failed steps
 			type failureDetail struct {
@@ -1666,7 +1742,7 @@ func cloudRunsDiagnose() *cli.Command {
 			}
 			var failures []failureDetail
 
-			for _, fs := range failedSteps {
+			for _, fs := range failedSteps[:min(len(failedSteps), maxFailed)] {
 				tryNum := fs.tryNumber
 				if tryNum == 0 {
 					tryNum = 1
@@ -1687,11 +1763,15 @@ func cloudRunsDiagnose() *cli.Command {
 			// 5. JSON output
 			if output == "json" {
 				type jsonReport struct {
-					Run      *bruincloud.PipelineRun                 `json:"run"`
-					Assets   map[string]bruincloud.AssetInstanceInfo `json:"assets"`
-					Failures []failureDetail                         `json:"failures"`
+					TotalFailedSteps      int                                     `json:"total_failed_steps"`
+					FailedStepsTruncated  bool                                    `json:"failed_steps_truncated"`
+					UpstreamBlockedAssets []string                                `json:"upstream_blocked_assets"`
+					Run                   *bruincloud.PipelineRun                 `json:"run"`
+					Assets                map[string]bruincloud.AssetInstanceInfo `json:"assets"`
+					Failures              []failureDetail                         `json:"failures"`
 				}
 				report := jsonReport{
+					TotalFailedSteps: len(failedSteps), FailedStepsTruncated: len(failedSteps) > maxFailed, UpstreamBlockedAssets: blocked,
 					Run:      run,
 					Assets:   instances.AssetInstances,
 					Failures: failures,
@@ -1745,6 +1825,12 @@ func cloudRunsDiagnose() *cli.Command {
 			}
 			t.Render()
 
+			if len(failedSteps) > maxFailed {
+				fmt.Printf("Showing logs for %d of %d failed steps. Use --max-failed-steps to include more.\n", maxFailed, len(failedSteps))
+			}
+			if len(blocked) > 0 {
+				fmt.Printf("Upstream-blocked assets: %s\n", strings.Join(blocked, ", "))
+			}
 			// --- Failure details ---
 			if len(failures) > 0 {
 				fmt.Println()
@@ -1775,6 +1861,9 @@ func CloudBackfills() *cli.Command {
 		Commands: []*cli.Command{
 			cloudBackfillsList(),
 			cloudBackfillsRuns(),
+			cloudBackfillDelete(),
+			cloudBackfillMark(),
+			cloudBackfillSkip(),
 		},
 	}
 }
@@ -1885,7 +1974,14 @@ func CloudAssets() *cli.Command {
 		Usage: "Manage pipeline assets",
 		Commands: []*cli.Command{
 			cloudAssetsList(),
+			cloudAssetSearch(),
 			cloudAssetsGet(),
+			cloudAssetHistory(),
+			cloudAssetLineage(),
+			cloudAssetHealth(),
+			cloudAssetHealthCreate(),
+			cloudAssetHealthDelete(),
+			cloudAssetRerun(),
 		},
 	}
 }
@@ -2010,9 +2106,11 @@ func CloudInstances() *cli.Command {
 		Usage: "Manage asset instances",
 		Commands: []*cli.Command{
 			cloudInstancesList(),
+			cloudInstanceSearch(),
 			cloudInstancesGet(),
 			cloudInstancesLogs(),
 			cloudInstancesFailedLogs(),
+			cloudInstanceMetrics(),
 		},
 	}
 }
@@ -2211,7 +2309,7 @@ func cloudInstancesLogs() *cli.Command {
 	return &cli.Command{
 		Name:  "logs",
 		Usage: "Get logs for an asset instance step",
-		Flags: []cli.Flag{
+		Flags: append([]cli.Flag{
 			apiKeyFlag(),
 			outputFlag(),
 			projectFlag(),
@@ -2235,10 +2333,14 @@ func cloudInstancesLogs() *cli.Command {
 				Usage: "try number",
 				Value: 1,
 			},
-		},
+		}, cloudLogFlags()...),
 		Action: func(ctx context.Context, c *cli.Command) error {
 			defer RecoverFromPanic()
 			output := c.String("output")
+			logOptions, err := cloudLogOptions(c)
+			if err != nil {
+				return err
+			}
 
 			project := c.String("project-id")
 			pipeline := c.String("pipeline")
@@ -2270,7 +2372,7 @@ func cloudInstancesLogs() *cli.Command {
 
 			// When --step-id is given directly, fetch logs for that single step
 			if stepID != "" {
-				return fetchAndPrintLogs(ctx, client, project, pipeline, runID, stepID, "", c.Int("try-number"), output)
+				return fetchAndPrintLogs(ctx, client, project, pipeline, runID, stepID, "", c.Int("try-number"), output, logOptions)
 			}
 
 			// When --asset is given, resolve steps from the instance details
@@ -2373,7 +2475,7 @@ func cloudInstancesLogs() *cli.Command {
 				if len(allSteps) > 1 && output != "json" {
 					infoPrinter.Printf("=== %s ===\n", s.label)
 				}
-				if err := fetchAndPrintLogs(ctx, client, project, pipeline, runID, s.stepID, s.label, tryNum, output); err != nil {
+				if err := fetchAndPrintLogs(ctx, client, project, pipeline, runID, s.stepID, s.label, tryNum, output, logOptions); err != nil {
 					return err
 				}
 			}
@@ -2382,8 +2484,8 @@ func cloudInstancesLogs() *cli.Command {
 	}
 }
 
-func fetchAndPrintLogs(ctx context.Context, client *bruincloud.APIClient, project, pipeline, runID, stepID, label string, tryNumber int, output string) error {
-	result, err := client.GetInstanceLogs(ctx, project, pipeline, runID, stepID, tryNumber)
+func fetchAndPrintLogs(ctx context.Context, client *bruincloud.APIClient, project, pipeline, runID, stepID, label string, tryNumber int, output string, options ...bruincloud.LogOptions) error {
+	result, err := client.GetInstanceLogs(ctx, project, pipeline, runID, stepID, tryNumber, options...)
 	if err != nil {
 		if label != "" {
 			errorPrinter.Printf("Failed to get logs for %s: %v\n", label, err)
@@ -2420,17 +2522,21 @@ func cloudInstancesFailedLogs() *cli.Command {
 	return &cli.Command{
 		Name:  "failed-logs",
 		Usage: "Get logs for all failed steps in a run",
-		Flags: []cli.Flag{
+		Flags: append([]cli.Flag{
 			apiKeyFlag(),
 			outputFlag(),
 			projectFlag(),
 			pipelineFlag(),
 			runIDFlag(),
 			latestFlag(),
-		},
+		}, cloudLogFlags()...),
 		Action: func(ctx context.Context, c *cli.Command) error {
 			defer RecoverFromPanic()
 			output := c.String("output")
+			logOptions, err := cloudLogOptions(c)
+			if err != nil {
+				return err
+			}
 
 			project := c.String("project-id")
 			pipeline := c.String("pipeline")
@@ -2515,7 +2621,7 @@ func cloudInstancesFailedLogs() *cli.Command {
 					tryNum = 1
 				}
 
-				logs, err := client.GetInstanceLogs(ctx, project, pipeline, runID, fs.stepID, tryNum)
+				logs, err := client.GetInstanceLogs(ctx, project, pipeline, runID, fs.stepID, tryNum, logOptions)
 				if err != nil {
 					errorPrinter.Printf("Failed to get logs for %s / %s: %v\n", fs.asset, fs.stepName, err)
 					continue
@@ -4597,6 +4703,7 @@ func CloudConnections() *cli.Command {
 			cloudConnectionsList(),
 			cloudConnectionsAdd(),
 			cloudConnectionsDelete(),
+			cloudOperation("types", "Describe supported connection types and credential fields", nil, nil, false, (*bruincloud.APIClient).ConnectionTypes),
 		},
 	}
 }
@@ -5612,6 +5719,7 @@ func CloudDashboards() *cli.Command {
 			cloudDashboardsPublish(),
 			cloudDashboardsDelete(),
 			cloudDashboardsNotes(),
+			cloudOperation("guide", "Describe the dashboard definition format", nil, nil, false, (*bruincloud.APIClient).DashboardGuide),
 		},
 	}
 }

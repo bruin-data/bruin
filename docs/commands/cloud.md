@@ -1746,3 +1746,73 @@ bruin cloud runs list \
 - [Bruin Cloud Overview](/cloud/overview) — What Bruin Cloud is and how it works
 - [Cloud MCP](/cloud/mcp-setup) — AI agent integration with Bruin Cloud
 - [Run Command](/commands/run) — Running pipelines locally
+
+
+### Asset history, lineage and health
+
+These commands operate on Cloud data without requiring a local pipeline checkout:
+
+```bash
+bruin cloud assets runs -p <project-id> --pipeline <pipeline> --asset <asset> --limit 10
+bruin cloud assets lineage -p <project-id> --pipeline <pipeline> --asset <asset> --direction both --depth 2
+bruin cloud assets health -p <project-id> --pipeline <pipeline> --asset <asset> --start 2026-01-01 --end 2026-02-01
+bruin cloud instances metrics -p <project-id> --pipeline <pipeline> --run-id <run-id> --step-id <step-id> --try-number 2
+```
+
+Asset history accepts `--start-date`, `--end-date`, and `--offset`; the page limit is at most 10 runs. Lineage accepts `--direction upstream|downstream|both`, `--depth` (1–5), and `--limit` (1–500). A truncated result is not a complete dependency graph. Metrics report CPU in millicores and memory in bytes, including when metrics are unavailable.
+
+### Operational changes
+
+Every command below requires `--yes`. Normal team and token permissions still apply.
+
+| Command | Required options | Effect |
+|---|---|---|
+| `assets rerun` | `-p`, `--pipeline`, `--run-id`, `--asset` | Rerun one asset; optionally select repeated `--step-id` values. Includes downstream assets by default; use `--downstream=false` to omit them, or `--upstream` to include upstream assets. |
+| `assets health-create` | `-p`, `--pipeline`, `--asset`, `--start`, `--end`, `--status` | Record a manual `success` or `failed` health entry, optionally with `--note`. Does not run the asset. |
+| `assets health-delete` | `-p`, `--pipeline`, `--run-id` | Delete a `manualentry__` health entry. |
+| `runs delete` | `-p`, `--pipeline`, `--run-id` | Delete a terminal run; optionally include `--reason`. Active runs are refused. |
+| `runs set-note` | `-p`, `--pipeline`, `--run-id`, `--note` | Replace a run's note; `--note ''` clears it and preserves its tags. |
+| `runs mark-dependency` | `-p`, `--pipeline`, `--run-id`, `--asset`, `--dependency`, `--status` | Mark the named external dependency `success` or `failed`. |
+| `backfills delete` | `--id` | Delete backfill tracking records, preserving the pipeline runs. |
+| `backfills mark` | `--id`, `--status` | Queue marking all runs `success` or `failed`. |
+| `backfills skip-assets` | `--id`, repeated `--asset` | Queue skipping selected assets in the backfill. |
+
+Backfill mark and skip operations return `queued: true`; inspect their runs afterwards to see the applied changes.
+
+`runs trigger` also accepts `--priority` (-10 to 10), `--run-id` for a custom single-run ID, and `--asset-overrides` as a JSON object. Custom run IDs cannot be combined with `--split`. Priorities and asset overrides apply to split backfills too.
+
+### Discovery and filtered lists
+
+```bash
+bruin cloud pipelines search --name daily --has-schedule --limit 20
+bruin cloud assets search -p <project-id> --name orders --view summary --limit 20
+bruin cloud instances search -p <project-id> --pipeline <pipeline> --run-id <run-id> --status failed --limit 20
+bruin cloud pipelines search-errors -p <project-id> --pipeline <pipeline> --asset <asset> --limit 20
+bruin cloud runs list -p <project-id> --pipelines daily --pipelines weekly --tag urgent --start-date 2026-01-01 --status failed --limit 3
+bruin cloud runs tags --pipeline <pipeline>
+bruin cloud connections types
+bruin cloud dashboards guide
+```
+
+Search commands support `--limit` and `--offset`. Run date, status, pipeline and tag filters apply before pagination. Omit `-p` to search the team's projects. `pipelines search` excludes assets by default; use `--include-assets` to include them. `--has-schedule=false` finds unscheduled pipelines. `assets search` can span pipelines, filter by `--name`, and return `--view summary|detail`.
+
+### Governed semantic queries
+
+`semantic-models` discovers the team's saved models and models from connected repositories. `semantic-layers` continues to manage saved layer records.
+
+```bash
+bruin cloud semantic-models list
+bruin cloud semantic-models get --name orders
+bruin cloud semantic-models query --connection-set-id <id> --model orders \
+  --metric revenue --dimension created_at:month --sort revenue:desc --limit 20
+```
+
+Repeat `--metric`, `--dimension`, `--segment` and `--sort` as needed. `--filter` accepts a JSON filter such as `'{"dimension":"country","operator":"equals","value":"US"}'`. Queries compile on Cloud from the governed model; local model files are not required. Use `--connection` to override the model's connection. `--bypass-soft-limit` explicitly confirms running above a soft query cost limit; hard limits still apply.
+
+### Log pages and diagnostic bounds
+
+`instances logs` and `instances failed-logs` accept `--page`, `--page-size` (1–500) and `--order asc|desc`. The default selects the newest page (`desc`), with lines displayed oldest first within that page. `asc` selects pages from the start. When more pages exist, plain output includes the next page options.
+
+Use `--latest-attempt` to resolve the step's latest attempt. It cannot be combined with `--try-number`; use the resolved attempt number on later pages to keep pagination consistent if another retry starts.
+
+`runs diagnose` includes failed checks on degraded assets and separates upstream-blocked assets from direct failures. It fetches logs for at most five failed steps by default; change this with `--max-failed-steps` (1–20). JSON output reports `total_failed_steps` and `failed_steps_truncated`.

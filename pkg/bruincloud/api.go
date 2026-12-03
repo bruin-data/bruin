@@ -283,14 +283,17 @@ func (c *APIClient) GetRun(ctx context.Context, project, pipeline, runID string)
 
 // TriggerRunOptions holds the optional parameters the trigger endpoint accepts.
 type TriggerRunOptions struct {
-	Assets      []string
-	Downstream  bool
-	FullRefresh bool
-	Split       string
-	ChunkSize   int
-	Variables   map[string]any
-	Note        string
-	Tags        []string
+	Priority       *int
+	RunID          string
+	AssetOverrides map[string]any
+	Assets         []string
+	Downstream     bool
+	FullRefresh    bool
+	Split          string
+	ChunkSize      int
+	Variables      map[string]any
+	Note           string
+	Tags           []string
 }
 
 // encodeRunNote serializes the run note and tags into the single note field the Cloud expects.
@@ -332,6 +335,15 @@ func (c *APIClient) TriggerRun(ctx context.Context, project, pipeline, startDate
 		"pipeline":   pipeline,
 		"start_date": startDate,
 		"end_date":   endDate,
+	}
+	if opts.Priority != nil {
+		body["priority"] = *opts.Priority
+	}
+	if opts.RunID != "" {
+		body["run_id"] = opts.RunID
+	}
+	if len(opts.AssetOverrides) > 0 {
+		body["asset_overrides"] = opts.AssetOverrides
 	}
 	if len(opts.Assets) > 0 {
 		body["assets"] = opts.Assets
@@ -537,13 +549,21 @@ func (c *APIClient) GetInstanceParsed(ctx context.Context, project, pipeline, ru
 	return &result.AssetInstance, nil
 }
 
-func (c *APIClient) GetInstanceLogs(ctx context.Context, project, pipeline, runID, stepID string, tryNumber int) (json.RawMessage, error) {
+func (c *APIClient) GetInstanceLogs(ctx context.Context, project, pipeline, runID, stepID string, tryNumber int, options ...LogOptions) (json.RawMessage, error) {
 	body := map[string]any{
 		"project":    project,
 		"pipeline":   pipeline,
 		"run_id":     runID,
 		"step_id":    stepID,
 		"try_number": tryNumber,
+	}
+	if len(options) > 0 {
+		opt := options[0]
+		body["page"], body["page_size"], body["order"] = opt.Page, opt.PageSize, opt.Order
+		if opt.LatestAttempt {
+			delete(body, "try_number")
+			body["latest_attempt"] = true
+		}
 	}
 	var result json.RawMessage
 	err := c.doRequest(ctx, http.MethodPost, "/asset-instance-logs", body, &result)
