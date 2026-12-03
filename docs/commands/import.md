@@ -1,11 +1,12 @@
 # `import` Command
 
-The `import` commands allow you to automatically import existing resources as Bruin assets. This includes database tables, BigQuery scheduled queries, ODI XML exports, Tableau dashboards, and QuickSight assets.
+The `import` commands allow you to automatically import existing resources as Bruin assets. This includes database tables, BigQuery scheduled queries, Snowflake tasks, ODI XML exports, Tableau dashboards, and QuickSight assets.
 
 ## Available Subcommands
 
 - `bruin import database` - Import database tables as Bruin assets
 - `bruin import bq-scheduled-queries` - Import BigQuery scheduled queries as Bruin assets
+- `bruin import snowflake-tasks` - Import Snowflake tasks as Bruin assets
 - `bruin import odi` - Import Oracle Data Integrator XML exports as Bruin assets
 - `bruin import ssis` - Import SSIS packages and SQL Server Agent exports as SQL/Python assets
 - `bruin import tableau` - Import Tableau dashboards, workbooks, and data sources as Bruin assets
@@ -551,6 +552,134 @@ Common issues and solutions:
 - [`bruin run`](./run.md) - Execute the imported query assets
 - [`bruin validate`](./validate.md) - Validate the imported pipeline structure
 - [`bruin import database`](#import-database) - Import database tables as assets
+
+---
+
+## `import snowflake-tasks`
+
+Import [Snowflake tasks](https://docs.snowflake.com/en/user-guide/tasks-intro) as Bruin Snowflake SQL assets, one asset per task.
+
+```bash
+bruin import snowflake-tasks [FLAGS] [pipeline path]
+```
+
+### Overview
+
+The command:
+
+- Runs `SHOW TASKS` against the Snowflake connection, scoped to one database (or one schema)
+- Writes each task's SQL body as an `sf.sql` asset
+- Turns each task's predecessors (the `AFTER` clause) into `depends` entries
+- Adds further dependencies from the SQL, the same way [`bruin patch fill-asset-dependencies`](./patch.md#fill-asset-dependencies) does
+
+There is no interactive selection. Every task the filters match is imported; narrow the set with `--schema` and `--task`.
+
+### Arguments
+
+| Argument | Description |
+|----------|-------------|
+| `pipeline path` | **Required.** Path to an existing pipeline (the directory containing `pipeline.yml`, or the `pipeline.yml` file itself). |
+
+### Flags
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--connection`, `-c` | string | - | **Required.** Name of the Snowflake connection to use as defined in `.bruin.yml` (or any other [secrets backend](../secrets/overview.md)) |
+| `--environment`, `--env` | string | - | Target environment name as defined in `.bruin.yml` |
+| `--config-file` | string | - | Path to the `.bruin.yml` file. Can also be set via `BRUIN_CONFIG_FILE` environment variable |
+| `--database` | string | connection's current database | Snowflake database to scan |
+| `--schema`, `-s` | string | - | Only import tasks in this schema |
+| `--task` | string | - | Only import tasks whose name matches this pattern, using Snowflake `LIKE` syntax (e.g. `'LOAD_%'`) |
+
+### Examples
+
+Import every task in the connection's current database:
+
+```bash
+bruin import snowflake-tasks --connection snowflake-prod ./my-pipeline
+```
+
+Import the tasks in one schema of a specific database:
+
+```bash
+bruin import snowflake-tasks --connection snowflake-prod --database ANALYTICS --schema REPORTING ./my-pipeline
+```
+
+Import only tasks whose names start with `LOAD_`:
+
+```bash
+bruin import snowflake-tasks --connection snowflake-prod --schema REPORTING --task 'LOAD_%' ./my-pipeline
+```
+
+### Generated Asset Structure
+
+Each task becomes `assets/<schema>/<task>.sql`, with schema and task names lowercased and any character other than letters, digits and `_` replaced by `_`:
+
+- **Name**: `<schema>.<task>`
+- **Type**: `sf.sql`
+- **Content**: The task's SQL body, unchanged
+- **Description**: The task comment, followed by its fully qualified name, warehouse, schedule, state, condition, predecessors and owner, for reference
+- **Dependencies**: One entry per predecessor task, plus any assets in the pipeline that the SQL reads from
+
+For a task created with:
+
+```sql
+CREATE TASK ANALYTICS.REPORTING.LOAD_DAILY_REVENUE
+  WAREHOUSE = TRANSFORM_WH
+  COMMENT = 'Daily revenue rollup'
+  AFTER ANALYTICS.REPORTING.LOAD_ORDERS
+AS
+  INSERT INTO reporting.daily_revenue
+  SELECT order_date, SUM(amount) FROM reporting.orders GROUP BY order_date;
+```
+
+the command writes `assets/reporting/load_daily_revenue.sql`:
+
+```sql
+/* @bruin
+
+name: reporting.load_daily_revenue
+type: sf.sql
+description: |-
+  Daily revenue rollup
+
+  Imported Snowflake task: ANALYTICS.REPORTING.LOAD_DAILY_REVENUE
+  Extracted at: 2026-12-03T11:53:49Z
+  Warehouse: TRANSFORM_WH
+  State: started
+  Predecessors: ["ANALYTICS.REPORTING.LOAD_ORDERS"]
+  Owner: SYSADMIN
+
+depends:
+  - reporting.load_orders
+
+@bruin */
+
+INSERT INTO reporting.daily_revenue
+  SELECT order_date, SUM(amount) FROM reporting.orders GROUP BY order_date
+```
+
+### What Is and Isn't Carried Over
+
+- **Schedules** are recorded in the description only. Bruin schedules the whole pipeline through `schedule` in `pipeline.yml`, so set that to match the root task's schedule.
+- **Warehouse, `WHEN` conditions and `ALLOW_OVERLAPPING_EXECUTION`** are recorded in the description only and have no effect when Bruin runs the asset.
+- **Connection**: The generated assets don't set `connection`, so they run on the pipeline's default Snowflake connection. Set `default_connections.snowflake` in `pipeline.yml`, or add `connection` to the assets, if that differs from `--connection`.
+- **Materialization**: None is set. The task body runs as written, so `INSERT`, `MERGE` and `CALL` statements behave as they did in Snowflake.
+- **The tasks themselves** are not changed. Suspend them in Snowflake once the Bruin pipeline takes over, or both will run.
+
+### Notes
+
+- Import a task graph together. A predecessor that isn't imported is still listed in `depends`, and [`bruin validate`](./validate.md) will report it as a missing asset.
+- SQL-based dependencies only link to assets already in the pipeline. To connect tasks to the tables they read, run [`bruin import database`](#import-database) first.
+- Existing assets are never overwritten. A task is skipped if an asset with the same name or file path already exists, so re-running the command only adds new tasks.
+- Tasks whose definition comes back empty (for example because the role can't see it) are skipped and counted in the output.
+- The connection must be a Snowflake connection.
+
+### Related Commands
+
+- [`bruin validate`](./validate.md) - Validate the imported pipeline
+- [`bruin run`](./run.md) - Run the imported assets
+- [`bruin import database`](#import-database) - Import the tables the tasks read from and write to
 
 ---
 
