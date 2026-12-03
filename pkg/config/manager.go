@@ -344,6 +344,7 @@ type Config struct {
 	path string
 
 	vaultFetcher secretItemFetcher
+	previewCache *previewCache
 
 	// rawYAML is the config file as written and loadedYAML the config as loaded from it, so saving rewrites
 	// only what changed.

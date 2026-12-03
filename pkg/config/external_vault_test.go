@@ -56,6 +56,7 @@ func loadWithVault(t *testing.T, config string, fetcher secretItemFetcher) *Conf
 	require.NoError(t, decodeConfigYAML([]byte(config), &cfg))
 	require.NoError(t, cfg.SelectEnvironment("default"))
 	cfg.vaultFetcher = fetcher
+	cfg.previewCache = memoryPreviewCache()
 	return &cfg
 }
 
@@ -404,6 +405,7 @@ func loadForEditing(t *testing.T) (*Config, func() *Config) {
 		var reloaded Config
 		require.NoError(t, decodeConfigYAML(saved, &reloaded), string(saved))
 		reloaded.vaultFetcher = vault
+		reloaded.previewCache = memoryPreviewCache()
 		assert.NotContains(t, string(saved), "s3cret")
 		assert.NotContains(t, string(saved), "pr0d")
 		return &reloaded
@@ -1085,6 +1087,7 @@ environments:
 		"op://Private/quack": {"quack": "true", "host": "quack.internal", "token": "t0ken"},
 	})
 	cfg.vaultFetcher = vault
+	cfg.previewCache = memoryPreviewCache()
 	resolved, err := cfg.ExternalVaultConnection(t.Context(), "remote")
 	require.NoError(t, err)
 

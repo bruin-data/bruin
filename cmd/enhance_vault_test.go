@@ -21,6 +21,7 @@ func TestGetAnthropicAPIKeyReadsALinkedConnection(t *testing.T) {
 	op := "#!/bin/sh\necho '{\"fields\":[{\"label\":\"api_key\",\"value\":\"sk-from-1password\"}]}'\n"
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "op"), []byte(op), 0o755)) //nolint:gosec // the stand-in CLI has to be executable
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("BRUIN_HOME", t.TempDir())
 
 	root := t.TempDir()
 	gitInit := exec.CommandContext(t.Context(), "git", "init")

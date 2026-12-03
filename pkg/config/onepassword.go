@@ -34,6 +34,11 @@ type onePasswordItem struct {
 	} `json:"fields"`
 }
 
+// account is the account op uses when OP_ACCOUNT picks one; otherwise op uses the last one signed in to.
+func (onePasswordCLI) account() string {
+	return os.Getenv("OP_ACCOUNT")
+}
+
 func (onePasswordCLI) ListVaults(ctx context.Context) ([]vaultInfo, error) {
 	stdout, err := runOnePassword(ctx, "vault", "list", "--format", "json")
 	if err != nil {

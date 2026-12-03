@@ -25,11 +25,11 @@ func ADBCDriverDir() (string, error) {
 	if os.Getenv("BRUIN_HOME") == "" {
 		return "", nil
 	}
-	c := NewConfigManager(nil)
-	if err := c.ensureHomeDirSet(); err != nil {
+	home, err := HomeDir()
+	if err != nil {
 		return "", err
 	}
-	return filepath.Join(c.bruinHomeDir, "adbc"), nil
+	return filepath.Join(home, "adbc"), nil
 }
 
 // VersionedADBCDriverDir returns a directory for a driver pinned separately from

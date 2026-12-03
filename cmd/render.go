@@ -261,9 +261,9 @@ func Render() *cli.Command {
 					applyEnvironmentRefreshRestrictionToAsset(cm.SelectedEnvironment, asset)
 				}
 
-				for _, conn := range cm.SelectedEnvironment.Connections.AthenaConnection {
+				for i, conn := range cm.SelectedEnvironment.Connections.AthenaConnection {
 					if conn.Name == connName {
-						resultsLocation = conn.QueryResultsPath
+						resultsLocation = cm.PreviewOf(&cm.SelectedEnvironment.Connections.AthenaConnection[i]).(*config.AthenaConnection).QueryResultsPath
 						break
 					}
 				}
@@ -386,7 +386,7 @@ func clickHouseClusterForRender(cm *config.Config, pl *pipeline.Pipeline, asset 
 	if err != nil {
 		return "", err
 	}
-	conn, ok := cm.SelectedEnvironment.Connections.GetConnection(connName).(*config.ClickHouseConnection)
+	conn, ok := cm.PreviewOf(cm.SelectedEnvironment.Connections.GetConnection(connName)).(*config.ClickHouseConnection)
 	if !ok {
 		return "", nil
 	}
@@ -403,7 +403,7 @@ func bigQueryAssetForRender(cm *config.Config, pl *pipeline.Pipeline, asset *pip
 	if err != nil {
 		return nil, err
 	}
-	conn, ok := cm.SelectedEnvironment.Connections.GetConnection(connName).(*config.GoogleCloudPlatformConnection)
+	conn, ok := cm.PreviewOf(cm.SelectedEnvironment.Connections.GetConnection(connName)).(*config.GoogleCloudPlatformConnection)
 	if !ok {
 		return asset, nil
 	}
