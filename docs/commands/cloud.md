@@ -1796,6 +1796,8 @@ bruin cloud dashboards guide
 
 Search commands support `--limit` and `--offset`. Run date, status, pipeline and tag filters apply before pagination. Omit `-p` to search the team's projects. `pipelines search` excludes assets by default; use `--include-assets` to include them. `--has-schedule=false` finds unscheduled pipelines. `assets search` can span pipelines, filter by `--name`, and return `--view summary|detail`.
 
+When both `--pipeline` and `--pipelines` are supplied for runs, results must match both filters. Asset searches default to summary view. Global `--view detail` loads one full definition per pipeline represented on the page, so it can be slower; use a project, pipeline, or smaller `--limit` to narrow the request.
+
 ### Governed semantic queries
 
 `semantic-models` discovers the team's saved models and models from connected repositories. `semantic-layers` continues to manage saved layer records.
