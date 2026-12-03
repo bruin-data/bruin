@@ -3,6 +3,7 @@ package path
 import (
 	"bytes"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -47,6 +48,39 @@ func WriteYaml(fs afero.Fs, path string, content interface{}) error {
 // New files are created owner-only (0600); an existing file keeps its mode.
 func WriteSecretFile(fs afero.Fs, path string, data []byte) error {
 	return afero.WriteFile(fs, path, data, 0o600)
+}
+
+// ReplaceSecretFile is WriteSecretFile for a file that must never be left half-written: the data goes to a temporary
+// file beside it, which then replaces it in one step. The file keeps its mode, and a symlink keeps its target.
+func ReplaceSecretFile(fs afero.Fs, path string, data []byte) error {
+	// A symlinked file, such as a shared config, is replaced where it lives so the link keeps pointing at it.
+	if fs.Name() == "OsFs" {
+		if target, err := filepath.EvalSymlinks(path); err == nil {
+			path = target
+		}
+	}
+	mode := os.FileMode(0o600)
+	if info, err := fs.Stat(path); err == nil {
+		mode = info.Mode().Perm()
+	}
+	tmp, err := afero.TempFile(fs, filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	_, err = tmp.Write(data)
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = fs.Chmod(tmp.Name(), mode)
+	}
+	if err == nil {
+		err = fs.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		_ = fs.Remove(tmp.Name())
+	}
+	return err
 }
 
 // WriteSecretYaml is WriteYaml for files that may hold credentials.

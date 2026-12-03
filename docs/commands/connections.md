@@ -182,6 +182,31 @@ With `-o json`, each vault has an `id`, a `name` and the `uri` to use in `bruin_
 [{"id":"q2w3e4","name":"Private","uri":"op://Private"}]
 ```
 
+## Move a Connection to a Vault
+
+To move a connection's settings into a new 1Password item and link the connection to it:
+
+```bash
+bruin connections move-to-vault --env dev --name analytics_pg --vault op://lessmore_dev --dry-run
+bruin connections move-to-vault --env dev --name analytics_pg --vault op://lessmore_dev --yes
+```
+
+The item is called `<environment>_<connection>`. `--dry-run` lists the settings that would move and the ones that stay in `.bruin.yml`, with the reason, without contacting 1Password. See [1Password](../secrets/1password.md#moving-a-connection-into-1password) for what stays and how the move works.
+
+### Flags
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--environment`, `-e`, `--env` | str | - | The environment of the connection. |
+| `--name`, `-n` | str | - | The name of the connection to move. |
+| `--vault` | str | - | The vault to create the item in, such as `op://lessmore_dev`. |
+| `--dry-run` | bool | `false` | Show the plan without changing anything. |
+| `--yes`, `-y` | bool | `false` | Move without asking; required without a terminal. |
+| `--output`, `-o` | str | `plain` | Output format: `plain` or `json`. |
+| `--config-file` | str | - | The path to the `.bruin.yml` file. |
+
+With `-o json`, `--dry-run` prints the plan: `environment`, `name`, `type`, `bruin_external_vault`, `moves` and `stays`, each setting with its `name`, whether it is a `secret`, and for settings that stay the `reason`, and `warnings`.
+
 ## Test Connection
 
 To test if a connection is valid, you can use the test command. This command runs a simple validation check for the connection.

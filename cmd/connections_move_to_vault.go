@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"os"
 	path2 "path"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/bruin-data/bruin/pkg/config"
@@ -15,13 +17,13 @@ import (
 	errors2 "github.com/pkg/errors"
 	"github.com/spf13/afero"
 	"github.com/urfave/cli/v3"
+	"golang.org/x/term"
 )
 
 func MoveConnectionToVault() *cli.Command {
 	return &cli.Command{
-		Name:   "move-to-vault",
-		Usage:  "move a connection's settings into a new vault item and link the connection to it",
-		Hidden: true,
+		Name:  "move-to-vault",
+		Usage: "move a connection's settings into a new vault item and link the connection to it",
 		Flags: []cli.Flag{
 			&cli.StringFlag{
 				Name:     "environment",
@@ -44,6 +46,11 @@ func MoveConnectionToVault() *cli.Command {
 				Name:  "dry-run",
 				Usage: "show what would move and what would stay in the config file, without changing anything",
 			},
+			&cli.BoolFlag{
+				Name:    "yes",
+				Aliases: []string{"y"},
+				Usage:   "move without asking for confirmation",
+			},
 			&cli.StringFlag{
 				Name:        "output",
 				Aliases:     []string{"o"},
@@ -59,11 +66,6 @@ func MoveConnectionToVault() *cli.Command {
 		Action: func(ctx context.Context, c *cli.Command) error {
 			defer RecoverFromPanic()
 			output := c.String("output")
-
-			if !c.Bool("dry-run") {
-				printErrorForOutput(output, errors.New("only --dry-run is available for now"))
-				return cli.Exit("", 1)
-			}
 
 			configFilePath := c.String("config-file")
 			if configFilePath == "" {
@@ -87,8 +89,39 @@ func MoveConnectionToVault() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
+			if c.Bool("dry-run") {
+				if output == "json" {
+					js, err := json.Marshal(plan)
+					if err != nil {
+						printErrorJSON(err)
+						return cli.Exit("", 1)
+					}
+					fmt.Println(string(js))
+					return nil
+				}
+				printVaultMovePlan(os.Stdout, plan)
+				return nil
+			}
+
+			if !c.Bool("yes") {
+				if output == "json" || !term.IsTerminal(int(os.Stdin.Fd())) { //nolint:gosec // G115: safe uintptr->int for terminal check
+					printErrorForOutput(output, errors.New("moving creates a 1Password item and edits the config file, so it needs a confirmation: check the plan with --dry-run, then add --yes"))
+					return cli.Exit("", 1)
+				}
+				printVaultMovePlan(os.Stdout, plan)
+				if !confirmVaultMove(os.Stdin, os.Stdout) {
+					fmt.Println("Nothing was moved.")
+					return nil
+				}
+			}
+
+			if err := cm.MoveToVault(ctx, plan); err != nil {
+				printErrorForOutput(output, err)
+				return cli.Exit("", 1)
+			}
+
 			if output == "json" {
-				js, err := json.Marshal(plan)
+				js, err := json.Marshal(map[string]any{"status": "success", "bruin_external_vault": plan.Link, "warnings": plan.Warnings})
 				if err != nil {
 					printErrorJSON(err)
 					return cli.Exit("", 1)
@@ -96,10 +129,20 @@ func MoveConnectionToVault() *cli.Command {
 				fmt.Println(string(js))
 				return nil
 			}
-			printVaultMovePlan(os.Stdout, plan)
+			fmt.Printf("Moved '%s' to %s and linked it in %s\n", plan.Name, plan.Link, configFilePath)
+			for _, warning := range plan.Warnings {
+				fmt.Printf("Warning: %s\n", warning)
+			}
 			return nil
 		},
 	}
+}
+
+func confirmVaultMove(in io.Reader, out io.Writer) bool {
+	fmt.Fprint(out, "\nCreate the item and link the connection to it? [y/N] ")
+	answer, _ := bufio.NewReader(in).ReadString('\n')
+	answer = strings.ToLower(strings.TrimSpace(answer))
+	return answer == "y" || answer == "yes"
 }
 
 func printVaultMovePlan(out io.Writer, plan *config.VaultMovePlan) {

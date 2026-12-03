@@ -63,15 +63,63 @@ Stays in the config file:
 }
 
 //nolint:paralleltest // it replaces PATH.
-func TestMoveToVaultNeedsDryRunForNow(t *testing.T) {
-	fakeOnePasswordCLI(t, "exit 1")
+func TestMoveToVaultAsksBeforeMovingWithoutATerminal(t *testing.T) {
+	calls := filepath.Join(t.TempDir(), "calls.log")
+	fakeOnePasswordCLI(t, "echo called >> '"+calls+"'; exit 1")
 	path := writeMoveConfig(t)
 
-	out, code := runConnectionsCommand(t, "move-to-vault", "--config-file", path, "-e", "dev", "-n", "analytics_pg", "--vault", "op://lessmore_dev", "-o", "json")
-	assert.Equal(t, 1, code)
-	assert.Contains(t, out, "only --dry-run is available for now")
+	for _, output := range []string{"plain", "json"} {
+		out, code := runConnectionsCommand(t, "move-to-vault", "--config-file", path, "-e", "dev", "-n", "analytics_pg", "--vault", "op://lessmore_dev", "-o", output)
+		assert.Equal(t, 1, code, output)
+		assert.Contains(t, out, "it needs a confirmation", output)
+	}
 
 	saved, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, moveCommandConfig, string(saved))
+	assert.NoFileExists(t, calls)
+}
+
+//nolint:paralleltest // it replaces PATH.
+func TestMoveToVaultCreatesTheItemOverStdinAndLinksTheConnection(t *testing.T) {
+	dir := t.TempDir()
+	calls, created := filepath.Join(dir, "calls.log"), filepath.Join(dir, "created.json")
+	fakeOnePasswordCLI(t, `echo "$@" >> '`+calls+`'
+case "$1 $2" in
+  "item list") echo '[]' ;;
+  "item create") cat > '`+created+`'; echo '{"id":"new"}' ;;
+  "item get") cat '`+created+`' ;;
+  *) exit 1 ;;
+esac`)
+	path := writeMoveConfig(t)
+
+	out, code := runConnectionsCommand(t, "move-to-vault", "--config-file", path, "-e", "dev", "-n", "analytics_pg", "--vault", "op://lessmore_dev", "--yes", "-o", "json")
+	require.Equal(t, 0, code, out)
+	assert.JSONEq(t, `{"status":"success","bruin_external_vault":"op://lessmore_dev/dev_analytics_pg","warnings":[]}`, out)
+
+	saved, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, `default_environment: dev
+environments:
+  dev:
+    connections:
+      postgres:
+        - name: analytics_pg
+          max_concurrent_assets: 4
+          bruin_external_vault: op://lessmore_dev/dev_analytics_pg
+`, string(saved))
+
+	item, err := os.ReadFile(created)
+	require.NoError(t, err)
+	assert.Contains(t, string(item), `"type":"CONCEALED","label":"password","value":"sup3r-s3cret"`)
+	assert.Contains(t, string(item), `"tags":["bruin"]`)
+
+	logged, err := os.ReadFile(calls)
+	require.NoError(t, err)
+	assert.Equal(t, `item list --vault lessmore_dev --format json
+item create --vault lessmore_dev --format json -
+item get dev_analytics_pg --vault lessmore_dev --format json --reveal
+`, string(logged))
+	assert.NotContains(t, string(logged), "sup3r-s3cret")
+	assert.NotContains(t, out, "sup3r-s3cret")
 }

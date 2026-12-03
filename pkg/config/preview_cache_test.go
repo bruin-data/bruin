@@ -17,11 +17,11 @@ func preview(cfg *Config, name string) any {
 	return cfg.PreviewOf(cfg.SelectedEnvironment.Connections.GetConnection(name))
 }
 
-func keyFor(t *testing.T, uri string, conn any) string {
+func postgresKey(t *testing.T, uri string) string {
 	t.Helper()
 	ref, err := parseExternalVaultRef(uri)
 	require.NoError(t, err)
-	return previewKey(ref, reflect.TypeOf(conn))
+	return previewKey(ref, reflect.TypeOf(PostgresConnection{}))
 }
 
 func memoryPreviewCache() *previewCache {
@@ -51,7 +51,7 @@ func TestReadingALinkedItemRemembersOnlyItsPreviewSettings(t *testing.T) {
 	cfg := loadWithVault(t, previewConfig, vault)
 
 	assert.Equal(t, "s3cret", vaultPostgres(t, cfg, "linked_pg").Password)
-	assert.Equal(t, map[string]string{"database": "analytics"}, cfg.previews().recall(keyFor(t, "op://Private/analytics", PostgresConnection{})))
+	assert.Equal(t, map[string]string{"database": "analytics"}, cfg.previews().recall(postgresKey(t, "op://Private/analytics")))
 
 	saved, err := afero.ReadFile(cfg.previewCache.fs, memoryPreviewCachePath)
 	require.NoError(t, err)
@@ -94,8 +94,8 @@ func TestPreviewOfFillsEmptySettingsFromWhatWasRemembered(t *testing.T) {
 	vault, op := fakeVaults(nil)
 	cfg := loadWithVault(t, previewConfig, vault)
 	require.NoError(t, cfg.previewCache.write(map[string]map[string]string{
-		keyFor(t, "op://Private/analytics", PostgresConnection{}): {"database": "remembered_db", "password": "planted"},
-		keyFor(t, "op://Private/other", PostgresConnection{}):     {"database": "from_item"},
+		postgresKey(t, "op://Private/analytics"): {"database": "remembered_db", "password": "planted"},
+		postgresKey(t, "op://Private/other"):     {"database": "from_item"},
 	}))
 
 	linked, ok := preview(cfg, "linked_pg").(*PostgresConnection)
