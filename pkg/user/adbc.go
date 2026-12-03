@@ -32,15 +32,6 @@ func ADBCDriverDir() (string, error) {
 	return filepath.Join(home, "adbc"), nil
 }
 
-// HomeDir returns Bruin's home folder, BRUIN_HOME or ~/.bruin, without creating it.
-func HomeDir() (string, error) {
-	c := NewConfigManager(nil)
-	if err := c.ensureHomeDirSet(); err != nil {
-		return "", err
-	}
-	return c.bruinHomeDir, nil
-}
-
 // VersionedADBCDriverDir returns a directory for a driver pinned separately from
 // the default one, under the same root. dbc symlinks each manifest into the
 // parent directory, so the extra level keeps that link out of the default

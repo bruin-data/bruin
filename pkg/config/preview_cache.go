@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"sync"
 
+	path2 "github.com/bruin-data/bruin/pkg/path"
 	"github.com/bruin-data/bruin/pkg/user"
 	"github.com/spf13/afero"
 )
@@ -100,7 +101,7 @@ func (p *previewCache) read() map[string]map[string]string {
 	return all
 }
 
-// write replaces the file in one step, so another bruin process never reads half of it.
+// write needs no temp file: a half-written file fails to parse, reads as empty and is replaced on the next write.
 func (p *previewCache) write(all map[string]map[string]string) error {
 	path, err := p.path()
 	if err != nil {
@@ -113,26 +114,7 @@ func (p *previewCache) write(all map[string]map[string]string) error {
 	if err := p.fs.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	tmp, err := afero.TempFile(p.fs, filepath.Dir(path), previewCacheFile+".*")
-	if err != nil {
-		return err
-	}
-	_, writeErr := tmp.Write(buf)
-	closeErr := tmp.Close()
-	if writeErr == nil && closeErr == nil {
-		writeErr = p.fs.Chmod(tmp.Name(), 0o600)
-	}
-	if writeErr == nil && closeErr == nil {
-		writeErr = p.fs.Rename(tmp.Name(), path)
-	}
-	if writeErr != nil || closeErr != nil {
-		_ = p.fs.Remove(tmp.Name())
-		if writeErr != nil {
-			return writeErr
-		}
-		return closeErr
-	}
-	return nil
+	return path2.WriteSecretFile(p.fs, path, buf)
 }
 
 // previewKey names an item's entry: the same link can name another item under another account, and each connection
