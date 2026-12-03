@@ -51,8 +51,14 @@ func WriteSecretFile(fs afero.Fs, path string, data []byte) error {
 }
 
 // ReplaceSecretFile is WriteSecretFile for a file that must never be left half-written: the data goes to a temporary
-// file beside it, which then replaces it in one step. The file keeps its mode.
+// file beside it, which then replaces it in one step. The file keeps its mode, and a symlink keeps its target.
 func ReplaceSecretFile(fs afero.Fs, path string, data []byte) error {
+	// A symlinked file, such as a shared config, is replaced where it lives so the link keeps pointing at it.
+	if fs.Name() == "OsFs" {
+		if target, err := filepath.EvalSymlinks(path); err == nil {
+			path = target
+		}
+	}
 	mode := os.FileMode(0o600)
 	if info, err := fs.Stat(path); err == nil {
 		mode = info.Mode().Perm()

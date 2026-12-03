@@ -122,3 +122,28 @@ func TestReplaceSecretFileLeavesTheOriginalWhenWritingFails(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, entries, 1, "the temporary file is removed")
 }
+
+func TestReplaceSecretFileWritesThroughASymlink(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("creating symlinks needs extra rights on Windows")
+	}
+
+	shared := filepath.Join(t.TempDir(), "shared.yml")
+	require.NoError(t, os.WriteFile(shared, []byte("old\n"), 0o600))
+	project := t.TempDir()
+	link := filepath.Join(project, ".bruin.yml")
+	require.NoError(t, os.Symlink(shared, link))
+
+	require.NoError(t, ReplaceSecretFile(afero.NewOsFs(), link, []byte("new\n")))
+
+	info, err := os.Lstat(link)
+	require.NoError(t, err)
+	require.NotZero(t, info.Mode()&os.ModeSymlink, "the link is still a link")
+	got, err := os.ReadFile(shared)
+	require.NoError(t, err)
+	require.Equal(t, "new\n", string(got))
+	entries, err := os.ReadDir(project)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+}
