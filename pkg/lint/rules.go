@@ -1717,8 +1717,11 @@ func EnsureMaterializationValuesAreValidForSingleAsset(ctx context.Context, p *p
 				})
 			}
 
+			// StarRocks merges on its primary key table's key, which `starrocks.keys`
+			// can set instead of the columns' `primary_key`.
+			hasStarRocksKeys := asset.Type == pipeline.AssetTypeStarRocksQuery && len(asset.StarRocks.Keys) > 0
 			primaryKeys := asset.ColumnNamesWithPrimaryKey()
-			if len(primaryKeys) == 0 {
+			if len(primaryKeys) == 0 && !hasStarRocksKeys {
 				issues = append(issues, &Issue{
 					Task:        asset,
 					Description: "Materialization strategy 'merge' requires the 'primary_key' field to be set on at least one column",

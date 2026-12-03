@@ -729,7 +729,7 @@ Defaults fill in every field an asset leaves empty, and an asset can override a 
 
 ### Partitioning and clustering
 
-`partition_by` and `cluster_by` are applied when Bruin creates the table: during `create+replace`, `ddl`, full refreshes, and the first run of strategies that create a missing table. Most incremental runs write into the existing table and keep its layout. On Doris and StarRocks, `delete+insert` and `truncate+insert` swap in a newly created table that does not keep your partitioning or distribution.
+`partition_by` and `cluster_by` are applied when Bruin creates the table: during `create+replace`, `ddl`, full refreshes, and the first run of strategies that create a missing table. Most incremental runs write into the existing table and keep its layout. On Doris, `delete+insert` and `truncate+insert` swap in a newly created table that does not keep your partitioning or distribution.
 
 | Platform | `partition_by` | `cluster_by` |
 | --- | --- | --- |
@@ -827,7 +827,8 @@ FROM raw.users
 - `TRUNCATE` is usually faster than `DELETE` for removing every row, and no `incremental_key` is needed.
 - The table must already exist. Bruin creates it on the [first run](#first-run).
 - Bruin wraps both statements in a transaction where the platform allows it. On BigQuery, a failed insert rolls the truncate back, and readers never see the table empty. On engines where `TRUNCATE` commits implicitly, such as MySQL, Redshift, and Oracle, a failed insert can still leave the table empty.
-- Doris and StarRocks do not truncate. They build a new table from the query and swap it in, so the original table object and its layout are not kept.
+- StarRocks runs `INSERT OVERWRITE`, which replaces the rows atomically and keeps the table.
+- Doris does not truncate. It builds a new table from the query and swaps it in, so the original table object and its layout are not kept.
 
 #### `ddl`
 
@@ -1694,7 +1695,8 @@ For `delete+insert`:
 - **DuckDB, BigQuery, Snowflake, Postgres, Databricks, MySQL, MS SQL and Oracle** add `incremental_predicate` to the delete when it is set. See [`incremental_predicate` with `delete+insert`](#incremental-predicate-delete-insert).
 - **Redshift** rejects `incremental_predicate`, because its `DELETE` cannot alias the target table.
 - **Fabric** matches on the primary key columns and does not use `incremental_key`.
-- **Doris and StarRocks** build a new table from the remaining and new rows and swap it in. The new table does not keep your partitioning or distribution.
+- **Doris** builds a new table from the remaining and new rows and swaps it in. The new table does not keep your partitioning or distribution.
+- **StarRocks** builds the replacement table with `CREATE TABLE ... LIKE` the target, fills it with the remaining and new rows, and swaps it in, so the table keeps its definition.
 - **Trino, Dremio, Sail, Spark, and Oracle** run the asset query twice instead of staging it in a temporary table. **Databricks** stages it in a temporary view, which is evaluated again by both the delete and the insert.
 
 On the [first run](#first-run):

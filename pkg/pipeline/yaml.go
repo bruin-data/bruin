@@ -474,6 +474,7 @@ type doris struct {
 
 type starrocks struct {
 	TableModel string            `yaml:"table_model"`
+	Keys       []string          `yaml:"keys"`
 	Buckets    int               `yaml:"buckets"`
 	Properties map[string]string `yaml:"properties"`
 }
@@ -739,6 +740,7 @@ func taskDefinitionToAsset(definition taskDefinition) (*Asset, error) {
 		},
 		StarRocks: StarRocksConfig{
 			TableModel: definition.StarRocks.TableModel,
+			Keys:       definition.StarRocks.Keys,
 			Buckets:    definition.StarRocks.Buckets,
 			Properties: definition.StarRocks.Properties,
 		},
