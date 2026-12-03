@@ -88,15 +88,74 @@ func (onePasswordCLI) FetchItem(ctx context.Context, path string) (map[string]st
 	return fields, nil
 }
 
+func (onePasswordCLI) itemTitles(ctx context.Context, vault string) ([]string, error) {
+	stdout, err := runOnePassword(ctx, "item", "list", "--vault", vault, "--format", "json")
+	if err != nil {
+		return nil, err
+	}
+
+	var items []struct {
+		Title string `json:"title"`
+	}
+	if err := json.Unmarshal(stdout, &items); err != nil {
+		return nil, errors.New("could not parse the output of op item list")
+	}
+	titles := make([]string, 0, len(items))
+	for _, item := range items {
+		titles = append(titles, item.Title)
+	}
+	return titles, nil
+}
+
+func (onePasswordCLI) createItem(ctx context.Context, vault string, item newVaultItem) error {
+	type field struct {
+		ID      string `json:"id,omitempty"`
+		Type    string `json:"type"`
+		Purpose string `json:"purpose,omitempty"`
+		Label   string `json:"label"`
+		Value   string `json:"value"`
+	}
+	fields := make([]field, 0, 1+len(item.fields))
+	fields = append(fields, field{ID: "notesPlain", Type: "STRING", Purpose: "NOTES", Label: "notesPlain", Value: item.note})
+	for _, f := range item.fields {
+		fieldType := "STRING"
+		if f.secret {
+			fieldType = "CONCEALED"
+		}
+		fields = append(fields, field{Type: fieldType, Label: f.label, Value: f.value})
+	}
+	template, err := json.Marshal(struct {
+		Title    string   `json:"title"`
+		Category string   `json:"category"`
+		Tags     []string `json:"tags"`
+		Fields   []field  `json:"fields"`
+	}{Title: item.title, Category: "SECURE_NOTE", Tags: []string{"bruin"}, Fields: fields})
+	if err != nil {
+		return err
+	}
+
+	_, err = runOnePasswordWithInput(ctx, template, "item", "create", "--vault", vault, "--format", "json", "-")
+	return err
+}
+
 // onePasswordTimeout bounds each op call, so a sign-in prompt nobody answers can't hold the command forever.
 var onePasswordTimeout = 2 * time.Minute
 
 func runOnePassword(parent context.Context, args ...string) ([]byte, error) {
+	return runOnePasswordWithInput(parent, nil, args...)
+}
+
+// runOnePasswordWithInput gives op input instead of the terminal; values go there because arguments are visible to
+// other processes.
+func runOnePasswordWithInput(parent context.Context, input []byte, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(parent, onePasswordTimeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, "op", args...)
 	cmd.Stdin = onePasswordInput()
+	if input != nil {
+		cmd.Stdin = bytes.NewReader(input)
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
