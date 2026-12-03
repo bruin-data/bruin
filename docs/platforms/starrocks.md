@@ -55,7 +55,7 @@ Supported table materialization strategies:
 
 View materialization is also supported. For local and single-node StarRocks clusters, Bruin creates StarRocks-managed tables with `PROPERTIES ("replication_num" = "1")`. `delete+insert` and seeds replace the table atomically with StarRocks' `ALTER TABLE ... SWAP WITH ...`; `delete+insert` builds its replacement with `CREATE TABLE ... LIKE` the target, so the table keeps its definition.
 
-`truncate+insert` runs `INSERT OVERWRITE`, which StarRocks applies atomically and which keeps the table's definition, including changes made outside Bruin. When the table does not exist yet, Bruin creates it on the [first run](../assets/materialization.md#first-run) with the layout below. Pre hooks that only set variables, such as `SET insert_timeout = 28800`, do not stop the first run; a pre hook with `USE`, `SET CATALOG` or any other statement does, so run that asset once with `--full-refresh`. `append`, `truncate+insert`, `delete+insert` and `time_interval` insert into the existing table. When Bruin creates the table from typed `columns`, which happens when the asset declares `columns` and sets `starrocks.keys`, `starrocks.table_model`, `starrocks.buckets`, `cluster_by` or `partition_by`, these strategies (and `merge`) name those columns in the insert, so the query returns them in the declared order even though the table puts its key columns first. Otherwise, the query has to return the table's columns in order. After changing the columns, run the asset once with `--full-refresh` to rebuild the table.
+`truncate+insert` runs `INSERT OVERWRITE`, which StarRocks applies atomically and which keeps the table's definition, including changes made outside Bruin. When the table does not exist yet, Bruin creates it on the [first run](../assets/materialization.md#first-run) with the layout below. Pre hooks that only set variables, such as `SET insert_timeout = 28800`, do not stop the first run; a pre hook with `USE`, `SET CATALOG` or any other statement does, so run that asset once with `--full-refresh`. `append`, `truncate+insert`, `delete+insert` and `time_interval` insert into the existing table. When Bruin creates the table from typed `columns`, which happens when the asset declares `columns` and sets `starrocks.keys`, `starrocks.table_model`, `starrocks.buckets`, `starrocks.order_by`, `cluster_by` or `partition_by`, these strategies (and `merge`) name those columns in the insert, so the query returns them in the declared order even though the table puts its key columns first. Otherwise, the query has to return the table's columns in order. After changing the columns, run the asset once with `--full-refresh` to rebuild the table.
 
 #### Table layout
 
@@ -79,11 +79,14 @@ starrocks:
   table_model: primary_key          # duplicate_key | unique_key | primary_key
   keys: [account_id]                # key columns, in order
   buckets: 8                        # StarRocks picks the number when unset
+  order_by: [event_date]            # sort key, defaults to the key columns
   properties:
     replication_num: "1"
 ```
 
 `keys` sets the columns of the table's key clause (`DUPLICATE KEY`, `UNIQUE KEY` or `PRIMARY KEY`). Without it, the key is the columns marked `primary_key: true`, in the order they are declared. Unique and primary key tables require such columns; a duplicate key table created from typed `columns` with none marked uses the first declared column, and one created from the query lets StarRocks choose. `cluster_by` only sets the distribution, never the key. When neither `cluster_by` nor a key is set, `buckets` alone gives `DISTRIBUTED BY RANDOM BUCKETS n`.
+
+`order_by` sets the table's sort key with `ORDER BY(...)`, separately from its key. StarRocks sorts a table by its key columns by default; set `order_by` when queries filter on other columns, for example a primary key table keyed on an ID that is mostly scanned by time. With typed `columns`, each `order_by` column has to be one of them. StarRocks accepts a sort key on primary key tables from v3.0 and on the other table models from v3.3.
 
 When the asset declares typed `columns` and any of these settings, Bruin creates the table with a typed `CREATE TABLE` and the key columns first, then inserts the query. Otherwise it runs `CREATE TABLE ... AS SELECT` with the same clauses. In that case:
 

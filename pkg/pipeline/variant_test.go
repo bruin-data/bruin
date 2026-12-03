@@ -599,6 +599,7 @@ func buildFullyPopulatedPipelineForVisitorTest() *pipeline.Pipeline {
 		StarRocks: pipeline.StarRocksConfig{
 			TableModel: "primary_key",
 			Keys:       []string{"id"},
+			OrderBy:    []string{"id"},
 			Properties: map[string]string{"replication_num": "1"},
 		},
 		Routing: &pipeline.RoutingConfig{EgressGateway: "gw"},
@@ -668,6 +669,7 @@ func buildFullyPopulatedPipelineForVisitorTest() *pipeline.Pipeline {
 			StarRocks: pipeline.StarRocksConfig{
 				TableModel: "primary_key",
 				Keys:       []string{"id"},
+				OrderBy:    []string{"id"},
 				Properties: map[string]string{"replication_num": "1"},
 			},
 			Routing: &pipeline.RoutingConfig{EgressGateway: "gw"},

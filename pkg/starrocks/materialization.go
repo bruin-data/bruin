@@ -316,7 +316,8 @@ func requiresTypedCreateTable(asset *pipeline.Asset) bool {
 		len(asset.StarRocks.Keys) > 0 ||
 		len(asset.Materialization.ClusterBy) > 0 ||
 		strings.TrimSpace(asset.Materialization.PartitionBy) != "" ||
-		asset.StarRocks.Buckets != 0
+		asset.StarRocks.Buckets != 0 ||
+		len(asset.StarRocks.OrderBy) > 0
 }
 
 func validateMergeAsset(asset *pipeline.Asset) error {
@@ -396,13 +397,16 @@ func buildQueryTableLayout(asset *pipeline.Asset) (string, error) {
 }
 
 // buildTableLayout renders the clauses that follow the column list of a
-// CREATE TABLE statement: the key, partitioning, distribution and properties,
-// each on its own line. The key clause is left out when keyColumns is empty.
+// CREATE TABLE statement: the key, partitioning, distribution, sort key and
+// properties, each on its own line. The key clause is left out when keyColumns is empty.
 func buildTableLayout(asset *pipeline.Asset, model string, keyColumns []string) (string, error) {
 	if err := validateColumnNames("starrocks.keys", keyColumns); err != nil {
 		return "", err
 	}
 	if err := validateColumnNames("cluster_by", asset.Materialization.ClusterBy); err != nil {
+		return "", err
+	}
+	if err := validateColumnNames("starrocks.order_by", asset.StarRocks.OrderBy); err != nil {
 		return "", err
 	}
 	if asset.StarRocks.Buckets < 0 {
@@ -433,6 +437,12 @@ func buildTableLayout(asset *pipeline.Asset, model string, keyColumns []string) 
 		fmt.Fprintf(&layout, "DISTRIBUTED BY HASH(%s)%s\n", strings.Join(quoteColumnNames(distributedBy), ", "), buckets)
 	case buckets != "":
 		fmt.Fprintf(&layout, "DISTRIBUTED BY RANDOM%s\n", buckets)
+	}
+
+	// The sort key defaults to the table key; `order_by` sets it separately,
+	// e.g. to sort a primary key table that leads with an ID by time.
+	if len(asset.StarRocks.OrderBy) > 0 {
+		fmt.Fprintf(&layout, "ORDER BY(%s)\n", strings.Join(quoteColumnNames(asset.StarRocks.OrderBy), ", "))
 	}
 
 	fmt.Fprintf(&layout, "PROPERTIES (%s)\n", buildStarRocksProperties(asset))
@@ -533,6 +543,11 @@ func validateColumnDefinitions(asset *pipeline.Asset, model string) error {
 	for _, key := range asset.StarRocks.Keys {
 		if !declared[key] {
 			return fmt.Errorf("starrocks key column %q is not one of the asset's `columns`", key)
+		}
+	}
+	for _, column := range asset.StarRocks.OrderBy {
+		if !declared[column] {
+			return fmt.Errorf("starrocks order_by column %q is not one of the asset's `columns`", column)
 		}
 	}
 
