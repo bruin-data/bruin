@@ -27,6 +27,11 @@ func parseOnePasswordPath(path string) (string, string, error) {
 	return vault, item, nil
 }
 
+func (onePasswordCLI) checkPath(path string) error {
+	_, _, err := parseOnePasswordPath(path)
+	return err
+}
+
 type onePasswordItem struct {
 	Fields []struct {
 		Label string `json:"label"`

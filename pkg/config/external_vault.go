@@ -78,6 +78,11 @@ type accountScoped interface {
 	account() string
 }
 
+// pathChecker is the optional part of a vaultProvider that rejects a link's path it could not read.
+type pathChecker interface {
+	checkPath(path string) error
+}
+
 // vaultLister is the optional part of a vaultProvider that lists the vaults the user can open.
 type vaultLister interface {
 	ListVaults(ctx context.Context) ([]vaultInfo, error)
