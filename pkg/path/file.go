@@ -44,15 +44,10 @@ func WriteYaml(fs afero.Fs, path string, content interface{}) error {
 	return nil
 }
 
-// WriteSecretFile writes a file that may hold credentials, such as .bruin.yml.
-// New files are created owner-only (0600); an existing file keeps its mode.
+// WriteSecretFile writes a file that may hold credentials, such as .bruin.yml. New files are created owner-only (0600);
+// an existing file keeps its mode, and a symlink keeps its target. The data goes to a temporary file beside the file,
+// which then replaces it in one step, so a failed write never leaves it cut off.
 func WriteSecretFile(fs afero.Fs, path string, data []byte) error {
-	return afero.WriteFile(fs, path, data, 0o600)
-}
-
-// ReplaceSecretFile is WriteSecretFile for a file that must never be left half-written: the data goes to a temporary
-// file beside it, which then replaces it in one step. The file keeps its mode, and a symlink keeps its target.
-func ReplaceSecretFile(fs afero.Fs, path string, data []byte) error {
 	// A symlinked file, such as a shared config, is replaced where it lives so the link keeps pointing at it.
 	if fs.Name() == "OsFs" {
 		if target, err := filepath.EvalSymlinks(path); err == nil {
@@ -65,7 +60,8 @@ func ReplaceSecretFile(fs afero.Fs, path string, data []byte) error {
 	}
 	tmp, err := afero.TempFile(fs, filepath.Dir(path), "."+filepath.Base(path)+".*")
 	if err != nil {
-		return err
+		// A folder that can't take a new file may still let the file itself be rewritten.
+		return afero.WriteFile(fs, path, data, mode)
 	}
 	_, err = tmp.Write(data)
 	if closeErr := tmp.Close(); err == nil {

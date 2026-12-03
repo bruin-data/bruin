@@ -73,7 +73,7 @@ func TestWriteYamlKeepsCommittableMode(t *testing.T) {
 	require.Equal(t, os.FileMode(0o644), info.Mode().Perm())
 }
 
-func TestReplaceSecretFileKeepsTheModeAndLeavesNothingBehind(t *testing.T) {
+func TestWriteSecretFileKeepsTheModeAndLeavesNothingBehind(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == osWindows {
 		t.Skip("file modes are not meaningful on Windows")
@@ -82,7 +82,7 @@ func TestReplaceSecretFileKeepsTheModeAndLeavesNothingBehind(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, ".bruin.yml")
 	require.NoError(t, os.WriteFile(path, []byte("old\n"), 0o640))
-	require.NoError(t, ReplaceSecretFile(afero.NewOsFs(), path, []byte("new\n")))
+	require.NoError(t, WriteSecretFile(afero.NewOsFs(), path, []byte("new\n")))
 
 	got, err := os.ReadFile(path)
 	require.NoError(t, err)
@@ -108,13 +108,13 @@ type failingFile struct{ afero.File }
 
 func (failingFile) Write([]byte) (int, error) { return 0, errors.New("no space left on device") }
 
-func TestReplaceSecretFileLeavesTheOriginalWhenWritingFails(t *testing.T) {
+func TestWriteSecretFileLeavesTheOriginalWhenWritingFails(t *testing.T) {
 	t.Parallel()
 
 	fs := afero.NewMemMapFs()
 	require.NoError(t, afero.WriteFile(fs, "/project/.bruin.yml", []byte("original\n"), 0o600))
 
-	err := ReplaceSecretFile(failingWrites{fs}, "/project/.bruin.yml", []byte("new\n"))
+	err := WriteSecretFile(failingWrites{fs}, "/project/.bruin.yml", []byte("new\n"))
 	require.ErrorContains(t, err, "no space left on device")
 
 	got, err := afero.ReadFile(fs, "/project/.bruin.yml")
@@ -125,7 +125,7 @@ func TestReplaceSecretFileLeavesTheOriginalWhenWritingFails(t *testing.T) {
 	require.Len(t, entries, 1, "the temporary file is removed")
 }
 
-func TestReplaceSecretFileWritesThroughASymlink(t *testing.T) {
+func TestWriteSecretFileWritesThroughASymlink(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == osWindows {
 		t.Skip("creating symlinks needs extra rights on Windows")
@@ -137,7 +137,7 @@ func TestReplaceSecretFileWritesThroughASymlink(t *testing.T) {
 	link := filepath.Join(project, ".bruin.yml")
 	require.NoError(t, os.Symlink(shared, link))
 
-	require.NoError(t, ReplaceSecretFile(afero.NewOsFs(), link, []byte("new\n")))
+	require.NoError(t, WriteSecretFile(afero.NewOsFs(), link, []byte("new\n")))
 
 	info, err := os.Lstat(link)
 	require.NoError(t, err)
@@ -148,4 +148,27 @@ func TestReplaceSecretFileWritesThroughASymlink(t *testing.T) {
 	entries, err := os.ReadDir(project)
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
+}
+
+// noNewFiles refuses to create files, like a folder the user can't write to.
+type noNewFiles struct{ afero.Fs }
+
+//nolint:ireturn // it implements afero.Fs.
+func (f noNewFiles) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	if flag&os.O_EXCL != 0 {
+		return nil, os.ErrPermission
+	}
+	return f.Fs.OpenFile(name, flag, perm)
+}
+
+func TestWriteSecretFileRewritesInPlaceWhenTheFolderTakesNoNewFile(t *testing.T) {
+	t.Parallel()
+
+	fs := afero.NewMemMapFs()
+	require.NoError(t, afero.WriteFile(fs, "/project/.bruin.yml", []byte("original\n"), 0o600))
+	require.NoError(t, WriteSecretFile(noNewFiles{fs}, "/project/.bruin.yml", []byte("new\n")))
+
+	got, err := afero.ReadFile(fs, "/project/.bruin.yml")
+	require.NoError(t, err)
+	require.Equal(t, "new\n", string(got))
 }
