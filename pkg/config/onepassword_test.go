@@ -112,6 +112,8 @@ func TestAttachmentSettingDependsOnTheConnectionType(t *testing.T) {
 	assert.True(t, isSettingAttachment("private_key.pem"))
 	assert.False(t, isSettingAttachment("bq-key.json"))
 	assert.False(t, isSettingAttachment("diagram.png"))
+	assert.False(t, isSettingAttachment("name.pdf"), "an item can't set name")
+	assert.False(t, isSettingAttachment("bruin_external_vault.txt"))
 }
 
 // onePasswordItemWithFiles serves an item with the given files and serves each file's content from contents, logging

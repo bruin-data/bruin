@@ -604,7 +604,7 @@ func addSettingNames(names map[string]bool, conn reflect.Type) {
 		key, inline := yamlTagName(field)
 		if inline && field.Type.Kind() == reflect.Struct {
 			addSettingNames(names, field.Type)
-		} else if key != "" && key != "-" {
+		} else if key != "" && key != "-" && key != "name" && key != externalVaultKey {
 			names[key] = true
 		}
 	}
