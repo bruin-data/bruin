@@ -83,7 +83,7 @@ starrocks:
     replication_num: "1"
 ```
 
-`keys` sets the columns of the table's key clause (`DUPLICATE KEY`, `UNIQUE KEY` or `PRIMARY KEY`). Without it, unique and primary key tables use the columns marked `primary_key: true`, and duplicate key tables use the first declared column, or let StarRocks choose when the asset declares no `columns`. When neither `cluster_by` nor a key is set, `buckets` alone gives `DISTRIBUTED BY RANDOM BUCKETS n`.
+`keys` sets the columns of the table's key clause (`DUPLICATE KEY`, `UNIQUE KEY` or `PRIMARY KEY`). Without it, the key is the columns marked `primary_key: true`, in the order they are declared. Unique and primary key tables require such columns; a duplicate key table created from typed `columns` with none marked uses the first declared column, and one created from the query lets StarRocks choose. `cluster_by` only sets the distribution, never the key. When neither `cluster_by` nor a key is set, `buckets` alone gives `DISTRIBUTED BY RANDOM BUCKETS n`.
 
 When the asset declares typed `columns` and any of these settings, Bruin creates the table with a typed `CREATE TABLE` and the key columns first, then inserts the query. Otherwise it runs `CREATE TABLE ... AS SELECT` with the same clauses. In that case:
 
