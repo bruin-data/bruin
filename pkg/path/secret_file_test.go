@@ -11,9 +11,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const osWindows = "windows"
+
 func TestWriteSecretFileCreatesOwnerOnlyFile(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == osWindows {
 		t.Skip("file modes are not meaningful on Windows")
 	}
 
@@ -27,7 +29,7 @@ func TestWriteSecretFileCreatesOwnerOnlyFile(t *testing.T) {
 
 func TestWriteSecretFileKeepsExistingMode(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == osWindows {
 		t.Skip("file modes are not meaningful on Windows")
 	}
 
@@ -47,7 +49,7 @@ func TestWriteSecretFileKeepsExistingMode(t *testing.T) {
 
 func TestWriteSecretYamlCreatesOwnerOnlyFile(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == osWindows {
 		t.Skip("file modes are not meaningful on Windows")
 	}
 
@@ -73,7 +75,7 @@ func TestWriteYamlKeepsCommittableMode(t *testing.T) {
 
 func TestReplaceSecretFileKeepsTheModeAndLeavesNothingBehind(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == osWindows {
 		t.Skip("file modes are not meaningful on Windows")
 	}
 
@@ -125,7 +127,7 @@ func TestReplaceSecretFileLeavesTheOriginalWhenWritingFails(t *testing.T) {
 
 func TestReplaceSecretFileWritesThroughASymlink(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == osWindows {
 		t.Skip("creating symlinks needs extra rights on Windows")
 	}
 
