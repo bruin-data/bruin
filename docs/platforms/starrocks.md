@@ -84,7 +84,7 @@ starrocks:
     replication_num: "1"
 ```
 
-`keys` sets the columns of the table's key clause (`DUPLICATE KEY`, `UNIQUE KEY` or `PRIMARY KEY`). Without it, unique and primary key tables use the columns marked `primary_key: true`, and duplicate key tables use the first declared column, or let StarRocks choose when the asset declares no `columns`. When neither `cluster_by` nor a key is set, `buckets` alone gives `DISTRIBUTED BY RANDOM BUCKETS n`.
+`keys` sets the columns of the table's key clause (`DUPLICATE KEY`, `UNIQUE KEY` or `PRIMARY KEY`). Without it, the key is the columns marked `primary_key: true`, in the order they are declared. Unique and primary key tables require such columns; a duplicate key table created from typed `columns` with none marked uses the first declared column, and one created from the query lets StarRocks choose. `cluster_by` only sets the distribution, never the key. When neither `cluster_by` nor a key is set, `buckets` alone gives `DISTRIBUTED BY RANDOM BUCKETS n`.
 
 `order_by` sets the table's sort key with `ORDER BY(...)`, separately from its key. StarRocks sorts a table by its key columns by default; set `order_by` when queries filter on other columns, for example a primary key table keyed on an ID that is mostly scanned by time. With typed `columns`, each `order_by` column has to be one of them. StarRocks accepts a sort key on primary key tables from v3.0 and on the other table models from v3.3.
 

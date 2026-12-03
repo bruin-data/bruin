@@ -704,6 +704,61 @@ func TestMaterializer_Render(t *testing.T) {
 			wantErr: "starrocks order_by columns cannot be empty",
 		},
 		{
+			name: "duplicate key table is keyed on the primary key columns in declaration order",
+			asset: (&pipeline.Asset{
+				Name: "analytics.results",
+				Materialization: pipeline.Materialization{
+					Type:        pipeline.MaterializationTypeTable,
+					Strategy:    pipeline.MaterializationStrategyTruncateInsert,
+					PartitionBy: "date_trunc('month', `test_date`)",
+					ClusterBy:   []string{"device"},
+				},
+				StarRocks: pipeline.StarRocksConfig{TableModel: "duplicate_key", Buckets: 16},
+				Columns: []pipeline.Column{
+					{Name: "v", Type: "DOUBLE"},
+					{Name: "nvsn", Type: "VARCHAR(128)", PrimaryKey: true},
+					{Name: "device", Type: "VARCHAR(256)", PrimaryKey: true},
+					{Name: "test_date", Type: "DATETIME", PrimaryKey: true},
+				},
+			}).FirstRun(),
+			query: "SELECT v, nvsn, device, test_date FROM source",
+			want: "DROP TABLE IF EXISTS `analytics`.`results`;\n" +
+				"CREATE TABLE `analytics`.`results` (\n" +
+				"`nvsn` VARCHAR(128),\n" +
+				"`device` VARCHAR(256),\n" +
+				"`test_date` DATETIME,\n" +
+				"`v` DOUBLE\n" +
+				")\n" +
+				"DUPLICATE KEY(`nvsn`, `device`, `test_date`)\n" +
+				"PARTITION BY date_trunc('month', `test_date`)\n" +
+				"DISTRIBUTED BY HASH(`device`) BUCKETS 16\n" +
+				"PROPERTIES (\"replication_num\" = \"1\");\n" +
+				"INSERT INTO `analytics`.`results` (`v`, `nvsn`, `device`, `test_date`)\n" +
+				"SELECT v, nvsn, device, test_date FROM source;",
+		},
+		{
+			name: "duplicate key ddl prefers starrocks keys over primary key columns",
+			asset: &pipeline.Asset{
+				Name: "analytics.orders",
+				Materialization: pipeline.Materialization{
+					Type:     pipeline.MaterializationTypeTable,
+					Strategy: pipeline.MaterializationStrategyDDL,
+				},
+				StarRocks: pipeline.StarRocksConfig{Keys: []string{"region"}},
+				Columns: []pipeline.Column{
+					{Name: "id", Type: "INT", PrimaryKey: true},
+					{Name: "region", Type: "VARCHAR(16)"},
+				},
+			},
+			want: "CREATE TABLE IF NOT EXISTS `analytics`.`orders` (\n" +
+				"`region` VARCHAR(16),\n" +
+				"`id` INT\n" +
+				")\n" +
+				"DUPLICATE KEY(`region`)\n" +
+				"DISTRIBUTED BY HASH(`region`)\n" +
+				"PROPERTIES (\"replication_num\" = \"1\");",
+		},
+		{
 			name: "ddl rejects keys that are not declared columns",
 			asset: &pipeline.Asset{
 				Name: "analytics.orders",

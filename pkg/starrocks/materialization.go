@@ -588,13 +588,19 @@ func declaredKeyColumns(asset *pipeline.Asset, model string) []string {
 }
 
 // starRocksKeyColumns returns the key of a table created from typed columns.
-// A duplicate key table without declared keys is keyed on its first column.
+// A duplicate key table without `starrocks.keys` is keyed on the columns marked
+// `primary_key: true`, in declaration order, or on its first column when none
+// is marked. Bruin puts the key columns first in the table it creates, so they
+// do not need to lead the declared columns.
 func starRocksKeyColumns(asset *pipeline.Asset, model string) ([]string, error) {
 	if keys := declaredKeyColumns(asset, model); len(keys) > 0 {
 		return keys, nil
 	}
 	if modelUsesPrimaryKeyColumns(model) {
 		return nil, fmt.Errorf("starrocks table_model %q requires `starrocks.keys` or at least one column with `primary_key: true`", model)
+	}
+	if keys := asset.ColumnNamesWithPrimaryKey(); len(keys) > 0 {
+		return keys, nil
 	}
 	if len(asset.Columns) == 0 {
 		return nil, errors.New("DDL strategy requires `columns` to be specified")
