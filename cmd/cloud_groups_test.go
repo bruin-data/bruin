@@ -1,0 +1,105 @@
+package cmd
+
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const teamGroupResponse = `{"group":{"id":4,"name":"Finance","role":"operator","role_name":"Operator","members":[{"id":7,"name":"Alex","email":"alex@example.com"}]}}`
+
+//nolint:paralleltest // CLI runs share process-wide stdout and environment.
+func TestCloudTeamsGroupsListPrintsRolesAndMembers(t *testing.T) {
+	fakeDataAppAPI(t, map[string]string{"GET /team/groups": `{"groups":[{"id":4,"name":"Finance","role":"operator","role_name":"Operator","members":[{"id":7,"name":"Alex","email":"alex@example.com"}]},{"id":5,"name":"Readers","role":null,"role_name":null,"members":[]}]}`})
+
+	out, err := runTeams(t, "groups", "list")
+	require.NoError(t, err)
+	assert.Contains(t, out, "Finance")
+	assert.Contains(t, out, "Operator")
+	assert.Contains(t, out, "alex@example.com")
+	assert.Contains(t, out, "Readers")
+}
+
+//nolint:paralleltest // CLI runs share process-wide stdout and environment.
+func TestCloudTeamsGroupsCreateSendsNameMembersAndRole(t *testing.T) {
+	seen := fakeDataAppAPI(t, map[string]string{"POST /team/groups": "201|" + teamGroupResponse})
+
+	out, err := runTeams(t, "groups", "create", "--name", "Finance", "--member", "alex@example.com", "--role", "operator", "--output", "json")
+	require.NoError(t, err)
+	require.Len(t, *seen, 1)
+	assert.Equal(t, map[string]any{"name": "Finance", "members": []any{"alex@example.com"}, "role": "operator"}, (*seen)[0].Body)
+
+	var group map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &group))
+	assert.Equal(t, "Operator", group["role_name"])
+}
+
+//nolint:paralleltest // CLI runs share process-wide stdout and environment.
+func TestCloudTeamsGroupsCreateWithoutMembersSendsAnEmptyList(t *testing.T) {
+	seen := fakeDataAppAPI(t, map[string]string{"POST /team/groups": "201|" + teamGroupResponse})
+
+	_, err := runTeams(t, "groups", "create", "--name", "Finance")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"name": "Finance", "members": []any{}}, (*seen)[0].Body)
+}
+
+//nolint:paralleltest // CLI runs share process-wide stdout and environment.
+func TestCloudTeamsGroupsUpdateSendsOnlyWhatChanges(t *testing.T) {
+	seen := fakeDataAppAPI(t, map[string]string{"PUT /team/groups/4": teamGroupResponse})
+
+	_, err := runTeams(t, "groups", "update", "--group-id", "4", "--no-role")
+	require.NoError(t, err)
+	_, err = runTeams(t, "groups", "update", "--group-id", "4", "--clear-members", "--name", "Finance team")
+	require.NoError(t, err)
+
+	_, err = runTeams(t, "groups", "update", "--group-id", "4", "--member", "alex@example.com", "--role", "ai-admin")
+	require.NoError(t, err)
+
+	require.Len(t, *seen, 3)
+	assert.Equal(t, map[string]any{"role": nil}, (*seen)[0].Body)
+	assert.Equal(t, map[string]any{"name": "Finance team", "members": []any{}}, (*seen)[1].Body)
+	assert.Equal(t, map[string]any{"members": []any{"alex@example.com"}, "role": "ai-admin"}, (*seen)[2].Body)
+}
+
+//nolint:paralleltest // CLI runs share process-wide stdout and environment.
+func TestCloudTeamsGroupsUpdateRefusesConflictingOrMissingFlags(t *testing.T) {
+	seen := fakeDataAppAPI(t, map[string]string{"PUT /team/groups/4": teamGroupResponse})
+
+	for _, args := range [][]string{
+		{"--role", "operator", "--no-role"},
+		{"--member", "alex@example.com", "--clear-members"},
+		{"--role", ""},
+		{"--name", ""},
+		{},
+	} {
+		_, err := runTeams(t, append([]string{"groups", "update", "--group-id", "4"}, args...)...)
+		require.Error(t, err)
+	}
+	assert.Empty(t, *seen)
+}
+
+//nolint:paralleltest // CLI runs share process-wide stdout and environment.
+func TestCloudTeamsGroupsDeleteAndRefusals(t *testing.T) {
+	seen := fakeDataAppAPI(t, map[string]string{
+		"DELETE /team/groups/4": `{"deleted":true}`,
+		"POST /team/groups":     `422|{"message":"Groups can't have this role.","errors":{"role":["Groups can't have this role."]}}`,
+	})
+
+	_, err := runTeams(t, "groups", "delete", "--group-id", "4")
+	require.NoError(t, err)
+	_, err = runTeams(t, "groups", "create", "--name", "Admins", "--role", "admin")
+	require.Error(t, err)
+	assert.Equal(t, "DELETE", (*seen)[0].Method)
+}
+
+//nolint:paralleltest // CLI runs share process-wide stdout and environment.
+func TestCloudTeamsMembersShowsRolesFromGroups(t *testing.T) {
+	fakeDataAppAPI(t, map[string]string{"GET /team/members": `{"members":[{"id":7,"name":"Alex","email":"alex@example.com","role":"viewer","role_name":"Catalog User","owner":false,"bruin_employee":false,"expires_at":null,` +
+		`"group_roles":[{"role":"operator","role_name":"Operator","group":"Finance"}]}]}`})
+
+	out, err := runTeams(t, "members")
+	require.NoError(t, err)
+	assert.Contains(t, out, "Operator (Finance)")
+}

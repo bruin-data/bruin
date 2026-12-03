@@ -424,7 +424,7 @@ func TestCloudTeamsCommand_Subcommands(t *testing.T) {
 	for i, sub := range cmd.Commands {
 		subNames[i] = sub.Name
 	}
-	assert.Equal(t, []string{"list", "roles", "members"}, subNames)
+	assert.Equal(t, []string{"list", "roles", "members", "groups"}, subNames)
 }
 
 func TestCloudSkillsCommand_Help(t *testing.T) {
