@@ -311,7 +311,7 @@ List recent runs for a pipeline:
 bruin cloud runs list --project-id <project-id> --pipeline <pipeline-name>
 ```
 
-You can filter by status to quickly find failures:
+Status filtering happens on the server before `--limit` and `--offset`, so `--status failed --limit 3` returns the three most recent failed runs:
 
 ```bash
 bruin cloud runs list --project-id <project-id> --pipeline <pipeline-name> --status failed
@@ -321,7 +321,7 @@ bruin cloud runs list --project-id <project-id> --pipeline <pipeline-name> --sta
 |------|------|---------|-------------|
 | `--project-id`, `-p` | str | - | Project ID (required) |
 | `--pipeline` | str | - | Pipeline name (required) |
-| `--status` | str | - | Filter by status: `running`, `succeeded`, `failed` |
+| `--status` | str | - | Filter by status: `queued`, `running`, `success`, `failed` |
 | `--limit` | int | `20` | Maximum number of results |
 | `--offset` | int | `0` | Number of results to skip |
 
@@ -664,6 +664,8 @@ bruin cloud instances logs \
 #### `failed-logs`
 
 A shortcut to get logs for all failed assets in a run — no need to figure out which assets failed first:
+
+Log lines within each returned page are printed oldest first.
 
 ```bash
 bruin cloud instances failed-logs --project-id <project-id> --run-id <run-id>

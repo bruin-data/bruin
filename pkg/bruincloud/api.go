@@ -248,7 +248,7 @@ func (c *APIClient) GetPipelineErrors(ctx context.Context) ([]json.RawMessage, e
 
 // --- Runs ---
 
-func (c *APIClient) ListRuns(ctx context.Context, project, pipeline string, limit, offset int) ([]PipelineRun, error) {
+func (c *APIClient) ListRuns(ctx context.Context, project, pipeline string, limit, offset int, status string) ([]PipelineRun, error) {
 	params := url.Values{}
 	params.Set("project", project)
 	params.Set("name", pipeline)
@@ -258,7 +258,10 @@ func (c *APIClient) ListRuns(ctx context.Context, project, pipeline string, limi
 	if offset > 0 {
 		params.Set("offset", strconv.Itoa(offset))
 	}
-	var runs []PipelineRun
+	if status != "" {
+		params.Set("status", status)
+	}
+	runs := []PipelineRun{}
 	err := c.doRequest(ctx, http.MethodGet, "/pipeline-runs?"+params.Encode(), nil, &runs)
 	return runs, err
 }
@@ -404,7 +407,7 @@ func (c *APIClient) MarkAssetInstancesStatus(ctx context.Context, project, pipel
 }
 
 func (c *APIClient) GetLatestRun(ctx context.Context, project, pipeline string) (*PipelineRun, error) {
-	runs, err := c.ListRuns(ctx, project, pipeline, 1, 0)
+	runs, err := c.ListRuns(ctx, project, pipeline, 1, 0, "")
 	if err != nil {
 		return nil, err
 	}
