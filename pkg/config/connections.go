@@ -2604,6 +2604,9 @@ type BruinCloudConnection struct {
 	ConnectionMetadata `yaml:",inline" mapstructure:",squash"`
 	APIToken           string `yaml:"api_token,omitempty" json:"api_token" mapstructure:"api_token" sensitive:"true"`
 	APIURL             string `yaml:"api_url,omitempty" json:"api_url,omitempty" mapstructure:"api_url"`
+	// Team is the team company_prefix Cloud commands act on when they use this
+	// connection. It beats cloud.default_team but not an explicit --team.
+	Team string `yaml:"team,omitempty" json:"team,omitempty" mapstructure:"team"`
 }
 
 func (c BruinCloudConnection) GetName() string {

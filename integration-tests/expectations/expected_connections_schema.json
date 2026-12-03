@@ -806,6 +806,9 @@
         },
         "api_url": {
           "type": "string"
+        },
+        "team": {
+          "type": "string"
         }
       },
       "additionalProperties": false,
