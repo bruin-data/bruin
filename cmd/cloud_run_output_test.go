@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -14,10 +15,10 @@ func TestCloudRunsListFiltersOnServer(t *testing.T) {
 	for _, response := range []string{`[{"run_id":"older-failure","status":"failed"}]`, `[]`} {
 		t.Run(response, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				require.Equal(t, "/pipeline-runs", r.URL.Path)
-				require.Equal(t, "failed", r.URL.Query().Get("status"))
-				require.Equal(t, "3", r.URL.Query().Get("limit"))
-				require.Equal(t, "2", r.URL.Query().Get("offset"))
+				assert.Equal(t, "/pipeline-runs", r.URL.Path)
+				assert.Equal(t, "failed", r.URL.Query().Get("status"))
+				assert.Equal(t, "3", r.URL.Query().Get("limit"))
+				assert.Equal(t, "2", r.URL.Query().Get("offset"))
 				_, _ = w.Write([]byte(response))
 			}))
 			defer server.Close()
@@ -41,7 +42,7 @@ func TestCloudRunsListFiltersOnServer(t *testing.T) {
 	}
 }
 
-func TestPrintFormattedLogsChronological(t *testing.T) {
+func TestPrintFormattedLogsChronological(t *testing.T) { //nolint:paralleltest // Captures process stdout.
 	output, err := captureStdout(t, func() error {
 		printFormattedLogs(json.RawMessage(`{"logs":{"sections":[{"rows":[{"level":"info","message":"Task finished with status: Failed"},{"level":"info","message":"FROM source"},{"level":"info","message":"SELECT *"},{"level":"info","message":"Running Bruin"}]}]}}`))
 		return nil
