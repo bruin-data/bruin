@@ -102,20 +102,16 @@ func (onePasswordCLI) FetchItem(ctx context.Context, path string) (map[string]st
 
 const maxAttachmentSize = 1 << 20
 
-// readOnePasswordAttachments adds the item's attachments named after a setting to fields, labelled with that setting.
-// Others are never downloaded.
+// readOnePasswordAttachments adds the item's attachments named after a setting to fields, labelled with attachmentPrefix
+// and their name. Others are never downloaded.
 func readOnePasswordAttachments(ctx context.Context, vault, item string, parsed onePasswordItem, fields map[string]string) error {
 	// IDs always fit in a reference, unlike some names.
 	if parsed.Vault.ID != "" && parsed.ID != "" {
 		vault, item = parsed.Vault.ID, parsed.ID
 	}
 	for _, file := range parsed.Files {
-		label := attachmentLabel(file.Name)
-		if label == "" {
+		if !isSettingAttachment(file.Name) {
 			continue
-		}
-		if _, ok := fields[label]; ok {
-			return fmt.Errorf("the item has both a field and an attachment for %q", label)
 		}
 		if file.Size > maxAttachmentSize {
 			return fmt.Errorf("the attachment %q is larger than 1 MiB", file.Name)
@@ -128,10 +124,13 @@ func readOnePasswordAttachments(ctx context.Context, vault, item string, parsed 
 		if err != nil {
 			return err
 		}
+		if len(content) > maxAttachmentSize {
+			return fmt.Errorf("the attachment %q is larger than 1 MiB", file.Name)
+		}
 		if !utf8.Valid(content) {
 			return fmt.Errorf("the attachment %q is not text", file.Name)
 		}
-		fields[label] = string(content)
+		fields[attachmentPrefix+file.Name] = string(content)
 	}
 	return nil
 }

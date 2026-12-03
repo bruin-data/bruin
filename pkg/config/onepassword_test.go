@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -88,21 +89,29 @@ func TestOnePasswordListVaultsRejectsOutputItCantRead(t *testing.T) {
 	require.EqualError(t, err, "could not parse the output of op vault list")
 }
 
-func TestAttachmentLabel(t *testing.T) {
+func TestAttachmentSettingDependsOnTheConnectionType(t *testing.T) {
 	t.Parallel()
 
-	for name, want := range map[string]string{
-		"service_account_json.json": "service_account_json",
-		"service_account_file.json": "service_account_json",
-		"Service Account File.json": "service_account_json",
-		"private_key.pem":           "private_key",
-		"private-key-path.p8":       "private_key",
-		"ssl_ca_path.pem":           "ssl_ca_path",
-		"bq-key.json":               "",
-		"diagram.png":               "",
+	for _, tc := range []struct {
+		conn       any
+		file, want string
+	}{
+		{GoogleCloudPlatformConnection{}, "service_account_json.json", "service_account_json"},
+		{GoogleCloudPlatformConnection{}, "service_account_file.json", "service_account_json"},
+		{GoogleCloudPlatformConnection{}, "Service Account File.json", "service_account_json"},
+		{SnowflakeConnection{}, "private_key.pem", "private_key"},
+		{SnowflakeConnection{}, "private-key-path.p8", "private_key"},
+		{AppStoreConnection{}, "key_path.p8", "key"},
+		{AppleAdsConnection{}, "key_path.p8", "key_path"},
+		{MySQLConnection{}, "ssl_ca_path.pem", "ssl_ca_path"},
 	} {
-		assert.Equal(t, want, attachmentLabel(name), name)
+		got := settingKeyForLabel(reflect.TypeOf(tc.conn), attachmentPrefix+tc.file)
+		assert.Equal(t, tc.want, got, "%T %s", tc.conn, tc.file)
 	}
+
+	assert.True(t, isSettingAttachment("private_key.pem"))
+	assert.False(t, isSettingAttachment("bq-key.json"))
+	assert.False(t, isSettingAttachment("diagram.png"))
 }
 
 // onePasswordItemWithFiles serves an item with the given files and serves each file's content from contents, logging
@@ -135,7 +144,7 @@ func TestOnePasswordReadsOnlyAttachmentsNamedAfterASetting(t *testing.T) {
 
 	fields, err := onePasswordCLI{}.FetchItem(t.Context(), "Eng/bq")
 	require.NoError(t, err)
-	assert.Equal(t, map[string]string{"host": "db", "service_account_json": `{"type":"key"}`}, fields)
+	assert.Equal(t, map[string]string{"host": "db", "attachment:service_account_file.json": `{"type":"key"}`}, fields)
 
 	logged, err := os.ReadFile(reads)
 	require.NoError(t, err)
@@ -144,14 +153,14 @@ func TestOnePasswordReadsOnlyAttachmentsNamedAfterASetting(t *testing.T) {
 
 //nolint:paralleltest // it replaces PATH and the op time limit.
 func TestOnePasswordRefusesAttachmentsItCannotUse(t *testing.T) {
-	for _, tc := range []struct{ name, files, err string }{
+	for _, tc := range []struct{ name, files, content, err string }{
 		{name: "too large", files: `[{"name":"private_key.pem","size":2000000}]`, err: `the attachment "private_key.pem" is larger than 1 MiB`},
 		{name: "unreadable name", files: `[{"name":"private_key.p(8)","size":10}]`, err: `the attachment "private_key.p(8)" can't be read`},
-		{name: "also a field", files: `[{"name":"host.txt","size":10}]`, err: `the item has both a field and an attachment for "host"`},
-		{name: "not text", files: `[{"name":"private_key.pem","size":10}]`, err: `the attachment "private_key.pem" is not text`},
+		{name: "larger than reported", files: `[{"name":"private_key.pem","size":10}]`, content: strings.Repeat("k", maxAttachmentSize+1), err: `the attachment "private_key.pem" is larger than 1 MiB`},
+		{name: "not text", files: `[{"name":"private_key.pem","size":10}]`, content: `\377\376`, err: `the attachment "private_key.pem" is not text`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			onePasswordItemWithFiles(t, tc.files, map[string]string{"op://vault1/item1/private_key.pem": `\377\376`})
+			onePasswordItemWithFiles(t, tc.files, map[string]string{"op://vault1/item1/private_key.pem": tc.content})
 			_, err := onePasswordCLI{}.FetchItem(t.Context(), "Eng/sf")
 			require.ErrorContains(t, err, tc.err)
 		})
@@ -195,4 +204,37 @@ environments:
 
 	_, err := cfg.ExternalVaultConnection(t.Context(), "db")
 	require.ErrorContains(t, err, "'ssl_ca_path' can't be read from op://Eng/db because it makes Bruin use a file, folder or login on this machine")
+}
+
+//nolint:paralleltest // it replaces PATH and the op time limit.
+func TestAFieldAndAnAttachmentCannotSetTheSameSetting(t *testing.T) {
+	onePasswordItemWithFiles(t, `[{"name":"host.txt","size":10}]`, map[string]string{"op://vault1/item1/host.txt": "other"})
+	cfg := loadWithVault(t, `
+environments:
+  default:
+    connections:
+      postgres:
+        - name: db
+          bruin_external_vault: op://Eng/db
+`, &cachingFetcher{next: defaultVaultProviders})
+
+	_, err := cfg.ExternalVaultConnection(t.Context(), "db")
+	require.ErrorContains(t, err, "the attachment 'host.txt' and the field 'host' both set 'host'")
+	assert.NotContains(t, err.Error(), "other")
+}
+
+//nolint:paralleltest // it replaces PATH and the op time limit.
+func TestAnAppleAdsKeyPathAttachmentIsRefusedNotDropped(t *testing.T) {
+	onePasswordItemWithFiles(t, `[{"name":"key_path.p8","size":20}]`, map[string]string{"op://vault1/item1/key_path.p8": "-----BEGIN PRIVATE KEY-----"})
+	cfg := loadWithVault(t, `
+environments:
+  default:
+    connections:
+      appleads:
+        - name: ads
+          bruin_external_vault: op://Eng/ads
+`, &cachingFetcher{next: defaultVaultProviders})
+
+	_, err := cfg.ExternalVaultConnection(t.Context(), "ads")
+	require.ErrorContains(t, err, "'key_path' can't be read from op://Eng/ads because it makes Bruin use a file, folder or login on this machine")
 }

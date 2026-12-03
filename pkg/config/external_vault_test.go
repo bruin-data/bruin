@@ -803,7 +803,7 @@ func TestExternalVaultRejectsTwoLabelsForOneSetting(t *testing.T) {
 	})
 	_, err := loadWithVault(t, vaultConfig, vault).ExternalVaultConnection(t.Context(), "my_pg")
 
-	require.ErrorContains(t, err, "the fields 'Password' and 'password' both set 'password'")
+	require.ErrorContains(t, err, "the field 'Password' and the field 'password' both set 'password'")
 	assert.NotContains(t, err.Error(), "first")
 	assert.NotContains(t, err.Error(), "second")
 }

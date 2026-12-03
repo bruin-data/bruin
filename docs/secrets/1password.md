@@ -72,7 +72,7 @@ Each field of the item whose label is a setting name is used for that setting, f
 
 ### Key files attached to the item
 
-A file attached to the item is read when its name, without the extension, is a setting name, matched like a label: `private_key.pem` sets `private_key`. A file named after a setting that points to a key file sets that key's contents instead, so attaching your Google key as `service_account_file.json` sets `service_account_json`, and `private_key_path.p8` sets `private_key`. The file never becomes a path on your machine.
+A file attached to the item is read when its name, without the extension, is a setting name, matched like a label: `private_key.pem` sets `private_key`. A file named after a setting that points to a key file sets that key's contents instead, so attaching your Google key as `service_account_file.json` sets `service_account_json`, and `private_key_path.p8` sets `private_key`, when the connection type has such a setting. The file never becomes a path on your machine: where the type has no setting for the key's contents, the attachment is refused like the path setting it is named after.
 
 - Other attachments are ignored and never downloaded.
 - An attachment must be text and at most 1 MiB, and its name may contain only letters, digits, spaces, `-`, `_` and `.`.
