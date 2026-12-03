@@ -30,6 +30,7 @@ func Connections() *cli.Command {
 			DeleteConnection(),
 			PingConnection(),
 			ListVaults(),
+			MoveConnectionToVault(),
 		},
 	}
 }

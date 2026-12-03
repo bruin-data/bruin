@@ -40,6 +40,16 @@ bruin connections add --env default --name analytics_pg --type postgres \
   --credentials '{"database": "analytics", "bruin_external_vault": "op://Employee/analytics-postgres"}'
 ```
 
+## Planning a move into 1Password
+
+To see what moving a connection into 1Password would do, without changing anything or contacting 1Password:
+
+```bash
+bruin connections move-to-vault --env dev --name analytics_pg --vault op://lessmore_dev --dry-run
+```
+
+The item would be called `<environment>_<connection>`, here `dev_analytics_pg`. Every setting written in the connection's entry moves, except the ones Bruin can't read from an item, which stay in `.bruin.yml` with the reason: `max_concurrent_assets` and `use_cloud`, settings that use a file, folder or login on this machine, settings that control how the connection is secured, `${ENV_VAR}` values, and values shared with other parts of the file through YAML anchors. If another environment already links to the same vault, a warning says that anyone who can open it can read both environments' connections. Add `-o json` for the plan as JSON.
+
 ## How item fields are matched
 
 Each field of the item whose label is a setting name is used for that setting, for example a field labelled `password` sets `password`.
