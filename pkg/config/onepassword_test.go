@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -85,4 +86,113 @@ func TestOnePasswordListVaultsRejectsOutputItCantRead(t *testing.T) {
 
 	_, err := onePasswordCLI{}.ListVaults(t.Context())
 	require.EqualError(t, err, "could not parse the output of op vault list")
+}
+
+func TestAttachmentLabel(t *testing.T) {
+	t.Parallel()
+
+	for name, want := range map[string]string{
+		"service_account_json.json": "service_account_json",
+		"service_account_file.json": "service_account_json",
+		"Service Account File.json": "service_account_json",
+		"private_key.pem":           "private_key",
+		"private-key-path.p8":       "private_key",
+		"ssl_ca_path.pem":           "ssl_ca_path",
+		"bq-key.json":               "",
+		"diagram.png":               "",
+	} {
+		assert.Equal(t, want, attachmentLabel(name), name)
+	}
+}
+
+// onePasswordItemWithFiles serves an item with the given files and serves each file's content from contents, logging
+// every op read to the returned file.
+func onePasswordItemWithFiles(t *testing.T, files string, contents map[string]string) string {
+	t.Helper()
+	reads := filepath.Join(t.TempDir(), "reads.log")
+	var script strings.Builder
+	script.WriteString(`case "$1 $2" in
+  "item get") echo '{"id":"item1","vault":{"id":"vault1"},"fields":[{"label":"host","value":"db"}],"files":` + files + `}' ;;
+  "read --no-newline") echo "$3" >> '` + reads + `'
+    case "$3" in
+`)
+	for ref, content := range contents {
+		script.WriteString("      '" + ref + "') printf '%b' '" + content + "' ;;\n")
+	}
+	script.WriteString(`      *) echo "no such file" >&2; exit 1 ;;
+    esac ;;
+  *) exit 1 ;;
+esac`)
+	fakeOpCLI(t, script.String(), 5*time.Second)
+	return reads
+}
+
+//nolint:paralleltest // it replaces PATH and the op time limit.
+func TestOnePasswordReadsOnlyAttachmentsNamedAfterASetting(t *testing.T) {
+	reads := onePasswordItemWithFiles(t,
+		`[{"name":"service_account_file.json","size":20},{"name":"diagram.png","size":900000}]`,
+		map[string]string{"op://vault1/item1/service_account_file.json": `{"type":"key"}`})
+
+	fields, err := onePasswordCLI{}.FetchItem(t.Context(), "Eng/bq")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"host": "db", "service_account_json": `{"type":"key"}`}, fields)
+
+	logged, err := os.ReadFile(reads)
+	require.NoError(t, err)
+	assert.Equal(t, "op://vault1/item1/service_account_file.json\n", string(logged), "the diagram is never downloaded")
+}
+
+//nolint:paralleltest // it replaces PATH and the op time limit.
+func TestOnePasswordRefusesAttachmentsItCannotUse(t *testing.T) {
+	for _, tc := range []struct{ name, files, err string }{
+		{name: "too large", files: `[{"name":"private_key.pem","size":2000000}]`, err: `the attachment "private_key.pem" is larger than 1 MiB`},
+		{name: "unreadable name", files: `[{"name":"private_key.p(8)","size":10}]`, err: `the attachment "private_key.p(8)" can't be read`},
+		{name: "also a field", files: `[{"name":"host.txt","size":10}]`, err: `the item has both a field and an attachment for "host"`},
+		{name: "not text", files: `[{"name":"private_key.pem","size":10}]`, err: `the attachment "private_key.pem" is not text`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			onePasswordItemWithFiles(t, tc.files, map[string]string{"op://vault1/item1/private_key.pem": `\377\376`})
+			_, err := onePasswordCLI{}.FetchItem(t.Context(), "Eng/sf")
+			require.ErrorContains(t, err, tc.err)
+		})
+	}
+}
+
+//nolint:paralleltest // it replaces PATH and the op time limit.
+func TestALinkedConnectionReadsAKeyAttachedToItsItem(t *testing.T) {
+	onePasswordItemWithFiles(t, `[{"name":"service_account_file.json","size":20}]`,
+		map[string]string{"op://vault1/item1/service_account_file.json": `{"type":"service_account"}`})
+	cfg := loadWithVault(t, `
+environments:
+  default:
+    connections:
+      google_cloud_platform:
+        - name: bq
+          project_id: analytics
+          bruin_external_vault: op://Eng/bq
+`, &cachingFetcher{next: defaultVaultProviders})
+
+	resolved, err := cfg.ExternalVaultConnection(t.Context(), "bq")
+	require.NoError(t, err)
+	bq, ok := resolved.SelectedEnvironment.Connections.GetConnection("bq").(*GoogleCloudPlatformConnection)
+	require.True(t, ok)
+	assert.JSONEq(t, `{"type":"service_account"}`, bq.ServiceAccountJSON)
+	assert.Empty(t, bq.ServiceAccountFile, "an attachment never sets a path on this machine")
+}
+
+//nolint:paralleltest // it replaces PATH and the op time limit.
+func TestAnAttachmentNamedAfterAPathSettingIsRefused(t *testing.T) {
+	onePasswordItemWithFiles(t, `[{"name":"ssl_ca_path.pem","size":20}]`,
+		map[string]string{"op://vault1/item1/ssl_ca_path.pem": `-----BEGIN CERTIFICATE-----`})
+	cfg := loadWithVault(t, `
+environments:
+  default:
+    connections:
+      mysql:
+        - name: db
+          bruin_external_vault: op://Eng/db
+`, &cachingFetcher{next: defaultVaultProviders})
+
+	_, err := cfg.ExternalVaultConnection(t.Context(), "db")
+	require.ErrorContains(t, err, "'ssl_ca_path' can't be read from op://Eng/db because it makes Bruin use a file, folder or login on this machine")
 }

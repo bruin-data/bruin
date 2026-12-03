@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/term"
 )
@@ -33,10 +34,18 @@ func (onePasswordCLI) checkPath(path string) error {
 }
 
 type onePasswordItem struct {
+	ID    string `json:"id"`
+	Vault struct {
+		ID string `json:"id"`
+	} `json:"vault"`
 	Fields []struct {
 		Label string `json:"label"`
 		Value string `json:"value"`
 	} `json:"fields"`
+	Files []struct {
+		Name string `json:"name"`
+		Size int64  `json:"size"`
+	} `json:"files"`
 }
 
 // account is the account op uses when OP_ACCOUNT picks one; otherwise op uses the last one signed in to.
@@ -85,7 +94,53 @@ func (onePasswordCLI) FetchItem(ctx context.Context, path string) (map[string]st
 		fields[f.Label] = f.Value
 	}
 
+	if err := readOnePasswordAttachments(ctx, vault, item, parsed, fields); err != nil {
+		return nil, err
+	}
 	return fields, nil
+}
+
+const maxAttachmentSize = 1 << 20
+
+// readOnePasswordAttachments adds the item's attachments named after a setting to fields, labelled with that setting.
+// Others are never downloaded.
+func readOnePasswordAttachments(ctx context.Context, vault, item string, parsed onePasswordItem, fields map[string]string) error {
+	// IDs always fit in a reference, unlike some names.
+	if parsed.Vault.ID != "" && parsed.ID != "" {
+		vault, item = parsed.Vault.ID, parsed.ID
+	}
+	for _, file := range parsed.Files {
+		label := attachmentLabel(file.Name)
+		if label == "" {
+			continue
+		}
+		if _, ok := fields[label]; ok {
+			return fmt.Errorf("the item has both a field and an attachment for %q", label)
+		}
+		if file.Size > maxAttachmentSize {
+			return fmt.Errorf("the attachment %q is larger than 1 MiB", file.Name)
+		}
+		if !validReferencePart(file.Name) {
+			return fmt.Errorf("the attachment %q can't be read: use only letters, digits, spaces, '-', '_' and '.' in its name", file.Name)
+		}
+
+		content, err := runOnePassword(ctx, "read", "--no-newline", "op://"+vault+"/"+item+"/"+file.Name)
+		if err != nil {
+			return err
+		}
+		if !utf8.Valid(content) {
+			return fmt.Errorf("the attachment %q is not text", file.Name)
+		}
+		fields[label] = string(content)
+	}
+	return nil
+}
+
+// validReferencePart reports whether a name can be written in an op:// reference.
+func validReferencePart(name string) bool {
+	return name != "" && strings.IndexFunc(name, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && !strings.ContainsRune("-_. ", r)
+	}) < 0
 }
 
 func (onePasswordCLI) itemTitles(ctx context.Context, vault string) ([]string, error) {

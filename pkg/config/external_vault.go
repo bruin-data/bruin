@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"iter"
 	"os"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
@@ -531,8 +532,12 @@ func vaultItemSettings(structType reflect.Type, fields map[string]string) (map[s
 	return settings, nil
 }
 
+func normalizeLabel(label string) string {
+	return strings.NewReplacer(" ", "_", "-", "_").Replace(strings.ToLower(strings.TrimSpace(label)))
+}
+
 func settingKeyForLabel(structType reflect.Type, label string) string {
-	key := strings.NewReplacer(" ", "_", "-", "_").Replace(strings.ToLower(strings.TrimSpace(label)))
+	key := normalizeLabel(label)
 	if alias, ok := labelAliases[key]; ok {
 		if _, isSetting := yamlFieldType(structType, key); !isSetting {
 			key = alias
@@ -544,6 +549,52 @@ func settingKeyForLabel(structType reflect.Type, label string) string {
 		return ""
 	}
 	return key
+}
+
+// attachmentLabel is the label an attachment is read under: its name without the extension, matched like a field
+// label, where a setting that names a key file means that key's contents. "" for one that matches no setting.
+func attachmentLabel(name string) string {
+	return attachmentSettings()[normalizeLabel(strings.TrimSuffix(name, filepath.Ext(name)))]
+}
+
+// attachmentSettings maps every setting of every connection type to itself, except a setting naming a key file, such
+// as service_account_file or private_key_path, which maps to the setting for that key's contents.
+var attachmentSettings = sync.OnceValue(func() map[string]string {
+	settings := map[string]string{}
+	connections := reflect.TypeOf(Connections{})
+	for i := range connections.NumField() {
+		if list := connections.Field(i).Type; list.Kind() == reflect.Slice {
+			addAttachmentSettings(settings, list.Elem())
+		}
+	}
+	return settings
+})
+
+func addAttachmentSettings(settings map[string]string, conn reflect.Type) {
+	for i := range conn.NumField() {
+		field := conn.Field(i)
+		key, inline := yamlTagName(field)
+		if inline && field.Type.Kind() == reflect.Struct {
+			addAttachmentSettings(settings, field.Type)
+			continue
+		}
+		if key == "" || key == "-" || key == "name" || key == externalVaultKey {
+			continue
+		}
+		if _, ok := settings[key]; !ok {
+			settings[key] = key
+		}
+		base, isFile := strings.CutSuffix(key, "_file")
+		if !isFile {
+			base, isFile = strings.CutSuffix(key, "_path")
+		}
+		for _, contents := range []string{base + "_json", base} {
+			if _, ok := yamlFieldType(conn, contents); isFile && ok {
+				settings[key] = contents
+				break
+			}
+		}
+	}
 }
 
 func connectionsFieldByYAMLKey(connections reflect.Value, key string) (reflect.Value, bool) {
