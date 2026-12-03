@@ -589,7 +589,7 @@ There is no interactive selection. Every task the filters match is imported; nar
 | `--config-file` | string | - | Path to the `.bruin.yml` file. Can also be set via `BRUIN_CONFIG_FILE` environment variable |
 | `--database` | string | connection's current database | Snowflake database to scan |
 | `--schema`, `-s` | string | - | Only import tasks in this schema |
-| `--task` | string | - | Only import tasks whose name matches this pattern, using Snowflake `LIKE` syntax (e.g. `'LOAD_%'`) |
+| `--task` | string | - | Only import tasks whose name matches this pattern, using Snowflake `LIKE` syntax: `%` matches any run of characters, `_` matches any single character (e.g. `'LOAD%'`) |
 
 ### Examples
 
@@ -605,15 +605,15 @@ Import the tasks in one schema of a specific database:
 bruin import snowflake-tasks --connection snowflake-prod --database ANALYTICS --schema REPORTING ./my-pipeline
 ```
 
-Import only tasks whose names start with `LOAD_`:
+Import only tasks whose names start with `LOAD`:
 
 ```bash
-bruin import snowflake-tasks --connection snowflake-prod --schema REPORTING --task 'LOAD_%' ./my-pipeline
+bruin import snowflake-tasks --connection snowflake-prod --schema REPORTING --task 'LOAD%' ./my-pipeline
 ```
 
 ### Generated Asset Structure
 
-Each task becomes `assets/<schema>/<task>.sql`, with schema and task names lowercased and any character other than letters, digits and `_` replaced by `_`:
+Each task becomes `assets/<schema>/<task>.sql`, with schema and task names lowercased, each run of characters other than letters, digits and `_` replaced by a single `_`, and leading and trailing `_` removed. For example, `"Daily Load!"` becomes `daily_load`. Each asset has:
 
 - **Name**: `<schema>.<task>`
 - **Type**: `sf.sql`
