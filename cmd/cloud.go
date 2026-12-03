@@ -287,6 +287,8 @@ func printFormattedLogs(result json.RawMessage) {
 		return
 	}
 	for _, section := range logResp.Logs.Sections {
+		// The API returns each page newest first.
+		slices.Reverse(section.Rows)
 		for _, row := range section.Rows {
 			if row.Message != "" {
 				msg := ansiEscapeRegex.ReplaceAllString(row.Message, "")
@@ -1085,7 +1087,7 @@ func cloudRunsList() *cli.Command {
 			offsetFlag(),
 			&cli.StringFlag{
 				Name:  "status",
-				Usage: "filter by status (e.g. failed, success, running)",
+				Usage: "filter by status before pagination (queued, running, success, failed)",
 			},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
@@ -1105,20 +1107,10 @@ func cloudRunsList() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			runs, err := client.ListRuns(ctx, project, pipeline, c.Int("limit"), c.Int("offset"))
+			runs, err := client.ListRuns(ctx, project, pipeline, c.Int("limit"), c.Int("offset"), c.String("status"))
 			if err != nil {
 				printError(err, output, "Failed to list runs")
 				return cli.Exit("", 1)
-			}
-
-			if statusFilter := c.String("status"); statusFilter != "" {
-				var filtered []bruincloud.PipelineRun
-				for _, r := range runs {
-					if r.Status == statusFilter {
-						filtered = append(filtered, r)
-					}
-				}
-				runs = filtered
 			}
 
 			if output == "json" {

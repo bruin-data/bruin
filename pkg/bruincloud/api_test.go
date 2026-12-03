@@ -348,7 +348,7 @@ func TestListRuns(t *testing.T) {
 		})
 	})
 
-	runs, err := client.ListRuns(t.Context(), "proj", "pipe", 10, 0)
+	runs, err := client.ListRuns(t.Context(), "proj", "pipe", 10, 0, "")
 	require.NoError(t, err)
 	require.Len(t, runs, 1)
 	assert.Equal(t, "run-1", runs[0].RunID)
