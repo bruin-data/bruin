@@ -270,6 +270,10 @@ func resolveProjectID(projectID string, listProjects func() ([]bruincloud.Projec
 
 func printFormattedLogs(result json.RawMessage) {
 	var logResp struct {
+		Project   string `json:"project"`
+		Pipeline  string `json:"pipeline"`
+		RunID     string `json:"run_id"`
+		StepID    string `json:"step_id"`
 		Order     string `json:"order"`
 		TryNumber int    `json:"try_number"`
 		Logs      struct {
@@ -310,7 +314,10 @@ func printFormattedLogs(result json.RawMessage) {
 		}
 	}
 	if logResp.Logs.Pagination.HasMore {
-		fmt.Printf("More logs: --page %d --page-size %d --order %s", logResp.Logs.Pagination.Page+1, logResp.Logs.Pagination.PageSize, logResp.Order)
+		quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
+		fmt.Printf("More logs: bruin cloud instances logs --project-id %s --pipeline %s --run-id %s --step-id %s --page %d --page-size %d --order %s",
+			quote(logResp.Project), quote(logResp.Pipeline), quote(logResp.RunID), quote(logResp.StepID),
+			logResp.Logs.Pagination.Page+1, logResp.Logs.Pagination.PageSize, logResp.Order)
 		if logResp.TryNumber > 0 {
 			fmt.Printf(" --try-number %d", logResp.TryNumber)
 		}

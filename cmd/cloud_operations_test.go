@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/google/shlex"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -117,6 +119,48 @@ func TestCloudLogPaginationAndLatestAttempt(t *testing.T) {
 	out, err := runCloudCLI(t, "instances", "logs", "-p", "p", "--pipeline", "daily", "--run-id", "r", "--step-id", "step", "--latest-attempt", "--page", "3", "--page-size", "40", "--order", "asc")
 	require.NoError(t, err)
 	require.Contains(t, out, "[info] SELECT\n  [info] FROM")
+}
+
+func TestCloudFailedLogsPaginationHintCanBeRun(t *testing.T) {
+	logCalls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/asset-instances-for-run":
+			_, _ = w.Write([]byte(`{"asset_instances":{"orders":{"asset":"orders","steps":{"main":[{"name":"query","stepId":"orders.query","tryNumber":4,"status":"failed"}]}}}}`))
+		case "/asset-instance-logs":
+			logCalls++
+			var body map[string]any
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			assert.Equal(t, "r'1", body["run_id"])
+			assert.Equal(t, "orders.query", body["step_id"])
+			assert.InDelta(t, 4, body["try_number"], 0)
+			if logCalls == 1 {
+				_, _ = w.Write([]byte(`{"project":"p","pipeline":"daily","run_id":"r'1","step_id":"orders.query","order":"asc","try_number":4,"logs":{"pagination":{"page":1,"pageSize":20,"hasMorePages":true},"sections":[]}}`))
+			} else {
+				assert.InDelta(t, 2, body["page"], 0)
+				assert.InDelta(t, 20, body["page_size"], 0)
+				assert.Equal(t, "asc", body["order"])
+				_, _ = w.Write([]byte(`{"logs":{"sections":[]}}`))
+			}
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("BRUIN_CLOUD_BASE_URL", server.URL)
+	t.Setenv("BRUIN_CLOUD_API_KEY", "test-key")
+	t.Chdir(t.TempDir())
+	out, err := runCloudCLI(t, "instances", "failed-logs", "-p", "p", "--pipeline", "daily", "--run-id", "r'1")
+	require.NoError(t, err)
+	_, hint, found := strings.Cut(out, "More logs: ")
+	require.True(t, found)
+	args, err := shlex.Split(strings.TrimSpace(hint))
+	require.NoError(t, err)
+	require.Equal(t, []string{"bruin", "cloud", "instances", "logs"}, args[:4])
+	_, err = runCloudCLI(t, args[2:]...)
+	require.NoError(t, err)
+	require.Equal(t, 2, logCalls)
 }
 
 func TestCloudExternalDependencyReusesInstanceEndpoints(t *testing.T) {
