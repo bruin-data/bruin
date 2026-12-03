@@ -65,8 +65,16 @@ A rule can send to multiple destinations and can include multiple recipients or 
 | Slack | [Connect Slack to Bruin](/cloud/integrations/slack). | A channel name or ID. |
 | Microsoft Teams | [Add the Bruin bot to Teams](/cloud/integrations/teams). | The full channel ID, starting with `19:`. Connection names are not supported. |
 | Discord | [Connect the Bruin bot to Discord](/cloud/integrations/discord). | A numeric channel ID the bot can access. Connection names are not supported. |
+| Webhook | Add a destination under **Webhook destinations**. | Your endpoint URL; Bruin sends events as JSON. |
+| Grafana IRM | Create a Webhook integration in Grafana Cloud IRM. | The integration's webhook URL. |
+| Datadog | Create a Datadog API key. | API key and Datadog site; optionally an On-Call team handle. |
+| PagerDuty | Add an **Events API v2** integration to your PagerDuty service. | Integration key and US/EU region; Bruin sets the endpoint URL. |
 
-Enter multiple values on separate lines or separate them with commas.
+Enter multiple email addresses or channel values on separate lines or separate them with commas.
+
+For Webhook, Grafana IRM, Datadog, and PagerDuty, click **Add destination** under **Webhook destinations**, choose the type, enter a name and its settings, then select the saved destination in your rule.
+
+For Datadog and PagerDuty, include matching success events to resolve failure alerts. PagerDuty test events may page your on-call team and must be resolved in PagerDuty. Configure Grafana IRM templates and routes in Grafana.
 
 To find a Microsoft Teams channel ID, copy the channel link. The encoded value between `/channel/` and the next `/` is the channel ID. Replace `%3A` with `:` and `%40` with `@`. For example, `19%3Aabc%40thread.tacv2` becomes `19:abc@thread.tacv2`.
 
