@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -276,6 +277,14 @@ environments:
 // whether the header was present at all).
 func runCloudProjectsListCapturingTeam(t *testing.T, bruinYML string, args ...string) (string, bool) {
 	t.Helper()
+	return runCloudProjectsListCapturingTeamWithKey(t, "test-key", bruinYML, args...)
+}
+
+// runCloudProjectsListCapturingTeamWithKey is runCloudProjectsListCapturingTeam
+// with BRUIN_CLOUD_API_KEY set to apiKey; pass "" to authenticate with the
+// repository's bruin connection instead.
+func runCloudProjectsListCapturingTeamWithKey(t *testing.T, apiKey, bruinYML string, args ...string) (string, bool) {
+	t.Helper()
 
 	var gotTeam string
 	var present bool
@@ -288,7 +297,7 @@ func runCloudProjectsListCapturingTeam(t *testing.T, bruinYML string, args ...st
 	t.Cleanup(server.Close)
 
 	t.Setenv("BRUIN_CLOUD_BASE_URL", server.URL)
-	t.Setenv("BRUIN_CLOUD_API_KEY", "test-key")
+	t.Setenv("BRUIN_CLOUD_API_KEY", apiKey)
 	t.Setenv("BRUIN_CLOUD_TEAM", "")
 
 	dir := writeTempConfigRepo(t, bruinYML)
@@ -315,6 +324,45 @@ func TestCloudCommand_FlagOverridesDefaultTeamHeader(t *testing.T) { //nolint:pa
 func TestCloudCommand_NoTeamHeaderWhenUnset(t *testing.T) { //nolint:paralleltest // uses t.Chdir/t.Setenv
 	_, present := runCloudProjectsListCapturingTeam(t, configWithoutCloudYML)
 	assert.False(t, present, "no X-Bruin-Team header should be sent when neither --team nor a default is set")
+}
+
+const configWithConnectionTeamYML = `default_environment: default
+cloud:
+    default_team: acme-corp
+environments:
+    default:
+        connections:
+            bruin:
+                - name: cloud
+                  api_token: repo-token
+                  team: conn-team
+`
+
+func TestCloudCommand_ConnectionTeamBeatsDefaultTeam(t *testing.T) { //nolint:paralleltest // uses t.Chdir/t.Setenv
+	gotTeam, present := runCloudProjectsListCapturingTeamWithKey(t, "", configWithConnectionTeamYML)
+	assert.True(t, present)
+	assert.Equal(t, "conn-team", gotTeam)
+}
+
+func TestCloudCommand_FlagBeatsConnectionTeam(t *testing.T) { //nolint:paralleltest // uses t.Chdir/t.Setenv
+	gotTeam, present := runCloudProjectsListCapturingTeamWithKey(t, "", configWithConnectionTeamYML, "--team", "override-team")
+	assert.True(t, present)
+	assert.Equal(t, "override-team", gotTeam)
+}
+
+func TestCloudCommand_ConnectionWithoutTeamFallsBackToDefaultTeam(t *testing.T) { //nolint:paralleltest // uses t.Chdir/t.Setenv
+	yml := strings.Replace(configWithConnectionTeamYML, "                  team: conn-team\n", "", 1)
+	require.NotContains(t, yml, "conn-team")
+	gotTeam, present := runCloudProjectsListCapturingTeamWithKey(t, "", yml)
+	assert.True(t, present)
+	assert.Equal(t, "acme-corp", gotTeam)
+}
+
+func TestCloudCommand_ConnectionTeamIgnoredForExplicitAPIKey(t *testing.T) { //nolint:paralleltest // uses t.Chdir/t.Setenv
+	// The connection's team belongs to its token; an --api-key/BRUIN_CLOUD_API_KEY token skips it.
+	gotTeam, present := runCloudProjectsListCapturingTeam(t, configWithConnectionTeamYML)
+	assert.True(t, present)
+	assert.Equal(t, "acme-corp", gotTeam)
 }
 
 func TestAPIErrorHint(t *testing.T) {

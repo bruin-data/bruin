@@ -1424,10 +1424,18 @@ func writeCloudQueryConfig(t *testing.T, bruinConnections string) string {
 
 func runCloudQuery(t *testing.T, configPath string, extraArgs ...string) (string, error) {
 	t.Helper()
-	var authorization string
+	authorization, _, err := runCloudQueryCapturingTeam(t, configPath, extraArgs...)
+	return authorization, err
+}
+
+// runCloudQueryCapturingTeam is runCloudQuery that also returns the X-Bruin-Team header sent.
+func runCloudQueryCapturingTeam(t *testing.T, configPath string, extraArgs ...string) (string, string, error) {
+	t.Helper()
+	var authorization, team string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/connection-sets/9/query", r.URL.Path)
 		authorization = r.Header.Get("Authorization")
+		team = r.Header.Get("X-Bruin-Team")
 		_ = json.NewEncoder(w).Encode(map[string]any{"columns": []string{"n"}, "rows": [][]any{{1}}})
 	}))
 	t.Cleanup(server.Close)
@@ -1439,7 +1447,7 @@ func runCloudQuery(t *testing.T, configPath string, extraArgs ...string) (string
 	cmd := Query()
 	cmd.ExitErrHandler = func(context.Context, *cli.Command, error) {}
 	err := cmd.Run(t.Context(), args)
-	return authorization, err
+	return authorization, team, err
 }
 
 func TestCloudQueryRequiresConnectionSetID(t *testing.T) { //nolint:paralleltest // uses t.Setenv
@@ -1475,6 +1483,18 @@ func TestCloudQueryAPIKey(t *testing.T) { //nolint:paralleltest // uses t.Setenv
 			assert.Equal(t, tt.authorization, authorization)
 		})
 	}
+}
+
+func TestCloudQuerySendsConnectionTeam(t *testing.T) { //nolint:paralleltest // uses t.Setenv
+	bruin := "      bruin:\n        - name: cloud\n          api_token: yml-token\n          team: conn-team\n"
+
+	_, team, err := runCloudQueryCapturingTeam(t, writeCloudQueryConfig(t, bruin))
+	require.NoError(t, err)
+	assert.Equal(t, "conn-team", team)
+
+	_, team, err = runCloudQueryCapturingTeam(t, writeCloudQueryConfig(t, bruin), "--cloud-api-key", "flag-token")
+	require.NoError(t, err)
+	assert.Empty(t, team, "the connection's team only applies with the connection's token")
 }
 
 func TestCloudQuerySoftLimit(t *testing.T) { //nolint:paralleltest // uses t.Setenv

@@ -197,12 +197,13 @@ func loadCloudConfig() (*config.Config, error) {
 	return config.LoadFromFileOrEnv(afero.NewOsFs(), configFilePath)
 }
 
-// resolveTeam picks the team a cloud command acts on, in precedence order:
+// resolveTeam returns the team from config alone, in precedence order:
 //  1. --team flag (explicit; its flag source also covers BRUIN_CLOUD_TEAM)
 //  2. cloud.default_team from the CLI config
-//  3. none — no header is sent and the API resolves the team from the token
+//  3. none
 //
 // An empty --team ("") is treated as unset and falls through to the default.
+// effectiveTeam layers the bruin connection's team between the two.
 func resolveTeam(c *cli.Command) string {
 	if team := c.String("team"); team != "" {
 		return team

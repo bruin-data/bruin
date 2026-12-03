@@ -12,6 +12,7 @@ import (
 
 const (
 	cloudAuthGlobal         = "global"
+	cloudAuthRepo           = "repo"
 	defaultCloudEnvironment = "default"
 )
 
@@ -73,7 +74,7 @@ func resolveCloudAuthWithStore(c *cli.Command, global func() (*cloudauth.Credent
 			if err := cloudauth.CheckDestination(ref.Connection.APIURL, cloudauth.APIURL()); err != nil {
 				return resolvedCloudAuth{}, err
 			}
-			return resolvedCloudAuth{token: ref.Connection.APIToken, source: "repo", connection: ref.Connection.Name, environment: ref.Environment}, nil
+			return resolvedCloudAuth{token: ref.Connection.APIToken, source: cloudAuthRepo, team: ref.Connection.Team, connection: ref.Connection.Name, environment: ref.Environment}, nil
 		}
 	}
 	credential, err := global()
@@ -86,8 +87,21 @@ func resolveCloudAuthWithStore(c *cli.Command, global func() (*cloudauth.Credent
 	return resolvedCloudAuth{}, errors.New("API key is required: run 'bruin cloud login', use --api-key or BRUIN_CLOUD_API_KEY, or configure a bruin connection in .bruin.yml")
 }
 
+// effectiveTeam picks the team a cloud command acts on. An act-as session stays
+// on its own team. Otherwise, in precedence order:
+//  1. --team (or BRUIN_CLOUD_TEAM)
+//  2. the team on the repository's bruin connection
+//  3. cloud.default_team from the CLI config
+//  4. the global login's default team
+//  5. none — the API resolves the team from the token
 func effectiveTeam(c *cli.Command, auth resolvedCloudAuth) string {
 	if auth.source == cloudAuthActAs {
+		return auth.team
+	}
+	if team := c.String("team"); team != "" {
+		return team
+	}
+	if auth.source == cloudAuthRepo && auth.team != "" {
 		return auth.team
 	}
 	if team := resolveTeam(c); team != "" {
