@@ -272,6 +272,32 @@ func TestOperatorDoesNotCreateTableForAssetWithPreHooks(t *testing.T) {
 	assert.Contains(t, out, "Run it once with --full-refresh to create the table.")
 }
 
+type hookCheckingOperator struct {
+	recordingOperator
+	reason string
+}
+
+func (h *hookCheckingOperator) PreHookBlocker(_ context.Context, _ *pipeline.Pipeline, _ *pipeline.Asset) string {
+	return h.reason
+}
+
+func TestOperatorLetsInnerOperatorCheckPreHooks(t *testing.T) {
+	t.Parallel()
+
+	asset := incrementalAsset(pipeline.MaterializationStrategyMerge)
+	asset.Hooks = pipeline.Hooks{Pre: []pipeline.Hook{{Query: "SET insert_timeout = 28800"}}}
+
+	inner := &hookCheckingOperator{}
+	run(t, wrap(t, inner, connections{"warehouse": &fakeChecker{exists: false}}), asset, false)
+	require.Len(t, inner.assets, 1)
+	assert.True(t, inner.assets[0].IsFirstRun())
+
+	inner = &hookCheckingOperator{reason: "its pre hooks run USE"}
+	out := run(t, wrap(t, inner, connections{"warehouse": &fakeChecker{exists: false}}), asset, false)
+	assert.Equal(t, []*pipeline.Asset{asset}, inner.assets)
+	assert.Contains(t, out, "Table 'analytics.orders' does not exist yet, but its pre hooks run USE. Run it once with --full-refresh to create the table.")
+}
+
 type blockingOperator struct {
 	recordingOperator
 	reason string

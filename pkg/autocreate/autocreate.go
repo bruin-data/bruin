@@ -53,6 +53,16 @@ type FirstRunBlocker interface {
 	FirstRunBlocker(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) string
 }
 
+// PreHookChecker is implemented by operators that can tell which pre hooks
+// leave the table where the check looked, for example hooks that only set
+// session variables. Without it, any pre hook keeps the asset out of first runs.
+type PreHookChecker interface {
+	// PreHookBlocker returns why the asset's pre hooks can change where its
+	// table is created, or "" when they cannot. It gets the same arguments as
+	// FirstRunBlocker, so hooks render the way the first run renders them.
+	PreHookBlocker(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) string
+}
+
 // Operator runs an incremental asset as a full refresh when its table does not
 // exist yet, and runs every other task unchanged.
 type Operator struct {
@@ -127,7 +137,13 @@ func (o *Operator) firstRunBlocker(ctx context.Context, p *pipeline.Pipeline, as
 		// A pre hook runs after the check and can move the asset to another
 		// database or schema, for example with USE or SET search_path, where a
 		// table by that name may exist. Creating it could replace that table.
-		return "the asset has pre hooks, which can change where it is created"
+		checker, ok := o.inner.(PreHookChecker)
+		if !ok {
+			return "the asset has pre hooks, which can change where it is created"
+		}
+		if reason := checker.PreHookBlocker(ctx, p, asset); reason != "" {
+			return reason
+		}
 	}
 	if blocker, ok := o.inner.(FirstRunBlocker); ok {
 		return blocker.FirstRunBlocker(ctx, p, asset)
