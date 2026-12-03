@@ -180,7 +180,8 @@ func (p *VaultMovePlan) sortSettings(entry *yaml.Node, connType string, structTy
 	flat := flattenYAML(entry)
 	for i := 0; i+1 < len(flat.Content); i += 2 {
 		if key := flat.Content[i].Value; !own[key] {
-			p.Stays = append(p.Stays, VaultMoveSetting{Name: key, Reason: sharedInFile})
+			field, known := yamlStructField(structType, key)
+			p.Stays = append(p.Stays, VaultMoveSetting{Name: key, Secret: known && field.Tag.Get("sensitive") == "true", Reason: sharedInFile})
 		}
 	}
 }

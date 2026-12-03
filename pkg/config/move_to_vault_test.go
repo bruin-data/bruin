@@ -73,6 +73,7 @@ default_environment: dev
 base: &base
   project_id: shared-project
   location: EU
+  service_account_json: '{"type": "shared"}'
 environments:
   dev:
     connections:
@@ -80,19 +81,16 @@ environments:
         - name: bq
           <<: *base
           service_account_file: /keys/bq.json
-          service_account_json: '{"type": "service_account"}'
           location: US
 `)
 	plan, err := cfg.PlanVaultMove("dev", "bq", "op://lessmore_dev")
 	require.NoError(t, err)
 
-	assert.Equal(t, []VaultMoveSetting{
-		{Name: "service_account_json", Secret: true},
-		{Name: "location"},
-	}, plan.Moves)
+	assert.Equal(t, []VaultMoveSetting{{Name: "location"}}, plan.Moves)
 	assert.Equal(t, []VaultMoveSetting{
 		{Name: "service_account_file", Reason: "it makes Bruin use a file, folder or login on this machine"},
 		{Name: "project_id", Reason: sharedInFile},
+		{Name: "service_account_json", Secret: true, Reason: sharedInFile},
 	}, plan.Stays)
 }
 
