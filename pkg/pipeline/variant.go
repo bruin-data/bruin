@@ -525,6 +525,11 @@ func renderAssetStrings(render RenderFunc, a *Asset) error {
 			return err
 		}
 	}
+	for i, column := range a.StarRocks.OrderBy {
+		if a.StarRocks.OrderBy[i], err = maybeRender(render, fmt.Sprintf("asset[%s].starrocks.order_by[%d]", originalName, i), column); err != nil {
+			return err
+		}
+	}
 	for key, value := range a.StarRocks.Properties {
 		if a.StarRocks.Properties[key], err = maybeRender(render, fmt.Sprintf("asset[%s].starrocks.properties[%s]", originalName, key), value); err != nil {
 			return err

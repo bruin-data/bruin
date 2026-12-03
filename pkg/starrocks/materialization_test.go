@@ -600,6 +600,110 @@ func TestMaterializer_Render(t *testing.T) {
 				"PROPERTIES (\"replication_num\" = \"1\");",
 		},
 		{
+			name: "ddl emits the sort key separately from the primary key",
+			asset: &pipeline.Asset{
+				Name: "analytics.sessions",
+				Materialization: pipeline.Materialization{
+					Type:     pipeline.MaterializationTypeTable,
+					Strategy: pipeline.MaterializationStrategyDDL,
+				},
+				StarRocks: pipeline.StarRocksConfig{
+					TableModel: "primary_key",
+					OrderBy:    []string{"start_time", "id"},
+				},
+				Columns: []pipeline.Column{
+					{Name: "id", Type: "BIGINT", PrimaryKey: true},
+					{Name: "start_time", Type: "DATETIME"},
+				},
+			},
+			want: "CREATE TABLE IF NOT EXISTS `analytics`.`sessions` (\n" +
+				"`id` BIGINT NOT NULL,\n" +
+				"`start_time` DATETIME\n" +
+				")\n" +
+				"PRIMARY KEY(`id`)\n" +
+				"DISTRIBUTED BY HASH(`id`)\n" +
+				"ORDER BY(`start_time`, `id`)\n" +
+				"PROPERTIES (\"replication_num\" = \"1\");",
+		},
+		{
+			name: "create replace emits the sort key on a table built from the query",
+			asset: &pipeline.Asset{
+				Name: "analytics.sessions",
+				Materialization: pipeline.Materialization{
+					Type:     pipeline.MaterializationTypeTable,
+					Strategy: pipeline.MaterializationStrategyCreateReplace,
+				},
+				StarRocks: pipeline.StarRocksConfig{
+					TableModel: "primary_key",
+					Keys:       []string{"id"},
+					Buckets:    4,
+					OrderBy:    []string{"start_time"},
+				},
+			},
+			query: "SELECT id, start_time FROM staging",
+			want: "DROP TABLE IF EXISTS `analytics`.`sessions`;\n" +
+				"CREATE TABLE `analytics`.`sessions`\n" +
+				"PRIMARY KEY(`id`)\n" +
+				"DISTRIBUTED BY HASH(`id`) BUCKETS 4\n" +
+				"ORDER BY(`start_time`)\n" +
+				"PROPERTIES (\"replication_num\" = \"1\")\n" +
+				"AS\n" +
+				"SELECT id, start_time FROM staging;",
+		},
+		{
+			name: "create replace builds a typed table when only the sort key is set",
+			asset: &pipeline.Asset{
+				Name: "analytics.events",
+				Materialization: pipeline.Materialization{
+					Type:     pipeline.MaterializationTypeTable,
+					Strategy: pipeline.MaterializationStrategyCreateReplace,
+				},
+				StarRocks: pipeline.StarRocksConfig{OrderBy: []string{"event_time"}},
+				Columns: []pipeline.Column{
+					{Name: "id", Type: "INT"},
+					{Name: "event_time", Type: "DATETIME"},
+				},
+			},
+			query: "SELECT id, event_time FROM staging",
+			want: "DROP TABLE IF EXISTS `analytics`.`events`;\n" +
+				"CREATE TABLE `analytics`.`events` (\n" +
+				"`id` INT,\n" +
+				"`event_time` DATETIME\n" +
+				")\n" +
+				"DUPLICATE KEY(`id`)\n" +
+				"DISTRIBUTED BY HASH(`id`)\n" +
+				"ORDER BY(`event_time`)\n" +
+				"PROPERTIES (\"replication_num\" = \"1\");\n" +
+				"INSERT INTO `analytics`.`events` (`id`, `event_time`)\n" +
+				"SELECT id, event_time FROM staging;",
+		},
+		{
+			name: "ddl rejects sort key columns that are not declared columns",
+			asset: &pipeline.Asset{
+				Name: "analytics.orders",
+				Materialization: pipeline.Materialization{
+					Type:     pipeline.MaterializationTypeTable,
+					Strategy: pipeline.MaterializationStrategyDDL,
+				},
+				StarRocks: pipeline.StarRocksConfig{OrderBy: []string{"missing"}},
+				Columns:   []pipeline.Column{{Name: "id", Type: "INT"}},
+			},
+			wantErr: "starrocks order_by column \"missing\" is not one of the asset's `columns`",
+		},
+		{
+			name: "create replace rejects empty sort key columns",
+			asset: &pipeline.Asset{
+				Name: "analytics.orders",
+				Materialization: pipeline.Materialization{
+					Type:     pipeline.MaterializationTypeTable,
+					Strategy: pipeline.MaterializationStrategyCreateReplace,
+				},
+				StarRocks: pipeline.StarRocksConfig{OrderBy: []string{" "}},
+			},
+			query:   "SELECT id FROM staging",
+			wantErr: "starrocks order_by columns cannot be empty",
+		},
+		{
 			name: "ddl rejects keys that are not declared columns",
 			asset: &pipeline.Asset{
 				Name: "analytics.orders",
