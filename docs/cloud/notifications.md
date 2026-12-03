@@ -91,7 +91,7 @@ These destinations receive JSON via HTTP POST. The examples below show a failed 
 ```json
 {
   "pipeline": "daily-orders",
-  "project_name": "Production Analytics",
+  "project_id": "project-123",
   "asset": null,
   "column": null,
   "check": null,
@@ -104,7 +104,7 @@ These destinations receive JSON via HTTP POST. The examples below show a failed 
 | Field | Meaning |
 | --- | --- |
 | `pipeline` | Pipeline name. |
-| `project_name` | Project display name, or `null` if unavailable. |
+| `project_id` | Project identifier, also used in Bruin URLs. |
 | `asset` | Asset name, or `null` for pipeline run events. |
 | `column` | Column name for column checks; otherwise `null`. |
 | `check` | Check ID for check events; otherwise `null`. |
@@ -122,7 +122,7 @@ Grafana receives the same payload as Webhook, including `run_url`. Use these fie
 ```json
 {
   "pipeline": "daily-orders",
-  "project_name": "Production Analytics",
+  "project_id": "project-123",
   "asset": null,
   "column": null,
   "check": null,
