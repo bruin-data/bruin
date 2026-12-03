@@ -281,6 +281,7 @@ func TestConditionalSQLDependencyInference(t *testing.T) {
 		"assets/consumer.sql":      "-- @bruin.name: result\nSELECT * FROM {% if full_refresh %}raw.history{% else %}raw.live{% endif %}",
 		"assets/incremental.sql":   "/* @bruin\nname: incremental\nmaterialization: {type: table, strategy: append}\n@bruin */\nSELECT * FROM {% if full_refresh %}raw.history{% else %}raw.live{% endif %}",
 		"assets/pg.sql":            "/* @bruin\nname: pg_incremental\ntype: pg.sql\nmaterialization: {type: table, strategy: append}\n@bruin */\nSELECT * FROM {% if full_refresh %}raw.history{% else %}raw.live{% endif %}",
+		"assets/starrocks.sql":     "/* @bruin\nname: starrocks_incremental\ntype: starrocks.sql\nmaterialization: {type: table, strategy: append}\nhooks:\n  pre:\n    - query: SET insert_timeout = 28800\n@bruin */\nSELECT * FROM {% if full_refresh %}raw.history{% else %}raw.live{% endif %}",
 		"assets/dremio.sql":        "/* @bruin\nname: dremio_incremental\ntype: dremio.sql\nmaterialization: {type: table, strategy: append}\n@bruin */\nSELECT * FROM {% if full_refresh %}raw.history{% else %}raw.live{% endif %}",
 	})
 	for _, tc := range []struct {
@@ -297,6 +298,7 @@ func TestConditionalSQLDependencyInference(t *testing.T) {
 		}
 		require.Equal(t, want, pl.GetAssetByName("incremental").GetUpstream())
 		require.Equal(t, want, pl.GetAssetByName("pg_incremental").GetUpstream())
+		require.Equal(t, want, pl.GetAssetByName("starrocks_incremental").GetUpstream())
 		// Dremio runs never switch to the first-run query.
 		require.Equal(t, []*pipeline.Asset{pl.GetAssetByName(tc.want)}, pl.GetAssetByName("dremio_incremental").GetUpstream())
 	}
