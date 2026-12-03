@@ -50,18 +50,23 @@ func WriteYaml(fs afero.Fs, path string, content interface{}) error {
 func WriteSecretFile(fs afero.Fs, path string, data []byte) error {
 	// A symlinked file, such as a shared config, is replaced where it lives so the link keeps pointing at it.
 	if fs.Name() == "OsFs" {
-		if target, err := filepath.EvalSymlinks(path); err == nil {
-			path = target
+		target, err := linkTarget(path)
+		if err != nil {
+			return err
 		}
+		path = target
 	}
 	mode := os.FileMode(0o600)
 	if info, err := fs.Stat(path); err == nil {
 		mode = info.Mode().Perm()
 	}
 	tmp, err := afero.TempFile(fs, filepath.Dir(path), "."+filepath.Base(path)+".*")
-	if err != nil {
-		// A folder that can't take a new file may still let the file itself be rewritten.
+	if errors.Is(err, os.ErrPermission) {
+		// A folder the user can't add files to may still let the file itself be rewritten.
 		return afero.WriteFile(fs, path, data, mode)
+	}
+	if err != nil {
+		return err
 	}
 	_, err = tmp.Write(data)
 	if closeErr := tmp.Close(); err == nil {
@@ -77,6 +82,25 @@ func WriteSecretFile(fs afero.Fs, path string, data []byte) error {
 		_ = fs.Remove(tmp.Name())
 	}
 	return err
+}
+
+// linkTarget follows path's symlinks to the file they name, even one that doesn't exist yet.
+func linkTarget(path string) (string, error) {
+	for range 40 {
+		info, err := os.Lstat(path)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			return path, nil //nolint:nilerr // a missing file is the target itself
+		}
+		target, err := os.Readlink(path)
+		if err != nil {
+			return "", err
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(path), target)
+		}
+		path = target
+	}
+	return "", errors.Errorf("%s: too many symlinks", path)
 }
 
 // WriteSecretYaml is WriteYaml for files that may hold credentials.

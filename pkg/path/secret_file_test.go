@@ -172,3 +172,64 @@ func TestWriteSecretFileRewritesInPlaceWhenTheFolderTakesNoNewFile(t *testing.T)
 	require.NoError(t, err)
 	require.Equal(t, "new\n", string(got))
 }
+
+func TestWriteSecretFileCreatesTheTargetOfADanglingSymlink(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == osWindows {
+		t.Skip("creating symlinks needs extra rights on Windows")
+	}
+
+	shared := filepath.Join(t.TempDir(), "shared.yml")
+	link := filepath.Join(t.TempDir(), ".bruin.yml")
+	require.NoError(t, os.Symlink(shared, link))
+
+	require.NoError(t, WriteSecretFile(afero.NewOsFs(), link, []byte("new\n")))
+
+	info, err := os.Lstat(link)
+	require.NoError(t, err)
+	require.NotZero(t, info.Mode()&os.ModeSymlink, "the link is still a link")
+	got, err := os.ReadFile(shared)
+	require.NoError(t, err)
+	require.Equal(t, "new\n", string(got))
+}
+
+func TestWriteSecretFileRefusesASymlinkLoop(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == osWindows {
+		t.Skip("creating symlinks needs extra rights on Windows")
+	}
+
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	require.NoError(t, os.Symlink(b, a))
+	require.NoError(t, os.Symlink(a, b))
+
+	require.ErrorContains(t, WriteSecretFile(afero.NewOsFs(), a, []byte("new\n")), "too many symlinks")
+	info, err := os.Lstat(a)
+	require.NoError(t, err)
+	require.NotZero(t, info.Mode()&os.ModeSymlink)
+}
+
+// diskFull is a full disk: no new file can be created, and an existing file opens but can't be written.
+type diskFull struct{ afero.Fs }
+
+//nolint:ireturn // it implements afero.Fs.
+func (f diskFull) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	if flag&os.O_EXCL != 0 {
+		return nil, errors.New("no space left on device")
+	}
+	file, err := f.Fs.OpenFile(name, flag, perm)
+	return failingFile{file}, err
+}
+
+func TestWriteSecretFileLeavesTheOriginalWhenNoFileCanBeCreated(t *testing.T) {
+	t.Parallel()
+
+	fs := afero.NewMemMapFs()
+	require.NoError(t, afero.WriteFile(fs, "/project/.bruin.yml", []byte("original\n"), 0o600))
+
+	require.ErrorContains(t, WriteSecretFile(diskFull{fs}, "/project/.bruin.yml", []byte("new\n")), "no space left on device")
+	got, err := afero.ReadFile(fs, "/project/.bruin.yml")
+	require.NoError(t, err)
+	require.Equal(t, "original\n", string(got))
+}
