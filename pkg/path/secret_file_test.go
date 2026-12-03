@@ -233,3 +233,30 @@ func TestWriteSecretFileLeavesTheOriginalWhenNoFileCanBeCreated(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "original\n", string(got))
 }
+
+func TestWriteSecretFileFollowsARelativeLinkFromTheRealFolder(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == osWindows {
+		t.Skip("creating symlinks needs extra rights on Windows")
+	}
+
+	base := t.TempDir()
+	project := filepath.Join(base, "srv", "project")
+	require.NoError(t, os.MkdirAll(project, 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(base, "work"), 0o755))
+	require.NoError(t, os.Symlink(project, filepath.Join(base, "work", "current")))
+	require.NoError(t, os.WriteFile(filepath.Join(base, "srv", "shared.yml"), []byte("old\n"), 0o600))
+	require.NoError(t, os.Symlink("../shared.yml", filepath.Join(project, ".bruin.yml")))
+
+	path := filepath.Join(base, "work", "current", ".bruin.yml")
+	read, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "old\n", string(read))
+
+	require.NoError(t, WriteSecretFile(afero.NewOsFs(), path, []byte("new\n")))
+
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "new\n", string(got), "the file that is read is the one that was saved")
+	require.NoFileExists(t, filepath.Join(base, "work", "shared.yml"))
+}
