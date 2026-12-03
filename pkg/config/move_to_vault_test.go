@@ -28,12 +28,12 @@ environments:
         - name: analytics_pg
           host: dev-db.lessmore.io
           port: 5432
-          username: bruin
+          username: !!binary YnJ1aW4=
           password: sup3r-s3cret
           database: analytics
           ssl_mode: require
           max_concurrent_assets: 4
-          use_cloud: false
+          use_cloud: true
           schema: ${PG_SCHEMA}
           read_only: false
           bruin_extra: ignored
@@ -52,12 +52,11 @@ func TestPlanVaultMoveSortsEverySettingWrittenInTheFile(t *testing.T) {
 	assert.Equal(t, []VaultMoveSetting{
 		{Name: "host"},
 		{Name: "port"},
-		{Name: "username"},
 		{Name: "password", Secret: true},
 		{Name: "database"},
-		{Name: "read_only"},
-	}, plan.Moves)
+	}, plan.Moves, "read_only: false is the same as not set")
 	assert.Equal(t, []VaultMoveSetting{
+		{Name: "username", Reason: "it uses the YAML tag !!binary"},
 		{Name: "ssl_mode", Reason: "it controls how the connection is secured"},
 		{Name: "max_concurrent_assets", Reason: "Bruin reads it before opening any connection"},
 		{Name: "use_cloud", Reason: "Bruin reads it before opening any connection"},
@@ -163,6 +162,42 @@ environments:
 			t.Parallel()
 			_, err := cfg.PlanVaultMove(tc.env, tc.conn, tc.vault)
 			require.ErrorContains(t, err, tc.err)
+		})
+	}
+}
+
+func TestPlanVaultMoveRefusesAnEntryReachedThroughASharedParent(t *testing.T) {
+	t.Parallel()
+
+	for name, content := range map[string]string{
+		"shared environment": `
+default_environment: dev
+environments:
+  dev: &dev
+    connections:
+      postgres:
+        - name: pg
+          password: s3cret
+  prod: *dev
+`,
+		"shared list": `
+default_environment: dev
+environments:
+  dev:
+    connections:
+      postgres: &pgs
+        - name: pg
+          password: s3cret
+  prod:
+    connections:
+      postgres: *pgs
+`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cfg := loadForMove(t, content)
+			_, err := cfg.PlanVaultMove("dev", "pg", "op://lessmore_dev")
+			require.ErrorContains(t, err, sharedInFile)
 		})
 	}
 }
@@ -301,7 +336,7 @@ func TestMoveToVaultLeavesTheFileWhenTheItemDoesNotMatch(t *testing.T) {
 	plan, err := cfg.PlanVaultMove("dev", "analytics_pg", "op://lessmore_dev")
 	require.NoError(t, err)
 	err = cfg.MoveToVault(t.Context(), plan)
-	require.ErrorContains(t, err, "the new item doesn't hold the same value for password")
+	require.ErrorContains(t, err, "the new item doesn't give the same value for password")
 	require.ErrorContains(t, err, "/project/.bruin.yml was not changed, and op://lessmore_dev/dev_analytics_pg holds a copy of the moved settings")
 	assert.NotContains(t, err.Error(), "sup3r-s3cret")
 
@@ -310,19 +345,49 @@ func TestMoveToVaultLeavesTheFileWhenTheItemDoesNotMatch(t *testing.T) {
 	assert.Equal(t, moveFile, string(saved))
 }
 
-func TestMoveToVaultLeavesAFileChangedDuringTheMove(t *testing.T) {
+func TestMoveToVaultLeavesAFileChangedBeforeOrDuringTheMove(t *testing.T) {
 	t.Parallel()
-	cfg, _ := movingConfig(t, nil)
-	plan, err := cfg.PlanVaultMove("dev", "analytics_pg", "op://lessmore_dev")
-	require.NoError(t, err)
-
 	edited := moveFile + "# edited by hand\n"
-	require.NoError(t, afero.WriteFile(cfg.fs, "/project/.bruin.yml", []byte(edited), 0o600))
-	require.ErrorContains(t, cfg.MoveToVault(t.Context(), plan), "the config file changed while the settings were being moved")
 
-	saved, err := afero.ReadFile(cfg.fs, "/project/.bruin.yml")
-	require.NoError(t, err)
-	assert.Equal(t, edited, string(saved))
+	t.Run("before", func(t *testing.T) {
+		t.Parallel()
+		cfg, writer := movingConfig(t, nil)
+		plan, err := cfg.PlanVaultMove("dev", "analytics_pg", "op://lessmore_dev")
+		require.NoError(t, err)
+		require.NoError(t, afero.WriteFile(cfg.fs, "/project/.bruin.yml", []byte(edited), 0o600))
+
+		require.ErrorContains(t, cfg.MoveToVault(t.Context(), plan), "the config file changed since it was read")
+		assert.Empty(t, writer.created, "nothing is created from a stale plan")
+		saved, err := afero.ReadFile(cfg.fs, "/project/.bruin.yml")
+		require.NoError(t, err)
+		assert.Equal(t, edited, string(saved))
+	})
+
+	t.Run("during", func(t *testing.T) {
+		t.Parallel()
+		cfg, writer := movingConfig(t, nil)
+		writer.tamper = func(map[string]string) {
+			require.NoError(t, afero.WriteFile(cfg.fs, "/project/.bruin.yml", []byte(edited), 0o600))
+		}
+		plan, err := cfg.PlanVaultMove("dev", "analytics_pg", "op://lessmore_dev")
+		require.NoError(t, err)
+
+		err = cfg.MoveToVault(t.Context(), plan)
+		require.ErrorContains(t, err, "the config file changed since it was read")
+		require.ErrorContains(t, err, "op://lessmore_dev/dev_analytics_pg holds a copy of the moved settings")
+		saved, err := afero.ReadFile(cfg.fs, "/project/.bruin.yml")
+		require.NoError(t, err)
+		assert.Equal(t, edited, string(saved))
+	})
+}
+
+func TestMoveToVaultRefusesAPlanWithoutValues(t *testing.T) {
+	t.Parallel()
+	cfg, writer := movingConfig(t, nil)
+	plan := &VaultMovePlan{Environment: "dev", Name: "analytics_pg", Type: "postgres", Link: "op://lessmore_dev/dev_analytics_pg", Moves: []VaultMoveSetting{{Name: "password"}}}
+
+	require.ErrorContains(t, cfg.MoveToVault(t.Context(), plan), "the plan has no values to move")
+	assert.Empty(t, writer.created)
 }
 
 func TestMoveToVaultNeedsAProviderThatCreatesItems(t *testing.T) {

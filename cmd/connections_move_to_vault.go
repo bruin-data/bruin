@@ -105,7 +105,7 @@ func MoveConnectionToVault() *cli.Command {
 
 			if !c.Bool("yes") {
 				if output == "json" || !term.IsTerminal(int(os.Stdin.Fd())) { //nolint:gosec // G115: safe uintptr->int for terminal check
-					printErrorForOutput(output, errors.New("pass --yes to move without asking, after checking the plan with --dry-run"))
+					printErrorForOutput(output, errors.New("moving creates a 1Password item and edits the config file, so it needs a confirmation: check the plan with --dry-run, then add --yes"))
 					return cli.Exit("", 1)
 				}
 				printVaultMovePlan(os.Stdout, plan)
@@ -121,7 +121,7 @@ func MoveConnectionToVault() *cli.Command {
 			}
 
 			if output == "json" {
-				js, err := json.Marshal(map[string]string{"status": "success", "bruin_external_vault": plan.Link})
+				js, err := json.Marshal(map[string]any{"status": "success", "bruin_external_vault": plan.Link, "warnings": plan.Warnings})
 				if err != nil {
 					printErrorJSON(err)
 					return cli.Exit("", 1)
@@ -130,6 +130,9 @@ func MoveConnectionToVault() *cli.Command {
 				return nil
 			}
 			fmt.Printf("Moved '%s' to %s and linked it in %s\n", plan.Name, plan.Link, configFilePath)
+			for _, warning := range plan.Warnings {
+				fmt.Printf("Warning: %s\n", warning)
+			}
 			return nil
 		},
 	}

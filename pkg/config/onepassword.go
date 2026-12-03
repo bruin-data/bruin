@@ -97,6 +97,9 @@ func (onePasswordCLI) itemTitles(ctx context.Context, vault string) ([]string, e
 	var items []struct {
 		Title string `json:"title"`
 	}
+	if len(bytes.TrimSpace(stdout)) == 0 {
+		return nil, nil
+	}
 	if err := json.Unmarshal(stdout, &items); err != nil {
 		return nil, errors.New("could not parse the output of op item list")
 	}

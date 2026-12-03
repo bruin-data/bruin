@@ -129,22 +129,24 @@ func (c *Config) connectionEntry(environment, connType, name string) (*yaml.Node
 		return nil, errors.New("could not read the configuration file")
 	}
 
+	// Saving writes shared text out in full, so an entry reached through an anchor would keep its settings elsewhere.
+	shared := errors.New(sharedInFile + "; give it its own entry before moving it")
 	node := doc.Content[0]
 	for _, key := range []string{"environments", environment, "connections", connType} {
-		if node == nil || node.Kind != yaml.MappingNode {
-			return nil, errors.New(sharedInFile + "; give it its own entry before moving it")
+		if node == nil || node.Kind != yaml.MappingNode || node.Anchor != "" {
+			return nil, shared
 		}
 		node = mappingValue(node, key)
 	}
-	if node == nil || node.Kind != yaml.SequenceNode {
-		return nil, errors.New(sharedInFile + "; give it its own entry before moving it")
+	if node == nil || node.Kind != yaml.SequenceNode || node.Anchor != "" {
+		return nil, shared
 	}
 	for _, entry := range node.Content {
 		if entry.Kind == yaml.MappingNode && entry.Anchor == "" && itemName(entry) == name {
 			return entry, nil
 		}
 	}
-	return nil, errors.New(sharedInFile + "; give it its own entry before moving it")
+	return nil, shared
 }
 
 // sortSettings puts each setting written in the entry into Moves or Stays, in file order.
@@ -161,6 +163,9 @@ func (p *VaultMovePlan) sortSettings(entry *yaml.Node, connType string, structTy
 		}
 
 		field, known := yamlStructField(structType, key.Value)
+		if known && isZeroSetting(value, field.Type) {
+			continue
+		}
 		setting := VaultMoveSetting{Name: key.Value, Secret: known && field.Tag.Get("sensitive") == "true"}
 		switch {
 		case !known:
@@ -175,6 +180,8 @@ func (p *VaultMovePlan) sortSettings(entry *yaml.Node, connType string, structTy
 			setting.Reason = "it controls how the connection is secured"
 		case value.Kind != yaml.ScalarNode || !isYAMLScalarKind(dereferenceType(field.Type).Kind()):
 			setting.Reason = "only single values can be read from an item"
+		case !plainScalarTags[value.ShortTag()]:
+			setting.Reason = "it uses the YAML tag " + value.ShortTag()
 		case configEnvVarRegex.MatchString(value.Value):
 			setting.Reason = "it reads an environment variable, and values in an item are used as they are"
 		}
@@ -196,6 +203,17 @@ func (p *VaultMovePlan) sortSettings(entry *yaml.Node, connType string, structTy
 			p.Stays = append(p.Stays, VaultMoveSetting{Name: key, Secret: known && field.Tag.Get("sensitive") == "true", Reason: sharedInFile})
 		}
 	}
+}
+
+var plainScalarTags = map[string]bool{"!!str": true, "!!int": true, "!!bool": true, "!!float": true}
+
+// isZeroSetting reports whether a value decodes to its setting's zero value, which Bruin treats as not set.
+func isZeroSetting(value *yaml.Node, fieldType reflect.Type) bool {
+	if value.Kind != yaml.ScalarNode {
+		return false
+	}
+	target := reflect.New(dereferenceType(fieldType))
+	return value.Decode(target.Interface()) == nil && target.Elem().IsZero()
 }
 
 // sharedVaultWarnings names the other environments that already link to the vault, whose readers can then read
@@ -249,8 +267,14 @@ func (c *Config) providers() vaultProviders {
 // MoveToVault creates the planned item, reads it back, and only then replaces the moved settings in the config file
 // with the link. A failure after the item exists leaves the file as it was and says where the item is.
 func (c *Config) MoveToVault(ctx context.Context, plan *VaultMovePlan) error {
-	ref, err := parseExternalVaultRef(plan.Link)
+	ref, err := checkNewExternalVaultLink(plan.Type, plan.Link)
 	if err != nil {
+		return err
+	}
+	if len(plan.Moves) == 0 || len(plan.values) != len(plan.Moves) {
+		return errors.New("the plan has no values to move; make it with PlanVaultMove")
+	}
+	if err := c.checkFileUnchanged(); err != nil {
 		return err
 	}
 	vault, item, _ := strings.Cut(ref.path, "/")
@@ -282,7 +306,7 @@ func (c *Config) MoveToVault(ctx context.Context, plan *VaultMovePlan) error {
 		newItem.fields = append(newItem.fields, vaultItemField{label: setting.Name, value: plan.values[setting.Name], secret: setting.Secret})
 	}
 	if err := creator.createItem(ctx, vault, newItem); err != nil {
-		return fmt.Errorf("could not create %s: %w", plan.Link, err)
+		return fmt.Errorf("could not create %s: %w; %s was not changed, but check whether the item exists before trying again", plan.Link, err, c.path)
 	}
 
 	if err := c.linkMovedConnection(ctx, plan, provider, ref); err != nil {
@@ -297,28 +321,63 @@ func (c *Config) linkMovedConnection(ctx context.Context, plan *VaultMovePlan, p
 	if err != nil {
 		return fmt.Errorf("could not read the new item back: %w", err)
 	}
-	var mismatched []string
-	for _, setting := range plan.Moves {
-		if stored[setting.Name] != plan.values[setting.Name] {
-			mismatched = append(mismatched, setting.Name)
-		}
-	}
-	if len(mismatched) > 0 {
-		return fmt.Errorf("the new item doesn't hold the same value for %s", strings.Join(mismatched, ", "))
-	}
-
 	updated, err := c.yamlWithMovedConnection(plan)
 	if err != nil {
 		return err
 	}
+	if err := c.checkMovedConnection(ctx, plan, ref, updated, stored); err != nil {
+		return err
+	}
+	if err := c.checkFileUnchanged(); err != nil {
+		return err
+	}
+	return path2.WriteSecretFile(c.fs, c.path, updated)
+}
+
+func (c *Config) checkFileUnchanged() error {
 	onDisk, err := readConfigYAML(c.fs, c.path)
 	if err != nil {
 		return err
 	}
 	if !bytes.Equal(onDisk, c.rawYAML) {
-		return errors.New("the config file changed while the settings were being moved")
+		return errors.New("the config file changed since it was read; run the command again")
 	}
-	return path2.WriteSecretFile(c.fs, c.path, updated)
+	return nil
+}
+
+// itemFields serves one item's fields, already read.
+type itemFields map[string]string
+
+func (f itemFields) FetchItem(context.Context, externalVaultRef) (map[string]string, error) {
+	return f, nil
+}
+
+// checkMovedConnection loads the updated file, fills the connection from the item as a command would, and checks
+// that every moved setting comes out exactly as it was loaded before the move.
+func (c *Config) checkMovedConnection(ctx context.Context, plan *VaultMovePlan, ref externalVaultRef, updated []byte, stored map[string]string) error {
+	var reloaded Config
+	if err := decodeConfigYAML(updated, &reloaded); err != nil {
+		return fmt.Errorf("the updated config file would not load: %w", err)
+	}
+	conn := reflect.ValueOf(reloaded.Environments[plan.Environment].Connections.GetConnection(plan.Name))
+	link := externalVaultLink{env: plan.Environment, connType: plan.Type, name: plan.Name, ref: ref}
+	if _, err := fillFromExternalVault(ctx, conn, link, itemFields(stored)); err != nil {
+		return fmt.Errorf("the connection would not read the new item: %w", err)
+	}
+
+	before := reflect.ValueOf(c.Environments[plan.Environment].Connections.GetConnection(plan.Name)).Elem()
+	var mismatched []string
+	for _, setting := range plan.Moves {
+		was, _ := yamlFieldValue(before, setting.Name)
+		now, _ := yamlFieldValue(conn.Elem(), setting.Name)
+		if !reflect.DeepEqual(was.Interface(), now.Interface()) {
+			mismatched = append(mismatched, setting.Name)
+		}
+	}
+	if len(mismatched) > 0 {
+		return fmt.Errorf("the new item doesn't give the same value for %s", strings.Join(mismatched, ", "))
+	}
+	return nil
 }
 
 // yamlWithMovedConnection renders the config file as saving writes it, with the moved settings of the connection
