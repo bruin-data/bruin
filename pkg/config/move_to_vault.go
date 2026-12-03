@@ -331,7 +331,7 @@ func (c *Config) linkMovedConnection(ctx context.Context, plan *VaultMovePlan, p
 	if err := c.checkFileUnchanged(); err != nil {
 		return err
 	}
-	return path2.WriteSecretFile(c.fs, c.path, updated)
+	return path2.ReplaceSecretFile(c.fs, c.path, updated)
 }
 
 func (c *Config) checkFileUnchanged() error {

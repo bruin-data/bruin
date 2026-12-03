@@ -1,6 +1,7 @@
 package path
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -68,4 +69,56 @@ func TestWriteYamlKeepsCommittableMode(t *testing.T) {
 	info, err := fs.Stat("pipeline.yml")
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0o644), info.Mode().Perm())
+}
+
+func TestReplaceSecretFileKeepsTheModeAndLeavesNothingBehind(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes are not meaningful on Windows")
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".bruin.yml")
+	require.NoError(t, os.WriteFile(path, []byte("old\n"), 0o640))
+	require.NoError(t, ReplaceSecretFile(afero.NewOsFs(), path, []byte("new\n")))
+
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "new\n", string(got))
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o640), info.Mode().Perm())
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+}
+
+// failingWrites lets files be created but fails every write, like a full disk.
+type failingWrites struct{ afero.Fs }
+
+//nolint:ireturn // it implements afero.Fs.
+func (f failingWrites) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	file, err := f.Fs.OpenFile(name, flag, perm)
+	return failingFile{file}, err
+}
+
+type failingFile struct{ afero.File }
+
+func (failingFile) Write([]byte) (int, error) { return 0, errors.New("no space left on device") }
+
+func TestReplaceSecretFileLeavesTheOriginalWhenWritingFails(t *testing.T) {
+	t.Parallel()
+
+	fs := afero.NewMemMapFs()
+	require.NoError(t, afero.WriteFile(fs, "/project/.bruin.yml", []byte("original\n"), 0o600))
+
+	err := ReplaceSecretFile(failingWrites{fs}, "/project/.bruin.yml", []byte("new\n"))
+	require.ErrorContains(t, err, "no space left on device")
+
+	got, err := afero.ReadFile(fs, "/project/.bruin.yml")
+	require.NoError(t, err)
+	require.Equal(t, "original\n", string(got))
+	entries, err := afero.ReadDir(fs, "/project")
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "the temporary file is removed")
 }
