@@ -204,15 +204,19 @@ func (idx sqlAssetIndex) resolve(ctx context.Context, p *Pipeline, a *Asset, ren
 }
 
 // canBootstrapSQLAsset reports whether a run may switch the asset to its
-// first-run query. Whether that happens depends on the connection and, on some
-// platforms, on the asset's pre hooks, so only platforms whose runs never
-// switch are excluded.
+// first-run query, mirroring autocreate.Operator. Whether a missing table is
+// created is only known from the connection at run time, so only platforms
+// whose runs never switch are excluded. Pre hooks block the first run unless
+// the platform's operator checks them (autocreate.PreHookChecker), which
+// StarRocks does at run time.
 func canBootstrapSQLAsset(a *Asset) bool {
-	switch a.Type {
-	case AssetTypeDremioQuery, AssetTypeMotherduckQuery:
+	switch {
+	case !a.Materialization.LoadsExistingTable():
+		return false
+	case a.Type == AssetTypeDremioQuery || a.Type == AssetTypeMotherduckQuery:
 		return false
 	default:
-		return a.Materialization.LoadsExistingTable()
+		return len(a.Hooks.Pre) == 0 || a.Type == AssetTypeStarRocksQuery
 	}
 }
 
