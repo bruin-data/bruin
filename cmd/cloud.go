@@ -268,7 +268,7 @@ func resolveProjectID(projectID string, listProjects func() ([]bruincloud.Projec
 	}
 }
 
-func printFormattedLogs(result json.RawMessage) {
+func printFormattedLogs(result json.RawMessage, command *cli.Command) {
 	var logResp struct {
 		Project   string `json:"project"`
 		Pipeline  string `json:"pipeline"`
@@ -318,6 +318,13 @@ func printFormattedLogs(result json.RawMessage) {
 		fmt.Printf("More logs: bruin cloud instances logs --project-id %s --pipeline %s --run-id %s --step-id %s --page %d --page-size %d --order %s",
 			quote(logResp.Project), quote(logResp.Pipeline), quote(logResp.RunID), quote(logResp.StepID),
 			logResp.Logs.Pagination.Page+1, logResp.Logs.Pagination.PageSize, logResp.Order)
+		if command != nil {
+			for _, flag := range []string{"team", "environment"} {
+				if value := command.String(flag); value != "" {
+					fmt.Printf(" --%s %s", flag, quote(value))
+				}
+			}
+		}
 		if logResp.TryNumber > 0 {
 			fmt.Printf(" --try-number %d", logResp.TryNumber)
 		}
@@ -2379,7 +2386,7 @@ func cloudInstancesLogs() *cli.Command {
 
 			// When --step-id is given directly, fetch logs for that single step
 			if stepID != "" {
-				return fetchAndPrintLogs(ctx, client, project, pipeline, runID, stepID, "", c.Int("try-number"), output, logOptions)
+				return fetchAndPrintLogs(ctx, c, client, project, pipeline, runID, stepID, "", c.Int("try-number"), output, logOptions)
 			}
 
 			// When --asset is given, resolve steps from the instance details
@@ -2482,7 +2489,7 @@ func cloudInstancesLogs() *cli.Command {
 				if len(allSteps) > 1 && output != "json" {
 					infoPrinter.Printf("=== %s ===\n", s.label)
 				}
-				if err := fetchAndPrintLogs(ctx, client, project, pipeline, runID, s.stepID, s.label, tryNum, output, logOptions); err != nil {
+				if err := fetchAndPrintLogs(ctx, c, client, project, pipeline, runID, s.stepID, s.label, tryNum, output, logOptions); err != nil {
 					return err
 				}
 			}
@@ -2491,7 +2498,7 @@ func cloudInstancesLogs() *cli.Command {
 	}
 }
 
-func fetchAndPrintLogs(ctx context.Context, client *bruincloud.APIClient, project, pipeline, runID, stepID, label string, tryNumber int, output string, options ...bruincloud.LogOptions) error {
+func fetchAndPrintLogs(ctx context.Context, command *cli.Command, client *bruincloud.APIClient, project, pipeline, runID, stepID, label string, tryNumber int, output string, options ...bruincloud.LogOptions) error {
 	result, err := client.GetInstanceLogs(ctx, project, pipeline, runID, stepID, tryNumber, options...)
 	if err != nil {
 		if label != "" {
@@ -2507,7 +2514,7 @@ func fetchAndPrintLogs(ctx context.Context, client *bruincloud.APIClient, projec
 		return nil
 	}
 
-	printFormattedLogs(result)
+	printFormattedLogs(result, command)
 	return nil
 }
 
@@ -2646,7 +2653,7 @@ func cloudInstancesFailedLogs() *cli.Command {
 				}
 
 				infoPrinter.Printf("=== %s / %s ===\n", fs.asset, fs.stepName)
-				printFormattedLogs(logs)
+				printFormattedLogs(logs, c)
 			}
 
 			return nil

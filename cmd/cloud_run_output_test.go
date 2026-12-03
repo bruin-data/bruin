@@ -44,7 +44,7 @@ func TestCloudRunsListFiltersOnServer(t *testing.T) {
 
 func TestPrintFormattedLogsChronological(t *testing.T) { //nolint:paralleltest // Captures process stdout.
 	output, err := captureStdout(t, func() error {
-		printFormattedLogs(json.RawMessage(`{"logs":{"sections":[{"rows":[{"level":"info","message":"Task finished with status: Failed"},{"level":"info","message":"FROM source"},{"level":"info","message":"SELECT *"},{"level":"info","message":"Running Bruin"}]}]}}`))
+		printFormattedLogs(json.RawMessage(`{"logs":{"sections":[{"rows":[{"level":"info","message":"Task finished with status: Failed"},{"level":"info","message":"FROM source"},{"level":"info","message":"SELECT *"},{"level":"info","message":"Running Bruin"}]}]}}`), nil)
 		return nil
 	})
 	require.NoError(t, err)

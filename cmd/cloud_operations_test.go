@@ -124,6 +124,7 @@ func TestCloudLogPaginationAndLatestAttempt(t *testing.T) {
 func TestCloudFailedLogsPaginationHintCanBeRun(t *testing.T) {
 	logCalls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "acme", r.Header.Get("X-Bruin-Team"))
 		switch r.URL.Path {
 		case "/asset-instances-for-run":
 			_, _ = w.Write([]byte(`{"asset_instances":{"orders":{"asset":"orders","steps":{"main":[{"name":"query","stepId":"orders.query","tryNumber":4,"status":"failed"}]}}}}`))
@@ -151,8 +152,9 @@ func TestCloudFailedLogsPaginationHintCanBeRun(t *testing.T) {
 	t.Setenv("BRUIN_CLOUD_BASE_URL", server.URL)
 	t.Setenv("BRUIN_CLOUD_API_KEY", "test-key")
 	t.Chdir(t.TempDir())
-	out, err := runCloudCLI(t, "instances", "failed-logs", "-p", "p", "--pipeline", "daily", "--run-id", "r'1")
+	out, err := runCloudCLI(t, "instances", "failed-logs", "-p", "p", "--pipeline", "daily", "--run-id", "r'1", "--team", "acme", "--environment", "staging")
 	require.NoError(t, err)
+	require.Contains(t, out, "--team 'acme' --environment 'staging'")
 	_, hint, found := strings.Cut(out, "More logs: ")
 	require.True(t, found)
 	args, err := shlex.Split(strings.TrimSpace(hint))
