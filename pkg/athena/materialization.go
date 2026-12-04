@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
@@ -251,9 +252,26 @@ func buildSortedAthenaWithProperties(props map[string]string) []string {
 	slices.Sort(keys)
 	out := make([]string, 0, len(keys))
 	for _, k := range keys {
-		out = append(out, fmt.Sprintf("%s='%s'", k, escapeAthenaString(props[k])))
+		out = append(out, fmt.Sprintf("%s=%s", k, athenaCTASPropertyValue(props[k])))
 	}
 	return out
+}
+
+// athenaCTASPropertyValue formats a CTAS WITH property value. Athena types these properties, so
+// numeric settings such as vacuum_max_snapshot_age_seconds and booleans must be emitted as
+// literals rather than strings; everything else is a quoted string.
+func athenaCTASPropertyValue(value string) string {
+	trimmed := strings.TrimSpace(value)
+	if _, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
+		return trimmed
+	}
+	if _, err := strconv.ParseFloat(trimmed, 64); err == nil && !strings.ContainsAny(trimmed, "eEnNxXpP_") {
+		return trimmed
+	}
+	if strings.EqualFold(trimmed, "true") || strings.EqualFold(trimmed, "false") {
+		return strings.ToLower(trimmed)
+	}
+	return fmt.Sprintf("'%s'", escapeAthenaString(value))
 }
 
 // buildAthenaCTASWithProperties builds the WITH (...) properties of a CTAS statement that writes

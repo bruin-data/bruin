@@ -144,7 +144,7 @@ The top-level `athena:` block configures Athena-specific storage, table layout, 
 | `partitioned_by` | List | `table` | Partition columns or Iceberg partition transforms (e.g. `["day(order_ts)", "region"]`). For Hive `ddl` tables, each partition column must be declared in `columns` with a type. |
 | `bucketed_by` | List | `table` (`hive`) | Hash-bucketing columns (requires `table_type: hive` and `bucket_count`). |
 | `bucket_count` | Integer | `table` (`hive`) | Number of buckets for Hive bucketing. |
-| `table_properties` | Map | `table` | Custom Athena `WITH (...)` / `TBLPROPERTIES (...)` entries. |
+| `table_properties` | Map | `table` | Custom Athena `WITH (...)` / `TBLPROPERTIES (...)` entries. In `WITH (...)`, numeric and boolean values are written as literals (e.g. `vacuum_max_snapshot_age_seconds=86400`); `TBLPROPERTIES` values are always strings. |
 | `workgroup` | String | All `athena.sql` | Per-asset Athena WorkGroup override, also used for the asset's quality checks. |
 | `optimize` | Boolean | `table` (`iceberg`) | Runs `OPTIMIZE <table> REWRITE DATA USING BIN_PACK` after materialization, including `ddl` and SCD2 strategies. |
 | `vacuum` | Boolean | `table` (`iceberg`) | Runs `VACUUM <table>` after materialization. |

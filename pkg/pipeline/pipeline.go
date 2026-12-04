@@ -3868,8 +3868,8 @@ func (b *Builder) SetupDefaultsFromPipeline(ctx context.Context, asset *Asset, f
 	appendMissingStringValues(&asset.Tags, defaults.Tags)
 	appendMissingStringValues(&asset.Domains, defaults.Domains)
 	appendMissingStringValues(&asset.Extends, defaults.Extends)
-	// The asset's own materialization layout aliases take precedence over StarRocks layout defaults,
-	// so they are recorded before the materialization defaults are merged in.
+	// The asset's own materialization layout aliases take precedence over StarRocks and Athena layout
+	// defaults, so they are recorded before the materialization defaults are merged in.
 	assetSetsClusterBy := len(asset.Materialization.ClusterBy) > 0
 	assetSetsPartitionBy := strings.TrimSpace(asset.Materialization.PartitionBy) != ""
 	mergeMaterializationDefaults(&asset.Materialization, defaults.Materialization)
@@ -3908,7 +3908,7 @@ func (b *Builder) SetupDefaultsFromPipeline(ctx context.Context, asset *Asset, f
 		asset.Hooks.Post = append([]Hook(nil), defaults.Hooks.Post...)
 	}
 	mergeSnowflakeDefaults(&asset.Snowflake, defaults.Snowflake)
-	mergeAthenaDefaults(&asset.Athena, defaults.Athena, asset.Materialization.Type != MaterializationTypeView)
+	mergeAthenaDefaults(&asset.Athena, defaults.Athena, asset.Materialization.Type != MaterializationTypeView, assetSetsPartitionBy)
 	mergeBigQueryDefaults(&asset.BigQuery, defaults.BigQuery)
 	if asset.Type == AssetTypeDatabricksQuery {
 		mergeDatabricksDefaults(asset, defaults.Databricks)
@@ -4016,7 +4016,10 @@ func mergeSnowflakeDefaults(target *SnowflakeConfig, defaults SnowflakeConfig) {
 
 // mergeAthenaDefaults applies pipeline-level Athena defaults. Location and workgroup apply to every
 // asset; table storage options only apply when includeTableOptions is set, since views reject them.
-func mergeAthenaDefaults(target *AthenaConfig, defaults AthenaConfig, includeTableOptions bool) {
+//
+// assetSetsPartitionBy reports whether the asset itself sets materialization.partition_by; the
+// default partitioned_by is then skipped, since athena.partitioned_by takes precedence over it.
+func mergeAthenaDefaults(target *AthenaConfig, defaults AthenaConfig, includeTableOptions, assetSetsPartitionBy bool) {
 	applyStringDefault(&target.Location, defaults.Location)
 	applyStringDefault(&target.Workgroup, defaults.Workgroup)
 	if !includeTableOptions {
@@ -4025,7 +4028,7 @@ func mergeAthenaDefaults(target *AthenaConfig, defaults AthenaConfig, includeTab
 	applyStringDefault(&target.TableType, defaults.TableType)
 	applyStringDefault(&target.Format, defaults.Format)
 	applyStringDefault(&target.WriteCompression, defaults.WriteCompression)
-	if len(target.PartitionedBy) == 0 && len(defaults.PartitionedBy) > 0 {
+	if len(target.PartitionedBy) == 0 && len(defaults.PartitionedBy) > 0 && !assetSetsPartitionBy {
 		target.PartitionedBy = append([]string(nil), defaults.PartitionedBy...)
 	}
 	if len(target.BucketedBy) == 0 && len(defaults.BucketedBy) > 0 {

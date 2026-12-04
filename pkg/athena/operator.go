@@ -119,7 +119,7 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	for _, queryString := range materializedQueries {
 		queryObj := &query.Query{Query: queryString}
 		if o.devEnv != nil {
-			queryObj, err = o.devEnv.Modify(ctx, p, t, queryObj)
+			queryObj, err = o.modifyForDevEnv(ctx, p, t, conn, queryObj)
 			if err != nil {
 				return err
 			}
@@ -148,6 +148,21 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	}
 
 	return nil
+}
+
+// connectionDevEnv is implemented by dev environments that can look up schemas through the
+// client the asset runs on.
+type connectionDevEnv interface {
+	ModifyWithConnection(ctx context.Context, p *pipeline.Pipeline, a *pipeline.Asset, conn any, q *query.Query) (*query.Query, error)
+}
+
+// modifyForDevEnv rewrites the query for the developer environment, looking up schemas in the
+// asset's athena.workgroup when one is set.
+func (o BasicOperator) modifyForDevEnv(ctx context.Context, p *pipeline.Pipeline, t *pipeline.Asset, conn Client, q *query.Query) (*query.Query, error) {
+	if withConn, ok := o.devEnv.(connectionDevEnv); ok && assetHasWorkgroup(t) {
+		return withConn.ModifyWithConnection(ctx, p, t, conn, q)
+	}
+	return o.devEnv.Modify(ctx, p, t, q)
 }
 
 type workgroupClient interface {
