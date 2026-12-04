@@ -424,7 +424,7 @@ func unwrapWrittenQuery(parsed *sqlengine.Expr, d *sqlengine.Dialect) (*sqlengin
 // aliasRepeatedProjections names each projection of query whose name another projection shares
 // after the column it writes, so lineage, which traces projections by name, traces each one. A
 // name the query refers to outside its projections (GROUP BY x) is left alone, as renaming it would
-// leave that reference unresolved.
+// leave that reference unresolved. Names compare case-insensitively, which at worst skips a rename.
 func aliasRepeatedProjections(query *sqlengine.Expr, columns []string) {
 	sel := query
 	for sel.IsA(sqlengine.KSetOperation) {
@@ -439,11 +439,11 @@ func aliasRepeatedProjections(query *sqlengine.Expr, columns []string) {
 		if projection.IsStar() {
 			return
 		}
-		count[projection.AliasOrName()]++
+		count[pyLower(projection.AliasOrName())]++
 		isProjection[projection] = true
 	}
 	for column := range sel.FindAll(sqlengine.KColumn) {
-		if column.TableName() != "" || count[column.Name()] < 2 {
+		if column.TableName() != "" || count[pyLower(column.Name())] < 2 {
 			continue
 		}
 		inProjection := false
@@ -454,14 +454,14 @@ func aliasRepeatedProjections(query *sqlengine.Expr, columns []string) {
 			}
 		}
 		if !inProjection {
-			count[column.Name()] = 0
+			count[pyLower(column.Name())] = 0
 		}
 	}
 	projections := make([]*sqlengine.Expr, len(columns))
 	quoted := true
 	for i, projection := range sel.Expressions() {
 		projections[i] = projection
-		if count[projection.AliasOrName()] > 1 {
+		if count[pyLower(projection.AliasOrName())] > 1 {
 			projections[i] = sqlengine.AliasExpr(projection.Unalias(), columns[i], &quoted, true)
 		}
 	}

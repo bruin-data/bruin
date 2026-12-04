@@ -331,7 +331,7 @@ func TestSQLParserColumnLineageContractCreateAndInsert(t *testing.T) {
 		{"bigquery insert without into", "bigquery", "INSERT out.t (order_id, total) SELECT id, amount FROM raw.orders", renamed},
 		{"repeated projection names", "postgres", "INSERT INTO out.t (order_id, total) SELECT id, amount AS id FROM raw.orders", renamed},
 		// A repeated name the query orders by keeps its alias, so the reference still resolves.
-		{"repeated name used in order by", "postgres", "INSERT INTO out.t (order_id, total) SELECT id AS x, id AS x FROM raw.orders ORDER BY x", []ColumnLineage{{"order_id", uc("id", "raw.orders"), ""}, {"total", uc("id", "raw.orders"), ""}}},
+		{"repeated name used in order by", "postgres", "INSERT INTO out.t (order_id, total) SELECT id AS x, id AS x FROM raw.orders ORDER BY X", []ColumnLineage{{"order_id", uc("id", "raw.orders"), ""}, {"total", uc("id", "raw.orders"), ""}}},
 		{"with before insert and in the query", "postgres", "WITH src AS (SELECT id FROM raw.orders) INSERT INTO out.t (order_id) WITH filtered AS (SELECT id FROM src) SELECT id FROM filtered", []ColumnLineage{{"order_id", uc("id", "raw.orders"), ""}}},
 		{"table constraint in column list", "snowflake", "CREATE TABLE out.t (order_id INT, PRIMARY KEY (order_id)) AS SELECT id FROM raw.orders", []ColumnLineage{{"ORDER_ID", uc("ID", "RAW.ORDERS"), ""}}},
 	}
