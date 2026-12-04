@@ -545,6 +545,9 @@ func renderAssetStrings(render RenderFunc, a *Asset) error {
 			return err
 		}
 	}
+	if a.StarRocks.Engine, err = maybeRender(render, fmt.Sprintf("asset[%s].starrocks.engine", originalName), a.StarRocks.Engine); err != nil {
+		return err
+	}
 	if a.StarRocks.TableModel, err = maybeRender(render, fmt.Sprintf("asset[%s].starrocks.table_model", originalName), a.StarRocks.TableModel); err != nil {
 		return err
 	}
@@ -553,14 +556,62 @@ func renderAssetStrings(render RenderFunc, a *Asset) error {
 			return err
 		}
 	}
+	for i, column := range a.StarRocks.DistributedBy {
+		if a.StarRocks.DistributedBy[i], err = maybeRender(render, fmt.Sprintf("asset[%s].starrocks.distributed_by[%d]", originalName, i), column); err != nil {
+			return err
+		}
+	}
+	if a.StarRocks.DistributedType, err = maybeRender(render, fmt.Sprintf("asset[%s].starrocks.distributed_type", originalName), a.StarRocks.DistributedType); err != nil {
+		return err
+	}
+	for i, expr := range a.StarRocks.PartitionBy {
+		if a.StarRocks.PartitionBy[i], err = maybeRender(render, fmt.Sprintf("asset[%s].starrocks.partition_by[%d]", originalName, i), expr); err != nil {
+			return err
+		}
+	}
+	if a.StarRocks.PartitionType, err = maybeRender(render, fmt.Sprintf("asset[%s].starrocks.partition_type", originalName), a.StarRocks.PartitionType); err != nil {
+		return err
+	}
 	for i, column := range a.StarRocks.OrderBy {
 		if a.StarRocks.OrderBy[i], err = maybeRender(render, fmt.Sprintf("asset[%s].starrocks.order_by[%d]", originalName, i), column); err != nil {
 			return err
 		}
 	}
+	for i := range a.StarRocks.Indexes {
+		idx := &a.StarRocks.Indexes[i]
+		if idx.Name, err = maybeRender(render, fmt.Sprintf("asset[%s].starrocks.indexes[%d].name", originalName, i), idx.Name); err != nil {
+			return err
+		}
+		for j, col := range idx.Columns {
+			if idx.Columns[j], err = maybeRender(render, fmt.Sprintf("asset[%s].starrocks.indexes[%d].columns[%d]", originalName, i, j), col); err != nil {
+				return err
+			}
+		}
+		if idx.Type, err = maybeRender(render, fmt.Sprintf("asset[%s].starrocks.indexes[%d].type", originalName, i), idx.Type); err != nil {
+			return err
+		}
+		for key, value := range idx.Properties {
+			if idx.Properties[key], err = maybeRender(render, fmt.Sprintf("asset[%s].starrocks.indexes[%d].properties[%s]", originalName, i, key), value); err != nil {
+				return err
+			}
+		}
+		if idx.Comment, err = maybeRender(render, fmt.Sprintf("asset[%s].starrocks.indexes[%d].comment", originalName, i), idx.Comment); err != nil {
+			return err
+		}
+	}
+	if a.StarRocks.RefreshMethod, err = maybeRender(render, fmt.Sprintf("asset[%s].starrocks.refresh_method", originalName), a.StarRocks.RefreshMethod); err != nil {
+		return err
+	}
 	for key, value := range a.StarRocks.Properties {
 		if a.StarRocks.Properties[key], err = maybeRender(render, fmt.Sprintf("asset[%s].starrocks.properties[%s]", originalName, key), value); err != nil {
 			return err
+		}
+	}
+	for priv, roles := range a.StarRocks.Grants {
+		for i, role := range roles {
+			if roles[i], err = maybeRender(render, fmt.Sprintf("asset[%s].starrocks.grants[%s][%d]", originalName, priv, i), role); err != nil {
+				return err
+			}
 		}
 	}
 	if err := renderRoutingConfig(render, fmt.Sprintf("asset[%s].routing", originalName), a.Routing); err != nil {

@@ -66,22 +66,58 @@ Distribution and partitioning are taken from the standard materialization fields
 
 `partition_by` is emitted verbatim so that expressions work, so it is **not** automatically backtick-quoted. If you partition on a single column whose name is a StarRocks reserved word (e.g. `date`, `value`, `key`), quote it yourself: `partition_by: "`date`"`.
 
-StarRocks-specific layout that has no materialization equivalent is declared under `starrocks`:
+StarRocks-specific layout and materialization options are declared under `starrocks`:
 
 ```yaml
 materialization:
   type: table
   strategy: create+replace
-  cluster_by: [account_id]          # DISTRIBUTED BY HASH(account_id)
-  partition_by: event_date          # PARTITION BY (event_date)
 
 starrocks:
-  table_model: primary_key          # duplicate_key | unique_key | primary_key
+  engine: OLAP                      # optional storage engine
+  table_model: primary_key          # duplicate_key | unique_key | primary_key | aggregate_key
   keys: [account_id]                # key columns, in order
+  distributed_by: [account_id]      # DISTRIBUTED BY HASH(account_id) (materialization.cluster_by also accepted)
+  distributed_type: hash            # hash | random
   buckets: 8                        # StarRocks picks the number when unset
+  partition_by: [event_date]        # PARTITION BY (event_date) (materialization.partition_by also accepted)
+  partition_type: RANGE             # RANGE | LIST | EXPR
   order_by: [event_date]            # sort key, defaults to the key columns
+  indexes:
+    - name: idx_status
+      columns: [status]
+      type: BITMAP
+  dynamic_overwrite: true           # SET dynamic_overwrite = true before INSERT OVERWRITE (truncate+insert)
   properties:
     replication_num: "1"
+  grants:
+    SELECT: [analyst_role]
+```
+
+#### Materialized views (`materialization.type: materialized_view`)
+
+StarRocks supports asynchronous and manual materialized views via `materialization.type: materialized_view`:
+
+```bruin-sql
+/* @bruin
+name: analytics.mv_daily_orders
+type: starrocks.sql
+materialization:
+  type: materialized_view
+starrocks:
+  partition_by:
+    - date_trunc('day', event_ts)
+  distributed_by:
+    - account_id
+  buckets: 8
+  refresh_method: ASYNC EVERY (INTERVAL 1 HOUR)
+  properties:
+    replication_num: "1"
+@bruin */
+
+SELECT account_id, event_ts, COUNT(*) AS order_count
+FROM raw.orders
+GROUP BY 1, 2
 ```
 
 `keys` sets the columns of the table's key clause (`DUPLICATE KEY`, `UNIQUE KEY` or `PRIMARY KEY`). Without it, the key is the columns marked `primary_key: true`, in the order they are declared. Unique and primary key tables require such columns; a duplicate key table created from typed `columns` with none marked uses the first declared column, and one created from the query lets StarRocks choose. `cluster_by` only sets the distribution, never the key. When neither `cluster_by` nor a key is set, `buckets` alone gives `DISTRIBUTED BY RANDOM BUCKETS n`.
