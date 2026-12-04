@@ -13,6 +13,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/query"
 	"github.com/bruin-data/bruin/pkg/spark"
+	"github.com/bruin-data/bruin/pkg/starrocks"
 	"github.com/spf13/afero"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -873,4 +874,45 @@ func TestRenderPlatformSettingsForRenderResolvesDatabricksTemplates(t *testing.T
 	require.Len(t, got, 1)
 	assert.Contains(t, got[0], "USING DELTA")
 	assert.Contains(t, got[0], "LOCATION 's3://lake/root/orders'")
+}
+
+func TestRenderPlatformSettingsForRenderResolvesStarRocksTemplates(t *testing.T) {
+	t.Parallel()
+
+	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
+	pl := &pipeline.Pipeline{
+		Name: "pipe",
+		Variables: pipeline.Variables{
+			"hours":    map[string]any{"type": "string", "default": "2"},
+			"dist_col": map[string]any{"type": "string", "default": "account_id"},
+			"role":     map[string]any{"type": "string", "default": "analyst"},
+		},
+	}
+	asset := &pipeline.Asset{
+		Name: "analytics.mv_orders",
+		Type: pipeline.AssetTypeStarRocksQuery,
+		Materialization: pipeline.Materialization{
+			Type: pipeline.MaterializationTypeMaterializedView,
+		},
+		StarRocks: pipeline.StarRocksConfig{
+			DistributedBy: []string{"{{ var.dist_col }}"},
+			RefreshMethod: "ASYNC EVERY (INTERVAL {{ var.hours }} HOUR)",
+			Grants:        map[string][]string{"SELECT": {"{{ var.role }}"}},
+		},
+	}
+
+	renderer := jinja.NewRendererWithStartEndDatesAndMacros(&start, &end, &start, pl.Name, "your-run-id", pl.Variables.Value(), "")
+	forAsset, err := renderer.CloneForAsset(context.Background(), pl, asset)
+	require.NoError(t, err)
+	require.NoError(t, renderPlatformSettingsForRender(asset, forAsset))
+
+	assert.Equal(t, []string{"account_id"}, asset.StarRocks.DistributedBy)
+	assert.Equal(t, "ASYNC EVERY (INTERVAL 2 HOUR)", asset.StarRocks.RefreshMethod)
+
+	got, err := starrocks.NewMaterializer(false).Render(asset, "SELECT 1")
+	require.NoError(t, err)
+	assert.Contains(t, got, "DISTRIBUTED BY HASH(`account_id`)")
+	assert.Contains(t, got, "REFRESH ASYNC EVERY (INTERVAL 2 HOUR)")
+	assert.Contains(t, got, "TO ROLE analyst;")
 }
