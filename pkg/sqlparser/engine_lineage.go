@@ -234,6 +234,10 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 	if perr != nil {
 		return lineageError("Parse error: " + perr.Error()), nil //nolint:nilerr // reported in the response's errors field
 	}
+	if parsed.IsA(sqlengine.KBlock) {
+		parsed = lastWrittenStatement(parsed, d)
+	}
+	isMerge := parsed.IsA(sqlengine.KMerge)
 	parsed, targetColumns := unwrapWrittenQuery(parsed, d)
 	if !parsed.IsA(sqlengine.KQuery) {
 		return lineageError("Failed to parse query"), nil
@@ -348,6 +352,9 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 			result = append(result, lineageCol{Name: outputName, Upstream: ups, Type: col.typ})
 		}()
 	}
+	if isMerge {
+		result = mergeSameNameColumns(result)
+	}
 	sort.SliceStable(result, func(i, j int) bool { return result[i].Name < result[j].Name })
 
 	nonSelected := []lineageCol{}
@@ -384,10 +391,13 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 	return map[string]any{"columns": columnsOut, "non_selected_columns": nonSelOut, "errors": []string{}}, nil
 }
 
-// unwrapWrittenQuery returns the query a CREATE ... AS or INSERT ... SELECT statement writes, with
-// the names of its column list normalized for d (nil without a list). Other statements are
-// returned unchanged.
+// unwrapWrittenQuery returns the query a CREATE ... AS, INSERT ... SELECT or MERGE statement
+// writes, and the target column each of its projections writes, normalized for d (nil when the
+// projections keep their own names). Other statements are returned unchanged.
 func unwrapWrittenQuery(parsed *sqlengine.Expr, d *sqlengine.Dialect) (*sqlengine.Expr, []string) {
+	if parsed.IsA(sqlengine.KMerge) {
+		return mergeQuery(parsed, d)
+	}
 	if !parsed.IsA(sqlengine.KCreate, sqlengine.KInsert) {
 		return parsed, nil
 	}
@@ -410,12 +420,14 @@ func unwrapWrittenQuery(parsed *sqlengine.Expr, d *sqlengine.Dialect) (*sqlengin
 	}
 	var columns []string
 	if target := parsed.This(); target != nil && target.IsA(sqlengine.KSchema) {
-		for _, column := range sqlengine.NormalizeIdentifiers(target.Copy(), d).Expressions() {
+		var targets []*sqlengine.Expr
+		for _, column := range target.Expressions() {
 			// The list can also hold table constraints, such as PRIMARY KEY (id).
 			if column.IsA(sqlengine.KColumnDef, sqlengine.KIdentifier) {
-				columns = append(columns, column.Name())
+				targets = append(targets, column)
 			}
 		}
+		columns = normalizedNames(targets, d)
 		aliasRepeatedProjections(query, columns)
 	}
 	return query, columns
@@ -466,6 +478,117 @@ func aliasRepeatedProjections(query *sqlengine.Expr, columns []string) {
 		}
 	}
 	sel.Set("expressions", projections)
+}
+
+// mergeQuery returns a query whose projections are the values a MERGE assigns in its UPDATE SET
+// and INSERT ... VALUES clauses, read from the target joined with the source, and the target
+// column each one writes. A MERGE that assigns no values (only DELETE, UPDATE SET * or INSERT *)
+// is returned unchanged.
+func mergeQuery(merge *sqlengine.Expr, d *sqlengine.Dialect) (*sqlengine.Expr, []string) {
+	var targets, values []*sqlengine.Expr
+	for _, when := range merge.ArgE("whens").Expressions() {
+		then := when.ArgE("then")
+		switch {
+		case then.IsA(sqlengine.KUpdate):
+			for _, set := range then.Expressions() {
+				if set.IsA(sqlengine.KEQ) && set.This().IsA(sqlengine.KColumn) {
+					targets = append(targets, set.This())
+					values = append(values, set.Expression())
+				}
+			}
+		case then.IsA(sqlengine.KInsert):
+			columns, rows := then.This(), then.Expression()
+			if columns.IsA(sqlengine.KTuple, sqlengine.KSchema) && rows.IsA(sqlengine.KTuple) &&
+				len(columns.Expressions()) == len(rows.Expressions()) {
+				targets = append(targets, columns.Expressions()...)
+				values = append(values, rows.Expressions()...)
+			}
+		}
+	}
+	if len(values) == 0 {
+		return merge, nil
+	}
+	projections := make([]*sqlengine.Expr, len(values))
+	for i, value := range values {
+		projections[i] = sqlengine.AliasExpr(value, fmt.Sprintf("_merge_%d", i), nil, true)
+	}
+	join := sqlengine.New(sqlengine.KJoin, "this", merge.ArgE("using").Copy())
+	if on := merge.ArgE("on"); on != nil {
+		join.Set("on", on.Copy())
+	} else if using := merge.ArgL("using_cond"); len(using) > 0 {
+		copies := make([]*sqlengine.Expr, len(using))
+		for i, u := range using {
+			copies[i] = u.Copy()
+		}
+		join.Set("using", copies)
+	}
+	query := sqlengine.New(
+		sqlengine.KSelect,
+		"expressions", projections,
+		"from_", sqlengine.New(sqlengine.KFrom, "this", merge.This().Copy()),
+		"joins", []*sqlengine.Expr{join},
+	)
+	if with := merge.ArgE("with_"); with != nil {
+		query.Set("with_", with.Copy())
+	}
+	return query, normalizedNames(targets, d)
+}
+
+// lastWrittenStatement returns the last statement of a script that is a query or writes one, or
+// block when none does. In a script the asset's output is usually what its last such statement
+// writes.
+func lastWrittenStatement(block *sqlengine.Expr, d *sqlengine.Dialect) *sqlengine.Expr {
+	statements := block.Expressions()
+	for i := len(statements) - 1; i >= 0; i-- {
+		if statements[i] == nil {
+			continue
+		}
+		// unwrapWrittenQuery edits the statement it unwraps, so probe a copy.
+		if query, _ := unwrapWrittenQuery(statements[i].Copy(), d); query.IsA(sqlengine.KQuery) {
+			return statements[i]
+		}
+	}
+	return block
+}
+
+// normalizedNames returns the names of columns (identifiers or columns) normalized for d.
+func normalizedNames(columns []*sqlengine.Expr, d *sqlengine.Dialect) []string {
+	names := make([]string, len(columns))
+	for i, column := range columns {
+		names[i] = sqlengine.NormalizeIdentifiers(column.Copy(), d).Name()
+	}
+	return names
+}
+
+// mergeSameNameColumns combines the output columns of a MERGE that write the same target column
+// from several clauses, keeping the first type and every distinct upstream.
+func mergeSameNameColumns(cols []lineageCol) []lineageCol {
+	index := map[string]int{}
+	out := cols[:0]
+	for _, c := range cols {
+		i, ok := index[c.Name]
+		if !ok {
+			index[c.Name] = len(out)
+			out = append(out, c)
+			continue
+		}
+		for _, u := range c.Upstream {
+			if !containsUpstream(out[i].Upstream, u) {
+				out[i].Upstream = append(out[i].Upstream, u)
+			}
+		}
+		sort.SliceStable(out[i].Upstream, func(a, b int) bool { return out[i].Upstream[a].Table < out[i].Upstream[b].Table })
+	}
+	return out
+}
+
+func containsUpstream(ups []UpstreamColumn, u UpstreamColumn) bool {
+	for _, x := range ups {
+		if x == u {
+			return true
+		}
+	}
+	return false
 }
 
 func sortUpstreamByColumnLower(u []UpstreamColumn) {
