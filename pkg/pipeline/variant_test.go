@@ -200,6 +200,49 @@ func TestVariantSet_Validate_TypeChecking(t *testing.T) {
 	})
 }
 
+func TestPipeline_MaterializeVariant_KeepsDatabricksRunTimeExpressions(t *testing.T) {
+	t.Parallel()
+
+	replaceWhere := "dt >= '{{ start_date }}'"
+	pl := &pipeline.Pipeline{
+		Name: "pipe",
+		Variables: pipeline.Variables{
+			"root": map[string]any{"type": "string", "default": "s3://default"},
+		},
+		Variants: pipeline.VariantSet{"client1": {"root": "s3://client1"}},
+		DefaultValues: &pipeline.DefaultValues{
+			Databricks: pipeline.DatabricksConfig{
+				LocationRoot: "{{ var.root }}/tables",
+				ReplaceWhere: replaceWhere,
+			},
+		},
+		Assets: []*pipeline.Asset{{
+			Name: "analytics.orders",
+			Type: pipeline.AssetTypeDatabricksQuery,
+			Databricks: pipeline.DatabricksConfig{
+				LocationRoot: "{{ var.root }}/orders",
+				ReplaceWhere: replaceWhere,
+			},
+		}},
+	}
+
+	// fakeRender fails on any template it cannot resolve, like the build-time variant
+	// renderer does for `{{ start_date }}`.
+	require.NoError(t, pl.MaterializeVariant("client1", makeFakeRenderer))
+
+	assert.Equal(t, "s3://client1/tables", pl.DefaultValues.Databricks.LocationRoot)
+	assert.Equal(t, replaceWhere, pl.DefaultValues.Databricks.ReplaceWhere)
+	assert.Equal(t, "s3://client1/orders", pl.Assets[0].Databricks.LocationRoot)
+	assert.Equal(t, replaceWhere, pl.Assets[0].Databricks.ReplaceWhere)
+
+	// The run-time renderer resolves it later.
+	cfg := pl.Assets[0].Databricks
+	require.NoError(t, pipeline.RenderDatabricksConfig(func(in string) (string, error) {
+		return strings.ReplaceAll(in, "{{ start_date }}", "2024-01-01"), nil
+	}, "analytics.orders", &cfg))
+	assert.Equal(t, "dt >= '2024-01-01'", cfg.ReplaceWhere)
+}
+
 func TestPipeline_MaterializeVariant(t *testing.T) {
 	t.Parallel()
 
@@ -463,6 +506,10 @@ func TestVariantVisitorCoversStringFields(t *testing.T) {
 		// Rendered at execution time with the full Jinja context.
 		"Pipeline.Assets[].Materialization.IncrementalPredicate":      true,
 		"Pipeline.DefaultValues.Materialization.IncrementalPredicate": true,
+		// Databricks replace_where is a SQL predicate that can reference {{ start_date }};
+		// it is rendered at run time by RenderDatabricksConfig.
+		"Pipeline.Assets[].Databricks.ReplaceWhere":      true,
+		"Pipeline.DefaultValues.Databricks.ReplaceWhere": true,
 
 		// Enum-typed strings on Asset.
 		"Pipeline.Assets[].Materialization.Type":                 true,

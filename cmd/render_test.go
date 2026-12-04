@@ -2,11 +2,14 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/bruin-data/bruin/pkg/databricks"
+	"github.com/bruin-data/bruin/pkg/jinja"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/query"
 	"github.com/bruin-data/bruin/pkg/spark"
@@ -830,4 +833,44 @@ func TestModifyExtractor(t *testing.T) {
 			assert.Equal(t, tt.wantQuery, qry[0].Query)
 		})
 	}
+}
+
+func TestRenderPlatformSettingsForRenderResolvesDatabricksTemplates(t *testing.T) {
+	t.Parallel()
+
+	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
+	pl := &pipeline.Pipeline{
+		Name: "pipe",
+		Variables: pipeline.Variables{
+			"format": map[string]any{"type": "string", "default": "delta"},
+			"bucket": map[string]any{"type": "string", "default": "lake"},
+		},
+	}
+	asset := &pipeline.Asset{
+		Name: "analytics.orders",
+		Type: pipeline.AssetTypeDatabricksQuery,
+		Materialization: pipeline.Materialization{
+			Type:     pipeline.MaterializationTypeTable,
+			Strategy: pipeline.MaterializationStrategyCreateReplace,
+		},
+		Databricks: pipeline.DatabricksConfig{
+			FileFormat:   "{{ var.format }}",
+			LocationRoot: "s3://{{ var.bucket }}/root",
+		},
+	}
+
+	renderer := jinja.NewRendererWithStartEndDatesAndMacros(&start, &end, &start, pl.Name, "your-run-id", pl.Variables.Value(), "")
+	forAsset, err := renderer.CloneForAsset(context.Background(), pl, asset)
+	require.NoError(t, err)
+	require.NoError(t, renderPlatformSettingsForRender(asset, forAsset))
+
+	assert.Equal(t, "delta", asset.Databricks.FileFormat)
+	assert.Equal(t, "s3://lake/root", asset.Databricks.LocationRoot)
+
+	got, err := databricks.NewMaterializer(false).Render(asset, "SELECT 1")
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Contains(t, got[0], "USING DELTA")
+	assert.Contains(t, got[0], "LOCATION 's3://lake/root/orders'")
 }

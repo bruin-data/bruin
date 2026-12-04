@@ -487,7 +487,7 @@ func renderAssetStrings(render RenderFunc, a *Asset) error {
 	if a.Athena.Location, err = maybeRender(render, fmt.Sprintf("asset[%s].athena.location", originalName), a.Athena.Location); err != nil {
 		return err
 	}
-	if err = RenderDatabricksConfig(render, originalName, &a.Databricks); err != nil {
+	if err = renderDatabricksBuildTimeConfig(render, originalName, &a.Databricks); err != nil {
 		return err
 	}
 	if a.ClickHouse.Engine, err = maybeRender(render, fmt.Sprintf("asset[%s].clickhouse.engine", originalName), a.ClickHouse.Engine); err != nil {
