@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -102,15 +103,21 @@ func (onePasswordCLI) FetchItem(ctx context.Context, path string) (map[string]st
 
 const maxAttachmentSize = 1 << 20
 
-// readOnePasswordAttachments adds the item's attachments named after a setting to fields, labelled with attachmentPrefix
-// and their name. Others are never downloaded.
+// readOnePasswordAttachments adds to fields, labelled with attachmentPrefix, the item's attachments that are named after
+// a setting or that a key-file field, such as service_account_file, names. A naming field is replaced by its
+// attachment, so it never becomes a path on this machine. Other attachments are never downloaded.
 func readOnePasswordAttachments(ctx context.Context, vault, item string, parsed onePasswordItem, fields map[string]string) error {
 	// IDs always fit in a reference, unlike some names.
 	if parsed.Vault.ID != "" && parsed.ID != "" {
 		vault, item = parsed.Vault.ID, parsed.ID
 	}
+	namedBy, err := attachmentsNamedByFields(parsed, fields)
+	if err != nil {
+		return err
+	}
 	for _, file := range parsed.Files {
-		if !isSettingAttachment(file.Name) {
+		field, isNamed := namedBy[file.Name]
+		if !isNamed && !isSettingAttachment(file.Name) {
 			continue
 		}
 		if file.Size > maxAttachmentSize {
@@ -130,9 +137,39 @@ func readOnePasswordAttachments(ctx context.Context, vault, item string, parsed 
 		if !utf8.Valid(content) {
 			return fmt.Errorf("the attachment %q is not text", file.Name)
 		}
-		fields[attachmentPrefix+file.Name] = string(content)
+		label := attachmentPrefix + file.Name
+		if isNamed {
+			// Labelled after the field, so the attachment sets what a file at that field's path would.
+			delete(fields, field)
+			label = attachmentPrefix + field + filepath.Ext(file.Name)
+		}
+		if _, taken := fields[label]; taken {
+			return fmt.Errorf("the attachment %q and another one set the same setting", file.Name)
+		}
+		fields[label] = string(content)
 	}
 	return nil
+}
+
+// attachmentsNamedByFields maps each attachment that a key-file field names to that field's label.
+func attachmentsNamedByFields(parsed onePasswordItem, fields map[string]string) (map[string]string, error) {
+	files := map[string]bool{}
+	for _, file := range parsed.Files {
+		files[file.Name] = true
+	}
+	namedBy := map[string]string{}
+	for label, value := range fields {
+		key := normalizeLabel(label)
+		value = strings.TrimSpace(value)
+		if !files[value] || !settingNames()[key] || (!strings.HasSuffix(key, "_file") && !strings.HasSuffix(key, "_path")) {
+			continue
+		}
+		if other, ok := namedBy[value]; ok {
+			return nil, fmt.Errorf("the fields %q and %q both name the attachment %q", min(other, label), max(other, label), value)
+		}
+		namedBy[value] = label
+	}
+	return namedBy, nil
 }
 
 // validReferencePart reports whether a name can be written in an op:// reference.

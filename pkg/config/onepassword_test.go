@@ -120,10 +120,15 @@ func TestAttachmentSettingDependsOnTheConnectionType(t *testing.T) {
 // every op read to the returned file.
 func onePasswordItemWithFiles(t *testing.T, files string, contents map[string]string) string {
 	t.Helper()
+	return onePasswordItemWithFieldsAndFiles(t, `[{"label":"host","value":"db"}]`, files, contents)
+}
+
+func onePasswordItemWithFieldsAndFiles(t *testing.T, fields, files string, contents map[string]string) string {
+	t.Helper()
 	reads := filepath.Join(t.TempDir(), "reads.log")
 	var script strings.Builder
 	script.WriteString(`case "$1 $2" in
-  "item get") echo '{"id":"item1","vault":{"id":"vault1"},"fields":[{"label":"host","value":"db"}],"files":` + files + `}' ;;
+  "item get") echo '{"id":"item1","vault":{"id":"vault1"},"fields":` + fields + `,"files":` + files + `}' ;;
   "read --no-newline") echo "$3" >> '` + reads + `'
     case "$3" in
 `)
@@ -260,4 +265,71 @@ func TestRunOpStopsReadingOutputPastTheLimit(t *testing.T) {
 	out, err := runOp(t.Context(), nil, maxAttachmentSize, "read", "--no-newline", "op://v/i/private_key.pem")
 	require.ErrorIs(t, err, errOutputTooLarge)
 	assert.Nil(t, out)
+}
+
+const linkedBigQuery = `
+environments:
+  default:
+    connections:
+      google_cloud_platform:
+        - name: bq
+          project_id: analytics
+          bruin_external_vault: op://Eng/bq
+`
+
+//nolint:paralleltest // it replaces PATH and the op time limit.
+func TestAKeyFileFieldCanNameAnAttachment(t *testing.T) {
+	reads := onePasswordItemWithFieldsAndFiles(t,
+		`[{"label":"service_account_file","value":"keyfile.json"}]`,
+		`[{"name":"keyfile.json","size":20},{"name":"README.md","size":20}]`,
+		map[string]string{"op://vault1/item1/keyfile.json": `{"type":"service_account"}`})
+	cfg := loadWithVault(t, linkedBigQuery, &cachingFetcher{next: defaultVaultProviders})
+
+	resolved, err := cfg.ExternalVaultConnection(t.Context(), "bq")
+	require.NoError(t, err)
+	bq, ok := resolved.SelectedEnvironment.Connections.GetConnection("bq").(*GoogleCloudPlatformConnection)
+	require.True(t, ok)
+	assert.JSONEq(t, `{"type":"service_account"}`, bq.ServiceAccountJSON)
+	assert.Empty(t, bq.ServiceAccountFile, "the field never becomes a path on this machine")
+
+	logged, err := os.ReadFile(reads)
+	require.NoError(t, err)
+	assert.Equal(t, "op://vault1/item1/keyfile.json\n", string(logged), "the README is never downloaded")
+}
+
+//nolint:paralleltest // it replaces PATH and the op time limit.
+func TestAKeyFileFieldThatNamesNoAttachmentIsStillRefused(t *testing.T) {
+	onePasswordItemWithFieldsAndFiles(t,
+		`[{"label":"service_account_file","value":"/keys/bq.json"}]`,
+		`[{"name":"keyfile.json","size":20}]`, nil)
+	cfg := loadWithVault(t, linkedBigQuery, &cachingFetcher{next: defaultVaultProviders})
+
+	_, err := cfg.ExternalVaultConnection(t.Context(), "bq")
+	require.ErrorContains(t, err, "'service_account_file' can't be read from op://Eng/bq because it makes Bruin use a file, folder or login on this machine")
+}
+
+//nolint:paralleltest // it replaces PATH and the op time limit.
+func TestAttachmentsNamedByFieldsAreReadOnce(t *testing.T) {
+	t.Run("named after a setting too", func(t *testing.T) {
+		reads := onePasswordItemWithFieldsAndFiles(t,
+			`[{"label":"private_key_path","value":"private_key.pem"}]`,
+			`[{"name":"private_key.pem","size":20}]`,
+			map[string]string{"op://vault1/item1/private_key.pem": "-----BEGIN PRIVATE KEY-----"})
+
+		fields, err := onePasswordCLI{}.FetchItem(t.Context(), "Eng/sf")
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{"attachment:private_key_path.pem": "-----BEGIN PRIVATE KEY-----"}, fields)
+		logged, err := os.ReadFile(reads)
+		require.NoError(t, err)
+		assert.Equal(t, "op://vault1/item1/private_key.pem\n", string(logged))
+	})
+
+	t.Run("named by two fields", func(t *testing.T) {
+		onePasswordItemWithFieldsAndFiles(t,
+			`[{"label":"key_path","value":"key.p8"},{"label":"private_key_path","value":"key.p8"}]`,
+			`[{"name":"key.p8","size":20}]`, nil)
+
+		_, err := onePasswordCLI{}.FetchItem(t.Context(), "Eng/sf")
+		require.ErrorContains(t, err, `the fields "key_path" and "private_key_path" both name the attachment "key.p8"`)
+	})
 }
