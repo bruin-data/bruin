@@ -297,6 +297,9 @@ func TestInsertOverwriteSessionVariables(t *testing.T) {
 	assert.Equal(t, []string{"SET dynamic_overwrite = false"}, insertOverwriteSessionVariables(tableAsset(srBoolPtr(false)), insertOverwrite))
 	assert.Equal(t, []string{"SET dynamic_overwrite = true"}, insertOverwriteSessionVariables(tableAsset(srBoolPtr(true)), "insert\n  overwrite t SELECT 1"))
 	assert.Nil(t, insertOverwriteSessionVariables(tableAsset(nil), insertOverwrite))
+	// Hooks run in the same script as the materialized statements, ahead of the INSERT OVERWRITE.
+	withHook := "UPDATE `analytics`.`audit` SET touched = 1;\n" + insertOverwrite + ";\nGRANT SELECT ON TABLE `analytics`.`orders` TO ROLE r;"
+	assert.Equal(t, []string{"SET dynamic_overwrite = true"}, insertOverwriteSessionVariables(tableAsset(srBoolPtr(true)), withHook))
 	assert.Nil(t, insertOverwriteSessionVariables(tableAsset(srBoolPtr(true)), "INSERT INTO `analytics`.`orders` SELECT 1"))
 	assert.Nil(t, insertOverwriteSessionVariables(tableAsset(srBoolPtr(true)), "GRANT SELECT ON TABLE `analytics`.`orders` TO ROLE r"))
 

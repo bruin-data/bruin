@@ -1579,6 +1579,11 @@ type StarRocksConfig struct {
 	DynamicOverwrite *bool               `json:"dynamic_overwrite,omitempty" yaml:"dynamic_overwrite,omitempty" mapstructure:"dynamic_overwrite"`
 	Properties       map[string]string   `json:"properties,omitempty" yaml:"properties,omitempty" mapstructure:"properties"`
 	Grants           map[string][]string `json:"grants,omitempty" yaml:"grants,omitempty" mapstructure:"grants"`
+
+	// pendingDefaultAggregations holds the pipeline's default `aggregations` for an asset whose
+	// `table_model` is a template. Whether they apply is only known once the model is rendered,
+	// so RenderStarRocksConfig merges them then, for aggregate key tables only.
+	pendingDefaultAggregations map[string]string
 }
 
 func (s StarRocksConfig) MarshalJSON() ([]byte, error) {
@@ -3809,6 +3814,10 @@ func (b *Builder) SetupDefaultsFromPipeline(ctx context.Context, asset *Asset, f
 	appendMissingStringValues(&asset.Tags, defaults.Tags)
 	appendMissingStringValues(&asset.Domains, defaults.Domains)
 	appendMissingStringValues(&asset.Extends, defaults.Extends)
+	// The asset's own materialization layout aliases take precedence over StarRocks layout defaults,
+	// so they are recorded before the materialization defaults are merged in.
+	assetSetsClusterBy := len(asset.Materialization.ClusterBy) > 0
+	assetSetsPartitionBy := strings.TrimSpace(asset.Materialization.PartitionBy) != ""
 	mergeMaterializationDefaults(&asset.Materialization, defaults.Materialization)
 	// The table format default only applies where it is supported, so other assets in the pipeline
 	// still pass lint without a way to opt out of it.
@@ -3856,7 +3865,18 @@ func (b *Builder) SetupDefaultsFromPipeline(ctx context.Context, asset *Asset, f
 		mergeClickHouseDefaults(&asset.ClickHouse, defaults.ClickHouse)
 	}
 	mergeDorisDefaults(&asset.Doris, defaults.Doris)
-	mergeStarRocksDefaults(&asset.StarRocks, starRocksDefaultsForMaterialization(asset.Materialization.Type, defaults.StarRocks))
+	starRocksDefaults := starRocksDefaultsForMaterialization(asset.Materialization.Type, defaults.StarRocks)
+	if assetSetsClusterBy {
+		// `materialization.cluster_by` on the asset sets its distribution; an inherited
+		// `distributed_by` would otherwise take precedence over it.
+		starRocksDefaults.DistributedBy = nil
+		starRocksDefaults.DistributedType = ""
+	}
+	if assetSetsPartitionBy {
+		starRocksDefaults.PartitionBy = nil
+		starRocksDefaults.PartitionType = ""
+	}
+	mergeStarRocksDefaults(&asset.StarRocks, starRocksDefaults)
 	if !defaults.Routing.IsZero() {
 		if asset.Routing == nil {
 			asset.Routing = defaults.Routing.Clone()
@@ -4178,6 +4198,10 @@ func starRocksDefaultsForMaterialization(materializationType MaterializationType
 	}
 }
 
+func isTemplatedValue(value string) bool {
+	return strings.Contains(value, "{{") || strings.Contains(value, "{%")
+}
+
 // isStarRocksAggregateKeyModel reports whether a StarRocks table_model value selects the
 // aggregate key model, accepting the same spellings as the StarRocks materializer.
 func isStarRocksAggregateKeyModel(model string) bool {
@@ -4208,8 +4232,13 @@ func mergeStarRocksDefaults(target *StarRocksConfig, defaults StarRocksConfig) {
 		target.OrderBy = append([]string(nil), defaults.OrderBy...)
 	}
 	// Aggregation methods only apply to aggregate key tables, so an asset that picks
-	// another table model does not inherit them and fail validation.
-	if isStarRocksAggregateKeyModel(target.TableModel) {
+	// another table model does not inherit them and fail validation. A templated model
+	// is only known after rendering, so its defaults are kept until then.
+	switch {
+	case len(defaults.Aggregations) == 0:
+	case isTemplatedValue(target.TableModel):
+		target.pendingDefaultAggregations = maps.Clone(defaults.Aggregations)
+	case isStarRocksAggregateKeyModel(target.TableModel):
 		mergeStringMapDefaults(&target.Aggregations, defaults.Aggregations)
 	}
 	if len(target.Indexes) == 0 && len(defaults.Indexes) > 0 {

@@ -230,3 +230,104 @@ func TestRenderStarRocksConfigRendersAggregationColumns(t *testing.T) {
 	err := pipeline.RenderStarRocksConfig(render, "analytics.daily", &conflicting)
 	require.ErrorContains(t, err, `conflicting methods`)
 }
+
+func TestPipelineStarRocksTemplatedTableModelResolvesDefaultAggregations(t *testing.T) {
+	t.Parallel()
+
+	p := &pipeline.Pipeline{DefaultValues: &pipeline.DefaultValues{
+		StarRocks: pipeline.StarRocksConfig{Aggregations: map[string]string{"amount": "SUM", "price": "MAX"}},
+	}}
+	tests := []struct {
+		name     string
+		rendered string
+		own      map[string]string
+		want     map[string]string
+	}{
+		{name: "renders to aggregate_key", rendered: "aggregate_key", want: map[string]string{"amount": "SUM", "price": "MAX"}},
+		{name: "asset methods win over defaults", rendered: "aggregate", own: map[string]string{"amount": "MIN"}, want: map[string]string{"amount": "MIN", "price": "MAX"}},
+		{name: "renders to primary_key", rendered: "primary_key", want: nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			asset := &pipeline.Asset{
+				Type:            pipeline.AssetTypeStarRocksQuery,
+				Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable},
+				StarRocks:       pipeline.StarRocksConfig{TableModel: "{{ var.model }}", Aggregations: tt.own},
+			}
+			got, err := (&pipeline.Builder{}).SetupDefaultsFromPipeline(t.Context(), asset, p)
+			require.NoError(t, err)
+
+			render := func(s string) (string, error) { return strings.ReplaceAll(s, "{{ var.model }}", tt.rendered), nil }
+			require.NoError(t, pipeline.RenderStarRocksConfig(render, "analytics.daily", &got.StarRocks))
+			assert.Equal(t, tt.rendered, got.StarRocks.TableModel)
+			if tt.want == nil {
+				assert.Empty(t, got.StarRocks.Aggregations)
+			} else {
+				assert.Equal(t, tt.want, got.StarRocks.Aggregations)
+			}
+
+			// Rendering again must not re-apply the held-back defaults.
+			got.StarRocks.Aggregations = nil
+			require.NoError(t, pipeline.RenderStarRocksConfig(render, "analytics.daily", &got.StarRocks))
+			assert.Empty(t, got.StarRocks.Aggregations)
+		})
+	}
+	assert.Equal(t, map[string]string{"amount": "SUM", "price": "MAX"}, p.DefaultValues.StarRocks.Aggregations, "pipeline defaults must not be mutated")
+}
+
+func TestPipelineStarRocksLayoutDefaultsYieldToAssetMaterializationAliases(t *testing.T) {
+	t.Parallel()
+
+	p := &pipeline.Pipeline{DefaultValues: &pipeline.DefaultValues{
+		StarRocks: pipeline.StarRocksConfig{
+			DistributedBy:   []string{"tenant_id"},
+			DistributedType: "hash",
+			PartitionBy:     []string{"event_date"},
+			PartitionType:   "RANGE",
+			Buckets:         8,
+		},
+	}}
+	newAsset := func(mat pipeline.Materialization) *pipeline.Asset {
+		mat.Type = pipeline.MaterializationTypeTable
+		return &pipeline.Asset{Type: pipeline.AssetTypeStarRocksQuery, Materialization: mat}
+	}
+
+	t.Run("asset cluster_by blocks inherited distribution", func(t *testing.T) {
+		t.Parallel()
+		got, err := (&pipeline.Builder{}).SetupDefaultsFromPipeline(t.Context(), newAsset(pipeline.Materialization{ClusterBy: []string{"account_id"}}), p)
+		require.NoError(t, err)
+		assert.Empty(t, got.StarRocks.DistributedBy)
+		assert.Empty(t, got.StarRocks.DistributedType)
+		assert.Equal(t, []string{"event_date"}, got.StarRocks.PartitionBy)
+		assert.Equal(t, 8, got.StarRocks.Buckets)
+	})
+
+	t.Run("asset partition_by blocks inherited partitioning", func(t *testing.T) {
+		t.Parallel()
+		got, err := (&pipeline.Builder{}).SetupDefaultsFromPipeline(t.Context(), newAsset(pipeline.Materialization{PartitionBy: "dt"}), p)
+		require.NoError(t, err)
+		assert.Empty(t, got.StarRocks.PartitionBy)
+		assert.Empty(t, got.StarRocks.PartitionType)
+		assert.Equal(t, []string{"tenant_id"}, got.StarRocks.DistributedBy)
+	})
+
+	t.Run("asset without aliases inherits layout", func(t *testing.T) {
+		t.Parallel()
+		got, err := (&pipeline.Builder{}).SetupDefaultsFromPipeline(t.Context(), newAsset(pipeline.Materialization{}), p)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"tenant_id"}, got.StarRocks.DistributedBy)
+		assert.Equal(t, []string{"event_date"}, got.StarRocks.PartitionBy)
+	})
+
+	t.Run("pipeline materialization alias does not block starrocks defaults", func(t *testing.T) {
+		t.Parallel()
+		withMatDefault := &pipeline.Pipeline{DefaultValues: &pipeline.DefaultValues{
+			Materialization: pipeline.Materialization{ClusterBy: []string{"other"}},
+			StarRocks:       pipeline.StarRocksConfig{DistributedBy: []string{"tenant_id"}},
+		}}
+		got, err := (&pipeline.Builder{}).SetupDefaultsFromPipeline(t.Context(), newAsset(pipeline.Materialization{}), withMatDefault)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"tenant_id"}, got.StarRocks.DistributedBy)
+	})
+}
