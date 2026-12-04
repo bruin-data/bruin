@@ -444,41 +444,8 @@ func renderAssetStrings(render RenderFunc, a *Asset) error {
 		}
 	}
 
-	if a.Snowflake.Warehouse, err = maybeRender(render, fmt.Sprintf("asset[%s].snowflake.warehouse", originalName), a.Snowflake.Warehouse); err != nil {
+	if err = RenderSnowflakeConfig(render, originalName, &a.Snowflake); err != nil {
 		return err
-	}
-	if a.Snowflake.ExternalVolume, err = maybeRender(render, fmt.Sprintf("asset[%s].snowflake.external_volume", originalName), a.Snowflake.ExternalVolume); err != nil {
-		return err
-	}
-	if a.Snowflake.BaseLocation, err = maybeRender(render, fmt.Sprintf("asset[%s].snowflake.base_location", originalName), a.Snowflake.BaseLocation); err != nil {
-		return err
-	}
-	if a.Snowflake.QueryTag, err = maybeRender(render, fmt.Sprintf("asset[%s].snowflake.query_tag", originalName), a.Snowflake.QueryTag); err != nil {
-		return err
-	}
-	if a.Snowflake.TargetLag, err = maybeRender(render, fmt.Sprintf("asset[%s].snowflake.target_lag", originalName), a.Snowflake.TargetLag); err != nil {
-		return err
-	}
-	if a.Snowflake.RefreshMode, err = maybeRender(render, fmt.Sprintf("asset[%s].snowflake.refresh_mode", originalName), a.Snowflake.RefreshMode); err != nil {
-		return err
-	}
-	if a.Snowflake.Initialize, err = maybeRender(render, fmt.Sprintf("asset[%s].snowflake.initialize", originalName), a.Snowflake.Initialize); err != nil {
-		return err
-	}
-	if a.Snowflake.RowAccessPolicy, err = maybeRender(render, fmt.Sprintf("asset[%s].snowflake.row_access_policy", originalName), a.Snowflake.RowAccessPolicy); err != nil {
-		return err
-	}
-	for key, value := range a.Snowflake.Tags {
-		if a.Snowflake.Tags[key], err = maybeRender(render, fmt.Sprintf("asset[%s].snowflake.tags[%s]", originalName, key), value); err != nil {
-			return err
-		}
-	}
-	for priv, roles := range a.Snowflake.Grants {
-		for i, role := range roles {
-			if roles[i], err = maybeRender(render, fmt.Sprintf("asset[%s].snowflake.grants[%s][%d]", originalName, priv, i), role); err != nil {
-				return err
-			}
-		}
 	}
 	if a.BigQuery.StorageURI, err = maybeRender(render, fmt.Sprintf("asset[%s].bigquery.storage_uri", originalName), a.BigQuery.StorageURI); err != nil {
 		return err

@@ -32,15 +32,15 @@ var matMap = pipeline.AssetMaterializationMap{
 	},
 	pipeline.MaterializationTypeTable: {
 		pipeline.MaterializationStrategyNone:           buildCreateReplaceQuery,
-		pipeline.MaterializationStrategyAppend:         buildAppendQuery,
+		pipeline.MaterializationStrategyAppend:         withTablePostStatements(buildAppendQuery),
 		pipeline.MaterializationStrategyCreateReplace:  buildCreateReplaceQuery,
-		pipeline.MaterializationStrategyDeleteInsert:   buildIncrementalQuery,
-		pipeline.MaterializationStrategyTruncateInsert: ansisql.BuildTruncateInsertQuery,
-		pipeline.MaterializationStrategyMerge:          buildMergeQuery,
-		pipeline.MaterializationStrategyTimeInterval:   buildTimeIntervalQuery,
+		pipeline.MaterializationStrategyDeleteInsert:   withTablePostStatements(buildIncrementalQuery),
+		pipeline.MaterializationStrategyTruncateInsert: withTablePostStatements(ansisql.BuildTruncateInsertQuery),
+		pipeline.MaterializationStrategyMerge:          withTablePostStatements(buildMergeQuery),
+		pipeline.MaterializationStrategyTimeInterval:   withTablePostStatements(buildTimeIntervalQuery),
 		pipeline.MaterializationStrategyDDL:            buildDDLQuery,
-		pipeline.MaterializationStrategySCD2ByColumn:   buildSCD2ByColumnQuery,
-		pipeline.MaterializationStrategySCD2ByTime:     buildSCD2ByTimeQuery,
+		pipeline.MaterializationStrategySCD2ByColumn:   withTablePostStatements(buildSCD2ByColumnQuery),
+		pipeline.MaterializationStrategySCD2ByTime:     withTablePostStatements(buildSCD2ByTimeQuery),
 	},
 }
 
@@ -55,13 +55,30 @@ func errorMaterializer(asset *pipeline.Asset, query string) (string, error) {
 	return "", fmt.Errorf("materialization strategy %s is not supported for materialization type %s and asset type %s", asset.Materialization.Strategy, asset.Materialization.Type, asset.Type)
 }
 
-// ValidateTableOptions validates Snowflake-specific asset configuration options so `bruin validate`
-// and `bruin run` agree on which configurations are supported.
-func ValidateTableOptions(asset *pipeline.Asset) error {
-	if asset.Snowflake.IsZero() {
-		return nil
+// withTablePostStatements runs the configured grants and reclustering setting after writes into an
+// existing table, so incremental runs apply configuration changes without needing a full refresh.
+// The create+replace and DDL builders append the same statements themselves.
+func withTablePostStatements(build func(*pipeline.Asset, string) (string, error)) func(*pipeline.Asset, string) (string, error) {
+	return func(asset *pipeline.Asset, query string) (string, error) {
+		if err := ValidateTableOptions(asset); err != nil {
+			return "", err
+		}
+		stmt, err := build(asset, query)
+		if err != nil {
+			return "", err
+		}
+		post, err := buildTablePostStatements(asset, "TABLE")
+		if err != nil {
+			return "", err
+		}
+		return appendPostStatements(stmt, post), nil
 	}
+}
 
+// ValidateTableOptions validates Snowflake-specific asset configuration options so `bruin validate`
+// and `bruin run` agree on which configurations are supported. It runs even without a `snowflake:`
+// block because dynamic tables require settings that may be missing entirely.
+func ValidateTableOptions(asset *pipeline.Asset) error {
 	cfg := asset.Snowflake
 	if cfg.DataRetentionTimeInDays != nil && (*cfg.DataRetentionTimeInDays < 0 || *cfg.DataRetentionTimeInDays > 90) {
 		return errors.Errorf("snowflake.data_retention_time_in_days must be between 0 and 90, got %d", *cfg.DataRetentionTimeInDays)

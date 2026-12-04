@@ -1,6 +1,7 @@
 package snowflake
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
@@ -270,5 +271,108 @@ func TestResolveWarehouse(t *testing.T) {
 			Parameters: pipeline.ParameterMap{"warehouse": "PARAM_WH"},
 		}
 		assert.Equal(t, "PARAM_WH", resolveWarehouse(asset))
+	})
+}
+
+func TestSnowflakeDynamicTableWithoutSnowflakeBlock(t *testing.T) {
+	t.Parallel()
+
+	asset := &pipeline.Asset{
+		Name: "analytics.dt_orders",
+		Type: pipeline.AssetTypeSnowflakeQuery,
+		Materialization: pipeline.Materialization{
+			Type: pipeline.MaterializationTypeDynamicTable,
+		},
+	}
+	require.ErrorContains(t, ValidateTableOptions(asset), "snowflake.target_lag is required")
+
+	_, err := NewMaterializer(false).Render(asset, "SELECT 1")
+	require.ErrorContains(t, err, "snowflake.target_lag is required")
+
+	asset.Snowflake.TargetLag = "1 hour"
+	require.ErrorContains(t, ValidateTableOptions(asset), "snowflake.warehouse is required")
+
+	asset.Parameters = pipeline.ParameterMap{"warehouse": "COMPUTE_WH"}
+	require.NoError(t, ValidateTableOptions(asset))
+
+	plain := &pipeline.Asset{
+		Name:            "analytics.orders",
+		Type:            pipeline.AssetTypeSnowflakeQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable},
+	}
+	require.NoError(t, ValidateTableOptions(plain), "tables without a snowflake block stay valid")
+}
+
+func TestSnowflakeIncrementalStrategiesApplyPostStatements(t *testing.T) {
+	t.Parallel()
+
+	post := ";\nALTER TABLE analytics.orders SUSPEND RECLUSTER;\n" +
+		"GRANT SELECT ON TABLE analytics.orders TO ROLE BI_ROLE;"
+
+	newAsset := func(strategy pipeline.MaterializationStrategy) *pipeline.Asset {
+		return &pipeline.Asset{
+			Name: "analytics.orders",
+			Type: pipeline.AssetTypeSnowflakeQuery,
+			Materialization: pipeline.Materialization{
+				Type:            pipeline.MaterializationTypeTable,
+				Strategy:        strategy,
+				ClusterBy:       []string{"order_date"},
+				IncrementalKey:  "order_date",
+				TimeGranularity: pipeline.MaterializationTimeGranularityDate,
+			},
+			Columns: []pipeline.Column{
+				{Name: "id", PrimaryKey: true},
+				{Name: "order_date"},
+				{Name: "amount"},
+			},
+			Snowflake: pipeline.SnowflakeConfig{
+				AutomaticClustering: sfBoolPtr(false),
+				Grants:              map[string][]string{"select": {"BI_ROLE"}},
+			},
+		}
+	}
+
+	strategies := []pipeline.MaterializationStrategy{
+		pipeline.MaterializationStrategyAppend,
+		pipeline.MaterializationStrategyDeleteInsert,
+		pipeline.MaterializationStrategyTruncateInsert,
+		pipeline.MaterializationStrategyMerge,
+		pipeline.MaterializationStrategyTimeInterval,
+		pipeline.MaterializationStrategySCD2ByColumn,
+	}
+	for _, strategy := range strategies {
+		t.Run(string(strategy), func(t *testing.T) {
+			t.Parallel()
+			got, err := NewMaterializer(false).Render(newAsset(strategy), "SELECT id, order_date, amount FROM raw.orders")
+			require.NoError(t, err)
+			assert.True(t, strings.HasSuffix(got, post), "expected post statements at the end of:\n%s", got)
+			assert.Equal(t, 1, strings.Count(got, "GRANT SELECT"), "grants must be applied exactly once")
+		})
+	}
+
+	t.Run("full refresh applies post statements once", func(t *testing.T) {
+		t.Parallel()
+		got, err := NewMaterializer(true).Render(newAsset(pipeline.MaterializationStrategyMerge), "SELECT id, order_date, amount FROM raw.orders")
+		require.NoError(t, err)
+		assert.True(t, strings.HasPrefix(got, "CREATE OR REPLACE TABLE"))
+		assert.True(t, strings.HasSuffix(got, post))
+		assert.Equal(t, 1, strings.Count(got, "GRANT SELECT"))
+	})
+
+	t.Run("no options leaves incremental SQL unchanged", func(t *testing.T) {
+		t.Parallel()
+		asset := newAsset(pipeline.MaterializationStrategyAppend)
+		asset.Snowflake = pipeline.SnowflakeConfig{}
+		got, err := NewMaterializer(false).Render(asset, "SELECT 1")
+		require.NoError(t, err)
+		assert.Equal(t, "INSERT INTO analytics.orders SELECT 1", got)
+	})
+
+	t.Run("invalid options fail incremental runs", func(t *testing.T) {
+		t.Parallel()
+		asset := newAsset(pipeline.MaterializationStrategyAppend)
+		asset.Snowflake.Grants = map[string][]string{"select": {}}
+		_, err := NewMaterializer(false).Render(asset, "SELECT 1")
+		require.ErrorContains(t, err, "must specify at least one role")
 	})
 }
