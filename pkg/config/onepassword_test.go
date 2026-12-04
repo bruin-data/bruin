@@ -333,3 +333,26 @@ func TestAttachmentsNamedByFieldsAreReadOnce(t *testing.T) {
 		require.ErrorContains(t, err, `the fields "key_path" and "private_key_path" both name the attachment "key.p8"`)
 	})
 }
+
+func TestOnlyKeyFileSettingsCanNameAnAttachment(t *testing.T) {
+	t.Parallel()
+
+	for _, key := range []string{"service_account_file", "private_key_path", "key_path", "cert_path"} {
+		assert.True(t, isKeyFileSetting(key), key)
+	}
+	for _, key := range []string{"path_to_file", "ssl_ca_path", "path", "temp_directory", "service_account_json"} {
+		assert.False(t, isKeyFileSetting(key), key)
+	}
+}
+
+//nolint:paralleltest // it replaces PATH and the op time limit.
+func TestARemotePathFieldNeverNamesAnAttachment(t *testing.T) {
+	reads := onePasswordItemWithFieldsAndFiles(t,
+		`[{"label":"path_to_file","value":"data.csv"}]`,
+		`[{"name":"data.csv","size":20}]`, nil)
+
+	fields, err := onePasswordCLI{}.FetchItem(t.Context(), "Eng/s3")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"path_to_file": "data.csv"}, fields)
+	assert.NoFileExists(t, reads, "data.csv is never downloaded")
+}

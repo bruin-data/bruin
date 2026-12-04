@@ -567,19 +567,55 @@ func describeLabel(label string) string {
 // a field label, where a setting that names a key file, such as service_account_file, means that key's contents.
 func attachmentSetting(structType reflect.Type, file string) string {
 	key := normalizeLabel(strings.TrimSuffix(file, filepath.Ext(file)))
+	if contents := keyContentsSetting(structType, key); contents != "" {
+		return contents
+	}
+	return key
+}
+
+// keyContentsSetting is the setting of structType that holds the contents of the key file whose path key names, such
+// as service_account_json for service_account_file, or "" when key isn't such a path for that type.
+func keyContentsSetting(structType reflect.Type, key string) string {
 	base, isFile := strings.CutSuffix(key, "_file")
 	if !isFile {
 		base, isFile = strings.CutSuffix(key, "_path")
 	}
-	if isFile {
-		for _, contents := range []string{base + "_json", base} {
-			if _, ok := yamlFieldType(structType, contents); ok {
-				return contents
+	if !isFile {
+		return ""
+	}
+	if _, ok := yamlFieldType(structType, key); !ok {
+		return ""
+	}
+	for _, contents := range []string{base + "_json", base} {
+		if _, ok := yamlFieldType(structType, contents); ok {
+			return contents
+		}
+	}
+	return ""
+}
+
+// isKeyFileSetting reports whether key names a key file in some connection type that also has a setting for the key's
+// contents, so a field with that label may name one of the item's attachments.
+func isKeyFileSetting(key string) bool {
+	return keyFileSettings()[key]
+}
+
+var keyFileSettings = sync.OnceValue(func() map[string]bool {
+	keys := map[string]bool{}
+	connections := reflect.TypeOf(Connections{})
+	for i := range connections.NumField() {
+		list := connections.Field(i).Type
+		if list.Kind() != reflect.Slice {
+			continue
+		}
+		for name := range settingNames() {
+			if keyContentsSetting(list.Elem(), name) != "" {
+				keys[name] = true
 			}
 		}
 	}
-	return key
-}
+	return keys
+})
 
 // isSettingAttachment reports whether an attached file is named after a setting of some connection type, so it is
 // worth downloading; which setting it sets depends on the connection's type.

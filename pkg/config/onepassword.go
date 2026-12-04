@@ -161,7 +161,7 @@ func attachmentsNamedByFields(parsed onePasswordItem, fields map[string]string) 
 	for label, value := range fields {
 		key := normalizeLabel(label)
 		value = strings.TrimSpace(value)
-		if !files[value] || !settingNames()[key] || (!strings.HasSuffix(key, "_file") && !strings.HasSuffix(key, "_path")) {
+		if !files[value] || !isKeyFileSetting(key) {
 			continue
 		}
 		if other, ok := namedBy[value]; ok {
