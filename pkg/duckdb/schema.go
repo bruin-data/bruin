@@ -42,20 +42,27 @@ func (sc *DuckDBSchemaCreator) CreateSchemaIfNotExistWithSetup(ctx context.Conte
 	if !ok {
 		return nil
 	}
-	// Check the cache for the schema
-	if _, exists := sc.schemaNameCache.Load(schemaName); exists {
+	// Asset-defined setup (e.g. ATTACH 'a.duckdb' AS aux) decides which database a
+	// catalog name refers to, so the same schema name under different setups is a
+	// different schema and must not share a cache entry.
+	setup = strings.TrimSpace(setup)
+	cacheKey := schemaName
+	if setup != "" {
+		cacheKey = schemaName + "\x00" + setup
+	}
+	if _, exists := sc.schemaNameCache.Load(cacheKey); exists {
 		return nil
 	}
 	createQuery := query.Query{
 		Query: "CREATE SCHEMA IF NOT EXISTS " + schemaName,
 	}
-	if setup = strings.TrimSpace(setup); setup != "" {
+	if setup != "" {
 		createQuery.Query = setup + "\n" + createQuery.Query + ";"
 	}
 	if err := qr.RunQueryWithoutResult(ctx, &createQuery); err != nil {
 		return errors.Wrapf(err, "failed to create or ensure schema: %s", schemaName)
 	}
-	sc.schemaNameCache.Store(schemaName, true)
+	sc.schemaNameCache.Store(cacheKey, true)
 
 	return nil
 }

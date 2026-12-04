@@ -9,6 +9,18 @@ import "fmt"
 // no-op for plain values. Slices and maps are copied rather than mutated in place because they
 // may be shared with pipeline defaults.
 func RenderDuckDBConfig(render RenderFunc, assetName string, cfg *DuckDBConfig) error {
+	return renderDuckDBConfig(render, assetName, cfg, true)
+}
+
+// renderDuckDBBuildTimeConfig renders the DuckDB settings for a variant build. The build-time
+// renderer only knows `var` and `variant`, so values that commonly reference run-time context,
+// such as `location: "out/{{ start_date }}/orders.parquet"`, COPY options, and attach paths, are
+// left for RenderDuckDBConfig at run time.
+func renderDuckDBBuildTimeConfig(render RenderFunc, assetName string, cfg *DuckDBConfig) error {
+	return renderDuckDBConfig(render, assetName, cfg, false)
+}
+
+func renderDuckDBConfig(render RenderFunc, assetName string, cfg *DuckDBConfig, includeRunTimeFields bool) error {
 	renderField := func(field, value string) (string, error) {
 		return maybeRender(render, fmt.Sprintf("asset[%s].duckdb.%s", assetName, field), value)
 	}
@@ -45,9 +57,14 @@ func RenderDuckDBConfig(render RenderFunc, assetName string, cfg *DuckDBConfig) 
 		name  string
 		value *string
 	}{
-		{"location", &cfg.Location},
 		{"format", &cfg.Format},
 		{"delimiter", &cfg.Delimiter},
+	}
+	if includeRunTimeFields {
+		fields = append(fields, struct {
+			name  string
+			value *string
+		}{"location", &cfg.Location})
 	}
 	for _, f := range fields {
 		rendered, err := renderField(f.name, *f.value)
@@ -64,8 +81,10 @@ func RenderDuckDBConfig(render RenderFunc, assetName string, cfg *DuckDBConfig) 
 	if cfg.Extensions, err = renderSlice("extensions", cfg.Extensions); err != nil {
 		return err
 	}
-	if cfg.Options, err = renderMap("options", cfg.Options); err != nil {
-		return err
+	if includeRunTimeFields {
+		if cfg.Options, err = renderMap("options", cfg.Options); err != nil {
+			return err
+		}
 	}
 	if cfg.Settings, err = renderMap("settings", cfg.Settings); err != nil {
 		return err
@@ -75,8 +94,10 @@ func RenderDuckDBConfig(render RenderFunc, assetName string, cfg *DuckDBConfig) 
 		attach := make([]DuckDBAttach, len(cfg.Attach))
 		for i, att := range cfg.Attach {
 			prefix := fmt.Sprintf("attach[%d]", i)
-			if att.Path, err = renderField(prefix+".path", att.Path); err != nil {
-				return err
+			if includeRunTimeFields {
+				if att.Path, err = renderField(prefix+".path", att.Path); err != nil {
+					return err
+				}
 			}
 			if att.Alias, err = renderField(prefix+".alias", att.Alias); err != nil {
 				return err
