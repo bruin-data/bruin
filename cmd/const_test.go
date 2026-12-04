@@ -303,6 +303,67 @@ func TestRenderAssetParamsMutatorRendersDatabricksConfig(t *testing.T) {
 	assert.Equal(t, map[string]string{"env": "{{ var.env }}"}, sharedTags, "shared tag maps must not be mutated")
 }
 
+func TestRenderAssetParamsMutatorRendersStarRocksConfig(t *testing.T) {
+	t.Parallel()
+	sharedRoles := []string{"{{ var.role }}"}
+	sharedProperties := map[string]string{"replication_num": "{{ var.replicas }}"}
+	sharedIndexColumns := []string{"{{ var.status_col }}"}
+	asset := &pipeline.Asset{
+		Name: "analytics.orders",
+		Type: pipeline.AssetTypeStarRocksQuery,
+		StarRocks: pipeline.StarRocksConfig{
+			Engine:        "OLAP",
+			TableModel:    "{{ var.model }}",
+			Keys:          []string{"id"},
+			DistributedBy: []string{"{{ var.dist_col }}"},
+			PartitionBy:   []string{"date_trunc('day', ts)"},
+			RefreshMethod: "ASYNC EVERY (INTERVAL {{ var.hours }} HOUR)",
+			Aggregations:  map[string]string{"amount": "{{ var.agg }}"},
+			Indexes:       []pipeline.StarRocksIndex{{Name: "idx_{{ var.status_col }}", Columns: sharedIndexColumns}},
+			Properties:    sharedProperties,
+			Grants:        map[string][]string{"SELECT": sharedRoles},
+		},
+	}
+	p := &pipeline.Pipeline{
+		Name: "pipe",
+		Variables: pipeline.Variables{
+			"model":      map[string]any{"type": "string", "default": "primary_key"},
+			"dist_col":   map[string]any{"type": "string", "default": "account_id"},
+			"hours":      map[string]any{"type": "string", "default": "2"},
+			"agg":        map[string]any{"type": "string", "default": "SUM"},
+			"status_col": map[string]any{"type": "string", "default": "status"},
+			"replicas":   map[string]any{"type": "string", "default": "3"},
+			"role":       map[string]any{"type": "string", "default": "analyst"},
+		},
+	}
+
+	mutator := renderAssetParamsMutator(jinja.NewRenderer(jinja.Context{}))
+	runDate := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	ctx := context.WithValue(t.Context(), pipeline.RunConfigStartDate, runDate)
+	ctx = context.WithValue(ctx, pipeline.RunConfigEndDate, runDate)
+	ctx = context.WithValue(ctx, pipeline.RunConfigExecutionDate, runDate)
+	ctx = context.WithValue(ctx, pipeline.RunConfigRunID, "test-run-id")
+	_, err := mutator(ctx, asset, p)
+	require.NoError(t, err)
+
+	sr := asset.StarRocks
+	assert.Equal(t, "OLAP", sr.Engine)
+	assert.Equal(t, "primary_key", sr.TableModel)
+	assert.Equal(t, []string{"id"}, sr.Keys)
+	assert.Equal(t, []string{"account_id"}, sr.DistributedBy)
+	assert.Equal(t, []string{"date_trunc('day', ts)"}, sr.PartitionBy)
+	assert.Equal(t, "ASYNC EVERY (INTERVAL 2 HOUR)", sr.RefreshMethod)
+	assert.Equal(t, map[string]string{"amount": "SUM"}, sr.Aggregations)
+	require.Len(t, sr.Indexes, 1)
+	assert.Equal(t, "idx_status", sr.Indexes[0].Name)
+	assert.Equal(t, []string{"status"}, sr.Indexes[0].Columns)
+	assert.Equal(t, map[string]string{"replication_num": "3"}, sr.Properties)
+	assert.Equal(t, map[string][]string{"SELECT": {"analyst"}}, sr.Grants)
+	assert.Equal(t, []string{"{{ var.role }}"}, sharedRoles, "shared role slices must not be mutated")
+	assert.Equal(t, map[string]string{"replication_num": "{{ var.replicas }}"}, sharedProperties, "shared property maps must not be mutated")
+	assert.Equal(t, []string{"{{ var.status_col }}"}, sharedIndexColumns, "shared index columns must not be mutated")
+}
+
 func TestRenderInferenceRowTemplatesAreDeferred(t *testing.T) {
 	t.Parallel()
 	asset := &pipeline.Asset{
