@@ -347,6 +347,7 @@ func CloudTeams() *cli.Command {
 			cloudTeamsList(),
 			cloudTeamsRoles(),
 			cloudTeamsMembers(),
+			cloudTeamsGroups(),
 		},
 	}
 }
@@ -467,9 +468,9 @@ func cloudTeamsMembers() *cli.Command {
 
 			t := table.NewWriter()
 			t.SetOutputMirror(os.Stdout)
-			t.AppendHeader(table.Row{"ID", "Name", "Email", "Role", "Bruin", "Expires"})
+			t.AppendHeader(table.Row{"ID", "Name", "Email", "Role", "From groups", "Bruin", "Expires"})
 			for _, m := range members {
-				t.AppendRow(table.Row{m.ID, m.Name, m.Email, derefString(m.RoleName), m.BruinEmployee, derefString(m.ExpiresAt)})
+				t.AppendRow(table.Row{m.ID, m.Name, m.Email, derefString(m.RoleName), groupRolesText(m.GroupRoles), m.BruinEmployee, derefString(m.ExpiresAt)})
 			}
 			t.Render()
 			return nil

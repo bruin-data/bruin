@@ -160,6 +160,36 @@ func (c *APIClient) ListTeamMembers(ctx context.Context) ([]TeamMember, error) {
 	return resp.Members, err
 }
 
+// ListTeamGroups returns the team's groups. It needs a personal token with team:member:manage.
+func (c *APIClient) ListTeamGroups(ctx context.Context) ([]TeamGroup, error) {
+	var resp struct {
+		Groups []TeamGroup `json:"groups"`
+	}
+	err := c.doRequest(ctx, http.MethodGet, "/team/groups", nil, &resp)
+	return resp.Groups, err
+}
+
+// SaveTeamGroup creates a group (id 0) or changes one. Fields left out of changes stay as they are;
+// "role" set to nil takes the group's role away.
+func (c *APIClient) SaveTeamGroup(ctx context.Context, id int, changes map[string]any) (*TeamGroup, error) {
+	var resp struct {
+		Group TeamGroup `json:"group"`
+	}
+	method, path := http.MethodPost, "/team/groups"
+	if id > 0 {
+		method, path = http.MethodPut, fmt.Sprintf("/team/groups/%d", id)
+	}
+	if err := c.doRequest(ctx, method, path, changes, &resp); err != nil {
+		return nil, err
+	}
+	return &resp.Group, nil
+}
+
+// DeleteTeamGroup deletes a group; its members stay in the team.
+func (c *APIClient) DeleteTeamGroup(ctx context.Context, id int) error {
+	return c.doRequest(ctx, http.MethodDelete, fmt.Sprintf("/team/groups/%d", id), nil, nil)
+}
+
 // --- Projects ---
 
 func (c *APIClient) ListProjects(ctx context.Context) ([]Project, error) {

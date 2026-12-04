@@ -33,6 +33,31 @@ type TeamMember struct {
 	Owner         bool    `json:"owner"`
 	BruinEmployee bool    `json:"bruin_employee"`
 	ExpiresAt     *string `json:"expires_at"`
+	// GroupRoles are the team roles they get through groups, on top of Role.
+	GroupRoles []GroupRoleLine `json:"group_roles"`
+}
+
+// GroupRoleLine is a team role someone gets through a group.
+type GroupRoleLine struct {
+	Role     string `json:"role"`
+	RoleName string `json:"role_name"`
+	Group    string `json:"group"`
+}
+
+// TeamGroup is a named list of team members; with Role set, they all get that team role on top of their own.
+type TeamGroup struct {
+	ID       int               `json:"id"`
+	Name     string            `json:"name"`
+	Role     *string           `json:"role"`
+	RoleName *string           `json:"role_name"`
+	Members  []TeamGroupMember `json:"members"`
+}
+
+// TeamGroupMember is someone in a group.
+type TeamGroupMember struct {
+	ID    int    `json:"id"`
+	Name  string `json:"name"`
+	Email string `json:"email"`
 }
 
 // Project represents a Bruin Cloud project.

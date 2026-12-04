@@ -141,6 +141,23 @@ bruin cloud teams members
 bruin cloud teams roles --output json   # each role's full permission list
 ```
 
+`members` also shows the roles someone gets through groups, e.g. `Operator (Finance)`.
+
+#### `teams groups`
+
+Manage the team's groups, the same as Team Settings → Groups. A group can carry a team role that everyone in it gets on top of their own role. Needs a personal API key with **Add, remove and change team members**: it comes with **Full access** (including at `bruin login`), or tick it under **Custom**. **Edit, no delete** doesn't include it.
+
+```bash
+bruin cloud teams groups list
+bruin cloud teams groups create --name Finance --member alex@example.com --member sam@example.com --role operator
+bruin cloud teams groups update --group-id 4 --name "Finance team"        # only what you pass changes
+bruin cloud teams groups update --group-id 4 --member alex@example.com    # replaces the member list
+bruin cloud teams groups update --group-id 4 --no-role                    # take the team role away
+bruin cloud teams groups delete --group-id 4
+```
+
+The same rules as the web app apply: a group can't have a role that manages members or tokens, and you can only give a group (or someone joining it) a role whose permissions you have yourself.
+
 > [!TIP]
 > If your token belongs to more than one team, set a default once with
 > `bruin cloud config set-team <company_prefix>` and you can skip `--team` on
