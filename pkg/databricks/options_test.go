@@ -1,6 +1,8 @@
 package databricks
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
@@ -257,6 +259,18 @@ func TestDatabricksValidateTableOptions(t *testing.T) {
 			},
 			wantErr: "databricks.replace_where is only supported for table assets with the append strategy",
 		},
+		{
+			name: "materialization.cluster_by alias conflicts with partition_by without a databricks block",
+			asset: &pipeline.Asset{
+				Type: pipeline.AssetTypeDatabricksQuery,
+				Materialization: pipeline.Materialization{
+					Type:        pipeline.MaterializationTypeTable,
+					PartitionBy: "dt",
+					ClusterBy:   []string{"id"},
+				},
+			},
+			wantErr: "databricks liquid clustering cannot be combined with materialization.partition_by",
+		},
 	}
 
 	for _, tt := range tests {
@@ -267,4 +281,105 @@ func TestDatabricksValidateTableOptions(t *testing.T) {
 			assert.Contains(t, err.Error(), tt.wantErr)
 		})
 	}
+}
+
+func TestDatabricksTableOptionsAppliedToAllTableStrategies(t *testing.T) {
+	t.Parallel()
+
+	options := pipeline.DatabricksConfig{
+		ZOrder: []string{"id"},
+		Tags:   map[string]string{"env": "prod"},
+		Grants: map[string][]string{"SELECT": {"analysts"}},
+	}
+	wantPost := []string{
+		"ALTER TABLE analytics.orders SET TAGS ('env' = 'prod')",
+		"OPTIMIZE analytics.orders ZORDER BY (id)",
+		"GRANT SELECT ON TABLE analytics.orders TO `analysts`",
+	}
+	columns := []pipeline.Column{
+		{Name: "id", Type: "int", PrimaryKey: true},
+		{Name: "dt", Type: "timestamp"},
+		{Name: "amount", Type: "int"},
+	}
+
+	strategies := []struct {
+		name string
+		mat  pipeline.Materialization
+	}{
+		{"delete+insert", pipeline.Materialization{Strategy: pipeline.MaterializationStrategyDeleteInsert, IncrementalKey: "dt"}},
+		{"truncate+insert", pipeline.Materialization{Strategy: pipeline.MaterializationStrategyTruncateInsert}},
+		{"time_interval", pipeline.Materialization{Strategy: pipeline.MaterializationStrategyTimeInterval, IncrementalKey: "dt", TimeGranularity: pipeline.MaterializationTimeGranularityDate}},
+		{"scd2_by_column", pipeline.Materialization{Strategy: pipeline.MaterializationStrategySCD2ByColumn}},
+		{"scd2_by_time", pipeline.Materialization{Strategy: pipeline.MaterializationStrategySCD2ByTime, IncrementalKey: "dt"}},
+	}
+
+	for _, fullRefresh := range []bool{false, true} {
+		m := NewMaterializer(fullRefresh)
+		for _, s := range strategies {
+			t.Run(fmt.Sprintf("%s/full_refresh=%t", s.name, fullRefresh), func(t *testing.T) {
+				t.Parallel()
+				mat := s.mat
+				mat.Type = pipeline.MaterializationTypeTable
+				asset := &pipeline.Asset{
+					Name:            "analytics.orders",
+					Type:            pipeline.AssetTypeDatabricksQuery,
+					Materialization: mat,
+					Columns:         columns,
+					Databricks:      options,
+				}
+				got, err := m.Render(asset, "SELECT id, dt, amount FROM raw.orders")
+				require.NoError(t, err)
+				require.GreaterOrEqual(t, len(got), len(wantPost))
+				assert.Equal(t, wantPost, got[len(got)-len(wantPost):])
+			})
+		}
+	}
+
+	t.Run("invalid options are rejected by every table strategy", func(t *testing.T) {
+		t.Parallel()
+		m := NewMaterializer(false)
+		for _, s := range strategies {
+			mat := s.mat
+			mat.Type = pipeline.MaterializationTypeTable
+			asset := &pipeline.Asset{
+				Name:            "analytics.orders",
+				Type:            pipeline.AssetTypeDatabricksQuery,
+				Materialization: mat,
+				Columns:         columns,
+				Databricks:      pipeline.DatabricksConfig{FileFormat: "xml"},
+			}
+			_, err := m.Render(asset, "SELECT 1")
+			require.Error(t, err, s.name)
+			assert.Contains(t, err.Error(), "databricks.file_format", s.name)
+		}
+	})
+}
+
+func TestDatabricksSCD2FullRefreshIncludesTableClauses(t *testing.T) {
+	t.Parallel()
+
+	m := NewMaterializer(true)
+	asset := &pipeline.Asset{
+		Name: "analytics.customers",
+		Type: pipeline.AssetTypeDatabricksQuery,
+		Materialization: pipeline.Materialization{
+			Type:      pipeline.MaterializationTypeTable,
+			Strategy:  pipeline.MaterializationStrategySCD2ByColumn,
+			ClusterBy: []string{"id"},
+		},
+		Columns: []pipeline.Column{{Name: "id", Type: "int", PrimaryKey: true}, {Name: "name", Type: "string"}},
+		Databricks: pipeline.DatabricksConfig{
+			FileFormat:    "delta",
+			LocationRoot:  "s3://bucket/root/",
+			TblProperties: map[string]string{"delta.enableChangeDataFeed": "true"},
+		},
+	}
+	got, err := m.Render(asset, "SELECT id, name FROM raw.customers")
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.True(t, strings.HasPrefix(got[0], "CREATE OR REPLACE TABLE analytics.customers\n"+
+		"USING DELTA\n"+
+		"CLUSTER BY (id)\n"+
+		"LOCATION 's3://bucket/root/customers'\n"+
+		"TBLPROPERTIES ('delta.enableChangeDataFeed' = 'true') AS\nSELECT\n"), got[0])
 }

@@ -3829,7 +3829,7 @@ func (b *Builder) SetupDefaultsFromPipeline(ctx context.Context, asset *Asset, f
 	}
 	mergeBigQueryDefaults(&asset.BigQuery, defaults.BigQuery)
 	if asset.Type == AssetTypeDatabricksQuery {
-		mergeDatabricksDefaults(&asset.Databricks, defaults.Databricks)
+		mergeDatabricksDefaults(asset, defaults.Databricks)
 	}
 	if asset.Type == AssetTypeClickHouse && asset.Materialization.Type == MaterializationTypeTable {
 		mergeClickHouseDefaults(&asset.ClickHouse, defaults.ClickHouse)
@@ -4000,25 +4000,42 @@ func mergeStringSliceMapDefaults(target *map[string][]string, defaults map[strin
 	}
 }
 
-func mergeDatabricksDefaults(target *DatabricksConfig, defaults DatabricksConfig) {
+// mergeDatabricksDefaults applies pipeline-level databricks defaults to an asset, inheriting only
+// the settings that apply to the asset's materialization so a default that is valid for tables
+// (e.g. file_format) does not make views or other materializations fail validation.
+func mergeDatabricksDefaults(asset *Asset, defaults DatabricksConfig) {
+	mat := asset.Materialization
+	isTable := mat.Type == MaterializationTypeTable
+	isPipelineObject := mat.Type == MaterializationTypeMaterializedView || mat.Type == MaterializationTypeStreamingTable
+	if !isTable && !isPipelineObject && mat.Type != MaterializationTypeView {
+		// Non-materialized assets run their query as-is; no databricks options apply.
+		return
+	}
+
+	target := &asset.Databricks
+
+	// Properties, tags and grants apply to every Databricks object.
+	mergeStringMapDefaults(&target.TblProperties, defaults.TblProperties)
+	mergeStringMapDefaults(&target.Tags, defaults.Tags)
+	mergeStringSliceMapDefaults(&target.Grants, defaults.Grants)
+
+	if isTable || isPipelineObject {
+		mergeDatabricksLayoutDefaults(asset, defaults, isTable)
+	}
+
+	if isPipelineObject && target.Schedule.IsZero() && !defaults.Schedule.IsZero() {
+		target.Schedule = defaults.Schedule.Clone()
+	}
+
+	if !isTable {
+		return
+	}
+
 	applyStringDefault(&target.FileFormat, defaults.FileFormat)
-	applyStringDefault(&target.LocationRoot, defaults.LocationRoot)
-	// Location is per-table and intentionally not inherited.
-	if len(target.LiquidClusteredBy) == 0 && len(defaults.LiquidClusteredBy) > 0 {
-		target.LiquidClusteredBy = append([]string(nil), defaults.LiquidClusteredBy...)
-	}
-	if target.LiquidClusteredByAuto == nil && defaults.LiquidClusteredByAuto != nil {
-		value := *defaults.LiquidClusteredByAuto
-		target.LiquidClusteredByAuto = &value
-	}
-	if len(target.BucketedBy) == 0 && len(defaults.BucketedBy) > 0 {
-		target.BucketedBy = append([]string(nil), defaults.BucketedBy...)
-	}
-	if target.Buckets == 0 {
-		target.Buckets = defaults.Buckets
-	}
-	if len(target.ZOrder) == 0 && len(defaults.ZOrder) > 0 {
-		target.ZOrder = append([]string(nil), defaults.ZOrder...)
+	// Location is per-table and intentionally not inherited; an explicit location also
+	// overrides the pipeline's location_root.
+	if strings.TrimSpace(target.Location) == "" {
+		applyStringDefault(&target.LocationRoot, defaults.LocationRoot)
 	}
 	if target.Optimize == nil && defaults.Optimize != nil {
 		value := *defaults.Optimize
@@ -4028,13 +4045,42 @@ func mergeDatabricksDefaults(target *DatabricksConfig, defaults DatabricksConfig
 		value := *defaults.MergeWithSchemaEvolution
 		target.MergeWithSchemaEvolution = &value
 	}
-	applyStringDefault(&target.ReplaceWhere, defaults.ReplaceWhere)
-	if target.Schedule.IsZero() && !defaults.Schedule.IsZero() {
-		target.Schedule = defaults.Schedule.Clone()
+	if mat.Strategy == MaterializationStrategyAppend {
+		applyStringDefault(&target.ReplaceWhere, defaults.ReplaceWhere)
 	}
-	mergeStringMapDefaults(&target.TblProperties, defaults.TblProperties)
-	mergeStringMapDefaults(&target.Tags, defaults.Tags)
-	mergeStringSliceMapDefaults(&target.Grants, defaults.Grants)
+}
+
+// mergeDatabricksLayoutDefaults inherits the data layout defaults (liquid clustering, bucketing,
+// z-order) as a group, and only when the asset declares no layout of its own; mixing an asset's
+// layout with the pipeline's would produce combinations Databricks rejects, such as
+// partition_by together with liquid clustering.
+func mergeDatabricksLayoutDefaults(asset *Asset, defaults DatabricksConfig, isTable bool) {
+	target := &asset.Databricks
+	assetDeclaresLayout := strings.TrimSpace(asset.Materialization.PartitionBy) != "" ||
+		len(asset.Materialization.ClusterBy) > 0 ||
+		len(target.LiquidClusteredBy) > 0 || target.LiquidClusteredByAuto != nil ||
+		len(target.BucketedBy) > 0 || target.Buckets != 0 || len(target.ZOrder) > 0
+	if assetDeclaresLayout {
+		return
+	}
+
+	if len(defaults.LiquidClusteredBy) > 0 {
+		target.LiquidClusteredBy = append([]string(nil), defaults.LiquidClusteredBy...)
+	}
+	if defaults.LiquidClusteredByAuto != nil {
+		value := *defaults.LiquidClusteredByAuto
+		target.LiquidClusteredByAuto = &value
+	}
+	if !isTable {
+		return
+	}
+	if len(defaults.BucketedBy) > 0 {
+		target.BucketedBy = append([]string(nil), defaults.BucketedBy...)
+	}
+	target.Buckets = defaults.Buckets
+	if len(defaults.ZOrder) > 0 {
+		target.ZOrder = append([]string(nil), defaults.ZOrder...)
+	}
 }
 
 func mergeClickHouseDefaults(target *ClickHouseConfig, defaults ClickHouseConfig) {

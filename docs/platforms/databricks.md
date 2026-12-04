@@ -158,6 +158,10 @@ The top-level `databricks:` block configures Databricks-specific materialization
 | `schedule` | Object | `materialized_view`, `streaming_table` | Refresh schedule (`cron` + optional `timezone`, or `every`). |
 | `grants` | Map | `table`, `view`, `materialized_view`, `streaming_table` | Map of privilege to principal list emitted as `GRANT` statements. |
 
+Table options apply to every table strategy, including `delete+insert`, `truncate+insert`, `time_interval`, and the SCD2 strategies; tags, `OPTIMIZE`, and grants run after the data is written.
+
+Assets inherit `default.databricks` values only where the "Applies To" column allows, so a `file_format` default does not reach views and a `schedule` default does not reach tables. An asset with an explicit `location` does not inherit `location_root`, and an asset that declares its own layout (`materialization.partition_by`, `materialization.cluster_by`, liquid clustering, bucketing, or `zorder`) inherits none of the layout defaults.
+
 Databricks also supports `materialization.type: materialized_view` and `materialization.type: streaming_table`:
 
 ```bruin-sql
