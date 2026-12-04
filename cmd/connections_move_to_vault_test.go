@@ -95,7 +95,7 @@ esac`)
 
 	out, code := runConnectionsCommand(t, "move-to-vault", "--config-file", path, "-e", "dev", "-n", "analytics_pg", "--vault", "op://lessmore_dev", "--yes", "-o", "json")
 	require.Equal(t, 0, code, out)
-	assert.JSONEq(t, `{"status":"success","bruin_external_vault":"op://lessmore_dev/dev_analytics_pg","warnings":[]}`, out)
+	assert.JSONEq(t, `{"status":"success","bruin_external_vault":"op://lessmore_dev/dev_analytics_pg","attached":[],"warnings":[]}`, out)
 
 	saved, err := os.ReadFile(path)
 	require.NoError(t, err)
@@ -122,4 +122,53 @@ item get dev_analytics_pg --vault lessmore_dev --format json --reveal
 `, string(logged))
 	assert.NotContains(t, string(logged), "sup3r-s3cret")
 	assert.NotContains(t, out, "sup3r-s3cret")
+}
+
+//nolint:paralleltest // it replaces PATH.
+func TestMoveToVaultAttachesAKeyFile(t *testing.T) {
+	project := t.TempDir()
+	key := filepath.Join(project, "keys", "bq.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(key), 0o755))
+	require.NoError(t, os.WriteFile(key, []byte(`{"type":"service_account","private_key":"k3y"}`), 0o600))
+	path := filepath.Join(project, ".bruin.yml")
+	require.NoError(t, os.WriteFile(path, []byte(`default_environment: dev
+environments:
+  dev:
+    connections:
+      google_cloud_platform:
+        - name: bq
+          project_id: analytics
+          service_account_file: keys/bq.json
+`), 0o600))
+
+	logs := t.TempDir()
+	calls, created := filepath.Join(logs, "calls.log"), filepath.Join(logs, "created.json")
+	fakeOnePasswordCLI(t, `printf '%s\n' "$*" >> '`+calls+`'
+case "$1 $2" in
+  "item list") echo '[]' ;;
+  "item create") cat > '`+created+`'; echo '{"id":"item1"}' ;;
+  "item get") sed 's/}$/,"id":"item1","vault":{"id":"vault1"},"files":[{"name":"bq.json","size":48}]}/' '`+created+`' ;;
+  "read --no-newline") cat '`+key+`' ;;
+  *) exit 1 ;;
+esac`)
+
+	out, code := runConnectionsCommand(t, "move-to-vault", "--config-file", path, "-e", "dev", "-n", "bq", "--vault", "op://lessmore_dev", "--dry-run")
+	require.Equal(t, 0, code, out)
+	assert.Contains(t, out, "  service_account_file (attaches keys/bq.json)\n")
+
+	out, code = runConnectionsCommand(t, "move-to-vault", "--config-file", path, "-e", "dev", "-n", "bq", "--vault", "op://lessmore_dev", "--yes", "-o", "json")
+	require.Equal(t, 0, code, out)
+	assert.JSONEq(t, `{"status":"success","bruin_external_vault":"op://lessmore_dev/dev_bq","attached":["keys/bq.json"],"warnings":[]}`, out)
+
+	saved, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.NotContains(t, string(saved), "service_account_file")
+	assert.Contains(t, string(saved), "bruin_external_vault: op://lessmore_dev/dev_bq")
+	assert.FileExists(t, key, "the local key file is never deleted")
+
+	logged, err := os.ReadFile(calls)
+	require.NoError(t, err)
+	assert.Contains(t, string(logged), `item create --vault lessmore_dev --format json - bq\.json[file]=`+key+"\n")
+	assert.Contains(t, string(logged), "read --no-newline op://vault1/item1/bq.json\n")
+	assert.NotContains(t, string(logged), "k3y", "the key never reaches op's arguments")
 }
