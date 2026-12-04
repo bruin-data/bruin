@@ -67,8 +67,24 @@ Each field of the item whose label is a setting name is used for that setting, f
 - 1Password's built-in labels `server` and `hostname` set `host`, so a 1Password **Database** item works as it is.
 - Fields that match no setting, such as notes, are ignored.
 - A setting that has a value in `.bruin.yml` can't also come from the item, and two fields can't set the same setting. Bruin reports either case as an error, without showing the values. A setting left empty, `false` or `0` in `.bruin.yml` counts as not set, so the item can fill it.
-- Settings that make Bruin use something on your machine can't come from the item: local files such as `service_account_file`, `private_key_path`, the `ssl_*_path` settings, an Oracle `wallet` or a DuckDB `path`, folders such as `temp_directory`, and your own cloud login, such as `profile` or `use_application_default_credentials`. Keep them in `.bruin.yml`, or store a file's contents in the item instead, for example in `service_account_json` or `private_key`.
+- Settings that make Bruin use something on your machine can't come from the item: local files such as `service_account_file`, `private_key_path`, the `ssl_*_path` settings, an Oracle `wallet` or a DuckDB `path`, folders such as `temp_directory`, and your own cloud login, such as `profile` or `use_application_default_credentials`. Keep them in `.bruin.yml`, or store the file in the item instead, as a `service_account_json` or `private_key` field or as an [attached file](#key-files-attached-to-the-item).
 - Settings that turn encryption or certificate checks on or off, such as `ssl_mode`, `tls_skip_verify` or `disable_ssl`, can't come from the item either. Keep them in `.bruin.yml`.
+
+### Key files attached to the item
+
+A key file attached to the item can set the connection's key. Give the item a field named after the setting that would hold the file's path, with the attachment's name as its value:
+
+| Field | Value | Sets |
+|-------|-------|------|
+| `service_account_file` | `keyfile.json` | `service_account_json`, from the attached `keyfile.json` |
+| `private_key_path` | `rsa_key.p8` | `private_key`, from the attached `rsa_key.p8` |
+
+The field only picks one of the item's own attachments; it never becomes a path on your machine.
+
+- Attachments no field names are ignored and never downloaded.
+- This works for settings that point to a key file and have a setting for the key's contents. Any other path field, or one whose value names no attachment, is refused like any path setting.
+- An attachment must be text and at most 1 MiB, and its name may contain only letters, digits, spaces, `-`, `_` and `.`.
+- A key from an attachment and a field can't set the same setting.
 
 Anyone who can edit an item decides where its connection points, such as its host, account or bucket, just like anyone who can edit `.bruin.yml`. Share a vault only with people you would let change your connections.
 

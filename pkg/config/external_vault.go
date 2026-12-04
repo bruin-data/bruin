@@ -523,7 +523,7 @@ func vaultItemSettings(structType reflect.Type, fields map[string]string) (map[s
 			continue
 		}
 		if previous, ok := matchedLabel[key]; ok {
-			return nil, fmt.Errorf("the fields '%s' and '%s' both set '%s', keep only one of them", previous, label, key)
+			return nil, fmt.Errorf("%s and %s both set '%s', keep only one of them", describeLabel(previous), describeLabel(label), key)
 		}
 		matchedLabel[key] = label
 		settings[key] = fields[label]
@@ -531,9 +531,15 @@ func vaultItemSettings(structType reflect.Type, fields map[string]string) (map[s
 	return settings, nil
 }
 
+func normalizeLabel(label string) string {
+	return strings.NewReplacer(" ", "_", "-", "_").Replace(strings.ToLower(strings.TrimSpace(label)))
+}
+
 func settingKeyForLabel(structType reflect.Type, label string) string {
-	key := strings.NewReplacer(" ", "_", "-", "_").Replace(strings.ToLower(strings.TrimSpace(label)))
-	if alias, ok := labelAliases[key]; ok {
+	key := normalizeLabel(label)
+	if file, isAttachment := strings.CutPrefix(label, attachmentPrefix); isAttachment {
+		key = attachmentSetting(structType, file)
+	} else if alias, ok := labelAliases[key]; ok {
 		if _, isSetting := yamlFieldType(structType, key); !isSetting {
 			key = alias
 		}
@@ -544,6 +550,77 @@ func settingKeyForLabel(structType reflect.Type, label string) string {
 		return ""
 	}
 	return key
+}
+
+// attachmentPrefix marks, among an item's fields, the contents of the attachment that the field after it names.
+const attachmentPrefix = "attachment:"
+
+func describeLabel(label string) string {
+	if field, ok := strings.CutPrefix(label, attachmentPrefix); ok {
+		return fmt.Sprintf("the file named by '%s'", field)
+	}
+	return fmt.Sprintf("the field '%s'", label)
+}
+
+// attachmentSetting is the setting of structType that a key file named by field sets: the setting for the key's
+// contents, such as service_account_json for service_account_file. Where the type has none, it is field's own setting,
+// which then is refused like any path.
+func attachmentSetting(structType reflect.Type, field string) string {
+	key := normalizeLabel(field)
+	if contents := keyContentsSetting(structType, key); contents != "" {
+		return contents
+	}
+	return key
+}
+
+// keyContentsSetting is the setting of structType that holds the contents of the key file whose path key names, such
+// as service_account_json for service_account_file, or "" when key isn't such a path for that type.
+func keyContentsSetting(structType reflect.Type, key string) string {
+	base, isFile := strings.CutSuffix(key, "_file")
+	if !isFile {
+		base, isFile = strings.CutSuffix(key, "_path")
+	}
+	if !isFile {
+		return ""
+	}
+	if _, ok := yamlFieldType(structType, key); !ok {
+		return ""
+	}
+	for _, contents := range []string{base + "_json", base} {
+		if _, ok := yamlFieldType(structType, contents); ok {
+			return contents
+		}
+	}
+	return ""
+}
+
+// isKeyFileSetting reports whether key names a key file in some connection type that also has a setting for the key's
+// contents, so a field with that label may name one of the item's attachments.
+func isKeyFileSetting(key string) bool {
+	return keyFileSettings()[key]
+}
+
+var keyFileSettings = sync.OnceValue(func() map[string]bool {
+	keys := map[string]bool{}
+	connections := reflect.TypeOf(Connections{})
+	for i := range connections.NumField() {
+		if list := connections.Field(i).Type; list.Kind() == reflect.Slice {
+			addKeyFileSettings(keys, list.Elem(), list.Elem())
+		}
+	}
+	return keys
+})
+
+func addKeyFileSettings(keys map[string]bool, conn, part reflect.Type) {
+	for i := range part.NumField() {
+		field := part.Field(i)
+		key, inline := yamlTagName(field)
+		if inline && field.Type.Kind() == reflect.Struct {
+			addKeyFileSettings(keys, conn, field.Type)
+		} else if keyContentsSetting(conn, key) != "" {
+			keys[key] = true
+		}
+	}
 }
 
 func connectionsFieldByYAMLKey(connections reflect.Value, key string) (reflect.Value, bool) {
