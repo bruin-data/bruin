@@ -113,16 +113,11 @@ jobs:
           branch="update-ingestr-${VERSION}"
           title="chore: bump ingestr to v${VERSION}"
           body="Automated update of ingestr to v${VERSION}"
-          # Signed commits may be required, and force-pushes and branch deletion
-          # forbidden, on every branch. Commits made through the GraphQL API with
-          # GITHUB_TOKEN are signed by GitHub, so create the branch at the
-          # checked-out base and commit to it through the API, never force-pushing.
+          # Commit through the API so GitHub signs it; never force-push.
           head=$(git ls-remote --heads origin "refs/heads/${branch}" | cut -f1)
           if [ -n "$head" ]; then
             git fetch --no-tags origin "$head"
-            # Main moved since the branch was made. Start a fresh branch from the
-            # current main so the PR never conflicts with it; the older PR is
-            # closed below as superseded.
+            # Main moved: start a fresh branch from it.
             if ! git merge-base --is-ancestor HEAD "$head"; then
               branch="${branch}-$(git rev-parse --short HEAD)"
               head=$(git ls-remote --heads origin "refs/heads/${branch}" | cut -f1)
@@ -135,7 +130,6 @@ jobs:
           fi
 
           # Skip reruns whose branch already pins this version.
-          # Keep regenerated hashes out of the commit; only the version bump.
           branch_version=$(gh api -H "Accept: application/vnd.github.raw+json" \
             "repos/${GITHUB_REPOSITORY}/contents/pkg/python/uv.go?ref=${head}" |
             sed -nE 's/^[[:space:]]*IngestrVersionV1[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p')
@@ -183,6 +177,5 @@ jobs:
             --jq ".[] | select(.number != ${new_pr}) | .number" |
           while read -r pr_number; do
             echo "Closing outdated PR #${pr_number}"
-            # No --delete-branch: rulesets may forbid deleting branches.
             gh pr close "${pr_number}" --comment "Superseded by #${new_pr}"
           done
