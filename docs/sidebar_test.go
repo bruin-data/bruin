@@ -23,7 +23,6 @@ var unlistedPages = map[string]string{
 	"getting-started/credentials": "superseded by core-concepts/project",
 	"getting-started/devenv":      "superseded by core-concepts/project",
 	"platforms/materialization":   "superseded by assets/materialization",
-	"secrets/1password":           "bruin_external_vault is not in a release yet; add it to the sidebar when it ships",
 }
 
 var sidebarLink = regexp.MustCompile(`link:\s*"(/[^"#]*)`)
