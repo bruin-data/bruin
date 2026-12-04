@@ -133,20 +133,20 @@ group by 1, 2;
 
 #### Athena asset options (`athena:`)
 
-The top-level `athena:` block configures Athena-specific storage, table layout, maintenance, and workgroup options (also inheritable via `default.athena` in `pipeline.yml`):
+The top-level `athena:` block configures Athena-specific storage, table layout, maintenance, and workgroup options (also inheritable via `default.athena` in `pipeline.yml`; views inherit only `location` and `workgroup` from the defaults):
 
 | Field | Type | Applies To | Description |
 |-------|------|------------|-------------|
 | `location` | String | `table` | Per-asset S3 location overriding the connection's `query_results_path` (`query_results_path` is also accepted as a YAML alias). |
-| `table_type` | String | `table` | Table architecture: `iceberg` (default) or `hive`. |
-| `format` | String | `table` | Storage format: `PARQUET`, `ORC`, `AVRO`, `JSON`, or `TEXTFILE`. |
+| `table_type` | String | `table` | Table architecture: `iceberg` (default) or `hive`. Hive tables support `create+replace`, `append`, and `ddl` only; `merge`, `delete+insert`, `truncate+insert`, `time_interval`, and the SCD2 strategies require Iceberg. |
+| `format` | String | `table` | Storage format. Iceberg: `PARQUET`, `ORC`, or `AVRO`. Hive: also `JSON` or `TEXTFILE`. |
 | `write_compression` | String | `table` | Compression codec (e.g. `SNAPPY`, `GZIP`, `ZSTD`, `LZ4`). |
-| `partitioned_by` | List | `table` | Partition columns or Iceberg partition transforms (e.g. `["day(order_ts)", "region"]`). |
+| `partitioned_by` | List | `table` | Partition columns or Iceberg partition transforms (e.g. `["day(order_ts)", "region"]`). For Hive `ddl` tables, each partition column must be declared in `columns` with a type. |
 | `bucketed_by` | List | `table` (`hive`) | Hash-bucketing columns (requires `table_type: hive` and `bucket_count`). |
 | `bucket_count` | Integer | `table` (`hive`) | Number of buckets for Hive bucketing. |
 | `table_properties` | Map | `table` | Custom Athena `WITH (...)` / `TBLPROPERTIES (...)` entries. |
-| `workgroup` | String | All `athena.sql` | Per-asset Athena WorkGroup override. |
-| `optimize` | Boolean | `table` (`iceberg`) | Runs `OPTIMIZE <table> REWRITE DATA USING BIN_PACK` after materialization. |
+| `workgroup` | String | All `athena.sql` | Per-asset Athena WorkGroup override, also used for the asset's quality checks. |
+| `optimize` | Boolean | `table` (`iceberg`) | Runs `OPTIMIZE <table> REWRITE DATA USING BIN_PACK` after materialization, including `ddl` and SCD2 strategies. |
 | `vacuum` | Boolean | `table` (`iceberg`) | Runs `VACUUM <table>` after materialization. |
 
 ### `athena.seed`
