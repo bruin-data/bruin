@@ -77,7 +77,9 @@ default:
 	require.NoError(t, err)
 
 	builder := &pipeline.Builder{}
-	dbxAsset, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{}, &p)
+	dbxAsset, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable},
+	}, &p)
 	require.NoError(t, err)
 	assert.Equal(t, "delta", dbxAsset.Databricks.FileFormat)
 	assert.Equal(t, "s3://bucket/root", dbxAsset.Databricks.LocationRoot)
@@ -87,4 +89,112 @@ default:
 	pgAsset, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{Type: pipeline.AssetTypePostgresQuery}, &p)
 	require.NoError(t, err)
 	assert.True(t, pgAsset.Databricks.IsZero())
+}
+
+func TestPipelineDatabricksDefaultsByMaterialization(t *testing.T) {
+	t.Parallel()
+
+	var p pipeline.Pipeline
+	err := yaml.Unmarshal([]byte(`
+name: dbx-pipeline
+default:
+  type: databricks.sql
+  databricks:
+    file_format: delta
+    location_root: s3://bucket/root
+    liquid_clustered_by: [event_date]
+    zorder: [user_id]
+    optimize: true
+    merge_with_schema_evolution: true
+    replace_where: "event_date >= '2024-01-01'"
+    schedule:
+      every: 1 HOUR
+    tblproperties:
+      delta.appendOnly: "true"
+    tags:
+      env: prod
+    grants:
+      SELECT: [analysts]
+`), &p)
+	require.NoError(t, err)
+	builder := &pipeline.Builder{}
+
+	setup := func(t *testing.T, asset *pipeline.Asset) *pipeline.Asset {
+		t.Helper()
+		out, err := builder.SetupDefaultsFromPipeline(t.Context(), asset, &p)
+		require.NoError(t, err)
+		return out
+	}
+
+	t.Run("view inherits only properties, tags and grants", func(t *testing.T) {
+		t.Parallel()
+		view := setup(t, &pipeline.Asset{Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeView}})
+		assert.Equal(t, pipeline.DatabricksConfig{
+			TblProperties: map[string]string{"delta.appendOnly": "true"},
+			Tags:          map[string]string{"env": "prod"},
+			Grants:        map[string][]string{"SELECT": {"analysts"}},
+		}, view.Databricks)
+	})
+
+	t.Run("materialized view inherits clustering and schedule but not storage", func(t *testing.T) {
+		t.Parallel()
+		mv := setup(t, &pipeline.Asset{Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeMaterializedView}})
+		assert.Equal(t, []string{"event_date"}, mv.Databricks.LiquidClusteredBy)
+		require.NotNil(t, mv.Databricks.Schedule)
+		assert.Equal(t, "1 HOUR", mv.Databricks.Schedule.Every)
+		assert.Empty(t, mv.Databricks.FileFormat)
+		assert.Empty(t, mv.Databricks.LocationRoot)
+		assert.Empty(t, mv.Databricks.ZOrder)
+		assert.Nil(t, mv.Databricks.Optimize)
+		assert.Empty(t, mv.Databricks.ReplaceWhere)
+	})
+
+	t.Run("table inherits storage but not schedule; replace_where only for append", func(t *testing.T) {
+		t.Parallel()
+		tbl := setup(t, &pipeline.Asset{Materialization: pipeline.Materialization{
+			Type:     pipeline.MaterializationTypeTable,
+			Strategy: pipeline.MaterializationStrategyMerge,
+		}})
+		assert.Equal(t, "delta", tbl.Databricks.FileFormat)
+		assert.Equal(t, "s3://bucket/root", tbl.Databricks.LocationRoot)
+		assert.Equal(t, []string{"event_date"}, tbl.Databricks.LiquidClusteredBy)
+		assert.Equal(t, []string{"user_id"}, tbl.Databricks.ZOrder)
+		require.NotNil(t, tbl.Databricks.MergeWithSchemaEvolution)
+		assert.True(t, *tbl.Databricks.MergeWithSchemaEvolution)
+		assert.Nil(t, tbl.Databricks.Schedule)
+		assert.Empty(t, tbl.Databricks.ReplaceWhere)
+
+		appendTbl := setup(t, &pipeline.Asset{Materialization: pipeline.Materialization{
+			Type:     pipeline.MaterializationTypeTable,
+			Strategy: pipeline.MaterializationStrategyAppend,
+		}})
+		assert.Equal(t, "event_date >= '2024-01-01'", appendTbl.Databricks.ReplaceWhere)
+	})
+
+	t.Run("explicit location skips inherited location_root", func(t *testing.T) {
+		t.Parallel()
+		tbl := setup(t, &pipeline.Asset{
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable},
+			Databricks:      pipeline.DatabricksConfig{Location: "s3://other/orders"},
+		})
+		assert.Equal(t, "s3://other/orders", tbl.Databricks.Location)
+		assert.Empty(t, tbl.Databricks.LocationRoot)
+	})
+
+	t.Run("asset layout blocks inherited layout", func(t *testing.T) {
+		t.Parallel()
+		tbl := setup(t, &pipeline.Asset{Materialization: pipeline.Materialization{
+			Type:        pipeline.MaterializationTypeTable,
+			PartitionBy: "event_date",
+		}})
+		assert.Empty(t, tbl.Databricks.LiquidClusteredBy)
+		assert.Empty(t, tbl.Databricks.ZOrder)
+		assert.Equal(t, "delta", tbl.Databricks.FileFormat)
+	})
+
+	t.Run("non-materialized asset inherits nothing", func(t *testing.T) {
+		t.Parallel()
+		asset := setup(t, &pipeline.Asset{})
+		assert.True(t, asset.Databricks.IsZero())
+	})
 }

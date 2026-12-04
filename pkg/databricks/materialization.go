@@ -83,7 +83,9 @@ func escapeSQLString(s string) string {
 // ValidateTableOptions validates Databricks-specific asset configuration options so `bruin validate`
 // and `bruin run` agree on which configurations are supported.
 func ValidateTableOptions(asset *pipeline.Asset) error {
-	if asset.Databricks.IsZero() {
+	// materialization.cluster_by also enables liquid clustering, so its layout
+	// conflicts must be checked even when the databricks block is empty.
+	if asset.Databricks.IsZero() && len(asset.Materialization.ClusterBy) == 0 {
 		return nil
 	}
 
@@ -105,13 +107,13 @@ func ValidateTableOptions(asset *pipeline.Asset) error {
 		return errors.New("databricks.liquid_clustered_by_auto cannot be combined with liquid_clustered_by or materialization.cluster_by")
 	}
 	if (autoCluster || len(liquidCols) > 0) && strings.TrimSpace(asset.Materialization.PartitionBy) != "" {
-		return errors.New("Databricks liquid clustering cannot be combined with materialization.partition_by")
+		return errors.New("databricks liquid clustering cannot be combined with materialization.partition_by")
 	}
 	if (autoCluster || len(liquidCols) > 0) && len(cfg.BucketedBy) > 0 {
-		return errors.New("Databricks liquid clustering cannot be combined with databricks.bucketed_by")
+		return errors.New("databricks liquid clustering cannot be combined with databricks.bucketed_by")
 	}
 	if (autoCluster || len(liquidCols) > 0) && len(cfg.ZOrder) > 0 {
-		return errors.New("Databricks liquid clustering cannot be combined with databricks.zorder")
+		return errors.New("databricks liquid clustering cannot be combined with databricks.zorder")
 	}
 
 	if len(cfg.BucketedBy) > 0 && cfg.Buckets <= 0 {
@@ -290,6 +292,16 @@ func buildPostStatements(asset *pipeline.Asset, tagObjectType, grantObjectType s
 	return stmts, nil
 }
 
+// withTablePostStatements appends the table-level post statements (tags, optimize, grants)
+// to the statements produced by a table materialization strategy.
+func withTablePostStatements(asset *pipeline.Asset, stmts []string) ([]string, error) {
+	post, err := buildPostStatements(asset, "TABLE", "TABLE", true)
+	if err != nil {
+		return nil, err
+	}
+	return append(stmts, post...), nil
+}
+
 func buildTableClauses(asset *pipeline.Asset, includeUsingAndLocation bool) []string {
 	var clauses []string
 	if includeUsingAndLocation {
@@ -323,19 +335,21 @@ func viewMaterializer(asset *pipeline.Asset, query string) ([]string, error) {
 	if err := ValidateTableOptions(asset); err != nil {
 		return nil, err
 	}
-	viewStmt := fmt.Sprintf("CREATE OR REPLACE VIEW %s", asset.Name)
+	viewStmt := "CREATE OR REPLACE VIEW " + asset.Name
 	if tblProps := formatTblProperties(asset.Databricks.TblProperties); tblProps != "" {
 		viewStmt += "\n" + tblProps
 	}
 	viewStmt += " AS " + query
-	stmts := []string{
-		fmt.Sprintf("DROP TABLE IF EXISTS %s;", asset.Name),
-		viewStmt,
-	}
 	post, err := buildPostStatements(asset, "VIEW", "VIEW", false)
 	if err != nil {
 		return nil, err
 	}
+	stmts := make([]string, 0, 2+len(post))
+	stmts = append(
+		stmts,
+		fmt.Sprintf("DROP TABLE IF EXISTS %s;", asset.Name),
+		viewStmt,
+	)
 	return append(stmts, post...), nil
 }
 
@@ -383,11 +397,7 @@ func buildAppendQuery(asset *pipeline.Asset, query string) ([]string, error) {
 	} else {
 		stmt = fmt.Sprintf("INSERT INTO %s %s", asset.Name, query)
 	}
-	post, err := buildPostStatements(asset, "TABLE", "TABLE", true)
-	if err != nil {
-		return nil, err
-	}
-	return append([]string{stmt}, post...), nil
+	return withTablePostStatements(asset, []string{stmt})
 }
 
 func buildIncrementalQuery(task *pipeline.Asset, query string) ([]string, error) {
@@ -396,6 +406,9 @@ func buildIncrementalQuery(task *pipeline.Asset, query string) ([]string, error)
 
 	if mat.IncrementalKey == "" {
 		return []string{}, fmt.Errorf("materialization strategy %s requires the `incremental_key` field to be set", strategy)
+	}
+	if err := ValidateTableOptions(task); err != nil {
+		return nil, err
 	}
 
 	tempTableName := "__bruin_tmp_" + helpers.PrefixGenerator()
@@ -407,15 +420,18 @@ func buildIncrementalQuery(task *pipeline.Asset, query string) ([]string, error)
 		"DROP VIEW IF EXISTS " + tempTableName,
 	}
 
-	return queries, nil
+	return withTablePostStatements(task, queries)
 }
 
 func buildTruncateInsertQuery(task *pipeline.Asset, query string) ([]string, error) {
+	if err := ValidateTableOptions(task); err != nil {
+		return nil, err
+	}
 	queries := []string{
 		"TRUNCATE TABLE " + task.Name,
 		fmt.Sprintf("INSERT INTO %s %s", task.Name, strings.TrimSuffix(query, ";")),
 	}
-	return queries, nil
+	return withTablePostStatements(task, queries)
 }
 
 func buildMergeQuery(asset *pipeline.Asset, query string) ([]string, error) {
@@ -472,11 +488,7 @@ func buildMergeQuery(asset *pipeline.Asset, query string) ([]string, error) {
 	// Join all lines into a single MERGE statement
 	mergeQuery := strings.Join(mergeLines, "\n")
 
-	post, err := buildPostStatements(asset, "TABLE", "TABLE", true)
-	if err != nil {
-		return nil, err
-	}
-	return append([]string{mergeQuery}, post...), nil
+	return withTablePostStatements(asset, []string{mergeQuery})
 }
 
 func buildCreateReplaceQuery(task *pipeline.Asset, query string) ([]string, error) {
@@ -505,27 +517,21 @@ func buildCreateReplaceQuery(task *pipeline.Asset, query string) ([]string, erro
 	}
 
 	query = strings.TrimSuffix(query, ";")
-	tableClauses := buildTableClauses(task, true)
-	post, err := buildPostStatements(task, "TABLE", "TABLE", true)
-	if err != nil {
-		return nil, err
-	}
 
-	if len(tableClauses) > 0 {
+	if tableClauses := buildTableClauses(task, true); len(tableClauses) > 0 {
 		parts := append([]string{"CREATE OR REPLACE TABLE " + task.Name}, tableClauses...)
 		stmt := strings.Join(parts, "\n") + " AS\n" + query
-		return append([]string{stmt}, post...), nil
+		return withTablePostStatements(task, []string{stmt})
 	}
 
 	// Stage the temp table in the same catalog/schema as the target.
 	tempTableName := tn.QualifiedSchema(".") + ".__bruin_tmp_" + helpers.PrefixGenerator()
 
-	stmts := []string{
+	return withTablePostStatements(task, []string{
 		fmt.Sprintf(`CREATE TABLE %s AS %s;`, tempTableName, query),
 		fmt.Sprintf(`DROP TABLE IF EXISTS %s;`, task.Name),
 		fmt.Sprintf(`ALTER TABLE %s RENAME TO %s;`, tempTableName, task.Name),
-	}
-	return append(stmts, post...), nil
+	})
 }
 
 func buildTimeIntervalQuery(asset *pipeline.Asset, query string) ([]string, error) {
@@ -539,6 +545,10 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) ([]string, erro
 
 	if asset.Materialization.TimeGranularity != pipeline.MaterializationTimeGranularityTimestamp && asset.Materialization.TimeGranularity != pipeline.MaterializationTimeGranularityDate {
 		return nil, errors.New("time_granularity must be either 'date', or 'timestamp'")
+	}
+
+	if err := ValidateTableOptions(asset); err != nil {
+		return nil, err
 	}
 
 	startVar := "{{start_timestamp}}"
@@ -558,7 +568,7 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) ([]string, erro
 			asset.Name, query),
 	}
 
-	return queries, nil
+	return withTablePostStatements(asset, queries)
 }
 
 func buildDDLQuery(asset *pipeline.Asset, query string) ([]string, error) {
@@ -610,6 +620,10 @@ func buildSCD2ByColumnfullRefresh(asset *pipeline.Asset, query string) ([]string
 		return nil, errors.New("materialization strategy 'scd2_by_column' requires the `primary_key` field to be set on at least one column")
 	}
 
+	if err := ValidateTableOptions(asset); err != nil {
+		return nil, err
+	}
+
 	query = strings.TrimSuffix(query, ";")
 
 	validFromExpr := "CURRENT_TIMESTAMP()"
@@ -618,7 +632,7 @@ func buildSCD2ByColumnfullRefresh(asset *pipeline.Asset, query string) ([]string
 	}
 
 	stmt := fmt.Sprintf(
-		`CREATE OR REPLACE TABLE %s AS
+		`%s AS
 SELECT
   %s AS _valid_from,
   src.*,
@@ -627,12 +641,12 @@ SELECT
 FROM (
 %s
 ) AS src`,
-		asset.Name,
+		scd2CreateTablePrefix(asset),
 		validFromExpr,
 		strings.TrimSpace(query),
 	)
 
-	return []string{stmt}, nil
+	return withTablePostStatements(asset, []string{stmt})
 }
 
 func buildSCD2ByTimefullRefresh(asset *pipeline.Asset, query string) ([]string, error) {
@@ -645,11 +659,15 @@ func buildSCD2ByTimefullRefresh(asset *pipeline.Asset, query string) ([]string, 
 		return nil, errors.New("materialization strategy 'scd2_by_time' requires the `primary_key` field to be set on at least one column")
 	}
 
+	if err := ValidateTableOptions(asset); err != nil {
+		return nil, err
+	}
+
 	query = strings.TrimSuffix(query, ";")
 	incrementalKey := asset.Materialization.IncrementalKey
 
 	stmt := fmt.Sprintf(
-		`CREATE OR REPLACE TABLE %s AS
+		`%s AS
 SELECT
   %s AS _valid_from,
   src.*,
@@ -658,12 +676,19 @@ SELECT
 FROM (
 %s
 ) AS src`,
-		asset.Name,
+		scd2CreateTablePrefix(asset),
 		incrementalKey,
 		strings.TrimSpace(query),
 	)
 
-	return []string{stmt}, nil
+	return withTablePostStatements(asset, []string{stmt})
+}
+
+// scd2CreateTablePrefix builds the `CREATE OR REPLACE TABLE` header, including any
+// Databricks table clauses, used by the SCD2 full-refresh builders.
+func scd2CreateTablePrefix(asset *pipeline.Asset) string {
+	parts := append([]string{"CREATE OR REPLACE TABLE " + asset.Name}, buildTableClauses(asset, true)...)
+	return strings.Join(parts, "\n")
 }
 
 func buildSCD2ByColumnQuery(asset *pipeline.Asset, query string) ([]string, error) {
@@ -673,6 +698,9 @@ func buildSCD2ByColumnQuery(asset *pipeline.Asset, query string) ([]string, erro
 	if len(primaryKeys) == 0 {
 		return nil, fmt.Errorf("materialization strategy %s requires the `primary_key` field to be set on at least one column",
 			asset.Materialization.Strategy)
+	}
+	if err := ValidateTableOptions(asset); err != nil {
+		return nil, err
 	}
 
 	incrementalKey := asset.Materialization.IncrementalKey
@@ -773,7 +801,7 @@ WHEN NOT MATCHED BY SOURCE AND target._is_current = TRUE THEN
 		strings.Join(insertValues, ", "),
 	)
 
-	return []string{strings.TrimSpace(queryStr)}, nil
+	return withTablePostStatements(asset, []string{strings.TrimSpace(queryStr)})
 }
 
 func buildSCD2QueryByTime(asset *pipeline.Asset, query string) ([]string, error) {
@@ -789,6 +817,9 @@ func buildSCD2QueryByTime(asset *pipeline.Asset, query string) ([]string, error)
 			"materialization strategy %s requires the primary_key field to be set on at least one column",
 			asset.Materialization.Strategy,
 		)
+	}
+	if err := ValidateTableOptions(asset); err != nil {
+		return nil, err
 	}
 
 	var (
@@ -875,5 +906,5 @@ WHEN NOT MATCHED BY SOURCE AND target._is_current = TRUE THEN
 		strings.Join(insertValues, ", "),
 	)
 
-	return []string{strings.TrimSpace(queryStr)}, nil
+	return withTablePostStatements(asset, []string{strings.TrimSpace(queryStr)})
 }
