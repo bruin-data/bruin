@@ -444,13 +444,7 @@ func renderAssetStrings(render RenderFunc, a *Asset) error {
 		}
 	}
 
-	if a.Snowflake.Warehouse, err = maybeRender(render, fmt.Sprintf("asset[%s].snowflake.warehouse", originalName), a.Snowflake.Warehouse); err != nil {
-		return err
-	}
-	if a.Snowflake.ExternalVolume, err = maybeRender(render, fmt.Sprintf("asset[%s].snowflake.external_volume", originalName), a.Snowflake.ExternalVolume); err != nil {
-		return err
-	}
-	if a.Snowflake.BaseLocation, err = maybeRender(render, fmt.Sprintf("asset[%s].snowflake.base_location", originalName), a.Snowflake.BaseLocation); err != nil {
+	if err = RenderSnowflakeConfig(render, originalName, &a.Snowflake); err != nil {
 		return err
 	}
 	if a.BigQuery.StorageURI, err = maybeRender(render, fmt.Sprintf("asset[%s].bigquery.storage_uri", originalName), a.BigQuery.StorageURI); err != nil {

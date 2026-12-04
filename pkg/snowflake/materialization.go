@@ -2,6 +2,7 @@ package snowflake
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
@@ -17,17 +18,29 @@ var matMap = pipeline.AssetMaterializationMap{
 		pipeline.MaterializationStrategyCreateReplace: errorMaterializer,
 		pipeline.MaterializationStrategyDeleteInsert:  errorMaterializer,
 	},
+	pipeline.MaterializationTypeDynamicTable: {
+		pipeline.MaterializationStrategyNone:           dynamicTableMaterializer,
+		pipeline.MaterializationStrategyAppend:         errorMaterializer,
+		pipeline.MaterializationStrategyCreateReplace:  errorMaterializer,
+		pipeline.MaterializationStrategyDeleteInsert:   errorMaterializer,
+		pipeline.MaterializationStrategyTruncateInsert: errorMaterializer,
+		pipeline.MaterializationStrategyMerge:          errorMaterializer,
+		pipeline.MaterializationStrategyTimeInterval:   errorMaterializer,
+		pipeline.MaterializationStrategyDDL:            errorMaterializer,
+		pipeline.MaterializationStrategySCD2ByColumn:   errorMaterializer,
+		pipeline.MaterializationStrategySCD2ByTime:     errorMaterializer,
+	},
 	pipeline.MaterializationTypeTable: {
 		pipeline.MaterializationStrategyNone:           buildCreateReplaceQuery,
-		pipeline.MaterializationStrategyAppend:         buildAppendQuery,
+		pipeline.MaterializationStrategyAppend:         withTablePostStatements(buildAppendQuery),
 		pipeline.MaterializationStrategyCreateReplace:  buildCreateReplaceQuery,
-		pipeline.MaterializationStrategyDeleteInsert:   buildIncrementalQuery,
-		pipeline.MaterializationStrategyTruncateInsert: ansisql.BuildTruncateInsertQuery,
-		pipeline.MaterializationStrategyMerge:          buildMergeQuery,
-		pipeline.MaterializationStrategyTimeInterval:   buildTimeIntervalQuery,
+		pipeline.MaterializationStrategyDeleteInsert:   withTablePostStatements(buildIncrementalQuery),
+		pipeline.MaterializationStrategyTruncateInsert: withTablePostStatements(ansisql.BuildTruncateInsertQuery),
+		pipeline.MaterializationStrategyMerge:          withTablePostStatements(buildMergeQuery),
+		pipeline.MaterializationStrategyTimeInterval:   withTablePostStatements(buildTimeIntervalQuery),
 		pipeline.MaterializationStrategyDDL:            buildDDLQuery,
-		pipeline.MaterializationStrategySCD2ByColumn:   buildSCD2ByColumnQuery,
-		pipeline.MaterializationStrategySCD2ByTime:     buildSCD2ByTimeQuery,
+		pipeline.MaterializationStrategySCD2ByColumn:   withTablePostStatements(buildSCD2ByColumnQuery),
+		pipeline.MaterializationStrategySCD2ByTime:     withTablePostStatements(buildSCD2ByTimeQuery),
 	},
 }
 
@@ -42,14 +55,274 @@ func errorMaterializer(asset *pipeline.Asset, query string) (string, error) {
 	return "", fmt.Errorf("materialization strategy %s is not supported for materialization type %s and asset type %s", asset.Materialization.Strategy, asset.Materialization.Type, asset.Type)
 }
 
+// withTablePostStatements runs the configured grants and reclustering setting after writes into an
+// existing table, so incremental runs apply configuration changes without needing a full refresh.
+// The create+replace and DDL builders append the same statements themselves.
+func withTablePostStatements(build func(*pipeline.Asset, string) (string, error)) func(*pipeline.Asset, string) (string, error) {
+	return func(asset *pipeline.Asset, query string) (string, error) {
+		if err := ValidateTableOptions(asset); err != nil {
+			return "", err
+		}
+		stmt, err := build(asset, query)
+		if err != nil {
+			return "", err
+		}
+		post, err := buildTablePostStatements(asset, "TABLE")
+		if err != nil {
+			return "", err
+		}
+		return appendPostStatements(stmt, post), nil
+	}
+}
+
+// ValidateTableOptions validates Snowflake-specific asset configuration options so `bruin validate`
+// and `bruin run` agree on which configurations are supported. It runs even without a `snowflake:`
+// block because dynamic tables require settings that may be missing entirely.
+func ValidateTableOptions(asset *pipeline.Asset) error {
+	cfg := asset.Snowflake
+	if cfg.DataRetentionTimeInDays != nil && (*cfg.DataRetentionTimeInDays < 0 || *cfg.DataRetentionTimeInDays > 90) {
+		return errors.Errorf("snowflake.data_retention_time_in_days must be between 0 and 90, got %d", *cfg.DataRetentionTimeInDays)
+	}
+	for k := range cfg.Tags {
+		if strings.TrimSpace(k) == "" {
+			return errors.New("snowflake.tags keys must not be empty")
+		}
+	}
+	if _, err := buildGrantStatements(asset, "TABLE"); err != nil {
+		return err
+	}
+
+	switch asset.Materialization.Type {
+	case pipeline.MaterializationTypeView:
+		if cfg.Transient != nil && *cfg.Transient {
+			return errors.New("snowflake.transient is not supported for views")
+		}
+		if cfg.AutomaticClustering != nil {
+			return errors.New("snowflake.automatic_clustering is not supported for views")
+		}
+		if cfg.DataRetentionTimeInDays != nil {
+			return errors.New("snowflake.data_retention_time_in_days is not supported for views")
+		}
+		if cfg.TargetLag != "" || cfg.RefreshMode != "" || cfg.Initialize != "" {
+			return errors.New("snowflake dynamic table options (target_lag, refresh_mode, initialize) are only supported for dynamic_table assets")
+		}
+	case pipeline.MaterializationTypeTable:
+		if cfg.Secure != nil && *cfg.Secure {
+			return errors.New("snowflake.secure is only supported for view assets")
+		}
+		if cfg.Transient != nil && *cfg.Transient && asset.Materialization.IsIceberg() {
+			return errors.New("snowflake.transient is not supported for Iceberg tables")
+		}
+		if cfg.AutomaticClustering != nil && len(asset.Materialization.ClusterBy) == 0 && !asset.Materialization.IsSCD2() {
+			return errors.New("snowflake.automatic_clustering requires materialization.cluster_by to be set")
+		}
+		if cfg.TargetLag != "" || cfg.RefreshMode != "" || cfg.Initialize != "" {
+			return errors.New("snowflake dynamic table options (target_lag, refresh_mode, initialize) are only supported for dynamic_table assets")
+		}
+	case pipeline.MaterializationTypeDynamicTable:
+		if cfg.Secure != nil && *cfg.Secure {
+			return errors.New("snowflake.secure is only supported for view assets")
+		}
+		if cfg.AutomaticClustering != nil {
+			return errors.New("snowflake.automatic_clustering is not supported for dynamic tables")
+		}
+		if strings.TrimSpace(cfg.TargetLag) == "" {
+			return errors.New("snowflake.target_lag is required for dynamic_table assets")
+		}
+		if resolveWarehouse(asset) == "" {
+			return errors.New("snowflake.warehouse is required for dynamic_table assets")
+		}
+		if rm := strings.TrimSpace(cfg.RefreshMode); rm != "" {
+			switch strings.ToUpper(rm) {
+			case "AUTO", "FULL", "INCREMENTAL":
+			default:
+				return errors.Errorf("snowflake.refresh_mode must be AUTO, FULL, or INCREMENTAL, got %q", cfg.RefreshMode)
+			}
+		}
+		if initMode := strings.TrimSpace(cfg.Initialize); initMode != "" {
+			switch strings.ToUpper(initMode) {
+			case "ON_CREATE", "ON_SCHEDULE":
+			default:
+				return errors.Errorf("snowflake.initialize must be ON_CREATE or ON_SCHEDULE, got %q", cfg.Initialize)
+			}
+		}
+	default:
+	}
+
+	return nil
+}
+
+func resolveWarehouse(asset *pipeline.Asset) string {
+	if wh := strings.TrimSpace(asset.Snowflake.Warehouse); wh != "" {
+		return wh
+	}
+	if wh, ok := asset.Parameters.GetString("warehouse"); ok {
+		return strings.TrimSpace(wh)
+	}
+	return ""
+}
+
+func buildTagClause(tags map[string]string) string {
+	if len(tags) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(tags))
+	for k := range tags {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	pairs := make([]string, 0, len(keys))
+	for _, k := range keys {
+		pairs = append(pairs, fmt.Sprintf("%s = '%s'", k, escapeSQLString(tags[k])))
+	}
+	return "WITH TAG (" + strings.Join(pairs, ", ") + ")"
+}
+
+func buildSnowflakeObjectClauses(asset *pipeline.Asset, includeCopyGrants, includeRetention bool) string {
+	cfg := asset.Snowflake
+	clauses := make([]string, 0, 5)
+	if includeCopyGrants && cfg.CopyGrants != nil && *cfg.CopyGrants {
+		clauses = append(clauses, "COPY GRANTS")
+	}
+	if includeRetention && cfg.DataRetentionTimeInDays != nil {
+		clauses = append(clauses, fmt.Sprintf("DATA_RETENTION_TIME_IN_DAYS = %d", *cfg.DataRetentionTimeInDays))
+	}
+	if cfg.ChangeTracking != nil {
+		if *cfg.ChangeTracking {
+			clauses = append(clauses, "CHANGE_TRACKING = TRUE")
+		} else {
+			clauses = append(clauses, "CHANGE_TRACKING = FALSE")
+		}
+	}
+	if tagClause := buildTagClause(cfg.Tags); tagClause != "" {
+		clauses = append(clauses, tagClause)
+	}
+	if rap := strings.TrimSpace(cfg.RowAccessPolicy); rap != "" {
+		clauses = append(clauses, "WITH ROW ACCESS POLICY "+rap)
+	}
+	if len(clauses) == 0 {
+		return ""
+	}
+	return " " + strings.Join(clauses, " ")
+}
+
+func buildGrantStatements(asset *pipeline.Asset, objectType string) ([]string, error) {
+	if len(asset.Snowflake.Grants) == 0 {
+		return nil, nil
+	}
+	privs := make([]string, 0, len(asset.Snowflake.Grants))
+	for priv := range asset.Snowflake.Grants {
+		if strings.TrimSpace(priv) == "" {
+			return nil, errors.New("snowflake.grants privilege must not be empty")
+		}
+		privs = append(privs, priv)
+	}
+	slices.Sort(privs)
+
+	statements := make([]string, 0, len(privs))
+	for _, priv := range privs {
+		roles := asset.Snowflake.Grants[priv]
+		if len(roles) == 0 {
+			return nil, errors.Errorf("snowflake.grants[%q] must specify at least one role", priv)
+		}
+		for _, role := range roles {
+			r := strings.TrimSpace(role)
+			if r == "" {
+				return nil, errors.Errorf("snowflake.grants[%q] contains an empty role", priv)
+			}
+			statements = append(statements, fmt.Sprintf("GRANT %s ON %s %s TO ROLE %s", strings.ToUpper(strings.TrimSpace(priv)), objectType, asset.Name, r))
+		}
+	}
+	return statements, nil
+}
+
+func buildTablePostStatements(asset *pipeline.Asset, objectType string) ([]string, error) {
+	var stmts []string
+	if objectType == "TABLE" && asset.Snowflake.AutomaticClustering != nil {
+		if *asset.Snowflake.AutomaticClustering {
+			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s RESUME RECLUSTER", asset.Name))
+		} else {
+			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s SUSPEND RECLUSTER", asset.Name))
+		}
+	}
+	grants, err := buildGrantStatements(asset, objectType)
+	if err != nil {
+		return nil, err
+	}
+	stmts = append(stmts, grants...)
+	return stmts, nil
+}
+
+func appendPostStatements(stmt string, post []string) string {
+	if len(post) == 0 {
+		return stmt
+	}
+	base := strings.TrimRight(strings.TrimSpace(stmt), ";")
+	return base + ";\n" + strings.Join(post, ";\n") + ";"
+}
+
 func viewMaterializer(asset *pipeline.Asset, query string) (string, error) {
-	return fmt.Sprintf("CREATE OR REPLACE VIEW %s AS\n%s", asset.Name, query), nil
+	if err := ValidateTableOptions(asset); err != nil {
+		return "", err
+	}
+	viewKeyword := "VIEW"
+	if asset.Snowflake.Secure != nil && *asset.Snowflake.Secure {
+		viewKeyword = "SECURE VIEW"
+	}
+	clauses := buildSnowflakeObjectClauses(asset, true, false)
+	post, err := buildTablePostStatements(asset, "VIEW")
+	if err != nil {
+		return "", err
+	}
+	stmt := fmt.Sprintf("CREATE OR REPLACE %s %s%s AS\n%s", viewKeyword, asset.Name, clauses, query)
+	return appendPostStatements(stmt, post), nil
+}
+
+func dynamicTableMaterializer(asset *pipeline.Asset, query string) (string, error) {
+	if err := ValidateTableOptions(asset); err != nil {
+		return "", err
+	}
+	cfg := asset.Snowflake
+	keyword := "DYNAMIC TABLE"
+	if cfg.Transient != nil && *cfg.Transient {
+		keyword = "TRANSIENT DYNAMIC TABLE"
+	}
+	lag := strings.TrimSpace(cfg.TargetLag)
+	lagExpr := fmt.Sprintf("'%s'", escapeSQLString(lag))
+	if strings.EqualFold(lag, "downstream") {
+		lagExpr = "DOWNSTREAM"
+	}
+	clauses := []string{
+		"TARGET_LAG = " + lagExpr,
+		"WAREHOUSE = " + resolveWarehouse(asset),
+	}
+	if rm := strings.TrimSpace(cfg.RefreshMode); rm != "" {
+		clauses = append(clauses, "REFRESH_MODE = "+strings.ToUpper(rm))
+	}
+	if initMode := strings.TrimSpace(cfg.Initialize); initMode != "" {
+		clauses = append(clauses, "INITIALIZE = "+strings.ToUpper(initMode))
+	}
+	if len(asset.Materialization.ClusterBy) > 0 {
+		clauses = append(clauses, fmt.Sprintf("CLUSTER BY (%s)", strings.Join(asset.Materialization.ClusterBy, ", ")))
+	}
+	if extra := strings.TrimSpace(buildSnowflakeObjectClauses(asset, true, true)); extra != "" {
+		clauses = append(clauses, extra)
+	}
+	post, err := buildTablePostStatements(asset, "DYNAMIC TABLE")
+	if err != nil {
+		return "", err
+	}
+	stmt := fmt.Sprintf("CREATE OR REPLACE %s %s\n%s\nAS\n%s", keyword, asset.Name, strings.Join(clauses, "\n"), query)
+	return appendPostStatements(stmt, post), nil
 }
 
 // tableKeyword returns the object keyword used when Bruin creates the asset's table.
 func tableKeyword(asset *pipeline.Asset) string {
 	if asset.Materialization.IsIceberg() {
 		return "ICEBERG TABLE"
+	}
+	if asset.Snowflake.Transient != nil && *asset.Snowflake.Transient {
+		return "TRANSIENT TABLE"
 	}
 	return "TABLE"
 }
@@ -114,6 +387,10 @@ func buildCreateReplaceQuery(task *pipeline.Asset, query string) (string, error)
 		return buildSCD2ByTimefullRefresh(task, query)
 	}
 
+	if err := ValidateTableOptions(task); err != nil {
+		return "", err
+	}
+
 	mat := task.Materialization
 
 	clusterByClause := ""
@@ -121,7 +398,14 @@ func buildCreateReplaceQuery(task *pipeline.Asset, query string) (string, error)
 		clusterByClause = fmt.Sprintf("CLUSTER BY (%s)", strings.Join(mat.ClusterBy, ", "))
 	}
 
-	return fmt.Sprintf("CREATE OR REPLACE %s %s %s%s AS\n%s", tableKeyword(task), task.Name, clusterByClause, icebergTableOptions(task), query), nil
+	extraClauses := buildSnowflakeObjectClauses(task, true, true)
+	post, err := buildTablePostStatements(task, "TABLE")
+	if err != nil {
+		return "", err
+	}
+
+	stmt := fmt.Sprintf("CREATE OR REPLACE %s %s %s%s%s AS\n%s", tableKeyword(task), task.Name, clusterByClause, icebergTableOptions(task), extraClauses, query)
+	return appendPostStatements(stmt, post), nil
 }
 
 func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
@@ -207,11 +491,17 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 }
 
 func buildDDLQuery(asset *pipeline.Asset, query string) (string, error) {
+	if err := ValidateTableOptions(asset); err != nil {
+		return "", err
+	}
 	columnDefs := make([]string, 0, len(asset.Columns))
 	primaryKeys := make([]string, 0)
 	foreignKeys := make([]string, 0)
 	for _, col := range asset.Columns {
 		def := fmt.Sprintf("%s %s", col.Name, col.SQLType())
+		if !col.Nullable.Bool() {
+			def += " NOT NULL"
+		}
 		if col.Collation != "" {
 			def += fmt.Sprintf(" COLLATE '%s'", col.Collation)
 		}
@@ -245,10 +535,15 @@ func buildDDLQuery(asset *pipeline.Asset, query string) (string, error) {
 	if len(foreignKeys) > 0 {
 		foreignKeyClause = ",\n" + strings.Join(foreignKeys, ",\n")
 	}
+	extraClauses := buildSnowflakeObjectClauses(asset, false, true)
+	post, err := buildTablePostStatements(asset, "TABLE")
+	if err != nil {
+		return "", err
+	}
 	ddl := fmt.Sprintf(
 		"CREATE %s IF NOT EXISTS %s %s(\n"+
 			"%s%s%s\n"+
-			")%s",
+			")%s%s",
 		tableKeyword(asset),
 		asset.Name,
 		clusterByClause,
@@ -256,9 +551,10 @@ func buildDDLQuery(asset *pipeline.Asset, query string) (string, error) {
 		primaryKeyClause,
 		foreignKeyClause,
 		icebergTableOptions(asset),
+		extraClauses,
 	)
 
-	return ddl, nil
+	return appendPostStatements(ddl, post), nil
 }
 
 //nolint:unparam
@@ -448,8 +744,16 @@ func buildSCD2ByColumnfullRefresh(asset *pipeline.Asset, query string) (string, 
 		validFromExpr = fmt.Sprintf("CAST(%s AS %s)", asset.Materialization.IncrementalKey, timestampType)
 	}
 
+	if err := ValidateTableOptions(asset); err != nil {
+		return "", err
+	}
+	extraClauses := buildSnowflakeObjectClauses(asset, true, true)
+	post, err := buildTablePostStatements(asset, "TABLE")
+	if err != nil {
+		return "", err
+	}
 	stmt := fmt.Sprintf(
-		`CREATE OR REPLACE %s %s %s%s AS
+		`CREATE OR REPLACE %s %s %s%s%s AS
 SELECT
   %s AS _valid_from,
   src.*,
@@ -462,12 +766,13 @@ FROM (
 		tbl,
 		clusterByClause,
 		icebergTableOptions(asset),
+		extraClauses,
 		validFromExpr,
 		maxValidUntil,
 		strings.TrimSpace(query),
 	)
 
-	return "ALTER SESSION SET TIMEZONE = 'UTC';\n" + strings.TrimSpace(stmt), nil
+	return appendPostStatements("ALTER SESSION SET TIMEZONE = 'UTC';\n"+strings.TrimSpace(stmt), post), nil
 }
 
 func buildSCD2ByTimeQuery(asset *pipeline.Asset, query string) (string, error) {
@@ -610,9 +915,17 @@ func buildSCD2ByTimefullRefresh(asset *pipeline.Asset, query string) (string, er
 		clusterByClause = fmt.Sprintf("CLUSTER BY (_is_current, %s)", cluster)
 	}
 
+	if err := ValidateTableOptions(asset); err != nil {
+		return "", err
+	}
+	extraClauses := buildSnowflakeObjectClauses(asset, true, true)
+	post, err := buildTablePostStatements(asset, "TABLE")
+	if err != nil {
+		return "", err
+	}
 	timestampType, maxValidUntil := scd2TimestampTypes(asset)
 	stmt := fmt.Sprintf(
-		`CREATE OR REPLACE %s %s %s%s AS
+		`CREATE OR REPLACE %s %s %s%s%s AS
 SELECT
   CAST(%s AS %s) AS _valid_from,
   src.*,
@@ -625,11 +938,12 @@ FROM (
 		tbl,
 		clusterByClause,
 		icebergTableOptions(asset),
+		extraClauses,
 		asset.Materialization.IncrementalKey,
 		timestampType,
 		maxValidUntil,
 		strings.TrimSpace(query),
 	)
 
-	return "ALTER SESSION SET TIMEZONE = 'UTC';\n" + strings.TrimSpace(stmt), nil
+	return appendPostStatements("ALTER SESSION SET TIMEZONE = 'UTC';\n"+strings.TrimSpace(stmt), post), nil
 }

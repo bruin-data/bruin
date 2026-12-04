@@ -454,7 +454,7 @@ order by start_time desc;
 
 ## Overriding the warehouse per asset
 
-By default, Bruin runs every query on the warehouse configured on the connection. You can override the warehouse for a specific asset with a `warehouse` parameter. When set, Bruin runs that asset on a dedicated Snowflake connection whose warehouse is the overridden one, without changing the connection default used by other assets.
+By default, Bruin runs every query on the warehouse configured on the connection. You can override the warehouse for a specific asset under the top-level `snowflake:` block (`snowflake.warehouse`, or `parameters.warehouse` for backward compatibility). When set, Bruin runs that asset on a dedicated Snowflake connection whose warehouse is the overridden one, without changing the connection default used by other assets.
 
 If the overridden warehouse can't be used (for example the role lacks `USAGE` on it, or the account can't resume it), Bruin logs a warning and falls back to the connection's default warehouse so the run isn't broken by the override.
 
@@ -465,13 +465,60 @@ type: sf.sql
 materialization:
     type: table
 
-parameters:
+snowflake:
     warehouse: BIG_WH
 @bruin */
 
 select user_id, ts, platform, country
 from analytics.events
 where event_name = 'install'
+```
+
+## Snowflake asset options (`snowflake:`)
+
+The top-level `snowflake:` block configures Snowflake-specific materialization, governance, and execution options (also inheritable via `default.snowflake` in `pipeline.yml`):
+
+| Field | Type | Applies To | Description |
+|-------|------|------------|-------------|
+| `warehouse` | String | All `sf.sql` | Per-asset virtual warehouse override (also required for `dynamic_table`). |
+| `transient` | Boolean | `table`, `dynamic_table` | Creates a `TRANSIENT` table or dynamic table (no Fail-safe period; not supported on Iceberg tables). |
+| `copy_grants` | Boolean | `table`, `view`, `dynamic_table` | Appends `COPY GRANTS` on `CREATE OR REPLACE` statements to preserve existing object grants. |
+| `secure` | Boolean | `view` | Creates a `SECURE VIEW`. |
+| `automatic_clustering` | Boolean | `table` (clustered) | Runs `ALTER TABLE ... RESUME RECLUSTER` (`true`) or `SUSPEND RECLUSTER` (`false`) after every run, including incremental runs. |
+| `data_retention_time_in_days` | Integer (`0`-`90`) | `table`, `dynamic_table` | Sets `DATA_RETENTION_TIME_IN_DAYS`. |
+| `change_tracking` | Boolean | `table`, `view`, `dynamic_table` | Sets `CHANGE_TRACKING = TRUE\|FALSE`. |
+| `query_tag` | String | All `sf.sql` | Sets a custom Snowflake `QUERY_TAG` (or adds `query_tag` when `--query-annotations` is enabled). |
+| `target_lag` | String | `dynamic_table` | Required freshness target for `dynamic_table` (e.g. `1 hour`, `30 minutes`, or `DOWNSTREAM`). |
+| `refresh_mode` | String | `dynamic_table` | Refresh mode: `AUTO`, `FULL`, or `INCREMENTAL`. |
+| `initialize` | String | `dynamic_table` | Initial refresh behavior: `ON_CREATE` or `ON_SCHEDULE`. |
+| `tags` | Map | `table`, `view`, `dynamic_table` | Attaches Snowflake object tags via `WITH TAG (...)`. |
+| `row_access_policy` | String | `table`, `view`, `dynamic_table` | Attaches a row access policy via `WITH ROW ACCESS POLICY ...`. |
+| `grants` | Map | `table`, `view`, `dynamic_table` | Map of privilege to role list (e.g. `SELECT: ["ANALYST_ROLE"]`) emitted as `GRANT` statements after every run, including incremental runs. |
+| `external_volume` | String | Iceberg `table` | External volume for Snowflake-managed Iceberg tables. |
+| `base_location` | String | Iceberg `table` | Base storage path for Snowflake-managed Iceberg tables. |
+
+### Dynamic tables (`materialization.type: dynamic_table`)
+
+```bruin-sql
+/* @bruin
+name: analytics.daily_orders_dt
+type: sf.sql
+materialization:
+  type: dynamic_table
+  cluster_by:
+    - order_date
+snowflake:
+  warehouse: TRANSFORM_WH
+  target_lag: 1 hour
+  refresh_mode: INCREMENTAL
+  initialize: ON_CREATE
+  transient: true
+  copy_grants: true
+@bruin */
+
+select order_date, count(*) as orders
+from raw.orders
+group by 1
 ```
 
 ### Overriding the warehouse at run time (urgent reruns)

@@ -635,6 +635,7 @@ const (
 	MaterializationTypeView             MaterializationType = "view"
 	MaterializationTypeTable            MaterializationType = "table"
 	MaterializationTypeMaterializedView MaterializationType = "materialized_view"
+	MaterializationTypeDynamicTable     MaterializationType = "dynamic_table"
 )
 
 type (
@@ -1353,19 +1354,40 @@ func (u Upstream) MarshalYAML() (interface{}, error) {
 }
 
 type SnowflakeConfig struct {
-	Warehouse string `json:"warehouse"  yaml:"warehouse" `
+	Warehouse string `json:"warehouse,omitempty" yaml:"warehouse,omitempty" mapstructure:"warehouse"`
 	// ExternalVolume and BaseLocation only apply to Iceberg tables.
-	ExternalVolume string `json:"external_volume,omitempty" yaml:"external_volume,omitempty"`
-	BaseLocation   string `json:"base_location,omitempty" yaml:"base_location,omitempty"`
+	ExternalVolume          string              `json:"external_volume,omitempty" yaml:"external_volume,omitempty" mapstructure:"external_volume"`
+	BaseLocation            string              `json:"base_location,omitempty" yaml:"base_location,omitempty" mapstructure:"base_location"`
+	Transient               *bool               `json:"transient,omitempty" yaml:"transient,omitempty" mapstructure:"transient"`
+	CopyGrants              *bool               `json:"copy_grants,omitempty" yaml:"copy_grants,omitempty" mapstructure:"copy_grants"`
+	Secure                  *bool               `json:"secure,omitempty" yaml:"secure,omitempty" mapstructure:"secure"`
+	AutomaticClustering     *bool               `json:"automatic_clustering,omitempty" yaml:"automatic_clustering,omitempty" mapstructure:"automatic_clustering"`
+	DataRetentionTimeInDays *int                `json:"data_retention_time_in_days,omitempty" yaml:"data_retention_time_in_days,omitempty" mapstructure:"data_retention_time_in_days"`
+	ChangeTracking          *bool               `json:"change_tracking,omitempty" yaml:"change_tracking,omitempty" mapstructure:"change_tracking"`
+	QueryTag                string              `json:"query_tag,omitempty" yaml:"query_tag,omitempty" mapstructure:"query_tag"`
+	TargetLag               string              `json:"target_lag,omitempty" yaml:"target_lag,omitempty" mapstructure:"target_lag"`
+	RefreshMode             string              `json:"refresh_mode,omitempty" yaml:"refresh_mode,omitempty" mapstructure:"refresh_mode"`
+	Initialize              string              `json:"initialize,omitempty" yaml:"initialize,omitempty" mapstructure:"initialize"`
+	Tags                    map[string]string   `json:"tags,omitempty" yaml:"tags,omitempty" mapstructure:"tags"`
+	RowAccessPolicy         string              `json:"row_access_policy,omitempty" yaml:"row_access_policy,omitempty" mapstructure:"row_access_policy"`
+	Grants                  map[string][]string `json:"grants,omitempty" yaml:"grants,omitempty" mapstructure:"grants"`
 }
 
 func (s SnowflakeConfig) MarshalJSON() ([]byte, error) {
-	if s == (SnowflakeConfig{}) {
+	if s.IsZero() {
 		return []byte("null"), nil
 	}
 
 	type Alias SnowflakeConfig
 	return json.Marshal(Alias(s))
+}
+
+func (s SnowflakeConfig) IsZero() bool {
+	return s.Warehouse == "" && s.ExternalVolume == "" && s.BaseLocation == "" &&
+		s.Transient == nil && s.CopyGrants == nil && s.Secure == nil && s.AutomaticClustering == nil &&
+		s.DataRetentionTimeInDays == nil && s.ChangeTracking == nil &&
+		s.QueryTag == "" && s.TargetLag == "" && s.RefreshMode == "" && s.Initialize == "" &&
+		len(s.Tags) == 0 && s.RowAccessPolicy == "" && len(s.Grants) == 0
 }
 
 type AthenaConfig struct {
@@ -3742,15 +3764,7 @@ func (b *Builder) SetupDefaultsFromPipeline(ctx context.Context, asset *Asset, f
 	if acceptsDefaultHooks && len(asset.Hooks.Post) == 0 {
 		asset.Hooks.Post = append([]Hook(nil), defaults.Hooks.Post...)
 	}
-	if asset.Snowflake.Warehouse == "" {
-		asset.Snowflake.Warehouse = defaults.Snowflake.Warehouse
-	}
-	if asset.Snowflake.ExternalVolume == "" {
-		asset.Snowflake.ExternalVolume = defaults.Snowflake.ExternalVolume
-	}
-	if asset.Snowflake.BaseLocation == "" {
-		asset.Snowflake.BaseLocation = defaults.Snowflake.BaseLocation
-	}
+	mergeSnowflakeDefaults(&asset.Snowflake, defaults.Snowflake)
 	if asset.Athena.Location == "" {
 		asset.Athena.Location = defaults.Athena.Location
 	}
@@ -3803,6 +3817,43 @@ func mergeEmptyStringMapDefaults(target *EmptyStringMap, defaults EmptyStringMap
 			(*target)[key] = value
 		}
 	}
+}
+
+func mergeSnowflakeDefaults(target *SnowflakeConfig, defaults SnowflakeConfig) {
+	applyStringDefault(&target.Warehouse, defaults.Warehouse)
+	applyStringDefault(&target.ExternalVolume, defaults.ExternalVolume)
+	applyStringDefault(&target.BaseLocation, defaults.BaseLocation)
+	if target.Transient == nil && defaults.Transient != nil {
+		value := *defaults.Transient
+		target.Transient = &value
+	}
+	if target.CopyGrants == nil && defaults.CopyGrants != nil {
+		value := *defaults.CopyGrants
+		target.CopyGrants = &value
+	}
+	if target.Secure == nil && defaults.Secure != nil {
+		value := *defaults.Secure
+		target.Secure = &value
+	}
+	if target.AutomaticClustering == nil && defaults.AutomaticClustering != nil {
+		value := *defaults.AutomaticClustering
+		target.AutomaticClustering = &value
+	}
+	if target.DataRetentionTimeInDays == nil && defaults.DataRetentionTimeInDays != nil {
+		value := *defaults.DataRetentionTimeInDays
+		target.DataRetentionTimeInDays = &value
+	}
+	if target.ChangeTracking == nil && defaults.ChangeTracking != nil {
+		value := *defaults.ChangeTracking
+		target.ChangeTracking = &value
+	}
+	applyStringDefault(&target.QueryTag, defaults.QueryTag)
+	applyStringDefault(&target.TargetLag, defaults.TargetLag)
+	applyStringDefault(&target.RefreshMode, defaults.RefreshMode)
+	applyStringDefault(&target.Initialize, defaults.Initialize)
+	applyStringDefault(&target.RowAccessPolicy, defaults.RowAccessPolicy)
+	mergeStringMapDefaults(&target.Tags, defaults.Tags)
+	mergeStringSliceMapDefaults(&target.Grants, defaults.Grants)
 }
 
 func mergeBigQueryDefaults(target *BigQueryConfig, defaults BigQueryConfig) {
