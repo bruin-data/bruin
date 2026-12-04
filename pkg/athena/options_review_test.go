@@ -43,6 +43,13 @@ func TestAthenaValidateTableOptionsStorageCompatibility(t *testing.T) {
 			"materialization strategy " + string(strategy) + " is not supported when athena.table_type is 'hive'",
 		}
 	}
+	rejected["hive bucketed append"] = struct {
+		asset   *pipeline.Asset
+		wantErr string
+	}{
+		table(pipeline.MaterializationStrategyAppend, pipeline.AthenaConfig{TableType: "hive", BucketedBy: []string{"id"}, BucketCount: 8}),
+		"not supported with the append strategy",
+	}
 	for name, tt := range rejected {
 		t.Run("rejects "+name, func(t *testing.T) {
 			t.Parallel()
