@@ -252,24 +252,45 @@ func buildSortedAthenaWithProperties(props map[string]string) []string {
 	slices.Sort(keys)
 	out := make([]string, 0, len(keys))
 	for _, k := range keys {
-		out = append(out, fmt.Sprintf("%s=%s", k, athenaCTASPropertyValue(props[k])))
+		out = append(out, fmt.Sprintf("%s=%s", k, athenaCTASPropertyValue(k, props[k])))
 	}
 	return out
 }
 
-// athenaCTASPropertyValue formats a CTAS WITH property value. Athena types these properties, so
-// numeric settings such as vacuum_max_snapshot_age_seconds and booleans must be emitted as
-// literals rather than strings; everything else is a quoted string.
-func athenaCTASPropertyValue(value string) string {
+// athenaCTASNumericProperties are the CTAS WITH properties Athena types as numbers; every other
+// property, including delimiters such as field_delimiter, is a string even when it looks numeric.
+var athenaCTASNumericProperties = map[string]bool{
+	"bucket_count":                              true,
+	"compression_level":                         true,
+	"vacuum_min_snapshots_to_keep":              true,
+	"vacuum_max_snapshot_age_seconds":           true,
+	"vacuum_max_metadata_files_to_keep":         true,
+	"optimize_rewrite_min_data_file_size_bytes": true,
+	"optimize_rewrite_max_data_file_size_bytes": true,
+	"optimize_rewrite_data_file_threshold":      true,
+	"optimize_rewrite_delete_file_threshold":    true,
+}
+
+// athenaCTASBooleanProperties are the CTAS WITH properties Athena types as booleans.
+var athenaCTASBooleanProperties = map[string]bool{
+	"is_external": true,
+}
+
+// athenaCTASPropertyValue formats a CTAS WITH property value, choosing its type from the property
+// name: known numeric and boolean properties are emitted as literals when the value parses as one,
+// and everything else is a quoted string.
+func athenaCTASPropertyValue(key, value string) string {
+	name := strings.ToLower(strings.TrimSpace(key))
 	trimmed := strings.TrimSpace(value)
-	if _, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
-		return trimmed
+	if athenaCTASNumericProperties[name] {
+		if _, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
+			return trimmed
+		}
 	}
-	if _, err := strconv.ParseFloat(trimmed, 64); err == nil && !strings.ContainsAny(trimmed, "eEnNxXpP_") {
-		return trimmed
-	}
-	if strings.EqualFold(trimmed, "true") || strings.EqualFold(trimmed, "false") {
-		return strings.ToLower(trimmed)
+	if athenaCTASBooleanProperties[name] {
+		if b, err := strconv.ParseBool(trimmed); err == nil {
+			return strconv.FormatBool(b)
+		}
 	}
 	return fmt.Sprintf("'%s'", escapeAthenaString(value))
 }

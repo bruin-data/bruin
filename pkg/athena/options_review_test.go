@@ -304,19 +304,19 @@ func TestAthenaLocationIsEscaped(t *testing.T) {
 func TestAthenaCTASPropertyValueTypes(t *testing.T) {
 	t.Parallel()
 
-	assert.Equal(t, "86400", athenaCTASPropertyValue("86400"))
-	assert.Equal(t, "86400", athenaCTASPropertyValue(" 86400 "))
-	assert.Equal(t, "-1", athenaCTASPropertyValue("-1"))
-	assert.Equal(t, "0.5", athenaCTASPropertyValue("0.5"))
-	assert.Equal(t, "true", athenaCTASPropertyValue("TRUE"))
-	assert.Equal(t, "false", athenaCTASPropertyValue("false"))
-	assert.Equal(t, "'|'", athenaCTASPropertyValue("|"))
-	assert.Equal(t, "'NaN'", athenaCTASPropertyValue("NaN"))
-	assert.Equal(t, "'1e3'", athenaCTASPropertyValue("1e3"))
-	assert.Equal(t, "'it''s'", athenaCTASPropertyValue("it's"))
+	const ageKey = "vacuum_max_snapshot_age_seconds"
+	assert.Equal(t, "86400", athenaCTASPropertyValue(ageKey, "86400"))
+	assert.Equal(t, "86400", athenaCTASPropertyValue("VACUUM_MAX_SNAPSHOT_AGE_SECONDS", " 86400 "))
+	assert.Equal(t, "16", athenaCTASPropertyValue("bucket_count", "16"))
+	assert.Equal(t, "'soon'", athenaCTASPropertyValue(ageKey, "soon"), "non-numeric values stay strings")
+	assert.Equal(t, "false", athenaCTASPropertyValue("is_external", "FALSE"))
+	assert.Equal(t, "'1'", athenaCTASPropertyValue("field_delimiter", "1"), "digit delimiters stay strings")
+	assert.Equal(t, "'true'", athenaCTASPropertyValue("custom_flag", "true"), "unknown properties stay strings")
+	assert.Equal(t, "'0.5'", athenaCTASPropertyValue("custom_ratio", "0.5"))
+	assert.Equal(t, "'it''s'", athenaCTASPropertyValue("comment", "it's"))
 
 	// CTAS gets typed literals; Iceberg DDL keeps every TBLPROPERTIES value a string.
-	props := map[string]string{"vacuum_max_snapshot_age_seconds": "86400", "field_delimiter": ","}
+	props := map[string]string{"vacuum_max_snapshot_age_seconds": "86400", "field_delimiter": "1"}
 	ctas := &pipeline.Asset{
 		Name:            "analytics.orders",
 		Type:            pipeline.AssetTypeAthenaQuery,
@@ -325,7 +325,7 @@ func TestAthenaCTASPropertyValueTypes(t *testing.T) {
 	}
 	got, err := NewMaterializer(false).Render(ctas, "SELECT 1", "s3://default")
 	require.NoError(t, err)
-	assert.Contains(t, got[0], "field_delimiter=',', vacuum_max_snapshot_age_seconds=86400")
+	assert.Contains(t, got[0], "field_delimiter='1', vacuum_max_snapshot_age_seconds=86400")
 
 	ddl := &pipeline.Asset{
 		Name:            "analytics.orders",
