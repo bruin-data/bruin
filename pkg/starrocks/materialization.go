@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -506,12 +507,15 @@ func buildTruncateInsertQuery(asset *pipeline.Asset, query string) (string, erro
 // the asset must run with. Only an INSERT OVERWRITE into a table whose asset
 // sets `starrocks.dynamic_overwrite` needs any; an explicit false is sent too, so
 // the statement does not pick up a server or user default of true.
+var insertOverwritePattern = regexp.MustCompile(`(?i)\bINSERT\s+OVERWRITE\b`)
+
 func insertOverwriteSessionVariables(asset *pipeline.Asset, statement string) []string {
 	if asset.Materialization.Type != pipeline.MaterializationTypeTable || asset.StarRocks.DynamicOverwrite == nil {
 		return nil
 	}
-	fields := strings.Fields(statement)
-	if len(fields) < 2 || !strings.EqualFold(fields[0], "INSERT") || !strings.EqualFold(fields[1], "OVERWRITE") {
+	// StarRocks runs the asset as one script, so hooks can precede the INSERT OVERWRITE;
+	// the whole script then runs on the dedicated connection that carries the setting.
+	if !insertOverwritePattern.MatchString(statement) {
 		return nil
 	}
 	return []string{fmt.Sprintf("SET dynamic_overwrite = %t", *asset.StarRocks.DynamicOverwrite)}

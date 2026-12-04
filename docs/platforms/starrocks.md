@@ -100,7 +100,7 @@ starrocks:
 - `indexes` need typed `columns`, and every index column has to be one of them. A table created from the query cannot declare indexes, so Bruin rejects that combination instead of silently dropping them.
 - `dynamic_overwrite` is set only for the `INSERT OVERWRITE` statement, on a connection that is closed afterwards, so it never affects other assets. `false` is sent explicitly too.
 - `grants` run after every successful run, so adding a role to an existing table takes effect on its next run without a rebuild.
-- Pipeline-level `default.starrocks` options only apply where they are supported: views inherit only `grants`, materialized views skip the table-only options, and tables skip `refresh_method`, and `aggregations` only reach tables whose `table_model` is `aggregate_key`. The same options set on the asset itself are still rejected.
+- Pipeline-level `default.starrocks` options only apply where they are supported: views inherit only `grants`, materialized views skip the table-only options, and tables skip `refresh_method`, and `aggregations` only reach tables whose `table_model` is `aggregate_key` (a templated `table_model` is resolved first). An asset's own `materialization.cluster_by` or `materialization.partition_by` takes precedence over inherited `distributed_by` or `partition_by` defaults. The same options set on the asset itself are still rejected.
 
 #### Materialized views (`materialization.type: materialized_view`)
 

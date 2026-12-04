@@ -1,6 +1,9 @@
 package pipeline
 
-import "fmt"
+import (
+	"fmt"
+	"maps"
+)
 
 // RenderStarRocksConfig renders the Jinja templates in an asset's string-valued StarRocks settings.
 // Variant builds call it while materializing the variant, and ordinary runs call it from the asset
@@ -57,6 +60,16 @@ func RenderStarRocksConfig(render RenderFunc, assetName string, cfg *StarRocksCo
 			return err
 		}
 		*f.value = rendered
+	}
+
+	// Default aggregations held back for a templated table_model apply now that the model is known.
+	if pending := cfg.pendingDefaultAggregations; pending != nil {
+		cfg.pendingDefaultAggregations = nil
+		if isStarRocksAggregateKeyModel(cfg.TableModel) {
+			merged := maps.Clone(cfg.Aggregations)
+			mergeStringMapDefaults(&merged, pending)
+			cfg.Aggregations = merged
+		}
 	}
 
 	slices := []struct {
