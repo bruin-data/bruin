@@ -76,6 +76,28 @@ var validDatabricksFileFormats = map[string]bool{
 	"ICEBERG": true,
 }
 
+// supportsReplace reports whether the asset's table format supports `CREATE OR REPLACE TABLE`
+// and Delta-style DML (MERGE, DELETE, REPLACE WHERE). Databricks only supports these for Delta
+// (the default format) and Iceberg tables.
+func supportsReplace(asset *pipeline.Asset) bool {
+	switch strings.ToUpper(strings.TrimSpace(asset.Databricks.FileFormat)) {
+	case "", "DELTA", "ICEBERG":
+		return true
+	default:
+		return false
+	}
+}
+
+// strategiesRequiringDeltaDML lists table strategies that rely on MERGE or DELETE, which
+// Databricks only supports for Delta and Iceberg tables.
+var strategiesRequiringDeltaDML = map[pipeline.MaterializationStrategy]bool{
+	pipeline.MaterializationStrategyMerge:        true,
+	pipeline.MaterializationStrategyDeleteInsert: true,
+	pipeline.MaterializationStrategyTimeInterval: true,
+	pipeline.MaterializationStrategySCD2ByColumn: true,
+	pipeline.MaterializationStrategySCD2ByTime:   true,
+}
+
 func escapeSQLString(s string) string {
 	return strings.ReplaceAll(s, "'", "''")
 }
@@ -94,6 +116,15 @@ func ValidateTableOptions(asset *pipeline.Asset) error {
 	if ff := strings.TrimSpace(cfg.FileFormat); ff != "" {
 		if !validDatabricksFileFormats[strings.ToUpper(ff)] {
 			return fmt.Errorf("databricks.file_format %q is not supported; supported formats are delta, parquet, orc, csv, json, avro, iceberg", cfg.FileFormat)
+		}
+	}
+
+	if !supportsReplace(asset) && asset.Materialization.Type == pipeline.MaterializationTypeTable {
+		if strategiesRequiringDeltaDML[asset.Materialization.Strategy] {
+			return fmt.Errorf("materialization strategy %s requires a delta or iceberg table; databricks.file_format %q does not support MERGE or DELETE", asset.Materialization.Strategy, cfg.FileFormat)
+		}
+		if strings.TrimSpace(cfg.ReplaceWhere) != "" {
+			return fmt.Errorf("databricks.replace_where requires a delta or iceberg table; databricks.file_format %q does not support it", cfg.FileFormat)
 		}
 	}
 
@@ -518,17 +549,35 @@ func buildCreateReplaceQuery(task *pipeline.Asset, query string) ([]string, erro
 
 	query = strings.TrimSuffix(query, ";")
 
-	if tableClauses := buildTableClauses(task, true); len(tableClauses) > 0 {
-		parts := append([]string{"CREATE OR REPLACE TABLE " + task.Name}, tableClauses...)
-		stmt := strings.Join(parts, "\n") + " AS\n" + query
-		return withTablePostStatements(task, []string{stmt})
+	tableClauses := buildTableClauses(task, true)
+	createAs := func(createKeyword, tableName string) string {
+		if len(tableClauses) == 0 {
+			return fmt.Sprintf("%s %s AS %s", createKeyword, tableName, query)
+		}
+		parts := append([]string{createKeyword + " " + tableName}, tableClauses...)
+		return strings.Join(parts, "\n") + " AS\n" + query
 	}
 
-	// Stage the temp table in the same catalog/schema as the target.
+	if len(tableClauses) > 0 && supportsReplace(task) {
+		return withTablePostStatements(task, []string{createAs("CREATE OR REPLACE TABLE", task.Name)})
+	}
+
+	// Databricks supports REPLACE only for Delta and Iceberg tables, so other formats are created
+	// with a plain CREATE TABLE. A table with an explicit storage location is dropped and recreated
+	// in place, since a staging table cannot share the target's location.
+	if !supportsReplace(task) && resolveLocation(task) != "" {
+		return withTablePostStatements(task, []string{
+			fmt.Sprintf(`DROP TABLE IF EXISTS %s;`, task.Name),
+			createAs("CREATE TABLE", task.Name),
+		})
+	}
+
+	// Stage the temp table in the same catalog/schema as the target so the existing table is only
+	// replaced once the query has succeeded.
 	tempTableName := tn.QualifiedSchema(".") + ".__bruin_tmp_" + helpers.PrefixGenerator()
 
 	return withTablePostStatements(task, []string{
-		fmt.Sprintf(`CREATE TABLE %s AS %s;`, tempTableName, query),
+		createAs("CREATE TABLE", tempTableName) + ";",
 		fmt.Sprintf(`DROP TABLE IF EXISTS %s;`, task.Name),
 		fmt.Sprintf(`ALTER TABLE %s RENAME TO %s;`, tempTableName, task.Name),
 	})

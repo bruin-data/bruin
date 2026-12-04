@@ -142,7 +142,7 @@ The top-level `databricks:` block configures Databricks-specific materialization
 
 | Field | Type | Applies To | Description |
 |-------|------|------------|-------------|
-| `file_format` | String | `table` | Storage format: `delta`, `parquet`, `orc`, `csv`, `json`, `avro`, or `iceberg` (`USING <FORMAT>`). |
+| `file_format` | String | `table` | Storage format: `delta`, `parquet`, `orc`, `csv`, `json`, `avro`, or `iceberg` (`USING <FORMAT>`). Formats other than `delta` and `iceberg` are created with `CREATE TABLE` instead of `CREATE OR REPLACE TABLE`, and support only the `create+replace`, `append`, `truncate+insert`, and `ddl` strategies. |
 | `location` | String | `table` | Explicit external storage location (`LOCATION '...'`). |
 | `location_root` | String | `table` | Root external path; Bruin appends `/<table_name>` (`LOCATION '<root>/<table>'`). |
 | `liquid_clustered_by` | List | `table`, `materialized_view`, `streaming_table` | Columns for Delta Liquid Clustering (`CLUSTER BY (...)`). `materialization.cluster_by` is also accepted as an alias. |
