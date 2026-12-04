@@ -168,3 +168,65 @@ default:
 		assert.Equal(t, map[string]string{"amount": "SUM"}, got.StarRocks.Aggregations)
 	})
 }
+
+func TestPipelineStarRocksAggregationDefaultsOnlyForAggregateKeyTables(t *testing.T) {
+	t.Parallel()
+
+	newPipeline := func(defaultModel string) *pipeline.Pipeline {
+		return &pipeline.Pipeline{DefaultValues: &pipeline.DefaultValues{
+			StarRocks: pipeline.StarRocksConfig{
+				TableModel:   defaultModel,
+				Aggregations: map[string]string{"amount": "SUM"},
+			},
+		}}
+	}
+	tableAsset := func(model string) *pipeline.Asset {
+		return &pipeline.Asset{
+			Type:            pipeline.AssetTypeStarRocksQuery,
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable},
+			StarRocks:       pipeline.StarRocksConfig{TableModel: model},
+		}
+	}
+
+	tests := []struct {
+		name         string
+		defaultModel string
+		assetModel   string
+		want         map[string]string
+	}{
+		{name: "asset picks primary_key", defaultModel: "aggregate_key", assetModel: "primary_key", want: nil},
+		{name: "asset picks duplicate_key", defaultModel: "aggregate_key", assetModel: "duplicate_key", want: nil},
+		{name: "no table model at all", defaultModel: "", assetModel: "", want: nil},
+		{name: "inherits aggregate_key from defaults", defaultModel: "aggregate_key", assetModel: "", want: map[string]string{"amount": "SUM"}},
+		{name: "asset picks aggregate spelling", defaultModel: "", assetModel: "Aggregate", want: map[string]string{"amount": "SUM"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := (&pipeline.Builder{}).SetupDefaultsFromPipeline(t.Context(), tableAsset(tt.assetModel), newPipeline(tt.defaultModel))
+			require.NoError(t, err)
+			if tt.want == nil {
+				assert.Empty(t, got.StarRocks.Aggregations)
+			} else {
+				assert.Equal(t, tt.want, got.StarRocks.Aggregations)
+			}
+		})
+	}
+}
+
+func TestRenderStarRocksConfigRendersAggregationColumns(t *testing.T) {
+	t.Parallel()
+
+	render := func(s string) (string, error) {
+		return strings.NewReplacer("{{ var.metric }}", "revenue", "{{ var.method }}", "SUM").Replace(s), nil
+	}
+	shared := map[string]string{"{{ var.metric }}_total": "{{ var.method }}", "plain": "MAX"}
+	cfg := pipeline.StarRocksConfig{Aggregations: shared}
+	require.NoError(t, pipeline.RenderStarRocksConfig(render, "analytics.daily", &cfg))
+	assert.Equal(t, map[string]string{"revenue_total": "SUM", "plain": "MAX"}, cfg.Aggregations)
+	assert.Equal(t, map[string]string{"{{ var.metric }}_total": "{{ var.method }}", "plain": "MAX"}, shared, "shared maps must not be mutated")
+
+	conflicting := pipeline.StarRocksConfig{Aggregations: map[string]string{"{{ var.metric }}": "SUM", "revenue": "MAX"}}
+	err := pipeline.RenderStarRocksConfig(render, "analytics.daily", &conflicting)
+	require.ErrorContains(t, err, `conflicting methods`)
+}

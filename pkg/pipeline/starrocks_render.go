@@ -77,7 +77,7 @@ func RenderStarRocksConfig(render RenderFunc, assetName string, cfg *StarRocksCo
 	}
 
 	var err error
-	if cfg.Aggregations, err = renderMap("aggregations", cfg.Aggregations); err != nil {
+	if cfg.Aggregations, err = renderAggregations(renderField, cfg.Aggregations); err != nil {
 		return err
 	}
 	if cfg.Properties, err = renderMap("properties", cfg.Properties); err != nil {
@@ -119,4 +119,29 @@ func RenderStarRocksConfig(render RenderFunc, assetName string, cfg *StarRocksCo
 	}
 
 	return nil
+}
+
+// renderAggregations renders both the column names and the methods of `aggregations`. The keys are
+// column references, so they have to render the same way as the asset's `columns[].name` to stay
+// aligned with the declared columns.
+func renderAggregations(renderField func(field, value string) (string, error), aggregations map[string]string) (map[string]string, error) {
+	if len(aggregations) == 0 {
+		return aggregations, nil
+	}
+	out := make(map[string]string, len(aggregations))
+	for column, method := range aggregations {
+		renderedColumn, err := renderField(fmt.Sprintf("aggregations[%s].column", column), column)
+		if err != nil {
+			return nil, err
+		}
+		renderedMethod, err := renderField(fmt.Sprintf("aggregations[%s]", column), method)
+		if err != nil {
+			return nil, err
+		}
+		if existing, ok := out[renderedColumn]; ok && existing != renderedMethod {
+			return nil, fmt.Errorf("starrocks.aggregations has conflicting methods %q and %q for column %q after rendering", existing, renderedMethod, renderedColumn)
+		}
+		out[renderedColumn] = renderedMethod
+	}
+	return out, nil
 }

@@ -4178,6 +4178,15 @@ func starRocksDefaultsForMaterialization(materializationType MaterializationType
 	}
 }
 
+// isStarRocksAggregateKeyModel reports whether a StarRocks table_model value selects the
+// aggregate key model, accepting the same spellings as the StarRocks materializer.
+func isStarRocksAggregateKeyModel(model string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(model))
+	normalized = strings.ReplaceAll(normalized, "-", "_")
+	normalized = strings.ReplaceAll(normalized, " ", "_")
+	return normalized == "aggregate" || normalized == "aggregate_key"
+}
+
 func mergeStarRocksDefaults(target *StarRocksConfig, defaults StarRocksConfig) {
 	applyStringDefault(&target.Engine, defaults.Engine)
 	applyStringDefault(&target.TableModel, defaults.TableModel)
@@ -4198,7 +4207,11 @@ func mergeStarRocksDefaults(target *StarRocksConfig, defaults StarRocksConfig) {
 	if len(target.OrderBy) == 0 && len(defaults.OrderBy) > 0 {
 		target.OrderBy = append([]string(nil), defaults.OrderBy...)
 	}
-	mergeStringMapDefaults(&target.Aggregations, defaults.Aggregations)
+	// Aggregation methods only apply to aggregate key tables, so an asset that picks
+	// another table model does not inherit them and fail validation.
+	if isStarRocksAggregateKeyModel(target.TableModel) {
+		mergeStringMapDefaults(&target.Aggregations, defaults.Aggregations)
+	}
 	if len(target.Indexes) == 0 && len(defaults.Indexes) > 0 {
 		target.Indexes = make([]StarRocksIndex, len(defaults.Indexes))
 		for i, idx := range defaults.Indexes {
