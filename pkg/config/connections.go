@@ -2137,6 +2137,15 @@ type OracleConnection struct {
 	Wallet             string `yaml:"wallet,omitempty" json:"wallet" mapstructure:"wallet"`
 }
 
+// JSONSchemaExtend keeps optional settings out of the required list; port defaults to 1521.
+func (OracleConnection) JSONSchemaExtend(s *jsonschema.Schema) {
+	s.Required = []string{"name", "username", "password", "host"}
+	s.AnyOf = []*jsonschema.Schema{
+		{Required: []string{"service_name"}},
+		{Required: []string{"sid"}},
+	}
+}
+
 func (c OracleConnection) GetName() string {
 	return c.Name
 }
