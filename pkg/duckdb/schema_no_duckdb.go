@@ -27,3 +27,7 @@ func NewDuckDBSchemaCreator() *DuckDBSchemaCreator {
 func (sc *DuckDBSchemaCreator) CreateSchemaIfNotExist(ctx context.Context, qr queryRunner, asset *pipeline.Asset) error {
 	return errDuckDBNotSupported
 }
+
+func (sc *DuckDBSchemaCreator) CreateSchemaIfNotExistWithSetup(ctx context.Context, qr queryRunner, asset *pipeline.Asset, setup string) error {
+	return errDuckDBNotSupported
+}

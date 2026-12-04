@@ -2711,10 +2711,11 @@ func SetupExecutors(
 	if s.WillRunTaskOfType(pipeline.AssetTypeDuckDBQuery) || estimateCustomCheckType == pipeline.AssetTypeDuckDBQuery ||
 		s.WillRunTaskOfType(pipeline.AssetTypeDuckDBSeed) || s.WillRunTaskOfType(pipeline.AssetTypeDuckDBQuerySensor) ||
 		s.WillRunTaskOfType(pipeline.AssetTypeDuckDBSource) {
-		duckDBOperator := duck.NewBasicOperator(conn, wholeFileExtractor, pipeline.HookWrapperMaterializer{
-			Mat:     duck.NewMaterializer(fullRefresh),
-			Hoister: hoister,
-		}, parser)
+		// The DuckDB materializer wraps hooks itself so they run after the
+		// asset's session setup (extensions, settings, attach).
+		duckDBMaterializer := duck.NewMaterializer(fullRefresh)
+		duckDBMaterializer.Hoister = hoister
+		duckDBOperator := duck.NewBasicOperator(conn, wholeFileExtractor, duckDBMaterializer, parser)
 		duckDBCheckRunner := duck.NewColumnCheckOperator(conn)
 		duckDBQuerySensor := ansisql.NewQuerySensor(conn, wholeFileExtractor, sensorMode)
 

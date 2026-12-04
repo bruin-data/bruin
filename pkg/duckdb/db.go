@@ -489,7 +489,9 @@ func (c *Client) CreateSchemaIfNotExist(ctx context.Context, asset *pipeline.Ass
 	lock := databaseLockFor(c.config.ToDBConnectionURI())
 	lock.schema.Lock()
 	defer lock.schema.Unlock()
-	return c.schemaCreator.CreateSchemaIfNotExist(ctx, c, asset)
+	// Run the asset's session setup (e.g. ATTACH) in the same session, so
+	// schemas inside attached catalogs can be created.
+	return c.schemaCreator.CreateSchemaIfNotExistWithSetup(ctx, c, asset, SessionPreamble(asset.DuckDB))
 }
 
 func (c *Client) GetTableSummary(ctx context.Context, tableName string, schemaOnly bool) (*diff.TableSummaryResult, error) {

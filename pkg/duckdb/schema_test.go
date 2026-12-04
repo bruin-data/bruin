@@ -64,3 +64,17 @@ func TestDuckDBSchemaCreator_DoesNotDedupeAcrossCatalogs(t *testing.T) {
 	qr.AssertExpectations(t)
 	qr.AssertNumberOfCalls(t, "RunQueryWithoutResult", 2)
 }
+
+func TestDuckDBSchemaCreator_RunsSetupInSameScript(t *testing.T) {
+	t.Parallel()
+
+	qr := new(mockSchemaQR)
+	setup := "ATTACH IF NOT EXISTS 'aux.duckdb' AS aux;"
+	qr.On("RunQueryWithoutResult", mock.Anything, &query.Query{
+		Query: "ATTACH IF NOT EXISTS 'aux.duckdb' AS aux;\nCREATE SCHEMA IF NOT EXISTS aux.analytics;",
+	}).Return(nil)
+
+	creator := &DuckDBSchemaCreator{schemaNameCache: &sync.Map{}}
+	require.NoError(t, creator.CreateSchemaIfNotExistWithSetup(t.Context(), qr, &pipeline.Asset{Name: "aux.analytics.orders"}, setup))
+	qr.AssertExpectations(t)
+}

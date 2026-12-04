@@ -3900,7 +3900,7 @@ func (b *Builder) SetupDefaultsFromPipeline(ctx context.Context, asset *Asset, f
 		mergeDatabricksDefaults(asset, defaults.Databricks)
 	}
 	if asset.Type == AssetTypeDuckDBQuery || asset.Type == AssetTypeMotherduckQuery {
-		mergeDuckDBDefaults(&asset.DuckDB, defaults.DuckDB)
+		mergeDuckDBDefaults(&asset.DuckDB, defaults.DuckDB, asset.Materialization.Type == MaterializationTypeExternal)
 	}
 	if asset.Type == AssetTypeClickHouse && asset.Materialization.Type == MaterializationTypeTable {
 		mergeClickHouseDefaults(&asset.ClickHouse, defaults.ClickHouse)
@@ -4165,16 +4165,23 @@ func mergeDatabricksLayoutDefaults(asset *Asset, defaults DatabricksConfig, isTa
 	}
 }
 
-func mergeDuckDBDefaults(target *DuckDBConfig, defaults DuckDBConfig) {
-	// Location is per-asset and intentionally not inherited.
-	applyStringDefault(&target.Format, defaults.Format)
-	applyStringDefault(&target.Delimiter, defaults.Delimiter)
-	if len(target.PartitionBy) == 0 && len(defaults.PartitionBy) > 0 {
-		target.PartitionBy = append([]string(nil), defaults.PartitionBy...)
-	}
-	if target.CreateView == nil && defaults.CreateView != nil {
-		value := *defaults.CreateView
-		target.CreateView = &value
+// mergeDuckDBDefaults applies pipeline-level DuckDB defaults. Session defaults
+// (extensions, settings, attach) apply to every DuckDB asset; export defaults
+// (format, delimiter, partition_by, options, create_view) only apply to
+// external assets, since other materializations reject them.
+func mergeDuckDBDefaults(target *DuckDBConfig, defaults DuckDBConfig, external bool) {
+	if external {
+		// Location is per-asset and intentionally not inherited.
+		applyStringDefault(&target.Format, defaults.Format)
+		applyStringDefault(&target.Delimiter, defaults.Delimiter)
+		if len(target.PartitionBy) == 0 && len(defaults.PartitionBy) > 0 {
+			target.PartitionBy = append([]string(nil), defaults.PartitionBy...)
+		}
+		if target.CreateView == nil && defaults.CreateView != nil {
+			value := *defaults.CreateView
+			target.CreateView = &value
+		}
+		mergeStringMapDefaults(&target.Options, defaults.Options)
 	}
 	if len(defaults.Extensions) > 0 {
 		appendMissingStringValues(&target.Extensions, defaults.Extensions)
@@ -4182,7 +4189,6 @@ func mergeDuckDBDefaults(target *DuckDBConfig, defaults DuckDBConfig) {
 	if len(target.Attach) == 0 && len(defaults.Attach) > 0 {
 		target.Attach = append([]DuckDBAttach(nil), defaults.Attach...)
 	}
-	mergeStringMapDefaults(&target.Options, defaults.Options)
 	mergeStringMapDefaults(&target.Settings, defaults.Settings)
 }
 

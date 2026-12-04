@@ -1,6 +1,7 @@
 package duck
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
@@ -175,4 +176,37 @@ func TestDuckDBValidateTableOptions(t *testing.T) {
 			assert.Contains(t, err.Error(), tt.wantErr)
 		})
 	}
+}
+
+func TestDuckDBSessionPreambleRunsBeforeHooks(t *testing.T) {
+	t.Parallel()
+
+	asset := &pipeline.Asset{
+		Name:            "aux.analytics.orders",
+		Type:            pipeline.AssetTypeDuckDBQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeView},
+		Hooks:           pipeline.Hooks{Pre: []pipeline.Hook{{Query: "SELECT * FROM aux.raw.orders LIMIT 0"}}},
+		DuckDB: pipeline.DuckDBConfig{
+			Attach: []pipeline.DuckDBAttach{{Path: "aux.duckdb", Alias: "aux"}},
+		},
+	}
+
+	m := NewMaterializer(false)
+	assert.True(t, m.WrapsHooks())
+	got, err := m.Render(asset, "SELECT 1")
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(got, "LIMIT 0"))
+	assert.True(t, strings.HasPrefix(got, "ATTACH IF NOT EXISTS 'aux.duckdb' AS aux;\nSELECT * FROM aux.raw.orders LIMIT 0;"), got)
+}
+
+func TestDuckDBCreatesRelation(t *testing.T) {
+	t.Parallel()
+
+	assert.False(t, CreatesRelation(&pipeline.Asset{}))
+	assert.True(t, CreatesRelation(&pipeline.Asset{Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable}}))
+	assert.False(t, CreatesRelation(&pipeline.Asset{Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeExternal}}))
+	assert.True(t, CreatesRelation(&pipeline.Asset{
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeExternal},
+		DuckDB:          pipeline.DuckDBConfig{CreateView: duckBoolPtr(true)},
+	}))
 }

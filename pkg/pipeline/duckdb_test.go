@@ -89,3 +89,54 @@ default:
 	require.NoError(t, err)
 	assert.True(t, pgAsset.DuckDB.IsZero())
 }
+
+func TestPipelineDuckDBExportDefaultsOnlyApplyToExternal(t *testing.T) {
+	t.Parallel()
+
+	var p pipeline.Pipeline
+	err := yaml.Unmarshal([]byte(`
+name: duck-pipeline
+default:
+  type: duckdb.sql
+  duckdb:
+    format: csv
+    delimiter: "|"
+    partition_by: [year]
+    create_view: true
+    options:
+      header: "true"
+    extensions: [httpfs]
+    settings:
+      threads: "4"
+    attach:
+      - path: aux.duckdb
+        alias: aux
+`), &p)
+	require.NoError(t, err)
+
+	builder := &pipeline.Builder{}
+	tableAsset, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable},
+	}, &p)
+	require.NoError(t, err)
+	assert.Empty(t, tableAsset.DuckDB.Format)
+	assert.Empty(t, tableAsset.DuckDB.Delimiter)
+	assert.Empty(t, tableAsset.DuckDB.PartitionBy)
+	assert.Nil(t, tableAsset.DuckDB.CreateView)
+	assert.Empty(t, tableAsset.DuckDB.Options)
+	assert.Equal(t, []string{"httpfs"}, tableAsset.DuckDB.Extensions)
+	assert.Equal(t, map[string]string{"threads": "4"}, tableAsset.DuckDB.Settings)
+	require.Len(t, tableAsset.DuckDB.Attach, 1)
+
+	externalAsset, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeExternal},
+	}, &p)
+	require.NoError(t, err)
+	assert.Equal(t, "csv", externalAsset.DuckDB.Format)
+	assert.Equal(t, "|", externalAsset.DuckDB.Delimiter)
+	assert.Equal(t, []string{"year"}, externalAsset.DuckDB.PartitionBy)
+	require.NotNil(t, externalAsset.DuckDB.CreateView)
+	assert.True(t, *externalAsset.DuckDB.CreateView)
+	assert.Equal(t, map[string]string{"header": "true"}, externalAsset.DuckDB.Options)
+	assert.Equal(t, []string{"httpfs"}, externalAsset.DuckDB.Extensions)
+}
