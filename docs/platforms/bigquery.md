@@ -271,7 +271,7 @@ name: analytics.daily_installs_mv
 type: bq.sql
 materialization:
   type: materialized_view
-  partition_by: DATE(ts)
+  partition_by: dt
   cluster_by:
     - country
 bigquery:

@@ -939,14 +939,15 @@ func buildDDLQuery(asset *pipeline.Asset, query string) (string, error) {
 	for _, col := range asset.Columns {
 		def := fmt.Sprintf("%s %s", col.Name, col.SQLType())
 
-		if !col.Nullable.Bool() {
-			def += " NOT NULL"
-		}
+		// BigQuery's column_schema grammar is: type [COLLATE] [DEFAULT] [NOT NULL] [OPTIONS].
 		if col.Collation != "" {
 			def += fmt.Sprintf(" COLLATE %q", col.Collation)
 		}
 		if col.Default != "" {
 			def += " DEFAULT " + col.Default
+		}
+		if !col.Nullable.Bool() {
+			def += " NOT NULL"
 		}
 		if col.Description != "" {
 			def += fmt.Sprintf(` OPTIONS(description=%q)`, col.Description)

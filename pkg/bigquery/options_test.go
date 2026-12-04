@@ -169,6 +169,32 @@ func TestBigQueryTableAndViewExtendedOptions(t *testing.T) {
 			`OPTIONS (labels = [("domain", "events")])`
 		assert.Equal(t, want, got)
 	})
+
+	t.Run("ddl orders COLLATE and DEFAULT before NOT NULL", func(t *testing.T) {
+		t.Parallel()
+		notNull := false
+		asset := &pipeline.Asset{
+			Name: "analytics.users",
+			Type: pipeline.AssetTypeBigqueryQuery,
+			Materialization: pipeline.Materialization{
+				Type:     pipeline.MaterializationTypeTable,
+				Strategy: pipeline.MaterializationStrategyDDL,
+			},
+			Columns: []pipeline.Column{
+				{Name: "name", Type: "STRING", Collation: "und:ci", Default: "'n/a'", Description: "user name", Nullable: pipeline.DefaultTrueBool{Value: &notNull}},
+				{Name: "code", Type: "STRING", Collation: "und:ci", Nullable: pipeline.DefaultTrueBool{Value: &notNull}},
+				{Name: "score", Type: "INT64", Default: "0", Nullable: pipeline.DefaultTrueBool{Value: &notNull}},
+			},
+		}
+		got, err := m.Render(asset, "")
+		require.NoError(t, err)
+		want := "CREATE TABLE IF NOT EXISTS analytics.users (\n" +
+			"  name STRING COLLATE \"und:ci\" DEFAULT 'n/a' NOT NULL OPTIONS(description=\"user name\"),\n" +
+			"  code STRING COLLATE \"und:ci\" NOT NULL,\n" +
+			"  score INT64 DEFAULT 0 NOT NULL\n" +
+			")"
+		assert.Equal(t, want, got)
+	})
 }
 
 func TestBigQueryValidateTableOptionsExtended(t *testing.T) {

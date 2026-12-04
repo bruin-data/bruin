@@ -118,3 +118,53 @@ default:
 	assert.Equal(t, "group:viewers@example.com", p.DefaultValues.BigQuery.Grants["roles/bigquery.dataViewer"][0])
 	assert.Equal(t, "core", a2.BigQuery.Labels["owner"])
 }
+
+func TestPersistStripsInheritedBigQueryMapEntriesPerKey(t *testing.T) {
+	t.Parallel()
+
+	p := &pipeline.Pipeline{
+		DefaultValues: &pipeline.DefaultValues{
+			BigQuery: pipeline.BigQueryConfig{
+				Labels:    map[string]string{"env": "prod", "owner": "core"},
+				JobLabels: map[string]string{"team": "data"},
+				Grants: map[string][]string{
+					"roles/bigquery.dataViewer": {"group:viewers@example.com"},
+					"roles/bigquery.dataEditor": {"group:editors@example.com"},
+				},
+			},
+		},
+	}
+	asset := &pipeline.Asset{
+		Name: "analytics.events",
+		Type: pipeline.AssetTypeBigqueryQuery,
+		BigQuery: pipeline.BigQueryConfig{
+			Labels: map[string]string{"env": "staging"},
+			Grants: map[string][]string{"roles/bigquery.dataViewer": {"group:analysts@example.com"}},
+		},
+		ExecutableFile: pipeline.ExecutableFile{Path: "events.sql", Content: "SELECT 1"},
+	}
+
+	asset, err := (&pipeline.Builder{}).SetupDefaultsFromPipeline(t.Context(), asset, p)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"env": "staging", "owner": "core"}, asset.BigQuery.Labels)
+
+	fs := afero.NewMemMapFs()
+	require.NoError(t, asset.Persist(fs, p))
+
+	content, err := afero.ReadFile(fs, asset.ExecutableFile.Path)
+	require.NoError(t, err)
+	persisted := string(content)
+
+	assert.Contains(t, persisted, "env: staging")
+	assert.Contains(t, persisted, "group:analysts@example.com")
+	assert.NotContains(t, persisted, "owner: core")
+	assert.NotContains(t, persisted, "job_labels")
+	assert.NotContains(t, persisted, "team: data")
+	assert.NotContains(t, persisted, "roles/bigquery.dataEditor")
+	assert.NotContains(t, persisted, "group:viewers@example.com")
+
+	// Persist must not mutate the in-memory asset.
+	assert.Equal(t, map[string]string{"env": "staging", "owner": "core"}, asset.BigQuery.Labels)
+	assert.Equal(t, map[string]string{"team": "data"}, asset.BigQuery.JobLabels)
+	assert.Len(t, asset.BigQuery.Grants, 2)
+}

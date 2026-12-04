@@ -2216,15 +2216,10 @@ func (a Asset) Persist(fs afero.Fs, pipeline ...*Pipeline) error {
 		if a.BigQuery.Priority == defaults.BigQuery.Priority {
 			a.BigQuery.Priority = ""
 		}
-		if reflect.DeepEqual(a.BigQuery.Labels, defaults.BigQuery.Labels) {
-			a.BigQuery.Labels = nil
-		}
-		if reflect.DeepEqual(a.BigQuery.JobLabels, defaults.BigQuery.JobLabels) {
-			a.BigQuery.JobLabels = nil
-		}
-		if reflect.DeepEqual(a.BigQuery.Grants, defaults.BigQuery.Grants) {
-			a.BigQuery.Grants = nil
-		}
+		// Map defaults are merged per key, so strip inherited entries per key as well.
+		a.BigQuery.Labels = withoutDefaultEntries(a.BigQuery.Labels, defaults.BigQuery.Labels)
+		a.BigQuery.JobLabels = withoutDefaultEntries(a.BigQuery.JobLabels, defaults.BigQuery.JobLabels)
+		a.BigQuery.Grants = withoutDefaultEntries(a.BigQuery.Grants, defaults.BigQuery.Grants)
 	}
 
 	// Reuse the logic from PersistWithoutWriting
@@ -2241,6 +2236,25 @@ func (a Asset) Persist(fs afero.Fs, pipeline ...*Pipeline) error {
 	// Write the generated content to the file
 	filePath := a.ExecutableFile.Path
 	return afero.WriteFile(fs, filePath, content, 0o644)
+}
+
+// withoutDefaultEntries returns a copy of values without the entries that equal the
+// matching default entry. It returns nil when nothing remains. The input map is not modified.
+func withoutDefaultEntries[V any](values, defaults map[string]V) map[string]V {
+	if len(defaults) == 0 {
+		return values
+	}
+	filtered := make(map[string]V, len(values))
+	for key, value := range values {
+		if defaultValue, ok := defaults[key]; ok && reflect.DeepEqual(defaultValue, value) {
+			continue
+		}
+		filtered[key] = value
+	}
+	if len(filtered) == 0 {
+		return nil
+	}
+	return filtered
 }
 
 func (a *Asset) FormatContent() ([]byte, error) {
