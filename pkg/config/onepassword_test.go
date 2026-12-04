@@ -240,3 +240,24 @@ environments:
 	_, err := cfg.ExternalVaultConnection(t.Context(), "ads")
 	require.ErrorContains(t, err, "'key_path' can't be read from op://Eng/ads because it makes Bruin use a file, folder or login on this machine")
 }
+
+func TestCappedBufferKeepsNothingPastItsLimit(t *testing.T) {
+	t.Parallel()
+
+	buf := &cappedBuffer{limit: 10}
+	_, err := buf.Write([]byte("12345"))
+	require.NoError(t, err)
+	_, err = buf.Write([]byte("678901"))
+	require.ErrorIs(t, err, errOutputTooLarge)
+	assert.True(t, buf.exceeded)
+	assert.Equal(t, "12345", buf.buf.String())
+}
+
+//nolint:paralleltest // it replaces PATH and the op time limit.
+func TestRunOpStopsReadingOutputPastTheLimit(t *testing.T) {
+	fakeOpCLI(t, "head -c 52428800 /dev/zero", 30*time.Second)
+
+	out, err := runOp(t.Context(), nil, maxAttachmentSize, "read", "--no-newline", "op://v/i/private_key.pem")
+	require.ErrorIs(t, err, errOutputTooLarge)
+	assert.Nil(t, out)
+}

@@ -120,12 +120,12 @@ func readOnePasswordAttachments(ctx context.Context, vault, item string, parsed 
 			return fmt.Errorf("the attachment %q can't be read: use only letters, digits, spaces, '-', '_' and '.' in its name", file.Name)
 		}
 
-		content, err := runOnePassword(ctx, "read", "--no-newline", "op://"+vault+"/"+item+"/"+file.Name)
+		content, err := runOp(ctx, nil, maxAttachmentSize, "read", "--no-newline", "op://"+vault+"/"+item+"/"+file.Name)
+		if errors.Is(err, errOutputTooLarge) {
+			return fmt.Errorf("the attachment %q is larger than 1 MiB", file.Name)
+		}
 		if err != nil {
 			return err
-		}
-		if len(content) > maxAttachmentSize {
-			return fmt.Errorf("the attachment %q is larger than 1 MiB", file.Name)
 		}
 		if !utf8.Valid(content) {
 			return fmt.Errorf("the attachment %q is not text", file.Name)
@@ -199,12 +199,35 @@ func (onePasswordCLI) createItem(ctx context.Context, vault string, item newVaul
 var onePasswordTimeout = 2 * time.Minute
 
 func runOnePassword(parent context.Context, args ...string) ([]byte, error) {
-	return runOnePasswordWithInput(parent, nil, args...)
+	return runOp(parent, nil, 0, args...)
 }
 
 // runOnePasswordWithInput gives op input instead of the terminal; values go there because arguments are visible to
 // other processes.
 func runOnePasswordWithInput(parent context.Context, input []byte, args ...string) ([]byte, error) {
+	return runOp(parent, input, 0, args...)
+}
+
+var errOutputTooLarge = errors.New("op's output is too large")
+
+// cappedBuffer stops taking output past limit, so op is cut off instead of filling memory. The buffer is a field,
+// not embedded, because io.Copy would otherwise use bytes.Buffer's ReadFrom and skip the limit.
+type cappedBuffer struct {
+	buf      bytes.Buffer
+	limit    int
+	exceeded bool
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	if b.limit > 0 && b.buf.Len()+len(p) > b.limit {
+		b.exceeded = true
+		return 0, errOutputTooLarge
+	}
+	return b.buf.Write(p)
+}
+
+// runOp runs op; with maxOutput above 0, more output than that fails with errOutputTooLarge.
+func runOp(parent context.Context, input []byte, maxOutput int, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(parent, onePasswordTimeout)
 	defer cancel()
 
@@ -213,11 +236,16 @@ func runOnePasswordWithInput(parent context.Context, input []byte, args ...strin
 	if input != nil {
 		cmd.Stdin = bytes.NewReader(input)
 	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
+	stdout := &cappedBuffer{limit: maxOutput}
+	var stderr bytes.Buffer
+	cmd.Stdout = stdout
 	cmd.Stderr = &stderr
 
-	if err := cmd.Run(); err != nil {
+	err := cmd.Run()
+	if stdout.exceeded {
+		return nil, errOutputTooLarge
+	}
+	if err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
 			return nil, errors.New("the 1Password CLI (op) is not installed or not on PATH, see https://developer.1password.com/docs/cli/get-started/")
 		}
@@ -234,7 +262,7 @@ func runOnePasswordWithInput(parent context.Context, input []byte, args ...strin
 		return nil, fmt.Errorf("op %s failed: %w", action, err)
 	}
 
-	return stdout.Bytes(), nil
+	return stdout.buf.Bytes(), nil
 }
 
 // onePasswordInput is the terminal when there is one. Without one op gets no input, so it fails at once
