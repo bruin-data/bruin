@@ -487,9 +487,10 @@ func aliasRepeatedProjections(query *sqlengine.Expr, columns []string) {
 // mergeQuery returns a query whose projections are the values a MERGE assigns in its UPDATE SET
 // and INSERT ... VALUES clauses, read from the target joined with the source and filtered by the
 // clauses' conditions, and the target column each value writes. A star action (UPDATE SET *,
-// INSERT *, INSERT ALL BY NAME, INSERT ROW) writes each source column to the target column of the
-// same name. A MERGE that assigns no values, or has a star action over source columns that are
-// not known, is returned unchanged rather than with partial lineage.
+// INSERT *, INSERT ALL BY NAME) writes each source column to the target column of the same name.
+// A MERGE that assigns no values, has a star action over source columns that are not known, or
+// inserts with BigQuery's INSERT ROW, which writes by the target's column order that the schema
+// doesn't keep, is returned unchanged rather than with partial or wrong lineage.
 func mergeQuery(merge *sqlengine.Expr, d *sqlengine.Dialect, schema *rawSchema) (*sqlengine.Expr, []string) {
 	var targets, values, conditions []*sqlengine.Expr
 	for _, when := range merge.ArgE("whens").Expressions() {
@@ -513,6 +514,9 @@ func mergeQuery(merge *sqlengine.Expr, d *sqlengine.Dialect, schema *rawSchema) 
 			read = append(read, where.This())
 			conditions = append(conditions, where.This())
 		}
+		if then.IsA(sqlengine.KInsert) && then.This().IsA(sqlengine.KVar) && pyLower(then.This().Name()) == "row" {
+			return merge, nil
+		}
 		if isStarAction(then) {
 			names, ok := mergeSourceColumns(merge, schema)
 			if !ok {
@@ -520,8 +524,8 @@ func mergeQuery(merge *sqlengine.Expr, d *sqlengine.Dialect, schema *rawSchema) 
 			}
 			source := tableIdentifier(merge.ArgE("using"))
 			for _, name := range names {
-				targets = append(targets, sqlengine.ToIdentifier(name, nil))
-				values = append(values, sqlengine.New(sqlengine.KColumn, "this", sqlengine.ToIdentifier(name, nil), "table", source.Copy()))
+				targets = append(targets, name.Copy())
+				values = append(values, sqlengine.New(sqlengine.KColumn, "this", name.Copy(), "table", source.Copy()))
 			}
 		}
 		switch {
@@ -582,30 +586,49 @@ func mergeQuery(merge *sqlengine.Expr, d *sqlengine.Dialect, schema *rawSchema) 
 	return query, normalizedNames(targets, d)
 }
 
-// isStarAction reports whether a MERGE action writes whole rows by name: UPDATE SET *, INSERT *,
-// INSERT ALL BY NAME or BigQuery's INSERT ROW.
+// isStarAction reports whether a MERGE action writes whole rows by name: UPDATE SET *, INSERT * or
+// INSERT ALL BY NAME.
 func isStarAction(then *sqlengine.Expr) bool {
 	switch {
 	case then.IsA(sqlengine.KUpdate):
 		expressions := then.Expressions()
 		return len(expressions) == 1 && expressions[0].IsA(sqlengine.KStar)
 	case then.IsA(sqlengine.KInsert):
-		this := then.This()
-		return this.IsA(sqlengine.KStar) || (this.IsA(sqlengine.KVar) && pyLower(this.Name()) == "row")
+		return then.This().IsA(sqlengine.KStar)
 	}
 	return false
 }
 
-// mergeSourceColumns returns the columns of a MERGE's source: a subquery's projections, or a
-// table's columns in schema. ok is false when they are not known.
-func mergeSourceColumns(merge *sqlengine.Expr, schema *rawSchema) (names []string, ok bool) {
+// mergeSourceColumns returns the identifiers of a MERGE source's columns, spelled as the source
+// names them: its alias's column list, a subquery's projections, or a table's columns in schema.
+// ok is false when they are not known.
+func mergeSourceColumns(merge *sqlengine.Expr, schema *rawSchema) (names []*sqlengine.Expr, ok bool) {
 	using := merge.ArgE("using")
+	if alias := using.ArgE("alias"); alias != nil {
+		if columns := alias.ArgL("columns"); len(columns) > 0 {
+			return columns, true
+		}
+	}
 	if using.IsA(sqlengine.KSubquery) {
-		names = using.This().NamedSelects()
-		for _, name := range names {
-			if name == "*" {
+		query := using.This().Unnest()
+		// A BY NAME set operation outputs the columns of every operand, not only the leftmost's.
+		for x := query; x.IsA(sqlengine.KSetOperation); x = x.This().Unnest() {
+			if x.ArgB("by_name") {
 				return nil, false
 			}
+		}
+		for _, projection := range query.Selects() {
+			var name *sqlengine.Expr
+			switch {
+			case projection.IsA(sqlengine.KAlias):
+				name = projection.ArgE("alias")
+			case projection.IsA(sqlengine.KColumn):
+				name = projection.This()
+			}
+			if !name.IsA(sqlengine.KIdentifier) {
+				return nil, false
+			}
+			names = append(names, name)
 		}
 		return names, len(names) > 0
 	}
@@ -616,10 +639,12 @@ func mergeSourceColumns(merge *sqlengine.Expr, schema *rawSchema) (names []strin
 	for _, part := range using.Parts() {
 		parts = append(parts, part.Name())
 	}
-	name := pyLower(strings.Join(parts, "."))
+	table := pyLower(strings.Join(parts, "."))
 	for _, key := range schema.keys {
-		if pyLower(key) == name && schema.tables[key] != nil {
-			names = schema.tables[key].Keys()
+		if pyLower(key) == table && schema.tables[key] != nil {
+			for _, column := range schema.tables[key].Keys() {
+				names = append(names, sqlengine.ToIdentifier(column, nil))
+			}
 			return names, len(names) > 0
 		}
 	}

@@ -471,9 +471,10 @@ func TestSQLParserColumnLineageContractMergeAndScripts(t *testing.T) {
 			joinKeys,
 		},
 		{
-			"merge insert row from subquery", "bigquery",
-			"MERGE out.t AS t USING (SELECT id, amount FROM raw.orders) AS s ON t.id = s.id WHEN NOT MATCHED THEN INSERT ROW",
-			[]ColumnLineage{{"amount", uc("amount", "raw.orders"), ""}, {"id", uc("id", "raw.orders"), ""}},
+			// A source alias's column list renames the source's columns.
+			"merge insert all by name alias columns", "snowflake",
+			"MERGE INTO out.t USING (SELECT id, amount FROM raw.orders) AS s(k, v) ON t.id = s.k WHEN NOT MATCHED THEN INSERT ALL BY NAME",
+			[]ColumnLineage{{"k", uc("id", "raw.orders"), ""}, {"v", uc("amount", "raw.orders"), ""}},
 			joinKeys,
 		},
 		{"declare then select", "bigquery", "DECLARE since DATE DEFAULT CURRENT_DATE(); SELECT id, amount FROM raw.orders", []ColumnLineage{{"amount", uc("amount", "raw.orders"), ""}, {"id", uc("id", "raw.orders"), ""}}, []ColumnLineage{}},
@@ -486,15 +487,22 @@ func TestSQLParserColumnLineageContractMergeAndScripts(t *testing.T) {
 		t.Run(tc.name+"/"+tc.dialect, func(t *testing.T) { check(t, tc.query, tc.dialect, tc.want, tc.wantNonSel) })
 	}
 
+	// Quoted source names keep their spelling, which Snowflake doesn't uppercase.
+	quoted, err := sharedSQLParser.ColumnLineage(`MERGE INTO out.t USING (SELECT id AS "Key", amount AS "Total" FROM raw.orders) s ON t.id = s."Key" WHEN NOT MATCHED THEN INSERT ALL BY NAME`, "snowflake", schema)
+	require.NoError(t, err)
+	require.Equal(t, []ColumnLineage{{"Key", uc("ID", "RAW.ORDERS"), "INT"}, {"Total", uc("AMOUNT", "RAW.ORDERS"), "INT"}}, quoted.Columns)
+
 	// A MERGE that assigns no values, one whose star action can't be expanded, and a script with
 	// no query have no lineage.
-	for _, query := range []string{
-		"MERGE INTO out.t USING raw.orders s ON t.id = s.id WHEN MATCHED THEN DELETE",
+	for _, tc := range []struct{ dialect, query string }{
+		{"postgres", "MERGE INTO out.t USING raw.orders s ON t.id = s.id WHEN MATCHED THEN DELETE"},
 		// A star action over a source whose columns are unknown would give partial lineage.
-		"MERGE INTO out.t USING raw.unknown s ON t.id = s.id WHEN MATCHED THEN UPDATE SET amount = s.amount WHEN NOT MATCHED THEN INSERT *",
-		"CREATE TABLE out.t (id INT); INSERT INTO out.t VALUES (1)",
+		{"databricks", "MERGE INTO out.t USING raw.unknown s ON t.id = s.id WHEN MATCHED THEN UPDATE SET amount = s.amount WHEN NOT MATCHED THEN INSERT *"},
+		// INSERT ROW writes by the target's column order, which the schema doesn't keep.
+		{"bigquery", "MERGE out.t AS t USING (SELECT id, amount FROM raw.orders) AS s ON t.id = s.id WHEN NOT MATCHED THEN INSERT ROW"},
+		{"postgres", "CREATE TABLE out.t (id INT); INSERT INTO out.t VALUES (1)"},
 	} {
-		got, err := sharedSQLParser.ColumnLineage(query, "postgres", schema)
+		got, err := sharedSQLParser.ColumnLineage(tc.query, tc.dialect, schema)
 		require.NoError(t, err)
 		require.Equal(t, &Lineage{Columns: []ColumnLineage{}, NonSelectedColumns: []ColumnLineage{}, Errors: []string{"Failed to parse query"}}, got)
 	}
