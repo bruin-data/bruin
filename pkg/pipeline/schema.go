@@ -28,10 +28,10 @@ func (Pipeline) JSONSchemaExtend(s *jsonschema.Schema) {
 func (Schedule) JSONSchema() *jsonschema.Schema {
 	return &jsonschema.Schema{
 		AnyOf: []*jsonschema.Schema{
-			{Type: "string", Enum: []any{"hourly", "daily", "weekly", "monthly", "yearly"}},
+			{Type: "string", Enum: []any{"hourly", "daily", "weekly", "monthly"}},
 			{Type: "string"},
 		},
-		Description: "A preset (hourly, daily, weekly, monthly, yearly) or a cron expression.",
+		Description: "A preset (hourly, daily, weekly, monthly) or a cron expression such as @yearly or 0 6 * * *.",
 	}
 }
 
