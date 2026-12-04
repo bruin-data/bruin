@@ -56,7 +56,7 @@ var bruinSettings = map[string]bool{
 const sharedInFile = "it is shared with another part of the file through a YAML anchor"
 
 // PlanVaultMove plans moving a connection's settings, as written in the config file, into a new item named
-// <environment>_<connection> in vault, such as op://lessmore_dev. It contacts no vault and changes nothing.
+// <environment>_<connection> in vault, such as op://acme_dev. It contacts no vault and changes nothing.
 func (c *Config) PlanVaultMove(environment, name, vault string) (*VaultMovePlan, error) {
 	if c.fromEnvContent {
 		return nil, errConfigFromEnvironment

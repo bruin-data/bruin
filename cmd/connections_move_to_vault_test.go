@@ -17,7 +17,7 @@ environments:
     connections:
       postgres:
         - name: analytics_pg
-          host: dev-db.lessmore.io
+          host: dev-db.acme.io
           password: sup3r-s3cret
           max_concurrent_assets: 4
 `
@@ -35,9 +35,9 @@ func TestMoveToVaultDryRunShowsThePlanWithoutContactingTheVault(t *testing.T) {
 	fakeOnePasswordCLI(t, "echo called >> '"+calls+"'; exit 1")
 	path := writeMoveConfig(t)
 
-	out, code := runConnectionsCommand(t, "move-to-vault", "--config-file", path, "-e", "dev", "-n", "analytics_pg", "--vault", "op://lessmore_dev", "--dry-run")
+	out, code := runConnectionsCommand(t, "move-to-vault", "--config-file", path, "-e", "dev", "-n", "analytics_pg", "--vault", "op://acme_dev", "--dry-run")
 	assert.Equal(t, 0, code, out)
-	assert.Equal(t, `Moving 'analytics_pg' (postgres) in environment 'dev' would link it to op://lessmore_dev/dev_analytics_pg
+	assert.Equal(t, `Moving 'analytics_pg' (postgres) in environment 'dev' would link it to op://acme_dev/dev_analytics_pg
 
 Moves to the item:
   host
@@ -48,11 +48,11 @@ Stays in the config file:
 `, out)
 	assert.NotContains(t, out, "sup3r-s3cret")
 
-	out, code = runConnectionsCommand(t, "move-to-vault", "--config-file", path, "-e", "dev", "-n", "analytics_pg", "--vault", "op://lessmore_dev", "--dry-run", "-o", "json")
+	out, code = runConnectionsCommand(t, "move-to-vault", "--config-file", path, "-e", "dev", "-n", "analytics_pg", "--vault", "op://acme_dev", "--dry-run", "-o", "json")
 	assert.Equal(t, 0, code, out)
 	var plan config.VaultMovePlan
 	require.NoError(t, json.Unmarshal([]byte(out), &plan))
-	assert.Equal(t, "op://lessmore_dev/dev_analytics_pg", plan.Link)
+	assert.Equal(t, "op://acme_dev/dev_analytics_pg", plan.Link)
 	assert.Len(t, plan.Moves, 2)
 	assert.NotContains(t, out, "sup3r-s3cret")
 
@@ -69,7 +69,7 @@ func TestMoveToVaultAsksBeforeMovingWithoutATerminal(t *testing.T) {
 	path := writeMoveConfig(t)
 
 	for _, output := range []string{"plain", "json"} {
-		out, code := runConnectionsCommand(t, "move-to-vault", "--config-file", path, "-e", "dev", "-n", "analytics_pg", "--vault", "op://lessmore_dev", "-o", output)
+		out, code := runConnectionsCommand(t, "move-to-vault", "--config-file", path, "-e", "dev", "-n", "analytics_pg", "--vault", "op://acme_dev", "-o", output)
 		assert.Equal(t, 1, code, output)
 		assert.Contains(t, out, "it needs a confirmation", output)
 	}
@@ -93,9 +93,9 @@ case "$1 $2" in
 esac`)
 	path := writeMoveConfig(t)
 
-	out, code := runConnectionsCommand(t, "move-to-vault", "--config-file", path, "-e", "dev", "-n", "analytics_pg", "--vault", "op://lessmore_dev", "--yes", "-o", "json")
+	out, code := runConnectionsCommand(t, "move-to-vault", "--config-file", path, "-e", "dev", "-n", "analytics_pg", "--vault", "op://acme_dev", "--yes", "-o", "json")
 	require.Equal(t, 0, code, out)
-	assert.JSONEq(t, `{"status":"success","bruin_external_vault":"op://lessmore_dev/dev_analytics_pg","attached":[],"warnings":[]}`, out)
+	assert.JSONEq(t, `{"status":"success","bruin_external_vault":"op://acme_dev/dev_analytics_pg","attached":[],"warnings":[]}`, out)
 
 	saved, err := os.ReadFile(path)
 	require.NoError(t, err)
@@ -106,7 +106,7 @@ environments:
       postgres:
         - name: analytics_pg
           max_concurrent_assets: 4
-          bruin_external_vault: op://lessmore_dev/dev_analytics_pg
+          bruin_external_vault: op://acme_dev/dev_analytics_pg
 `, string(saved))
 
 	item, err := os.ReadFile(created)
@@ -116,9 +116,9 @@ environments:
 
 	logged, err := os.ReadFile(calls)
 	require.NoError(t, err)
-	assert.Equal(t, `item list --vault lessmore_dev --format json
-item create --vault lessmore_dev --format json -
-item get dev_analytics_pg --vault lessmore_dev --format json --reveal
+	assert.Equal(t, `item list --vault acme_dev --format json
+item create --vault acme_dev --format json -
+item get dev_analytics_pg --vault acme_dev --format json --reveal
 `, string(logged))
 	assert.NotContains(t, string(logged), "sup3r-s3cret")
 	assert.NotContains(t, out, "sup3r-s3cret")
@@ -152,23 +152,23 @@ case "$1 $2" in
   *) exit 1 ;;
 esac`)
 
-	out, code := runConnectionsCommand(t, "move-to-vault", "--config-file", path, "-e", "dev", "-n", "bq", "--vault", "op://lessmore_dev", "--dry-run")
+	out, code := runConnectionsCommand(t, "move-to-vault", "--config-file", path, "-e", "dev", "-n", "bq", "--vault", "op://acme_dev", "--dry-run")
 	require.Equal(t, 0, code, out)
 	assert.Contains(t, out, "  service_account_file (attaches keys/bq.json)\n")
 
-	out, code = runConnectionsCommand(t, "move-to-vault", "--config-file", path, "-e", "dev", "-n", "bq", "--vault", "op://lessmore_dev", "--yes", "-o", "json")
+	out, code = runConnectionsCommand(t, "move-to-vault", "--config-file", path, "-e", "dev", "-n", "bq", "--vault", "op://acme_dev", "--yes", "-o", "json")
 	require.Equal(t, 0, code, out)
-	assert.JSONEq(t, `{"status":"success","bruin_external_vault":"op://lessmore_dev/dev_bq","attached":["keys/bq.json"],"warnings":[]}`, out)
+	assert.JSONEq(t, `{"status":"success","bruin_external_vault":"op://acme_dev/dev_bq","attached":["keys/bq.json"],"warnings":[]}`, out)
 
 	saved, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.NotContains(t, string(saved), "service_account_file")
-	assert.Contains(t, string(saved), "bruin_external_vault: op://lessmore_dev/dev_bq")
+	assert.Contains(t, string(saved), "bruin_external_vault: op://acme_dev/dev_bq")
 	assert.FileExists(t, key, "the local key file is never deleted")
 
 	logged, err := os.ReadFile(calls)
 	require.NoError(t, err)
-	assert.Contains(t, string(logged), `item create --vault lessmore_dev --format json - bq\.json[file]=`+key+"\n")
+	assert.Contains(t, string(logged), `item create --vault acme_dev --format json - bq\.json[file]=`+key+"\n")
 	assert.Contains(t, string(logged), "read --no-newline op://vault1/item1/bq.json\n")
 	assert.NotContains(t, string(logged), "k3y", "the key never reaches op's arguments")
 }
