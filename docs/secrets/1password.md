@@ -50,11 +50,13 @@ bruin connections move-to-vault --env dev --name analytics_pg --vault op://lessm
 
 The item is called `<environment>_<connection>`, here `dev_analytics_pg`. Every setting written in the connection's entry moves, except the ones Bruin can't read from an item, which stay in `.bruin.yml` with the reason: `max_concurrent_assets` and `use_cloud`, settings that use a file, folder or login on this machine, settings that control how the connection is secured, `${ENV_VAR}` values, values with a YAML tag such as `!!binary`, and anything shared with other parts of the file through YAML anchors. Settings that are empty, `0` or `false` count as not set and aren't listed. If another environment already links to the same vault, a warning says that anyone who can open it can read both environments' connections.
 
+A key file the connection points to, such as `service_account_file: keys/bq.json` or a Snowflake `private_key_path`, moves too: the file is attached to the item and its setting is replaced by a field naming the attachment, as described in [Key files attached to the item](#key-files-attached-to-the-item). The file must be text and at most 1 MiB; otherwise the setting stays in `.bruin.yml` with the reason. Bruin doesn't delete your local copy, and says when you can.
+
 Without `--dry-run`, Bruin shows the plan and asks before moving; `--yes` skips the question, and is required when there is no terminal. Then it:
 
 1. checks that the vault has no item with that name,
-2. creates the item, tagged `bruin`, with secrets as concealed fields; the values go to `op` over standard input, never as command arguments,
-3. reads the item back and compares every value,
+2. creates the item, tagged `bruin`, with secrets as concealed fields; the values go to `op` over standard input, never as command arguments, and key files are attached by their path,
+3. reads the item back and compares every value, including each attached key,
 4. replaces the moved settings in `.bruin.yml` with the link. Like every command that edits `.bruin.yml`, it keeps the other values, `${ENV_VAR}` references and comments, and writes text shared through YAML anchors out in full.
 
 If a step after creating the item fails, `.bruin.yml` is left as it was and the error names the new item, which then holds a copy of the settings. Bruin never deletes items. The settings used by lineage and render are remembered as soon as the move succeeds.

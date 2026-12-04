@@ -222,8 +222,18 @@ func (onePasswordCLI) createItem(ctx context.Context, vault string, item newVaul
 		return err
 	}
 
-	_, err = runOnePasswordWithInput(ctx, template, "item", "create", "--vault", vault, "--format", "json", "-")
+	// Files can only be attached with assignments; only their paths reach the arguments, never their contents.
+	args := []string{"item", "create", "--vault", vault, "--format", "json", "-"}
+	for _, file := range item.files {
+		args = append(args, assignmentName(file.name)+"[file]="+file.path)
+	}
+	_, err = runOnePasswordWithInput(ctx, template, args...)
 	return err
+}
+
+// assignmentName escapes what op reads as part of an assignment in a field name, so "bq.json" stays one name.
+func assignmentName(name string) string {
+	return strings.NewReplacer(`\`, `\\`, ".", `\.`, "=", `\=`).Replace(name)
 }
 
 // onePasswordTimeout bounds each op call, so a sign-in prompt nobody answers can't hold the command forever.

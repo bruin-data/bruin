@@ -121,7 +121,7 @@ func MoveConnectionToVault() *cli.Command {
 			}
 
 			if output == "json" {
-				js, err := json.Marshal(map[string]any{"status": "success", "bruin_external_vault": plan.Link, "warnings": plan.Warnings})
+				js, err := json.Marshal(map[string]any{"status": "success", "bruin_external_vault": plan.Link, "attached": attachedFiles(plan), "warnings": plan.Warnings})
 				if err != nil {
 					printErrorJSON(err)
 					return cli.Exit("", 1)
@@ -130,12 +130,26 @@ func MoveConnectionToVault() *cli.Command {
 				return nil
 			}
 			fmt.Printf("Moved '%s' to %s and linked it in %s\n", plan.Name, plan.Link, configFilePath)
+			for _, file := range attachedFiles(plan) {
+				fmt.Printf("%s is now attached to the item; Bruin no longer reads it, so you can delete it.\n", file)
+			}
 			for _, warning := range plan.Warnings {
 				fmt.Printf("Warning: %s\n", warning)
 			}
 			return nil
 		},
 	}
+}
+
+// attachedFiles are the key files the move attaches to the item, as written in the config file.
+func attachedFiles(plan *config.VaultMovePlan) []string {
+	files := []string{}
+	for _, setting := range plan.Moves {
+		if setting.File != "" {
+			files = append(files, setting.File)
+		}
+	}
+	return files
 }
 
 func confirmVaultMove(in io.Reader, out io.Writer) bool {
@@ -150,9 +164,12 @@ func printVaultMovePlan(out io.Writer, plan *config.VaultMovePlan) {
 
 	fmt.Fprintln(out, "\nMoves to the item:")
 	for _, setting := range plan.Moves {
-		if setting.Secret {
+		switch {
+		case setting.File != "":
+			fmt.Fprintf(out, "  %s (attaches %s)\n", setting.Name, setting.File)
+		case setting.Secret:
 			fmt.Fprintf(out, "  %s (secret)\n", setting.Name)
-		} else {
+		default:
 			fmt.Fprintf(out, "  %s\n", setting.Name)
 		}
 	}

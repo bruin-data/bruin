@@ -89,7 +89,7 @@ environments:
 
 	assert.Equal(t, []VaultMoveSetting{{Name: "location"}}, plan.Moves)
 	assert.Equal(t, []VaultMoveSetting{
-		{Name: "service_account_file", Reason: "it makes Bruin use a file, folder or login on this machine"},
+		{Name: "service_account_file", Reason: "the connection also sets service_account_json"},
 		{Name: "project_id", Reason: sharedInFile},
 		{Name: "service_account_json", Secret: true, Reason: sharedInFile},
 	}, plan.Stays)
@@ -236,6 +236,15 @@ func (f *fakeVaultWriter) createItem(_ context.Context, vault string, item newVa
 	fields := map[string]string{}
 	for _, field := range item.fields {
 		fields[field.label] = field.value
+	}
+	// Like reading from 1Password: a key-file field naming an attachment is replaced by the attachment's contents.
+	for _, file := range item.files {
+		for label, value := range fields {
+			if value == file.name && isKeyFileSetting(label) {
+				delete(fields, label)
+				fields[attachmentPrefix+label] = file.contents
+			}
+		}
 	}
 	if f.tamper != nil {
 		f.tamper(fields)
@@ -398,4 +407,165 @@ func TestMoveToVaultNeedsAProviderThatCreatesItems(t *testing.T) {
 	plan, err := cfg.PlanVaultMove("dev", "analytics_pg", "op://lessmore_dev")
 	require.NoError(t, err)
 	require.ErrorContains(t, cfg.MoveToVault(t.Context(), plan), "items can't be created in op:// vaults yet")
+}
+
+const keyFileConfig = `default_environment: dev
+environments:
+  dev:
+    connections:
+      google_cloud_platform:
+        - name: bq
+          project_id: analytics
+          service_account_file: keys/bq.json
+      snowflake:
+        - name: sf
+          account: acme
+          private_key_path: ${SF_KEY_PATH}
+`
+
+func keyFileProject(t *testing.T, key []byte) *Config {
+	t.Helper()
+	fs := afero.NewMemMapFs()
+	require.NoError(t, afero.WriteFile(fs, "/project/.bruin.yml", []byte(keyFileConfig), 0o600))
+	if key != nil {
+		require.NoError(t, afero.WriteFile(fs, "/project/keys/bq.json", key, 0o600))
+	}
+	cfg, err := LoadFromFileOrEnv(fs, "/project/.bruin.yml")
+	require.NoError(t, err)
+	return cfg
+}
+
+func TestPlanVaultMoveAttachesKeyFiles(t *testing.T) {
+	t.Parallel()
+	cfg := keyFileProject(t, []byte(`{"type":"service_account"}`))
+
+	plan, err := cfg.PlanVaultMove("dev", "bq", "op://lessmore_dev")
+	require.NoError(t, err)
+	assert.Equal(t, []VaultMoveSetting{
+		{Name: "project_id"},
+		{Name: "service_account_file", File: "keys/bq.json"},
+	}, plan.Moves)
+	assert.Empty(t, plan.Stays)
+	assert.Equal(t, "bq.json", plan.values["service_account_file"])
+	assert.Equal(t, keyFileUpload{name: "bq.json", path: "/project/keys/bq.json", contents: `{"type":"service_account"}`}, plan.uploads["service_account_file"])
+}
+
+func TestPlanVaultMoveKeepsKeyFilesItCannotAttach(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		key    []byte
+		reason string
+	}{
+		"missing":   {nil, "keys/bq.json can't be read, so the key file can't be attached"},
+		"too large": {[]byte(strings.Repeat("k", maxAttachmentSize+1)), "keys/bq.json is larger than 1 MiB, so the key file can't be attached"},
+		"not text":  {[]byte{0xff, 0xfe}, "keys/bq.json is not text, so the key file can't be attached"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cfg := keyFileProject(t, tc.key)
+			plan, err := cfg.PlanVaultMove("dev", "bq", "op://lessmore_dev")
+			require.NoError(t, err)
+			assert.Equal(t, []VaultMoveSetting{{Name: "service_account_file", Reason: tc.reason}}, plan.Stays)
+			assert.Empty(t, plan.uploads)
+		})
+	}
+}
+
+func TestPlanVaultMoveKeepsAKeyFileFromAnEnvironmentVariable(t *testing.T) {
+	t.Parallel()
+	cfg := keyFileProject(t, nil)
+
+	plan, err := cfg.PlanVaultMove("dev", "sf", "op://lessmore_dev")
+	require.NoError(t, err)
+	assert.Equal(t, []VaultMoveSetting{{Name: "private_key_path", Reason: "it makes Bruin use a file, folder or login on this machine"}}, plan.Stays)
+	assert.Empty(t, plan.uploads)
+}
+
+func TestMoveToVaultAttachesTheKeyFileAndDropsItsPath(t *testing.T) {
+	t.Parallel()
+	cfg := keyFileProject(t, []byte(`{"type":"service_account"}`))
+	writer := &fakeVaultWriter{fakeOnePassword: &fakeOnePassword{}}
+	cfg.vaultFetcher = vaultProviders{"op": writer}
+	cfg.previewCache = memoryPreviewCache()
+
+	plan, err := cfg.PlanVaultMove("dev", "bq", "op://lessmore_dev")
+	require.NoError(t, err)
+	require.NoError(t, cfg.MoveToVault(t.Context(), plan))
+
+	require.Len(t, writer.created, 1)
+	assert.Equal(t, []vaultItemField{
+		{label: "project_id", value: "analytics"},
+		{label: "service_account_file", value: "bq.json"},
+	}, writer.created[0].fields)
+	assert.Equal(t, []keyFileUpload{{name: "bq.json", path: "/project/keys/bq.json", contents: `{"type":"service_account"}`}}, writer.created[0].files)
+
+	saved, err := afero.ReadFile(cfg.fs, "/project/.bruin.yml")
+	require.NoError(t, err)
+	assert.Equal(t, `default_environment: dev
+environments:
+  dev:
+    connections:
+      google_cloud_platform:
+        - name: bq
+          bruin_external_vault: op://lessmore_dev/dev_bq
+      snowflake:
+        - name: sf
+          account: acme
+          private_key_path: ${SF_KEY_PATH}
+`, string(saved))
+	kept, err := afero.Exists(cfg.fs, "/project/keys/bq.json")
+	require.NoError(t, err)
+	assert.True(t, kept, "the local key file is never deleted")
+}
+
+func TestPlanVaultMoveGivesEachAttachedKeyFileItsOwnName(t *testing.T) {
+	t.Parallel()
+	fs := afero.NewMemMapFs()
+	require.NoError(t, afero.WriteFile(fs, "/project/.bruin.yml", []byte(`default_environment: dev
+environments:
+  dev:
+    connections:
+      payrails:
+        - name: pay
+          client_id: acme
+          cert_path: certs/client.pem
+          key_path: keys/client.pem
+      google_cloud_platform:
+        - name: bq
+          service_account_file: keys/my key (1).json
+`), 0o600))
+	for _, file := range []string{"/project/certs/client.pem", "/project/keys/client.pem", "/project/keys/my key (1).json"} {
+		require.NoError(t, afero.WriteFile(fs, file, []byte("contents of "+file), 0o600))
+	}
+	cfg, err := LoadFromFileOrEnv(fs, "/project/.bruin.yml")
+	require.NoError(t, err)
+
+	plan, err := cfg.PlanVaultMove("dev", "pay", "op://lessmore_dev")
+	require.NoError(t, err)
+	assert.Equal(t, "client.pem", plan.uploads["cert_path"].name)
+	assert.Equal(t, "key_path.pem", plan.uploads["key_path"].name, "a second client.pem gets the setting's name")
+
+	plan, err = cfg.PlanVaultMove("dev", "bq", "op://lessmore_dev")
+	require.NoError(t, err)
+	assert.Equal(t, "service_account_file.json", plan.uploads["service_account_file"].name, "a name a reference can't hold gets the setting's name")
+}
+
+func TestMoveToVaultLeavesTheFileWhenTheAttachedKeyDoesNotMatch(t *testing.T) {
+	t.Parallel()
+	cfg := keyFileProject(t, []byte(`{"type":"service_account"}`))
+	writer := &fakeVaultWriter{fakeOnePassword: &fakeOnePassword{}}
+	writer.tamper = func(fields map[string]string) { fields[attachmentPrefix+"service_account_file"] = `{"type":"other"}` }
+	cfg.vaultFetcher = vaultProviders{"op": writer}
+	cfg.previewCache = memoryPreviewCache()
+
+	plan, err := cfg.PlanVaultMove("dev", "bq", "op://lessmore_dev")
+	require.NoError(t, err)
+	err = cfg.MoveToVault(t.Context(), plan)
+	require.ErrorContains(t, err, "the new item doesn't give the same value for service_account_file")
+	assert.NotContains(t, err.Error(), "service_account\"")
+
+	saved, err := afero.ReadFile(cfg.fs, "/project/.bruin.yml")
+	require.NoError(t, err)
+	assert.Equal(t, keyFileConfig, string(saved))
 }
