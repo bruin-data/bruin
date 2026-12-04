@@ -242,6 +242,18 @@ func TestANamedKeyFileAndAFieldCannotSetTheSameSetting(t *testing.T) {
 }
 
 //nolint:paralleltest // it replaces PATH and the op time limit.
+func TestAFieldCannotUseTheLabelKeptForKeyFiles(t *testing.T) {
+	onePasswordItemWithFiles(t,
+		`[{"label":"private_key_path","value":"rsa_key.p8"},{"label":"attachment:private_key_path","value":"other"}]`,
+		`[{"name":"rsa_key.p8","size":20}]`,
+		map[string]string{"op://vault1/item1/rsa_key.p8": "-----BEGIN PRIVATE KEY-----"})
+
+	_, err := onePasswordCLI{}.FetchItem(t.Context(), "Eng/sf")
+	require.ErrorContains(t, err, `the item has a field labelled "attachment:private_key_path"; labels starting with "attachment:" are kept for key files, rename it`)
+	assert.NotContains(t, err.Error(), "other")
+}
+
+//nolint:paralleltest // it replaces PATH and the op time limit.
 func TestTwoFieldsCannotNameTheSameAttachment(t *testing.T) {
 	onePasswordItemWithFiles(t,
 		`[{"label":"key_path","value":"key.p8"},{"label":"private_key_path","value":"key.p8"}]`,

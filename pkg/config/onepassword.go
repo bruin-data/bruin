@@ -91,6 +91,9 @@ func (onePasswordCLI) FetchItem(ctx context.Context, path string) (map[string]st
 		if _, ok := fields[f.Label]; ok {
 			return nil, fmt.Errorf("the item has more than one field labelled %q", f.Label)
 		}
+		if strings.HasPrefix(f.Label, attachmentPrefix) {
+			return nil, fmt.Errorf("the item has a field labelled %q; labels starting with %q are kept for key files, rename it", f.Label, attachmentPrefix)
+		}
 		fields[f.Label] = f.Value
 	}
 
