@@ -1661,6 +1661,37 @@ func EnsureMaterializationValuesAreValidForSingleAsset(ctx context.Context, p *p
 			})
 		}
 
+	case pipeline.MaterializationTypeMaterializedView:
+		if asset.Type != pipeline.AssetTypeBigqueryQuery {
+			issues = append(issues, &Issue{
+				Task: asset,
+				Description: fmt.Sprintf(
+					"Materialization type '%s' is not supported for %s assets, available types are: %v",
+					asset.Materialization.Type,
+					asset.Type,
+					availableMaterializationTypesForAsset(asset.Type),
+				),
+			})
+			return issues, nil
+		}
+		if asset.Materialization.Strategy != pipeline.MaterializationStrategyNone {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization strategy is not supported for materialized views",
+			})
+		}
+		if asset.Materialization.IncrementalKey != "" {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization incremental key is not supported for materialized views",
+			})
+		}
+		if asset.Materialization.IncrementalPredicate != "" {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization incremental predicate is not supported for materialized views",
+			})
+		}
 	case pipeline.MaterializationTypeTable:
 		if asset.Materialization.IncrementalPredicate != "" && !supportsIncrementalPredicate(asset) {
 			issues = append(issues, &Issue{
@@ -1796,15 +1827,28 @@ func EnsureMaterializationValuesAreValidForSingleAsset(ctx context.Context, p *p
 			Description: fmt.Sprintf(
 				"Materialization type '%s' is not supported, available types are: %v",
 				asset.Materialization.Type,
-				[]pipeline.MaterializationType{
-					pipeline.MaterializationTypeView,
-					pipeline.MaterializationTypeTable,
-				},
+				availableMaterializationTypesForAsset(asset.Type),
 			),
 		})
 	}
 
 	return issues, nil
+}
+
+func availableMaterializationTypesForAsset(assetType pipeline.AssetType) []pipeline.MaterializationType {
+	switch assetType {
+	case pipeline.AssetTypeBigqueryQuery:
+		return []pipeline.MaterializationType{
+			pipeline.MaterializationTypeView,
+			pipeline.MaterializationTypeTable,
+			pipeline.MaterializationTypeMaterializedView,
+		}
+	default:
+		return []pipeline.MaterializationType{
+			pipeline.MaterializationTypeView,
+			pipeline.MaterializationTypeTable,
+		}
+	}
 }
 
 // supportsIncrementalPredicate reports whether the asset's materializer applies
