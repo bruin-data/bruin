@@ -62,6 +62,7 @@ func (o BasicOperator) Run(ctx context.Context, ti scheduler.TaskInstance) error
 
 func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pipeline.Asset) error {
 	ctx = query.WithQueryType(ctx, query.QueryTypeMain)
+	ctx = WithJobOptions(ctx, t.BigQuery)
 	extractor, err := o.extractor.CloneForAsset(ctx, p, t)
 	if err != nil {
 		return errors.Wrapf(err, "failed to clone extractor for asset %s", t.Name)
