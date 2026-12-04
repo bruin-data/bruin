@@ -102,9 +102,7 @@ changelog:
 brews:
   - name: bruin
 
-    # Only write dist/homebrew/Formula/bruin.rb. GoReleaser commits through the
-    # REST API, which GitHub leaves unsigned for a personal token, so the release
-    # workflow commits the formula to the tap through GraphQL, which GitHub signs.
+    # The release workflow publishes the formula as a signed commit.
     skip_upload: true
 
     # Folder inside the repository to put the formula.
