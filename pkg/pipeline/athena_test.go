@@ -144,3 +144,33 @@ default:
 	require.NotNil(t, table.Athena.Optimize)
 	assert.True(t, *table.Athena.Optimize)
 }
+
+func TestPipelineAthenaDefaultPartitionsYieldToAssetPartitionBy(t *testing.T) {
+	t.Parallel()
+
+	var p pipeline.Pipeline
+	err := yaml.Unmarshal([]byte(`
+name: athena-pipeline
+default:
+  type: athena.sql
+  athena:
+    partitioned_by: [region]
+`), &p)
+	require.NoError(t, err)
+
+	builder := &pipeline.Builder{}
+	explicit, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{
+		Type:            pipeline.AssetTypeAthenaQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, PartitionBy: "event_date"},
+	}, &p)
+	require.NoError(t, err)
+	assert.Empty(t, explicit.Athena.PartitionedBy, "the asset's own partition_by must not be overridden by the default")
+	assert.Equal(t, "event_date", explicit.Materialization.PartitionBy)
+
+	inherited, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{
+		Type:            pipeline.AssetTypeAthenaQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable},
+	}, &p)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"region"}, inherited.Athena.PartitionedBy)
+}
