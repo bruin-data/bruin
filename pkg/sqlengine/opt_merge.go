@@ -66,8 +66,9 @@ func MergeCTEs(expression *Expr, leaveTablesIsolated bool) *Expr {
 		if msMergeable(outerScope, innerScope, leaveTablesIsolated, fromOrJoin, scopeLookup) {
 			alias := table.AliasOrName()
 			msRenameInnerSources(outerScope, innerScope, alias, scopeLookup)
+			starSource := msStarSource(innerScope)
 			msMergeFrom(outerScope, innerScope, table, alias)
-			msMergeExpressions(outerScope, innerScope, alias)
+			msMergeExpressions(outerScope, innerScope, alias, starSource)
 			msMergeOrder(outerScope, innerScope)
 			msMergeJoins(outerScope, innerScope, fromOrJoin)
 			msMergeWhere(outerScope, innerScope, fromOrJoin)
@@ -99,8 +100,9 @@ func MergeDerivedTables(expression *Expr, leaveTablesIsolated bool) *Expr {
 			}
 			if msMergeable(outerScope, innerScope, leaveTablesIsolated, fromOrJoin, scopeLookup) {
 				msRenameInnerSources(outerScope, innerScope, alias, scopeLookup)
+				starSource := msStarSource(innerScope)
 				msMergeFrom(outerScope, innerScope, subquery, alias)
-				msMergeExpressions(outerScope, innerScope, alias)
+				msMergeExpressions(outerScope, innerScope, alias, starSource)
 				msMergeOrder(outerScope, innerScope)
 				msMergeJoins(outerScope, innerScope, fromOrJoin)
 				msMergeWhere(outerScope, innerScope, fromOrJoin)
@@ -584,11 +586,61 @@ func msMergeJoins(outerScope, innerScope *Scope, fromOrJoin *Expr) {
 	}
 }
 
-func msMergeExpressions(outerScope, innerScope *Scope, alias string) {
+// msStarSource returns the alias of the only table an unexpanded star in the inner query's
+// projections selects from: the FROM table of a bare * without joins, or t for t.*. It returns
+// "" when there is no star, the star covers several sources, or its source is not a table.
+func msStarSource(innerScope *Scope) string {
+	innerSelect := innerScope.Expression.UnnestSubqueryOrParen()
+	source := ""
+	for _, s := range innerSelect.Selects() {
+		var name string
+		switch {
+		case s.IsA(KStar):
+			if len(innerSelect.ArgL("joins")) > 0 {
+				return ""
+			}
+			name = innerSelect.ArgE("from_").This().AliasOrName()
+		case s.IsA(KColumn) && s.This().IsA(KStar):
+			name = s.TableName()
+		default:
+			continue
+		}
+		if name == "" || (source != "" && source != name) {
+			return ""
+		}
+		// Only a table's columns are named by the column itself; UNNEST and table functions
+		// derive theirs from the value they expand.
+		src, ok := innerScope.Sources.Get(name)
+		if !ok || src.Scope != nil || !src.Table.IsA(KTable) || !src.Table.This().IsA(KIdentifier) {
+			return ""
+		}
+		source = name
+	}
+	return source
+}
+
+// msMergeExpressions replaces the outer query's references to the inner query's projections with
+// the projections themselves. References to columns behind an unexpanded star, which have no
+// named projection, are pointed at starSource, the star's only source (see msStarSource).
+func msMergeExpressions(outerScope, innerScope *Scope, alias, starSource string) {
 	outerColumns := map[string][]*Expr{}
 	for _, column := range outerScope.Columns() {
 		if column.TableName() == alias {
 			outerColumns[column.Name()] = append(outerColumns[column.Name()], column)
+		}
+	}
+	if starSource != "" {
+		named := newStrSet()
+		for _, expression := range innerScope.Expression.Expressions() {
+			named.Add(expression.AliasOrName())
+		}
+		for name, columns := range outerColumns {
+			if named.Has(name) {
+				continue
+			}
+			for _, column := range columns {
+				column.Set("table", ToIdentifier(starSource, nil))
+			}
 		}
 	}
 

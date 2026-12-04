@@ -268,6 +268,56 @@ func TestSQLParserNonSelectedLineageClauseContracts(t *testing.T) {
 	}
 }
 
+// The dbt-style staging pattern selects * from a source into a CTE. Without a schema for the
+// source, its columns still trace to it.
+func TestSQLParserColumnLineageContractStarCTEWithoutSchema(t *testing.T) {
+	idName := []ColumnLineage{{"id", uc("id", "raw.t"), ""}, {"name", uc("name", "raw.t"), ""}}
+	cases := []struct {
+		name, query      string
+		want, wantNonSel []ColumnLineage
+	}{
+		{"staging cte", "WITH source AS (SELECT * FROM raw.t) SELECT id, name FROM source", idName, []ColumnLineage{}},
+		{"qualified references", "WITH source AS (SELECT * FROM raw.t) SELECT source.id, source.name FROM source WHERE source.active", idName, []ColumnLineage{{"active", uc("active", "raw.t"), ""}}},
+		{"derived table", "SELECT id, name FROM (SELECT * FROM raw.t) AS s", idName, []ColumnLineage{}},
+		{"star with extra column", "WITH source AS (SELECT *, amount * 2 AS dbl FROM raw.t) SELECT id, dbl FROM source", []ColumnLineage{{"dbl", uc("amount", "raw.t"), ""}, {"id", uc("id", "raw.t"), ""}}, []ColumnLineage{}},
+		{
+			"staging then renamed",
+			"WITH source AS (SELECT * FROM raw.customers), renamed AS (SELECT id AS customer_id, first_name || ' ' || last_name AS full_name FROM source) SELECT * FROM renamed",
+			[]ColumnLineage{{"customer_id", uc("id", "raw.customers"), ""}, {"full_name", []UpstreamColumn{{"first_name", "raw.customers"}, {"last_name", "raw.customers"}}, ""}},
+			[]ColumnLineage{},
+		},
+		{"table star over a join", "WITH source AS (SELECT o.* FROM raw.o o JOIN raw.c c ON o.cid = c.id) SELECT amount FROM source", []ColumnLineage{{"amount", uc("amount", "raw.o"), ""}}, []ColumnLineage{{"cid", uc("cid", "raw.o"), ""}, {"id", uc("id", "raw.c"), ""}}},
+	}
+	upper := func(cols []ColumnLineage) []ColumnLineage {
+		out := make([]ColumnLineage, len(cols))
+		for i, c := range cols {
+			ups := make([]UpstreamColumn, len(c.Upstream))
+			for j, u := range c.Upstream {
+				ups[j] = UpstreamColumn{strings.ToUpper(u.Column), strings.ToUpper(u.Table)}
+			}
+			out[i] = ColumnLineage{strings.ToUpper(c.Name), ups, c.Type}
+		}
+		return out
+	}
+	for _, tc := range cases {
+		for _, dialect := range contractDialects {
+			t.Run(tc.name+"/"+dialect, func(t *testing.T) {
+				got, err := sharedSQLParser.ColumnLineage(tc.query, dialect, Schema{})
+				require.NoError(t, err)
+				// Types are covered elsewhere and are spelled differently per dialect.
+				for i := range got.Columns {
+					got.Columns[i].Type = ""
+				}
+				want, wantNonSel := tc.want, tc.wantNonSel
+				if uppercasesIdentifiers(dialect) {
+					want, wantNonSel = upper(want), upper(wantNonSel)
+				}
+				require.Equal(t, &Lineage{Columns: want, NonSelectedColumns: wantNonSel, Errors: []string{}}, got)
+			})
+		}
+	}
+}
+
 func TestSQLParserColumnLineageContractBoundaryAndInvalidInputs(t *testing.T) {
 	parser, err := NewSQLParserCached()
 	require.NoError(t, err)

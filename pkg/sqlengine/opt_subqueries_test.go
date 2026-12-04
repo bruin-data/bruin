@@ -836,6 +836,23 @@ var optSubqueriesCases = []struct {
 		"SELECT s.b AS b FROM (SELECT 6 AS a, x.b AS b FROM x AS x) AS s ORDER BY s.a",
 		"SELECT s.b AS b FROM (SELECT 6 AS a, x.b AS b FROM x AS x) AS s ORDER BY s.a",
 	},
+	// Columns behind an unexpanded star over one table point at that table once merged
+	// (sqlglot leaves them pointing at the removed alias).
+	{
+		"merge", false,
+		"WITH source AS (SELECT * FROM raw.t AS t) SELECT source.id AS id, UPPER(source.name) AS name FROM source AS source WHERE source.active",
+		"SELECT t.id AS id, UPPER(t.name) AS name FROM raw.t AS t WHERE t.active",
+	},
+	{
+		"merge", false,
+		"SELECT s.id AS id, s.dbl AS dbl FROM (SELECT *, t.amount * 2 AS dbl FROM raw.t AS t WHERE t.x > 1) AS s",
+		"SELECT t.id AS id, t.amount * 2 AS dbl FROM raw.t AS t WHERE t.x > 1",
+	},
+	{
+		"merge", false,
+		"SELECT s.id AS id FROM (SELECT t.* FROM t AS t JOIN u AS u ON t.k = u.k) AS s",
+		"SELECT t.id AS id FROM t AS t JOIN u AS u ON t.k = u.k",
+	},
 }
 
 func TestOptSubqueriesParity(t *testing.T) {
