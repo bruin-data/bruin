@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bruin-data/bruin/pkg/databricks"
+	duck "github.com/bruin-data/bruin/pkg/duckdb"
 	"github.com/bruin-data/bruin/pkg/jinja"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/query"
@@ -915,4 +916,37 @@ func TestRenderPlatformSettingsForRenderResolvesStarRocksTemplates(t *testing.T)
 	assert.Contains(t, got, "DISTRIBUTED BY HASH(`account_id`)")
 	assert.Contains(t, got, "REFRESH ASYNC EVERY (INTERVAL 2 HOUR)")
 	assert.Contains(t, got, "TO ROLE analyst;")
+}
+
+func TestRenderPlatformSettingsForRenderResolvesDuckDBTemplates(t *testing.T) {
+	t.Parallel()
+
+	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
+	pl := &pipeline.Pipeline{
+		Name: "pipe",
+		Variables: pipeline.Variables{
+			"env":    map[string]any{"type": "string", "default": "prod"},
+			"region": map[string]any{"type": "string", "default": "eu-west-1"},
+		},
+	}
+	asset := &pipeline.Asset{
+		Name:            "exports.orders",
+		Type:            pipeline.AssetTypeDuckDBQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeExternal},
+		DuckDB: pipeline.DuckDBConfig{
+			Location: "s3://bucket/{{ var.env }}/orders.parquet",
+			Settings: map[string]string{"s3_region": "{{ var.region }}"},
+		},
+	}
+
+	renderer := jinja.NewRendererWithStartEndDatesAndMacros(&start, &end, &start, pl.Name, "your-run-id", pl.Variables.Value(), "")
+	forAsset, err := renderer.CloneForAsset(context.Background(), pl, asset)
+	require.NoError(t, err)
+	require.NoError(t, renderPlatformSettingsForRender(asset, forAsset))
+
+	got, err := duck.NewMaterializer(false).Render(asset, "SELECT 1")
+	require.NoError(t, err)
+	assert.Contains(t, got, "SET s3_region = 'eu-west-1';")
+	assert.Contains(t, got, "TO 's3://bucket/prod/orders.parquet'")
 }

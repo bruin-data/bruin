@@ -243,6 +243,49 @@ func TestPipeline_MaterializeVariant_KeepsDatabricksRunTimeExpressions(t *testin
 	assert.Equal(t, "dt >= '2024-01-01'", cfg.ReplaceWhere)
 }
 
+func TestPipeline_MaterializeVariant_KeepsDuckDBRunTimeFields(t *testing.T) {
+	t.Parallel()
+
+	location := "out/{{ start_date }}/orders.parquet"
+	attachPath := "snapshots/{{ start_date }}.duckdb"
+	pl := &pipeline.Pipeline{
+		Name: "pipe",
+		Variables: pipeline.Variables{
+			"format": map[string]any{"type": "string", "default": "csv"},
+		},
+		Variants: pipeline.VariantSet{"client1": {"format": "parquet"}},
+		Assets: []*pipeline.Asset{{
+			Name:            "exports.orders",
+			Type:            pipeline.AssetTypeDuckDBQuery,
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeExternal},
+			DuckDB: pipeline.DuckDBConfig{
+				Location: location,
+				Format:   "{{ var.format }}",
+				Options:  map[string]string{"filename_pattern": "orders_{{ start_date }}_{i}"},
+				Attach:   []pipeline.DuckDBAttach{{Path: attachPath, Alias: "snap"}},
+			},
+		}},
+	}
+
+	// fakeRender fails on any template it cannot resolve, like the build-time variant
+	// renderer does for `{{ start_date }}`.
+	require.NoError(t, pl.MaterializeVariant("client1", makeFakeRenderer))
+
+	cfg := pl.Assets[0].DuckDB
+	assert.Equal(t, "parquet", cfg.Format)
+	assert.Equal(t, location, cfg.Location)
+	assert.Equal(t, "orders_{{ start_date }}_{i}", cfg.Options["filename_pattern"])
+	assert.Equal(t, attachPath, cfg.Attach[0].Path)
+
+	// The run-time renderer resolves them later.
+	require.NoError(t, pipeline.RenderDuckDBConfig(func(in string) (string, error) {
+		return strings.ReplaceAll(in, "{{ start_date }}", "2024-01-01"), nil
+	}, "exports.orders", &cfg))
+	assert.Equal(t, "out/2024-01-01/orders.parquet", cfg.Location)
+	assert.Equal(t, "orders_2024-01-01_{i}", cfg.Options["filename_pattern"])
+	assert.Equal(t, "snapshots/2024-01-01.duckdb", cfg.Attach[0].Path)
+}
+
 func TestPipeline_MaterializeVariant(t *testing.T) {
 	t.Parallel()
 
@@ -510,6 +553,14 @@ func TestVariantVisitorCoversStringFields(t *testing.T) {
 		// it is rendered at run time by RenderDatabricksConfig.
 		"Pipeline.Assets[].Databricks.ReplaceWhere":      true,
 		"Pipeline.DefaultValues.Databricks.ReplaceWhere": true,
+		// DuckDB export locations, COPY options, and attach paths can reference
+		// {{ start_date }}; they are rendered at run time by RenderDuckDBConfig.
+		"Pipeline.Assets[].DuckDB.Location":           true,
+		"Pipeline.Assets[].DuckDB.Options[]":          true,
+		"Pipeline.Assets[].DuckDB.Attach[].Path":      true,
+		"Pipeline.DefaultValues.DuckDB.Location":      true,
+		"Pipeline.DefaultValues.DuckDB.Options[]":     true,
+		"Pipeline.DefaultValues.DuckDB.Attach[].Path": true,
 
 		// Enum-typed strings on Asset.
 		"Pipeline.Assets[].Materialization.Type":                 true,
@@ -661,6 +712,16 @@ func buildFullyPopulatedPipelineForVisitorTest() *pipeline.Pipeline {
 			Schedule:          &pipeline.DatabricksSchedule{Cron: "0 0 * * * ?", Timezone: "UTC", Every: "1 HOUR"},
 			Grants:            map[string][]string{"SELECT": {"analysts"}},
 		},
+		DuckDB: pipeline.DuckDBConfig{
+			Location:    "output/orders.parquet",
+			Format:      "parquet",
+			Delimiter:   ",",
+			PartitionBy: []string{"year"},
+			Options:     map[string]string{"compression": "zstd"},
+			Extensions:  []string{"httpfs"},
+			Settings:    map[string]string{"threads": "4"},
+			Attach:      []pipeline.DuckDBAttach{{Path: "aux.duckdb", Alias: "aux", Type: "duckdb"}},
+		},
 		ClickHouse: pipeline.ClickHouseConfig{
 			Engine:     "ReplacingMergeTree(version)",
 			OrderBy:    []string{"id"},
@@ -776,6 +837,16 @@ func buildFullyPopulatedPipelineForVisitorTest() *pipeline.Pipeline {
 				ReplaceWhere:      "dt >= '2026-01-01'",
 				Schedule:          &pipeline.DatabricksSchedule{Cron: "0 0 * * * ?", Timezone: "UTC", Every: "1 HOUR"},
 				Grants:            map[string][]string{"SELECT": {"analysts"}},
+			},
+			DuckDB: pipeline.DuckDBConfig{
+				Location:    "output/orders.parquet",
+				Format:      "parquet",
+				Delimiter:   ",",
+				PartitionBy: []string{"year"},
+				Options:     map[string]string{"compression": "zstd"},
+				Extensions:  []string{"httpfs"},
+				Settings:    map[string]string{"threads": "4"},
+				Attach:      []pipeline.DuckDBAttach{{Path: "aux.duckdb", Alias: "aux", Type: "duckdb"}},
 			},
 			ClickHouse: pipeline.ClickHouseConfig{
 				Engine:     "ReplacingMergeTree(version)",
