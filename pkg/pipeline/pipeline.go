@@ -555,7 +555,7 @@ type NotificationCommon struct {
 }
 
 type SlackNotification struct {
-	Channel            string `json:"channel"`
+	Channel            string `yaml:"channel" json:"channel"`
 	NotificationCommon `yaml:",inline" json:",inline" mapstructure:",inline"`
 }
 
