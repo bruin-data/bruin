@@ -316,6 +316,29 @@ func TestSQLParserColumnLineageContractStarCTEWithoutSchema(t *testing.T) {
 			})
 		}
 	}
+
+	// Dialect-specific stars: a star that replaces or renames columns gets no false upstream, one
+	// that excludes columns keeps it, and a renamed or quoted inner alias still resolves.
+	dialectCases := []struct {
+		name, dialect, query string
+		want                 []ColumnLineage
+	}{
+		{"star replace", "bigquery", "WITH s AS (SELECT * REPLACE (other AS id) FROM raw.t) SELECT s.id FROM s", []ColumnLineage{{"id", []UpstreamColumn{}, ""}}},
+		{"star rename", "snowflake", "WITH s AS (SELECT * RENAME (other AS id) FROM raw.t) SELECT s.id FROM s", []ColumnLineage{{"ID", []UpstreamColumn{}, ""}}},
+		{"star exclude", "duckdb", "WITH s AS (SELECT * EXCLUDE (other) FROM raw.t) SELECT s.id FROM s", []ColumnLineage{{"id", uc("id", "raw.t"), ""}}},
+		{"inner alias renamed", "postgres", "SELECT s.id FROM (SELECT t.* FROM raw.t AS t) AS s CROSS JOIN raw.u AS t", []ColumnLineage{{"id", uc("id", "raw.t"), ""}}},
+		{"quoted inner alias", "postgres", `SELECT s.id FROM (SELECT * FROM raw.t AS "Mixed") AS s`, []ColumnLineage{{"id", uc("id", "raw.t"), ""}}},
+	}
+	for _, tc := range dialectCases {
+		t.Run(tc.name+"/"+tc.dialect, func(t *testing.T) {
+			got, err := sharedSQLParser.ColumnLineage(tc.query, tc.dialect, Schema{})
+			require.NoError(t, err)
+			for i := range got.Columns {
+				got.Columns[i].Type = ""
+			}
+			require.Equal(t, &Lineage{Columns: tc.want, NonSelectedColumns: []ColumnLineage{}, Errors: []string{}}, got)
+		})
+	}
 }
 
 func TestSQLParserColumnLineageContractBoundaryAndInvalidInputs(t *testing.T) {

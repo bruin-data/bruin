@@ -853,6 +853,17 @@ var optSubqueriesCases = []struct {
 		"SELECT s.id AS id FROM (SELECT t.* FROM t AS t JOIN u AS u ON t.k = u.k) AS s",
 		"SELECT t.id AS id FROM t AS t JOIN u AS u ON t.k = u.k",
 	},
+	// The retargeted reference uses the table's alias after renaming, with its quoting.
+	{
+		"merge", false,
+		"SELECT s.id AS id FROM (SELECT t.* FROM raw.t AS t) AS s CROSS JOIN raw.u AS t",
+		"SELECT t_2.id AS id FROM raw.t AS t_2 CROSS JOIN raw.u AS t",
+	},
+	{
+		"merge", false,
+		`SELECT s.id AS id FROM (SELECT * FROM raw.t AS "Mixed") AS s`,
+		`SELECT "Mixed".id AS id FROM raw.t AS "Mixed"`,
+	},
 }
 
 func TestOptSubqueriesParity(t *testing.T) {
