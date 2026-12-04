@@ -8,6 +8,8 @@ A connection in [`.bruin.yml`](./bruinyml) can read some or all of its settings 
 
 ## Requirements
 
+Bruin v0.11.845 or later. Key files attached to an item, and moving them with `move-to-vault`, need v0.11.846 or later.
+
 Bruin reads items with the [1Password CLI](https://developer.1password.com/docs/cli/get-started/) (`op`), so `op` must be installed and signed in. The simplest way is to turn on **Settings → Developer → Integrate with 1Password CLI** in the 1Password desktop app; 1Password then asks you to approve access when Bruin first reads an item. Any other way `op` can sign in, such as a service account token, works too.
 
 ### Scripts, CI and other tools
