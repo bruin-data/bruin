@@ -636,6 +636,7 @@ const (
 	MaterializationTypeTable            MaterializationType = "table"
 	MaterializationTypeMaterializedView MaterializationType = "materialized_view"
 	MaterializationTypeDynamicTable     MaterializationType = "dynamic_table"
+	MaterializationTypeStreamingTable   MaterializationType = "streaming_table"
 )
 
 type (
@@ -1441,6 +1442,61 @@ func (b BigQueryConfig) IsZero() bool {
 		b.MaximumBytesBilled == nil && b.Priority == "" && len(b.JobLabels) == 0 && len(b.Grants) == 0
 }
 
+type DatabricksSchedule struct {
+	Cron     string `json:"cron,omitempty" yaml:"cron,omitempty" mapstructure:"cron"`
+	Timezone string `json:"timezone,omitempty" yaml:"timezone,omitempty" mapstructure:"timezone"`
+	Every    string `json:"every,omitempty" yaml:"every,omitempty" mapstructure:"every"`
+}
+
+func (s *DatabricksSchedule) IsZero() bool {
+	return s == nil || (s.Cron == "" && s.Timezone == "" && s.Every == "")
+}
+
+func (s *DatabricksSchedule) Clone() *DatabricksSchedule {
+	if s == nil {
+		return nil
+	}
+	clone := *s
+	return &clone
+}
+
+type DatabricksConfig struct {
+	FileFormat               string              `json:"file_format,omitempty" yaml:"file_format,omitempty" mapstructure:"file_format"`
+	Location                 string              `json:"location,omitempty" yaml:"location,omitempty" mapstructure:"location"`
+	LocationRoot             string              `json:"location_root,omitempty" yaml:"location_root,omitempty" mapstructure:"location_root"`
+	LiquidClusteredBy        []string            `json:"liquid_clustered_by,omitempty" yaml:"liquid_clustered_by,omitempty" mapstructure:"liquid_clustered_by"`
+	LiquidClusteredByAuto    *bool               `json:"liquid_clustered_by_auto,omitempty" yaml:"liquid_clustered_by_auto,omitempty" mapstructure:"liquid_clustered_by_auto"`
+	BucketedBy               []string            `json:"bucketed_by,omitempty" yaml:"bucketed_by,omitempty" mapstructure:"bucketed_by"`
+	Buckets                  int                 `json:"buckets,omitempty" yaml:"buckets,omitempty" mapstructure:"buckets"`
+	ZOrder                   []string            `json:"zorder,omitempty" yaml:"zorder,omitempty" mapstructure:"zorder"`
+	Optimize                 *bool               `json:"optimize,omitempty" yaml:"optimize,omitempty" mapstructure:"optimize"`
+	TblProperties            map[string]string   `json:"tblproperties,omitempty" yaml:"tblproperties,omitempty" mapstructure:"tblproperties"`
+	Tags                     map[string]string   `json:"tags,omitempty" yaml:"tags,omitempty" mapstructure:"tags"`
+	MergeWithSchemaEvolution *bool               `json:"merge_with_schema_evolution,omitempty" yaml:"merge_with_schema_evolution,omitempty" mapstructure:"merge_with_schema_evolution"`
+	ReplaceWhere             string              `json:"replace_where,omitempty" yaml:"replace_where,omitempty" mapstructure:"replace_where"`
+	Schedule                 *DatabricksSchedule `json:"schedule,omitempty" yaml:"schedule,omitempty" mapstructure:"schedule"`
+	Grants                   map[string][]string `json:"grants,omitempty" yaml:"grants,omitempty" mapstructure:"grants"`
+}
+
+func (d DatabricksConfig) MarshalJSON() ([]byte, error) {
+	if d.IsZero() {
+		return []byte("null"), nil
+	}
+
+	type Alias DatabricksConfig
+	return json.Marshal(Alias(d))
+}
+
+func (d DatabricksConfig) IsZero() bool {
+	return d.FileFormat == "" && d.Location == "" && d.LocationRoot == "" &&
+		len(d.LiquidClusteredBy) == 0 && d.LiquidClusteredByAuto == nil &&
+		len(d.BucketedBy) == 0 && d.Buckets == 0 &&
+		len(d.ZOrder) == 0 && d.Optimize == nil &&
+		len(d.TblProperties) == 0 && len(d.Tags) == 0 &&
+		d.MergeWithSchemaEvolution == nil && d.ReplaceWhere == "" &&
+		d.Schedule.IsZero() && len(d.Grants) == 0
+}
+
 type ClickHouseConfig struct {
 	Engine      string                 `json:"engine,omitempty" yaml:"engine,omitempty" mapstructure:"engine"`
 	OrderBy     []string               `json:"order_by,omitempty" yaml:"order_by,omitempty" mapstructure:"order_by"`
@@ -1613,6 +1669,7 @@ type Asset struct { //nolint:recvcheck
 	Snowflake         SnowflakeConfig     `json:"snowflake" yaml:"snowflake,omitempty" mapstructure:"snowflake"`
 	Athena            AthenaConfig        `json:"athena" yaml:"athena,omitempty" mapstructure:"athena"`
 	BigQuery          BigQueryConfig      `json:"bigquery" yaml:"bigquery,omitempty" mapstructure:"bigquery"`
+	Databricks        DatabricksConfig    `json:"databricks,omitzero" yaml:"databricks,omitempty" mapstructure:"databricks"`
 	ClickHouse        ClickHouseConfig    `json:"clickhouse,omitzero" yaml:"clickhouse,omitempty" mapstructure:"clickhouse"`
 	Doris             DorisConfig         `json:"doris,omitzero" yaml:"doris,omitempty" mapstructure:"doris"`
 	StarRocks         StarRocksConfig     `json:"starrocks,omitzero" yaml:"starrocks,omitempty" mapstructure:"starrocks"`
@@ -2708,6 +2765,7 @@ type DefaultValues struct { //nolint:recvcheck
 	Snowflake         SnowflakeConfig        `json:"snowflake,omitempty" yaml:"snowflake,omitempty" mapstructure:"snowflake"`
 	Athena            AthenaConfig           `json:"athena,omitempty" yaml:"athena,omitempty" mapstructure:"athena"`
 	BigQuery          BigQueryConfig         `json:"bigquery,omitempty" yaml:"bigquery,omitempty" mapstructure:"bigquery"`
+	Databricks        DatabricksConfig       `json:"databricks,omitempty,omitzero" yaml:"databricks,omitempty" mapstructure:"databricks"`
 	ClickHouse        ClickHouseConfig       `json:"clickhouse,omitempty,omitzero" yaml:"clickhouse,omitempty" mapstructure:"clickhouse"`
 	Doris             DorisConfig            `json:"doris,omitempty,omitzero" yaml:"doris,omitempty" mapstructure:"doris"`
 	StarRocks         StarRocksConfig        `json:"starrocks,omitempty,omitzero" yaml:"starrocks,omitempty" mapstructure:"starrocks"`
@@ -2756,6 +2814,7 @@ func (d *DefaultValues) UnmarshalYAML(value *yaml.Node) error {
 		Snowflake:         asset.Snowflake,
 		Athena:            asset.Athena,
 		BigQuery:          asset.BigQuery,
+		Databricks:        asset.Databricks,
 		ClickHouse:        asset.ClickHouse,
 		Doris:             asset.Doris,
 		StarRocks:         asset.StarRocks,
@@ -3769,6 +3828,9 @@ func (b *Builder) SetupDefaultsFromPipeline(ctx context.Context, asset *Asset, f
 		asset.Athena.Location = defaults.Athena.Location
 	}
 	mergeBigQueryDefaults(&asset.BigQuery, defaults.BigQuery)
+	if asset.Type == AssetTypeDatabricksQuery {
+		mergeDatabricksDefaults(&asset.Databricks, defaults.Databricks)
+	}
 	if asset.Type == AssetTypeClickHouse && asset.Materialization.Type == MaterializationTypeTable {
 		mergeClickHouseDefaults(&asset.ClickHouse, defaults.ClickHouse)
 	}
@@ -3936,6 +3998,43 @@ func mergeStringSliceMapDefaults(target *map[string][]string, defaults map[strin
 			(*target)[key] = append([]string(nil), values...)
 		}
 	}
+}
+
+func mergeDatabricksDefaults(target *DatabricksConfig, defaults DatabricksConfig) {
+	applyStringDefault(&target.FileFormat, defaults.FileFormat)
+	applyStringDefault(&target.LocationRoot, defaults.LocationRoot)
+	// Location is per-table and intentionally not inherited.
+	if len(target.LiquidClusteredBy) == 0 && len(defaults.LiquidClusteredBy) > 0 {
+		target.LiquidClusteredBy = append([]string(nil), defaults.LiquidClusteredBy...)
+	}
+	if target.LiquidClusteredByAuto == nil && defaults.LiquidClusteredByAuto != nil {
+		value := *defaults.LiquidClusteredByAuto
+		target.LiquidClusteredByAuto = &value
+	}
+	if len(target.BucketedBy) == 0 && len(defaults.BucketedBy) > 0 {
+		target.BucketedBy = append([]string(nil), defaults.BucketedBy...)
+	}
+	if target.Buckets == 0 {
+		target.Buckets = defaults.Buckets
+	}
+	if len(target.ZOrder) == 0 && len(defaults.ZOrder) > 0 {
+		target.ZOrder = append([]string(nil), defaults.ZOrder...)
+	}
+	if target.Optimize == nil && defaults.Optimize != nil {
+		value := *defaults.Optimize
+		target.Optimize = &value
+	}
+	if target.MergeWithSchemaEvolution == nil && defaults.MergeWithSchemaEvolution != nil {
+		value := *defaults.MergeWithSchemaEvolution
+		target.MergeWithSchemaEvolution = &value
+	}
+	applyStringDefault(&target.ReplaceWhere, defaults.ReplaceWhere)
+	if target.Schedule.IsZero() && !defaults.Schedule.IsZero() {
+		target.Schedule = defaults.Schedule.Clone()
+	}
+	mergeStringMapDefaults(&target.TblProperties, defaults.TblProperties)
+	mergeStringMapDefaults(&target.Tags, defaults.Tags)
+	mergeStringSliceMapDefaults(&target.Grants, defaults.Grants)
 }
 
 func mergeClickHouseDefaults(target *ClickHouseConfig, defaults ClickHouseConfig) {
