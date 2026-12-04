@@ -113,19 +113,45 @@ jobs:
           branch="update-ingestr-${VERSION}"
           title="chore: bump ingestr to v${VERSION}"
           body="Automated update of ingestr to v${VERSION}"
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-
-          remote_sha=$(git ls-remote --heads origin "refs/heads/${branch}" | cut -f1)
-          if [ -n "$remote_sha" ]; then
-            git fetch --no-tags origin "$remote_sha"
+          # Signed commits may be required, and force-pushes and branch deletion
+          # forbidden, on every branch. Commits made through the GraphQL API with
+          # GITHUB_TOKEN are signed by GitHub, so create the branch at the
+          # checked-out base and commit to it through the API, never force-pushing.
+          head=$(git ls-remote --heads origin "refs/heads/${branch}" | cut -f1)
+          if [ -n "$head" ]; then
+            git fetch --no-tags origin "$head"
+            # Main moved since the branch was made. Start a fresh branch from the
+            # current main so the PR never conflicts with it; the older PR is
+            # closed below as superseded.
+            if ! git merge-base --is-ancestor HEAD "$head"; then
+              branch="${branch}-$(git rev-parse --short HEAD)"
+              head=$(git ls-remote --heads origin "refs/heads/${branch}" | cut -f1)
+            fi
           fi
-          git switch -C "$branch"
-          # Compare the staged tree so identical reruns don't create new commits.
+          if [ -z "$head" ]; then
+            head=$(git rev-parse HEAD)
+            gh api "repos/${GITHUB_REPOSITORY}/git/refs" \
+              -f ref="refs/heads/${branch}" -f sha="$head" > /dev/null
+          fi
+
+          # Skip reruns whose branch already pins this version.
           # Keep regenerated hashes out of the commit; only the version bump.
-          if [ -z "$remote_sha" ] || ! git diff --cached --quiet "$remote_sha" --; then
-            git commit --only -m "$title" -- pkg/python/uv.go
-            git push --force-with-lease="refs/heads/${branch}:${remote_sha}" origin "HEAD:refs/heads/${branch}"
+          branch_version=$(gh api -H "Accept: application/vnd.github.raw+json" \
+            "repos/${GITHUB_REPOSITORY}/contents/pkg/python/uv.go?ref=${head}" |
+            sed -nE 's/^[[:space:]]*IngestrVersionV1[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p')
+          if [ "$branch_version" != "$VERSION" ]; then
+            jq -n \
+              --arg repo "$GITHUB_REPOSITORY" --arg branch "$branch" --arg head "$head" \
+              --arg headline "$title" --arg contents "$(base64 -w0 pkg/python/uv.go)" \
+              '{
+                query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
+                variables: {input: {
+                  branch: {repositoryNameWithOwner: $repo, branchName: $branch},
+                  expectedHeadOid: $head,
+                  message: {headline: $headline},
+                  fileChanges: {additions: [{path: "pkg/python/uv.go", contents: $contents}]}
+                }}
+              }' | gh api graphql --input - --jq '.data.createCommitOnBranch.commit.oid'
           fi
 
           number=$(gh pr list --state open --base "$BASE_BRANCH" --head "$branch" \
@@ -157,5 +183,6 @@ jobs:
             --jq ".[] | select(.number != ${new_pr}) | .number" |
           while read -r pr_number; do
             echo "Closing outdated PR #${pr_number}"
-            gh pr close "${pr_number}" --delete-branch --comment "Superseded by #${new_pr}"
+            # No --delete-branch: rulesets may forbid deleting branches.
+            gh pr close "${pr_number}" --comment "Superseded by #${new_pr}"
           done
