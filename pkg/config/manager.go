@@ -260,12 +260,70 @@ func GetConnectionsSchema() (string, error) {
 	return string(jsonStringSchema), nil
 }
 
+// linkableDefinitions are the schema definitions of the connection types that can use bruin_external_vault: all but
+// the ones checkExternalVaultLink refuses.
+func linkableDefinitions() map[string]bool {
+	names := map[string]bool{}
+	connections := reflect.TypeOf(Connections{})
+	for i := range connections.NumField() {
+		field := connections.Field(i)
+		if field.Type.Kind() != reflect.Slice {
+			continue
+		}
+		connType, _ := yamlTagName(field)
+		if checkExternalVaultLink(connType, "op://vault/item") == nil {
+			names[dereferenceType(field.Type.Elem()).Name()] = true
+		}
+	}
+	return names
+}
+
+// requireSettingsUnlessLinked relaxes a connection definition's settings checks for a connection that uses
+// bruin_external_vault, whose settings can come from the vault item: only its name stays required, and the other
+// required settings and the "one of these" rules apply only without a link.
+func requireSettingsUnlessLinked(def *jsonschema.Schema) *jsonschema.Schema {
+	if def == nil || def.Properties == nil {
+		return def
+	}
+	if _, linkable := def.Properties.Get(externalVaultKey); !linkable {
+		return def
+	}
+	always := []string{}
+	unlinked := []string{}
+	for _, key := range def.Required {
+		if key == "name" {
+			always = append(always, key)
+		} else {
+			unlinked = append(unlinked, key)
+		}
+	}
+	if len(unlinked) == 0 && len(def.AnyOf) == 0 && len(def.OneOf) == 0 {
+		return def
+	}
+	relaxed := *def
+	relaxed.Required = always
+	relaxed.AnyOf, relaxed.OneOf = nil, nil
+	// An empty link is no link, so it keeps the settings checks.
+	linkSet := jsonschema.NewProperties()
+	linkSet.Set(externalVaultKey, &jsonschema.Schema{Type: "string", MinLength: ptr(uint64(1))})
+	relaxed.If = &jsonschema.Schema{Required: []string{externalVaultKey}, Properties: linkSet}
+	relaxed.Else = &jsonschema.Schema{Required: unlinked, AnyOf: def.AnyOf, OneOf: def.OneOf}
+	return &relaxed
+}
+
+func ptr[T any](v T) *T {
+	return &v
+}
+
 // GetConfigSchema returns the JSON schema of a .bruin.yml file.
 func GetConfigSchema() (string, error) {
 	schema := (&jsonschema.Reflector{FieldNameTag: "yaml"}).Reflect(&Config{})
 	// Connection definitions come from the json-tag reflection so they keep the same
 	// required fields as GetConnectionsSchema; most yaml tags are omitempty.
 	for name, def := range jsonschema.Reflect(&Connections{}).Definitions {
+		if linkableDefinitions()[name] {
+			def = requireSettingsUnlessLinked(def)
+		}
 		schema.Definitions[name] = def
 	}
 	// default_environment falls back to "default" when omitted.
