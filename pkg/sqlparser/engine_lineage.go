@@ -235,7 +235,9 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 		return lineageError("Parse error: " + perr.Error()), nil //nolint:nilerr // reported in the response's errors field
 	}
 	if parsed.IsA(sqlengine.KBlock) {
+		variables := declaredVariables(parsed)
 		parsed = lastWrittenStatement(parsed, d)
+		replaceVariables(parsed, variables)
 	}
 	isMerge := parsed.IsA(sqlengine.KMerge)
 	parsed, targetColumns := unwrapWrittenQuery(parsed, d)
@@ -481,19 +483,39 @@ func aliasRepeatedProjections(query *sqlengine.Expr, columns []string) {
 }
 
 // mergeQuery returns a query whose projections are the values a MERGE assigns in its UPDATE SET
-// and INSERT ... VALUES clauses, read from the target joined with the source, and the target
-// column each one writes. A MERGE that assigns no values (only DELETE, UPDATE SET * or INSERT *)
-// is returned unchanged.
+// and INSERT ... VALUES clauses, read from the target joined with the source and filtered by the
+// clauses' conditions, and the target column each value writes. A MERGE that assigns no values
+// (only DELETE, UPDATE SET * or INSERT *) is returned unchanged.
 func mergeQuery(merge *sqlengine.Expr, d *sqlengine.Dialect) (*sqlengine.Expr, []string) {
-	var targets, values []*sqlengine.Expr
+	var targets, values, conditions []*sqlengine.Expr
 	for _, when := range merge.ArgE("whens").Expressions() {
+		when = when.Copy()
 		then := when.ArgE("then")
+		// A clause for an unmatched row sees one side only: WHEN NOT MATCHED the source row, WHEN
+		// NOT MATCHED BY SOURCE the target row. Its bare columns refer to that side.
+		var side *sqlengine.Expr
+		if !when.ArgB("matched") {
+			side = tableIdentifier(merge.ArgE("using"))
+			if when.ArgB("source") {
+				side = tableIdentifier(merge.This())
+			}
+		}
+		var read []*sqlengine.Expr
+		if condition := when.ArgE("condition"); condition != nil {
+			read = append(read, condition)
+			conditions = append(conditions, condition)
+		}
+		if where := then.ArgE("where"); where != nil {
+			read = append(read, where.This())
+			conditions = append(conditions, where.This())
+		}
 		switch {
 		case then.IsA(sqlengine.KUpdate):
 			for _, set := range then.Expressions() {
 				if set.IsA(sqlengine.KEQ) && set.This().IsA(sqlengine.KColumn) {
 					targets = append(targets, set.This())
 					values = append(values, set.Expression())
+					read = append(read, set.Expression())
 				}
 			}
 		case then.IsA(sqlengine.KInsert):
@@ -502,6 +524,12 @@ func mergeQuery(merge *sqlengine.Expr, d *sqlengine.Dialect) (*sqlengine.Expr, [
 				len(columns.Expressions()) == len(rows.Expressions()) {
 				targets = append(targets, columns.Expressions()...)
 				values = append(values, rows.Expressions()...)
+				read = append(read, rows)
+			}
+		}
+		if side != nil {
+			for _, e := range read {
+				qualifyBareColumns(e, side)
 			}
 		}
 	}
@@ -528,10 +556,67 @@ func mergeQuery(merge *sqlengine.Expr, d *sqlengine.Dialect) (*sqlengine.Expr, [
 		"from_", sqlengine.New(sqlengine.KFrom, "this", merge.This().Copy()),
 		"joins", []*sqlengine.Expr{join},
 	)
+	// The clauses' conditions only decide which rows each one writes; they go in the WHERE so
+	// their columns count as columns the MERGE reads.
+	if len(conditions) > 0 {
+		query.Set("where", sqlengine.New(sqlengine.KWhere, "this", sqlengine.OrExpr(conditions...)))
+	}
 	if with := merge.ArgE("with_"); with != nil {
 		query.Set("with_", with.Copy())
 	}
 	return query, normalizedNames(targets, d)
+}
+
+// tableIdentifier returns the identifier a MERGE's target or source is referred to by: its alias,
+// or the table's own name.
+func tableIdentifier(table *sqlengine.Expr) *sqlengine.Expr {
+	if alias := table.ArgE("alias"); alias != nil && alias.This() != nil {
+		return alias.This()
+	}
+	return table.This()
+}
+
+// qualifyBareColumns points the columns in e that name no table at table.
+func qualifyBareColumns(e, table *sqlengine.Expr) {
+	for column := range e.FindAll(sqlengine.KColumn) {
+		if column.TableName() == "" {
+			column.Set("table", table.Copy())
+		}
+	}
+}
+
+// declaredVariables returns the lowercased names of the variables a script's DECLARE statements
+// declare (BigQuery's DECLARE x, y INT64).
+func declaredVariables(block *sqlengine.Expr) map[string]bool {
+	names := map[string]bool{}
+	for _, statement := range block.Expressions() {
+		if statement == nil || !statement.IsA(sqlengine.KDeclare) {
+			continue
+		}
+		for _, item := range statement.Expressions() {
+			for _, name := range item.ArgL("this") {
+				names[pyLower(name.Name())] = true
+			}
+		}
+	}
+	return names
+}
+
+// replaceVariables turns the bare columns of statement that name a declared variable into
+// variables, so they are not looked up as table columns.
+func replaceVariables(statement *sqlengine.Expr, variables map[string]bool) {
+	if len(variables) == 0 {
+		return
+	}
+	var found []*sqlengine.Expr
+	for column := range statement.FindAll(sqlengine.KColumn) {
+		if column.TableName() == "" && variables[pyLower(column.Name())] {
+			found = append(found, column)
+		}
+	}
+	for _, column := range found {
+		column.Replace(sqlengine.VarExpr(column.Name()))
+	}
 }
 
 // lastWrittenStatement returns the last statement of a script that is a query or writes one, or
