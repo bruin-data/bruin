@@ -457,6 +457,25 @@ func TestSQLParserColumnLineageContractMergeAndScripts(t *testing.T) {
 			[]ColumnLineage{{"amount", uc("amount", "raw.adjustments"), ""}, {"id", uc("id", "raw.orders"), ""}},
 			joinKeys,
 		},
+		{
+			// Star actions write each source column to the target column of the same name.
+			"merge insert all by name", "snowflake",
+			"MERGE INTO out.t USING raw.orders s ON t.id = s.id WHEN MATCHED THEN UPDATE SET amount = s.amount WHEN NOT MATCHED THEN INSERT ALL BY NAME",
+			[]ColumnLineage{{"amount", uc("amount", "raw.orders"), ""}, {"id", uc("id", "raw.orders"), ""}, {"status", uc("status", "raw.orders"), ""}},
+			joinKeys,
+		},
+		{
+			"merge update and insert star", "databricks",
+			"MERGE INTO out.t USING raw.orders s ON t.id = s.id WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",
+			[]ColumnLineage{{"amount", uc("amount", "raw.orders"), ""}, {"id", uc("id", "raw.orders"), ""}, {"status", uc("status", "raw.orders"), ""}},
+			joinKeys,
+		},
+		{
+			"merge insert row from subquery", "bigquery",
+			"MERGE out.t AS t USING (SELECT id, amount FROM raw.orders) AS s ON t.id = s.id WHEN NOT MATCHED THEN INSERT ROW",
+			[]ColumnLineage{{"amount", uc("amount", "raw.orders"), ""}, {"id", uc("id", "raw.orders"), ""}},
+			joinKeys,
+		},
 		{"declare then select", "bigquery", "DECLARE since DATE DEFAULT CURRENT_DATE(); SELECT id, amount FROM raw.orders", []ColumnLineage{{"amount", uc("amount", "raw.orders"), ""}, {"id", uc("id", "raw.orders"), ""}}, []ColumnLineage{}},
 		{"transaction", "snowflake", "BEGIN; DELETE FROM out.t WHERE id > 1; INSERT INTO out.t (id, amount) SELECT id, amount FROM raw.orders; COMMIT;", []ColumnLineage{{"amount", uc("amount", "raw.orders"), ""}, {"id", uc("id", "raw.orders"), ""}}, []ColumnLineage{}},
 		{"merge in script", "postgres", "DELETE FROM out.t WHERE id < 0; MERGE INTO out.t USING raw.orders s ON t.id = s.id WHEN NOT MATCHED THEN INSERT (id) VALUES (s.id)", []ColumnLineage{{"id", uc("id", "raw.orders"), ""}}, joinKeys},
@@ -467,9 +486,12 @@ func TestSQLParserColumnLineageContractMergeAndScripts(t *testing.T) {
 		t.Run(tc.name+"/"+tc.dialect, func(t *testing.T) { check(t, tc.query, tc.dialect, tc.want, tc.wantNonSel) })
 	}
 
-	// A MERGE that assigns no values, and a script with no query, still have no lineage.
+	// A MERGE that assigns no values, one whose star action can't be expanded, and a script with
+	// no query have no lineage.
 	for _, query := range []string{
 		"MERGE INTO out.t USING raw.orders s ON t.id = s.id WHEN MATCHED THEN DELETE",
+		// A star action over a source whose columns are unknown would give partial lineage.
+		"MERGE INTO out.t USING raw.unknown s ON t.id = s.id WHEN MATCHED THEN UPDATE SET amount = s.amount WHEN NOT MATCHED THEN INSERT *",
 		"CREATE TABLE out.t (id INT); INSERT INTO out.t VALUES (1)",
 	} {
 		got, err := sharedSQLParser.ColumnLineage(query, "postgres", schema)

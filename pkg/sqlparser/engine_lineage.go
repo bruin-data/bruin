@@ -237,10 +237,10 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 	var variables map[string]bool
 	if parsed.IsA(sqlengine.KBlock) {
 		variables = declaredVariables(parsed, schema)
-		parsed = lastWrittenStatement(parsed, d)
+		parsed = lastWrittenStatement(parsed, d, schema)
 	}
 	isMerge := parsed.IsA(sqlengine.KMerge)
-	parsed, targetColumns := unwrapWrittenQuery(parsed, d)
+	parsed, targetColumns := unwrapWrittenQuery(parsed, d, schema)
 	// After unwrapping, so the columns a statement writes are never taken for variables.
 	replaceVariables(parsed, variables)
 	if !parsed.IsA(sqlengine.KQuery) {
@@ -398,9 +398,9 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 // unwrapWrittenQuery returns the query a CREATE ... AS, INSERT ... SELECT or MERGE statement
 // writes, and the target column each of its projections writes, normalized for d (nil when the
 // projections keep their own names). Other statements are returned unchanged.
-func unwrapWrittenQuery(parsed *sqlengine.Expr, d *sqlengine.Dialect) (*sqlengine.Expr, []string) {
+func unwrapWrittenQuery(parsed *sqlengine.Expr, d *sqlengine.Dialect, schema *rawSchema) (*sqlengine.Expr, []string) {
 	if parsed.IsA(sqlengine.KMerge) {
-		return mergeQuery(parsed, d)
+		return mergeQuery(parsed, d, schema)
 	}
 	if !parsed.IsA(sqlengine.KCreate, sqlengine.KInsert) {
 		return parsed, nil
@@ -486,9 +486,11 @@ func aliasRepeatedProjections(query *sqlengine.Expr, columns []string) {
 
 // mergeQuery returns a query whose projections are the values a MERGE assigns in its UPDATE SET
 // and INSERT ... VALUES clauses, read from the target joined with the source and filtered by the
-// clauses' conditions, and the target column each value writes. A MERGE that assigns no values
-// (only DELETE, UPDATE SET * or INSERT *) is returned unchanged.
-func mergeQuery(merge *sqlengine.Expr, d *sqlengine.Dialect) (*sqlengine.Expr, []string) {
+// clauses' conditions, and the target column each value writes. A star action (UPDATE SET *,
+// INSERT *, INSERT ALL BY NAME, INSERT ROW) writes each source column to the target column of the
+// same name. A MERGE that assigns no values, or has a star action over source columns that are
+// not known, is returned unchanged rather than with partial lineage.
+func mergeQuery(merge *sqlengine.Expr, d *sqlengine.Dialect, schema *rawSchema) (*sqlengine.Expr, []string) {
 	var targets, values, conditions []*sqlengine.Expr
 	for _, when := range merge.ArgE("whens").Expressions() {
 		when = when.Copy()
@@ -510,6 +512,17 @@ func mergeQuery(merge *sqlengine.Expr, d *sqlengine.Dialect) (*sqlengine.Expr, [
 		if where := then.ArgE("where"); where != nil {
 			read = append(read, where.This())
 			conditions = append(conditions, where.This())
+		}
+		if isStarAction(then) {
+			names, ok := mergeSourceColumns(merge, schema)
+			if !ok {
+				return merge, nil
+			}
+			source := tableIdentifier(merge.ArgE("using"))
+			for _, name := range names {
+				targets = append(targets, sqlengine.ToIdentifier(name, nil))
+				values = append(values, sqlengine.New(sqlengine.KColumn, "this", sqlengine.ToIdentifier(name, nil), "table", source.Copy()))
+			}
 		}
 		switch {
 		case then.IsA(sqlengine.KUpdate):
@@ -567,6 +580,50 @@ func mergeQuery(merge *sqlengine.Expr, d *sqlengine.Dialect) (*sqlengine.Expr, [
 		query.Set("with_", with.Copy())
 	}
 	return query, normalizedNames(targets, d)
+}
+
+// isStarAction reports whether a MERGE action writes whole rows by name: UPDATE SET *, INSERT *,
+// INSERT ALL BY NAME or BigQuery's INSERT ROW.
+func isStarAction(then *sqlengine.Expr) bool {
+	switch {
+	case then.IsA(sqlengine.KUpdate):
+		expressions := then.Expressions()
+		return len(expressions) == 1 && expressions[0].IsA(sqlengine.KStar)
+	case then.IsA(sqlengine.KInsert):
+		this := then.This()
+		return this.IsA(sqlengine.KStar) || (this.IsA(sqlengine.KVar) && pyLower(this.Name()) == "row")
+	}
+	return false
+}
+
+// mergeSourceColumns returns the columns of a MERGE's source: a subquery's projections, or a
+// table's columns in schema. ok is false when they are not known.
+func mergeSourceColumns(merge *sqlengine.Expr, schema *rawSchema) (names []string, ok bool) {
+	using := merge.ArgE("using")
+	if using.IsA(sqlengine.KSubquery) {
+		names = using.This().NamedSelects()
+		for _, name := range names {
+			if name == "*" {
+				return nil, false
+			}
+		}
+		return names, len(names) > 0
+	}
+	if !using.IsA(sqlengine.KTable) {
+		return nil, false
+	}
+	var parts []string
+	for _, part := range using.Parts() {
+		parts = append(parts, part.Name())
+	}
+	name := pyLower(strings.Join(parts, "."))
+	for _, key := range schema.keys {
+		if pyLower(key) == name && schema.tables[key] != nil {
+			names = schema.tables[key].Keys()
+			return names, len(names) > 0
+		}
+	}
+	return nil, false
 }
 
 // tableIdentifier returns the identifier a MERGE's target or source is referred to by: its alias,
@@ -637,14 +694,14 @@ func replaceVariables(query *sqlengine.Expr, variables map[string]bool) {
 // lastWrittenStatement returns the last statement of a script that is a query or writes one, or
 // block when none does. In a script the asset's output is usually what its last such statement
 // writes.
-func lastWrittenStatement(block *sqlengine.Expr, d *sqlengine.Dialect) *sqlengine.Expr {
+func lastWrittenStatement(block *sqlengine.Expr, d *sqlengine.Dialect, schema *rawSchema) *sqlengine.Expr {
 	statements := block.Expressions()
 	for i := len(statements) - 1; i >= 0; i-- {
 		if statements[i] == nil {
 			continue
 		}
 		// unwrapWrittenQuery edits the statement it unwraps, so probe a copy.
-		if query, _ := unwrapWrittenQuery(statements[i].Copy(), d); query.IsA(sqlengine.KQuery) {
+		if query, _ := unwrapWrittenQuery(statements[i].Copy(), d, schema); query.IsA(sqlengine.KQuery) {
 			return statements[i]
 		}
 	}
