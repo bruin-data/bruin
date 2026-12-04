@@ -131,7 +131,7 @@ func MoveConnectionToVault() *cli.Command {
 			}
 			fmt.Printf("Moved '%s' to %s and linked it in %s\n", plan.Name, plan.Link, configFilePath)
 			for _, file := range attachedFiles(plan) {
-				fmt.Printf("%s is now attached to the item; Bruin no longer reads it, so you can delete it.\n", file)
+				fmt.Printf("%s is now attached to the item and this connection no longer reads it; delete it only if nothing else uses it.\n", file)
 			}
 			for _, warning := range plan.Warnings {
 				fmt.Printf("Warning: %s\n", warning)

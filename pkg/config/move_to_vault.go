@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -105,11 +106,7 @@ func (c *Config) PlanVaultMove(environment, name, vault string) (*VaultMovePlan,
 		return nil, fmt.Errorf("%s: %w", link.where(), err)
 	}
 	plan.structType = dereferenceType(conn.Type())
-	configDir, err := filepath.Abs(filepath.Dir(c.path))
-	if err != nil {
-		return nil, err
-	}
-	plan.sortSettings(entry, connType, plan.structType, keyFiles{fs: c.fs, dir: configDir})
+	plan.sortSettings(entry, connType, plan.structType, keyFiles{fs: c.fs, dir: filepath.Dir(c.path)})
 	if len(plan.Moves) == 0 {
 		return nil, fmt.Errorf("%s: none of its settings can be moved", link.where())
 	}
@@ -232,6 +229,54 @@ func (p *VaultMovePlan) sortSettings(entry *yaml.Node, connType string, structTy
 	}
 }
 
+// readKeyFile reads a regular text file of at most maxAttachmentSize, reading no more than that, so a pipe, device or
+// growing file can't hang the plan or fill memory. It returns why it can't otherwise.
+func readKeyFile(fs afero.Fs, path string) ([]byte, string) {
+	info, err := fs.Stat(path)
+	if err != nil {
+		return nil, "can't be read"
+	}
+	if !info.Mode().IsRegular() {
+		return nil, "isn't a regular file"
+	}
+	file, err := fs.Open(path)
+	if err != nil {
+		return nil, "can't be read"
+	}
+	defer file.Close()
+	buf, err := io.ReadAll(io.LimitReader(file, maxAttachmentSize+1))
+	switch {
+	case err != nil:
+		return nil, "can't be read"
+	case len(buf) > maxAttachmentSize:
+		return nil, "is larger than 1 MiB"
+	case !utf8.Valid(buf):
+		return nil, "is not text"
+	}
+	return buf, ""
+}
+
+// attachmentName keeps the file's name when a reference can hold it, and otherwise names the attachment after the
+// setting, numbered when another key file of the move already has that name.
+func (p *VaultMovePlan) attachmentName(key, path string) string {
+	taken := map[string]bool{}
+	for _, upload := range p.uploads {
+		taken[strings.ToLower(upload.name)] = true
+	}
+	if name := filepath.Base(path); validReferencePart(name) && !taken[strings.ToLower(name)] {
+		return name
+	}
+	ext := filepath.Ext(path)
+	if !validReferencePart(ext) {
+		ext = ""
+	}
+	name := key + ext
+	for i := 2; taken[strings.ToLower(name)]; i++ {
+		name = fmt.Sprintf("%s_%d%s", key, i, ext)
+	}
+	return name
+}
+
 // keyFiles reads the key files a connection points to, relative to the config file's folder like Bruin does.
 type keyFiles struct {
 	fs  afero.Fs
@@ -249,30 +294,12 @@ func (p *VaultMovePlan) planUpload(files keyFiles, key, path string, contentsWri
 	if !filepath.IsAbs(local) {
 		local = filepath.Join(files.dir, local)
 	}
-	info, err := files.fs.Stat(local)
-	if err != nil {
-		return path + " can't be read, so the key file can't be attached"
-	}
-	if info.Size() > maxAttachmentSize {
-		return path + " is larger than 1 MiB, so the key file can't be attached"
-	}
-	buf, err := afero.ReadFile(files.fs, local)
-	if err != nil {
-		return path + " can't be read, so the key file can't be attached"
-	}
-	if !utf8.Valid(buf) {
-		return path + " is not text, so the key file can't be attached"
+	buf, reason := readKeyFile(files.fs, local)
+	if reason != "" {
+		return path + " " + reason + ", so the key file can't be attached"
 	}
 
-	// The attachment keeps the file's name when a reference can hold it and no other key file uses it.
-	name := filepath.Base(local)
-	taken := false
-	for _, upload := range p.uploads {
-		taken = taken || upload.name == name
-	}
-	if !validReferencePart(name) || taken {
-		name = key + filepath.Ext(local)
-	}
+	name := p.attachmentName(key, local)
 	if p.values == nil {
 		p.values = map[string]string{}
 	}

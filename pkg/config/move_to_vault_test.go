@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -447,7 +448,7 @@ func TestPlanVaultMoveAttachesKeyFiles(t *testing.T) {
 	}, plan.Moves)
 	assert.Empty(t, plan.Stays)
 	assert.Equal(t, "bq.json", plan.values["service_account_file"])
-	assert.Equal(t, keyFileUpload{name: "bq.json", path: "/project/keys/bq.json", contents: `{"type":"service_account"}`}, plan.uploads["service_account_file"])
+	assert.Equal(t, keyFileUpload{name: "bq.json", path: filepath.FromSlash("/project/keys/bq.json"), contents: `{"type":"service_account"}`}, plan.uploads["service_account_file"])
 }
 
 func TestPlanVaultMoveKeepsKeyFilesItCannotAttach(t *testing.T) {
@@ -460,10 +461,14 @@ func TestPlanVaultMoveKeepsKeyFilesItCannotAttach(t *testing.T) {
 		"missing":   {nil, "keys/bq.json can't be read, so the key file can't be attached"},
 		"too large": {[]byte(strings.Repeat("k", maxAttachmentSize+1)), "keys/bq.json is larger than 1 MiB, so the key file can't be attached"},
 		"not text":  {[]byte{0xff, 0xfe}, "keys/bq.json is not text, so the key file can't be attached"},
+		"a folder":  {nil, "keys/bq.json isn't a regular file, so the key file can't be attached"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			cfg := keyFileProject(t, tc.key)
+			if name == "a folder" {
+				require.NoError(t, cfg.fs.MkdirAll("/project/keys/bq.json", 0o755))
+			}
 			plan, err := cfg.PlanVaultMove("dev", "bq", "op://lessmore_dev")
 			require.NoError(t, err)
 			assert.Equal(t, []VaultMoveSetting{{Name: "service_account_file", Reason: tc.reason}}, plan.Stays)
@@ -498,7 +503,7 @@ func TestMoveToVaultAttachesTheKeyFileAndDropsItsPath(t *testing.T) {
 		{label: "project_id", value: "analytics"},
 		{label: "service_account_file", value: "bq.json"},
 	}, writer.created[0].fields)
-	assert.Equal(t, []keyFileUpload{{name: "bq.json", path: "/project/keys/bq.json", contents: `{"type":"service_account"}`}}, writer.created[0].files)
+	assert.Equal(t, []keyFileUpload{{name: "bq.json", path: filepath.FromSlash("/project/keys/bq.json"), contents: `{"type":"service_account"}`}}, writer.created[0].files)
 
 	saved, err := afero.ReadFile(cfg.fs, "/project/.bruin.yml")
 	require.NoError(t, err)
@@ -531,11 +536,17 @@ environments:
           client_id: acme
           cert_path: certs/client.pem
           key_path: keys/client.pem
+        - name: clash
+          client_id: acme
+          cert_path: certs/key_path.pem
+          key_path: keys/client (1).pem
       google_cloud_platform:
         - name: bq
           service_account_file: keys/my key (1).json
+        - name: odd
+          service_account_file: keys/bq.json(1)
 `), 0o600))
-	for _, file := range []string{"/project/certs/client.pem", "/project/keys/client.pem", "/project/keys/my key (1).json"} {
+	for _, file := range []string{"/project/certs/client.pem", "/project/keys/client.pem", "/project/certs/key_path.pem", "/project/keys/client (1).pem", "/project/keys/my key (1).json", "/project/keys/bq.json(1)"} {
 		require.NoError(t, afero.WriteFile(fs, file, []byte("contents of "+file), 0o600))
 	}
 	cfg, err := LoadFromFileOrEnv(fs, "/project/.bruin.yml")
@@ -549,6 +560,18 @@ environments:
 	plan, err = cfg.PlanVaultMove("dev", "bq", "op://lessmore_dev")
 	require.NoError(t, err)
 	assert.Equal(t, "service_account_file.json", plan.uploads["service_account_file"].name, "a name a reference can't hold gets the setting's name")
+
+	plan, err = cfg.PlanVaultMove("dev", "odd", "op://lessmore_dev")
+	require.NoError(t, err)
+	assert.Equal(t, "service_account_file", plan.uploads["service_account_file"].name, "an extension a reference can't hold is dropped")
+
+	plan, err = cfg.PlanVaultMove("dev", "clash", "op://lessmore_dev")
+	require.NoError(t, err)
+	assert.Equal(t, "key_path.pem", plan.uploads["cert_path"].name)
+	assert.Equal(t, "key_path_2.pem", plan.uploads["key_path"].name, "a fallback name another file has is numbered")
+	for _, upload := range plan.uploads {
+		assert.True(t, validReferencePart(upload.name), upload.name)
+	}
 }
 
 func TestMoveToVaultLeavesTheFileWhenTheAttachedKeyDoesNotMatch(t *testing.T) {
