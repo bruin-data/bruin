@@ -39,6 +39,8 @@ func TestCloudOperationalCommands(t *testing.T) {
 		{"asset filters", []string{"assets", "search", "--pipeline", "daily", "--name", "orders"}, "GET", "/pipeline-assets", map[string]string{"name": "daily", "asset_name": "orders"}, nil},
 		{"instance filters", append([]string{"instances", "search", "--run-id", "r", "--status", "failed", "--limit", "3"}, scope...), "POST", "/asset-instances-for-run", nil, map[string]any{"status": "failed", "limit": float64(3)}},
 		{"run filters", []string{"runs", "list", "--pipelines", "daily", "--pipelines", "weekly", "--tag", "urgent", "--status", "failed", "--limit", "3"}, "GET", "/pipeline-runs", map[string]string{"pipelines[]": "daily", "tags[]": "urgent", "limit": "3"}, nil},
+		{"intersecting list filters", []string{"runs", "list", "--pipeline", "daily", "--pipelines", "weekly"}, "GET", "/pipeline-runs", map[string]string{"name": "daily", "pipelines[]": "weekly"}, nil},
+		{"intersecting search filters", []string{"runs", "search", "--pipeline", "daily", "--pipelines", "weekly"}, "GET", "/pipeline-runs", map[string]string{"name": "daily", "pipelines[]": "weekly"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			called := false

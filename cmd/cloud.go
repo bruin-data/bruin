@@ -8533,15 +8533,8 @@ func cloudValidationErrorSearch() *cli.Command {
 
 func cloudRunSearch() *cli.Command {
 	flags := []cli.Flag{projectFlag(), pipelineFlag(), &cli.StringSliceFlag{Name: "pipelines", Usage: "pipeline names; repeat for multiple"}, &cli.StringSliceFlag{Name: "tag", Usage: "filter run tags"}, &cli.StringFlag{Name: "status", Usage: "run status"}, &cli.StringFlag{Name: "start-date", Usage: "range start"}, &cli.StringFlag{Name: "end-date", Usage: "range end"}, limitFlag(), offsetFlag()}
-	fields := map[string]string{"project": "project-id", "pipeline": "pipeline", "pipelines": "pipelines", "tags": "tag", "status": "status", "start_date": "start-date", "end_date": "end-date", "limit": "limit", "offset": "offset"}
-	return cloudOperation("search", "Filter runs across pipelines and projects", flags, fields, false, func(client *bruincloud.APIClient, ctx context.Context, input map[string]any) (json.RawMessage, error) {
-		if pipeline, ok := input["pipeline"].(string); ok {
-			pipelines, _ := input["pipelines"].([]string)
-			input["pipelines"] = append(pipelines, pipeline)
-			delete(input, "pipeline")
-		}
-		return client.SearchRuns(ctx, input)
-	})
+	fields := map[string]string{"project": "project-id", "name": "pipeline", "pipelines": "pipelines", "tags": "tag", "status": "status", "start_date": "start-date", "end_date": "end-date", "limit": "limit", "offset": "offset"}
+	return cloudOperation("search", "Filter runs across pipelines and projects", flags, fields, false, (*bruincloud.APIClient).SearchRuns)
 }
 
 func cloudLogFlags() []cli.Flag {
