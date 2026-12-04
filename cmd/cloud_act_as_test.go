@@ -92,14 +92,18 @@ func captureStdout(t *testing.T, run func() error) (string, error) {
 	t.Helper()
 	reader, writer, err := os.Pipe()
 	require.NoError(t, err)
+	// Drain while run writes, or output larger than the pipe buffer blocks it.
+	read := make(chan []byte)
+	go func() {
+		data, _ := io.ReadAll(reader)
+		read <- data
+	}()
 	originalStdout, originalColor := os.Stdout, color.Output
 	os.Stdout, color.Output = writer, writer
 	runErr := run()
 	os.Stdout, color.Output = originalStdout, originalColor
 	require.NoError(t, writer.Close())
-	data, err := io.ReadAll(reader)
-	require.NoError(t, err)
-	return string(data), runErr
+	return string(<-read), runErr
 }
 
 func runActAsCLI(t *testing.T, store cloudauth.Store, args ...string) (string, error) {

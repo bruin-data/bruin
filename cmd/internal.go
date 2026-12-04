@@ -48,6 +48,7 @@ func Internal() *cli.Command {
 			PatchPipeline(),
 			ParseGlossary(),
 			ConnectionSchemas(),
+			ConfigSchema(),
 			DBSummary(),
 			FetchDatabases(),
 			FetchTables(),
@@ -237,6 +238,23 @@ func ConnectionSchemas() *cli.Command {
 		Usage: "return all the possible connection types and their schemas",
 		Action: func(ctx context.Context, c *cli.Command) error {
 			jsonStringSchema, err := config.GetConnectionsSchema()
+			if err != nil {
+				printErrorJSON(err)
+				return cli.Exit("", 1)
+			}
+
+			fmt.Println(jsonStringSchema)
+			return nil
+		},
+	}
+}
+
+func ConfigSchema() *cli.Command {
+	return &cli.Command{
+		Name:  "config-schema",
+		Usage: "return the JSON schema of the .bruin.yml config file",
+		Action: func(ctx context.Context, c *cli.Command) error {
+			jsonStringSchema, err := config.GetConfigSchema()
 			if err != nil {
 				printErrorJSON(err)
 				return cli.Exit("", 1)

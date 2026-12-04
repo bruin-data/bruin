@@ -432,3 +432,15 @@ func TestInstallDuckDBDriversCommand(t *testing.T) {
 		require.ErrorContains(t, err, "download failed")
 	})
 }
+
+func TestConfigSchemaCommand(t *testing.T) { //nolint:paralleltest // captureStdout swaps os.Stdout
+	root := &cli.Command{Name: "bruin", Commands: []*cli.Command{Internal()}}
+	out, err := captureStdout(t, func() error {
+		return root.Run(t.Context(), []string{"bruin", "internal", "config-schema"})
+	})
+	require.NoError(t, err)
+
+	expected, err := config.GetConfigSchema()
+	require.NoError(t, err)
+	require.JSONEq(t, expected, out)
+}

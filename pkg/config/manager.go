@@ -260,6 +260,25 @@ func GetConnectionsSchema() (string, error) {
 	return string(jsonStringSchema), nil
 }
 
+// GetConfigSchema returns the JSON schema of a .bruin.yml file.
+func GetConfigSchema() (string, error) {
+	schema := (&jsonschema.Reflector{FieldNameTag: "yaml"}).Reflect(&Config{})
+	// Connection definitions come from the json-tag reflection so they keep the same
+	// required fields as GetConnectionsSchema; most yaml tags are omitempty.
+	for name, def := range jsonschema.Reflect(&Connections{}).Definitions {
+		schema.Definitions[name] = def
+	}
+	// default_environment falls back to "default" when omitted.
+	schema.Definitions["Config"].Required = []string{"environments"}
+
+	jsonStringSchema, err := json.Marshal(schema)
+	if err != nil {
+		return "", err
+	}
+
+	return string(jsonStringSchema), nil
+}
+
 func (c *Connections) Exists(name string) bool {
 	if c.byKey == nil {
 		c.buildConnectionKeyMap()

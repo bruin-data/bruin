@@ -2,8 +2,10 @@ package config
 
 import (
 	"encoding/json"
+	"maps"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -4916,6 +4918,47 @@ func TestConnectionsSchemaIncludesMaxConcurrentAssets(t *testing.T) {
 	schema, err := GetConnectionsSchema()
 	require.NoError(t, err)
 	assert.Contains(t, schema, "max_concurrent_assets")
+}
+
+func TestConfigSchema(t *testing.T) {
+	t.Parallel()
+
+	raw, err := GetConfigSchema()
+	require.NoError(t, err)
+
+	var schema struct {
+		Ref  string                     `json:"$ref"`
+		Defs map[string]json.RawMessage `json:"$defs"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(raw), &schema))
+	assert.Equal(t, "#/$defs/Config", schema.Ref)
+
+	type object struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+		Required   []string                   `json:"required"`
+	}
+	def := func(name string) object {
+		var o object
+		require.NoError(t, json.Unmarshal(schema.Defs[name], &o))
+		return o
+	}
+
+	cfg := def("Config")
+	assert.ElementsMatch(t, []string{"default_environment", "environments", "cloud"}, slices.Collect(maps.Keys(cfg.Properties)))
+	assert.Equal(t, []string{"environments"}, cfg.Required)
+	assert.ElementsMatch(t, []string{"connections", "schema_prefix", "config"}, slices.Collect(maps.Keys(def("Environment").Properties)))
+	assert.Contains(t, def("CloudConfig").Properties, "default_team")
+	assert.Contains(t, def("EnvironmentConfig").Properties, "full_refresh_restricted")
+
+	connRaw, err := GetConnectionsSchema()
+	require.NoError(t, err)
+	var conns struct {
+		Defs map[string]json.RawMessage `json:"$defs"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(connRaw), &conns))
+	for name, connDef := range conns.Defs {
+		assert.JSONEq(t, string(connDef), string(schema.Defs[name]), name)
+	}
 }
 
 func TestConnectionCustomMarshalersPreserveMaxConcurrentAssets(t *testing.T) {
