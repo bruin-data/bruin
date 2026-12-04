@@ -2,6 +2,7 @@ package athena
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 
@@ -127,6 +128,63 @@ func TestAthenaChecksRunInAssetWorkgroup(t *testing.T) {
 			run(t, base, "")
 			assert.Len(t, base.recorded(), 1)
 			assert.Empty(t, base.children)
+		})
+	}
+}
+
+// relationCheckingClient reports whether a table exists, and only finds it missing in the
+// workgroups listed in missingIn.
+type relationCheckingClient struct {
+	*workgroupRecordingClient
+	workgroup string
+	missingIn map[string]bool
+}
+
+func (c *relationCheckingClient) ForWorkgroup(workgroup string) Client {
+	return &relationCheckingClient{workgroupRecordingClient: newWorkgroupRecordingClient(), workgroup: workgroup, missingIn: c.missingIn}
+}
+
+func (c *relationCheckingClient) RelationExists(context.Context, string) (bool, error) {
+	return !c.missingIn[c.workgroup], nil
+}
+
+type recordingOperator struct {
+	assets []*pipeline.Asset
+}
+
+func (o *recordingOperator) Run(_ context.Context, ti scheduler.TaskInstance) error {
+	o.assets = append(o.assets, ti.GetAsset())
+	return nil
+}
+
+func TestAthenaAutocreateChecksTableInAssetWorkgroup(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		workgroup     string
+		wantFirstRun  bool
+		missingInWork map[string]bool
+	}{
+		// The table is only reported missing by the asset's workgroup, so a lookup through the
+		// connection's own workgroup would keep the incremental load.
+		"asset workgroup":      {workgroup: "heavy_wg", wantFirstRun: true, missingInWork: map[string]bool{"heavy_wg": true}},
+		"connection workgroup": {workgroup: "", wantFirstRun: false, missingInWork: map[string]bool{"heavy_wg": true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			inner := &recordingOperator{}
+			conn := &relationCheckingClient{workgroupRecordingClient: newWorkgroupRecordingClient(), missingIn: tc.missingInWork}
+			op := WrapAutocreate(inner, staticConnectionGetter{"athena-conn": conn})
+
+			instance := athenaCheckAssetInstance(tc.workgroup)
+			instance.Asset.Name = "analytics.autocreate_" + strings.ReplaceAll(name, " ", "_")
+			instance.Asset.Materialization = pipeline.Materialization{
+				Type:     pipeline.MaterializationTypeTable,
+				Strategy: pipeline.MaterializationStrategyAppend,
+			}
+			require.NoError(t, op.Run(t.Context(), instance))
+			require.Len(t, inner.assets, 1)
+			assert.Equal(t, tc.wantFirstRun, inner.assets[0].IsFirstRun())
 		})
 	}
 }

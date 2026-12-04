@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/autocreate"
 	"github.com/bruin-data/bruin/pkg/config"
 	"github.com/bruin-data/bruin/pkg/devenv"
 	"github.com/bruin-data/bruin/pkg/executor"
@@ -192,6 +193,25 @@ func newColumnCheckOperator(manager config.ConnectionGetter) *ansisql.ColumnChec
 		"accepted_values": &AcceptedValuesCheck{conn: manager},
 		"pattern":         &PatternCheck{conn: manager},
 	})
+}
+
+// AutocreateOperator wraps an operator with autocreate and checks whether the asset's table exists
+// in the asset's athena.workgroup, the same workgroup the asset itself runs in.
+type AutocreateOperator struct {
+	inner       executor.Operator
+	connections config.ConnectionGetter
+	base        *autocreate.Operator
+}
+
+func WrapAutocreate(inner executor.Operator, connections config.ConnectionGetter) *AutocreateOperator {
+	return &AutocreateOperator{inner: inner, connections: connections, base: autocreate.Wrap(inner, connections)}
+}
+
+func (o *AutocreateOperator) Run(ctx context.Context, ti scheduler.TaskInstance) error {
+	if asset := ti.GetAsset(); assetHasWorkgroup(asset) {
+		return autocreate.Wrap(o.inner, assetWorkgroupConnectionGetter{base: o.connections, asset: asset}).Run(ctx, ti)
+	}
+	return o.base.Run(ctx, ti)
 }
 
 // ColumnCheckOperator runs column checks in the asset's athena.workgroup when one is set.
