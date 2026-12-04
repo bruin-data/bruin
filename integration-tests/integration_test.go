@@ -869,7 +869,7 @@ func TestIndividualTasks(t *testing.T) {
 					// render does not connect to the database, so only the asset's own
 					// table is prefixed; sp_raw is left as is.
 					Contains: []string{
-						`INSERT INTO test_sp_mart.report_append SELECT a.src FROM sp_raw.dev_and_prod AS a WHERE NOT EXISTS(SELECT 1 FROM test_sp_mart.report_append)`,
+						`INSERT INTO test_sp_mart.report_append BY NAME SELECT * FROM (SELECT a.src FROM sp_raw.dev_and_prod AS a WHERE NOT EXISTS(SELECT 1 FROM test_sp_mart.report_append))`,
 					},
 				},
 				Asserts: []func(*e2e.Task) error{
@@ -2294,7 +2294,8 @@ func duckDBColumnOrderWorkflow(binary, currentFolder string) e2e.Workflow {
 	positionalTables := []string{"append", "delete_insert", "time_interval", "truncate_insert"}
 
 	// The first run creates every table from its SELECT, with no --full-refresh needed.
-	steps := []e2e.Task{useAssets("v1_initial"), run("v1_initial", "2024-01-01", 0)}
+	steps := make([]e2e.Task, 0, 3*len(allTables)+20)
+	steps = append(steps, useAssets("v1_initial"), run("v1_initial", "2024-01-01", 0))
 	for _, table := range allTables {
 		steps = append(steps, check("v1", table, "v1_"+table))
 	}
