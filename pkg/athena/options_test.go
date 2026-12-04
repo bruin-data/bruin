@@ -106,10 +106,9 @@ func TestAthenaExtendedOptions(t *testing.T) {
 		require.NoError(t, err)
 		want := []string{
 			"CREATE EXTERNAL TABLE IF NOT EXISTS analytics.hive_ddl (\n" +
-				"id BIGINT,\n" +
-				"dt STRING\n" +
+				"id BIGINT\n" +
 				")\n" +
-				"PARTITIONED BY (dt)\n" +
+				"PARTITIONED BY (dt STRING)\n" +
 				"CLUSTERED BY (id) INTO 8 BUCKETS\n" +
 				"STORED AS PARQUET\n" +
 				"LOCATION 's3://lake-bucket/hive/analytics.hive_ddl'\n" +
