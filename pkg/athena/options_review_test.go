@@ -187,7 +187,7 @@ func TestAthenaSCD2HonorsStorageSettingsAndMaintenance(t *testing.T) {
 				require.Len(t, got, 5)
 				assert.Contains(t, got[0], "table_type='ICEBERG', is_external=false, location='s3://lake/scd2/__bruin_tmp_")
 				assert.Contains(t, got[0], "format='ORC', write_compression='ZSTD'")
-				assert.Contains(t, got[0], "vacuum_max_snapshot_age_seconds='3600'")
+				assert.Contains(t, got[0], "vacuum_max_snapshot_age_seconds=3600")
 				assert.Equal(t, "OPTIMIZE analytics.dim_users REWRITE DATA USING BIN_PACK", got[3])
 				assert.Equal(t, "VACUUM analytics.dim_users", got[4])
 			})
@@ -299,4 +299,42 @@ func TestAthenaLocationIsEscaped(t *testing.T) {
 			assert.Contains(t, got[0], tc.want)
 		})
 	}
+}
+
+func TestAthenaCTASPropertyValueTypes(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, "86400", athenaCTASPropertyValue("86400"))
+	assert.Equal(t, "86400", athenaCTASPropertyValue(" 86400 "))
+	assert.Equal(t, "-1", athenaCTASPropertyValue("-1"))
+	assert.Equal(t, "0.5", athenaCTASPropertyValue("0.5"))
+	assert.Equal(t, "true", athenaCTASPropertyValue("TRUE"))
+	assert.Equal(t, "false", athenaCTASPropertyValue("false"))
+	assert.Equal(t, "'|'", athenaCTASPropertyValue("|"))
+	assert.Equal(t, "'NaN'", athenaCTASPropertyValue("NaN"))
+	assert.Equal(t, "'1e3'", athenaCTASPropertyValue("1e3"))
+	assert.Equal(t, "'it''s'", athenaCTASPropertyValue("it's"))
+
+	// CTAS gets typed literals; Iceberg DDL keeps every TBLPROPERTIES value a string.
+	props := map[string]string{"vacuum_max_snapshot_age_seconds": "86400", "field_delimiter": ","}
+	ctas := &pipeline.Asset{
+		Name:            "analytics.orders",
+		Type:            pipeline.AssetTypeAthenaQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyCreateReplace},
+		Athena:          pipeline.AthenaConfig{TableProperties: props},
+	}
+	got, err := NewMaterializer(false).Render(ctas, "SELECT 1", "s3://default")
+	require.NoError(t, err)
+	assert.Contains(t, got[0], "field_delimiter=',', vacuum_max_snapshot_age_seconds=86400")
+
+	ddl := &pipeline.Asset{
+		Name:            "analytics.orders",
+		Type:            pipeline.AssetTypeAthenaQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyDDL},
+		Athena:          pipeline.AthenaConfig{TableProperties: props},
+		Columns:         []pipeline.Column{{Name: "id", Type: "BIGINT"}},
+	}
+	got, err = NewMaterializer(false).Render(ddl, "", "s3://default")
+	require.NoError(t, err)
+	assert.Contains(t, got[0], "'vacuum_max_snapshot_age_seconds'='86400'")
 }

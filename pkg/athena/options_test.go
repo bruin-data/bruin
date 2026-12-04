@@ -44,7 +44,7 @@ func TestAthenaExtendedOptions(t *testing.T) {
 		assert.Contains(t, got[0], "table_type='ICEBERG', is_external=false, location='s3://custom-bucket/iceberg/__bruin_tmp_")
 		assert.Contains(t, got[0], "format='PARQUET', write_compression='ZSTD'")
 		assert.Contains(t, got[0], "partitioning = ARRAY['day(order_ts)', 'region']")
-		assert.Contains(t, got[0], "vacuum_max_snapshot_age_seconds='86400'")
+		assert.Contains(t, got[0], "vacuum_max_snapshot_age_seconds=86400")
 		assert.Equal(t, "DROP TABLE IF EXISTS analytics.orders", got[1])
 		assert.True(t, strings.HasPrefix(got[2], "ALTER TABLE __bruin_tmp_"))
 		assert.Equal(t, "OPTIMIZE analytics.orders REWRITE DATA USING BIN_PACK", got[3])

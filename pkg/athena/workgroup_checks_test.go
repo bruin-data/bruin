@@ -188,3 +188,45 @@ func TestAthenaAutocreateChecksTableInAssetWorkgroup(t *testing.T) {
 		})
 	}
 }
+
+type recordingDevEnv struct {
+	modifyCalls int
+	withConn    []any
+}
+
+func (d *recordingDevEnv) Modify(_ context.Context, _ *pipeline.Pipeline, _ *pipeline.Asset, q *query.Query) (*query.Query, error) {
+	d.modifyCalls++
+	return q, nil
+}
+
+func (d *recordingDevEnv) ModifyWithConnection(_ context.Context, _ *pipeline.Pipeline, _ *pipeline.Asset, conn any, q *query.Query) (*query.Query, error) {
+	d.withConn = append(d.withConn, conn)
+	return q, nil
+}
+
+func (d *recordingDevEnv) RegisterAssetForSchemaCache(context.Context, *pipeline.Pipeline, *pipeline.Asset, *query.Query) error {
+	return nil
+}
+
+func TestAthenaDevEnvUsesAssetWorkgroupClient(t *testing.T) {
+	t.Parallel()
+
+	base := newWorkgroupRecordingClient()
+	wgClient := base.ForWorkgroup("heavy_wg")
+
+	withWorkgroup := &recordingDevEnv{}
+	op := BasicOperator{devEnv: withWorkgroup}
+	asset := athenaCheckAssetInstance("heavy_wg").Asset
+	_, err := op.modifyForDevEnv(t.Context(), &pipeline.Pipeline{}, asset, wgClient, &query.Query{Query: "SELECT 1"})
+	require.NoError(t, err)
+	assert.Equal(t, 0, withWorkgroup.modifyCalls)
+	require.Len(t, withWorkgroup.withConn, 1)
+	assert.Same(t, wgClient, withWorkgroup.withConn[0])
+
+	withoutWorkgroup := &recordingDevEnv{}
+	op = BasicOperator{devEnv: withoutWorkgroup}
+	_, err = op.modifyForDevEnv(t.Context(), &pipeline.Pipeline{}, athenaCheckAssetInstance("").Asset, base, &query.Query{Query: "SELECT 1"})
+	require.NoError(t, err)
+	assert.Equal(t, 1, withoutWorkgroup.modifyCalls)
+	assert.Empty(t, withoutWorkgroup.withConn)
+}
