@@ -487,60 +487,8 @@ func renderAssetStrings(render RenderFunc, a *Asset) error {
 	if a.Athena.Location, err = maybeRender(render, fmt.Sprintf("asset[%s].athena.location", originalName), a.Athena.Location); err != nil {
 		return err
 	}
-	if a.Databricks.FileFormat, err = maybeRender(render, fmt.Sprintf("asset[%s].databricks.file_format", originalName), a.Databricks.FileFormat); err != nil {
+	if err = RenderDatabricksConfig(render, originalName, &a.Databricks); err != nil {
 		return err
-	}
-	if a.Databricks.Location, err = maybeRender(render, fmt.Sprintf("asset[%s].databricks.location", originalName), a.Databricks.Location); err != nil {
-		return err
-	}
-	if a.Databricks.LocationRoot, err = maybeRender(render, fmt.Sprintf("asset[%s].databricks.location_root", originalName), a.Databricks.LocationRoot); err != nil {
-		return err
-	}
-	if a.Databricks.ReplaceWhere, err = maybeRender(render, fmt.Sprintf("asset[%s].databricks.replace_where", originalName), a.Databricks.ReplaceWhere); err != nil {
-		return err
-	}
-	for i, col := range a.Databricks.LiquidClusteredBy {
-		if a.Databricks.LiquidClusteredBy[i], err = maybeRender(render, fmt.Sprintf("asset[%s].databricks.liquid_clustered_by[%d]", originalName, i), col); err != nil {
-			return err
-		}
-	}
-	for i, col := range a.Databricks.BucketedBy {
-		if a.Databricks.BucketedBy[i], err = maybeRender(render, fmt.Sprintf("asset[%s].databricks.bucketed_by[%d]", originalName, i), col); err != nil {
-			return err
-		}
-	}
-	for i, col := range a.Databricks.ZOrder {
-		if a.Databricks.ZOrder[i], err = maybeRender(render, fmt.Sprintf("asset[%s].databricks.zorder[%d]", originalName, i), col); err != nil {
-			return err
-		}
-	}
-	for key, value := range a.Databricks.TblProperties {
-		if a.Databricks.TblProperties[key], err = maybeRender(render, fmt.Sprintf("asset[%s].databricks.tblproperties[%s]", originalName, key), value); err != nil {
-			return err
-		}
-	}
-	for key, value := range a.Databricks.Tags {
-		if a.Databricks.Tags[key], err = maybeRender(render, fmt.Sprintf("asset[%s].databricks.tags[%s]", originalName, key), value); err != nil {
-			return err
-		}
-	}
-	if a.Databricks.Schedule != nil {
-		if a.Databricks.Schedule.Cron, err = maybeRender(render, fmt.Sprintf("asset[%s].databricks.schedule.cron", originalName), a.Databricks.Schedule.Cron); err != nil {
-			return err
-		}
-		if a.Databricks.Schedule.Timezone, err = maybeRender(render, fmt.Sprintf("asset[%s].databricks.schedule.timezone", originalName), a.Databricks.Schedule.Timezone); err != nil {
-			return err
-		}
-		if a.Databricks.Schedule.Every, err = maybeRender(render, fmt.Sprintf("asset[%s].databricks.schedule.every", originalName), a.Databricks.Schedule.Every); err != nil {
-			return err
-		}
-	}
-	for priv, principals := range a.Databricks.Grants {
-		for i, principal := range principals {
-			if principals[i], err = maybeRender(render, fmt.Sprintf("asset[%s].databricks.grants[%s][%d]", originalName, priv, i), principal); err != nil {
-				return err
-			}
-		}
 	}
 	if a.ClickHouse.Engine, err = maybeRender(render, fmt.Sprintf("asset[%s].clickhouse.engine", originalName), a.ClickHouse.Engine); err != nil {
 		return err
