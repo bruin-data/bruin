@@ -75,7 +75,7 @@ COMMIT;`,
 				},
 			},
 			query: "SELECT 1",
-			want:  "INSERT INTO my.asset SELECT 1",
+			want:  "INSERT INTO my.asset BY NAME\nSELECT \\* FROM \\(\nSELECT 1\n\\)",
 		},
 		{
 			name: "incremental strategies require the incremental_key to be set",
@@ -115,7 +115,7 @@ COMMIT;`,
 			want: "^BEGIN TRANSACTION;\n" +
 				"CREATE TEMP TABLE __bruin_tmp_.+ AS SELECT 1;\n" +
 				"DELETE FROM my.asset WHERE dt in \\(SELECT DISTINCT dt FROM __bruin_tmp_.+\\);\n" +
-				"INSERT INTO my.asset SELECT \\* FROM __bruin_tmp_.+;\n" +
+				"INSERT INTO my.asset BY NAME SELECT \\* FROM __bruin_tmp_.+;\n" +
 				"DROP TABLE IF EXISTS __bruin_tmp_.+;\n" +
 				"COMMIT;$",
 		},
@@ -134,7 +134,7 @@ COMMIT;`,
 			want: "^BEGIN TRANSACTION;\n" +
 				"CREATE TEMP TABLE __bruin_tmp_.+ AS SELECT 1;\n" +
 				"DELETE FROM my.asset AS target WHERE batch_id in \\(SELECT DISTINCT batch_id FROM __bruin_tmp_.+\\) AND \\(target.region = 'eu' AND period = 1086\\);\n" +
-				"INSERT INTO my.asset SELECT \\* FROM __bruin_tmp_.+;\n" +
+				"INSERT INTO my.asset BY NAME SELECT \\* FROM __bruin_tmp_.+;\n" +
 				"DROP TABLE IF EXISTS __bruin_tmp_.+;\n" +
 				"COMMIT;$",
 		},
@@ -153,7 +153,7 @@ COMMIT;`,
 			want: "^BEGIN TRANSACTION;\n" +
 				"CREATE TEMP TABLE __bruin_tmp_.+ AS SELECT 1;\n" +
 				"DELETE FROM my.asset WHERE dt in \\(SELECT DISTINCT dt FROM __bruin_tmp_.+\\);\n" +
-				"INSERT INTO my.asset SELECT \\* FROM __bruin_tmp_.+;\n" +
+				"INSERT INTO my.asset BY NAME SELECT \\* FROM __bruin_tmp_.+;\n" +
 				"DROP TABLE IF EXISTS __bruin_tmp_.+;\n" +
 				"COMMIT;$",
 		},
@@ -172,7 +172,7 @@ COMMIT;`,
 			want: "^BEGIN TRANSACTION;\n" +
 				"CREATE TEMP TABLE __bruin_tmp_.+ AS SELECT 1 --this is a comment;\n" +
 				"DELETE FROM my.asset WHERE dt in \\(SELECT DISTINCT dt FROM __bruin_tmp_.+\\);\n" +
-				"INSERT INTO my.asset SELECT \\* FROM __bruin_tmp_.+;\n" +
+				"INSERT INTO my.asset BY NAME SELECT \\* FROM __bruin_tmp_.+;\n" +
 				"DROP TABLE IF EXISTS __bruin_tmp_.+;\n" +
 				"COMMIT;$",
 		},
@@ -360,7 +360,7 @@ COMMIT;`,
 			query: "SELECT ts, event_name from source_table where ts between '{{start_timestamp}}' AND '{{end_timestamp}}'",
 			want: "^BEGIN TRANSACTION;\n" +
 				"DELETE FROM my\\.asset WHERE ts BETWEEN '{{start_timestamp}}' AND '{{end_timestamp}}';\n" +
-				"INSERT INTO my\\.asset SELECT ts, event_name from source_table where ts between '{{start_timestamp}}' AND '{{end_timestamp}}';\n" +
+				"INSERT INTO my\\.asset BY NAME\nSELECT \\* FROM \\(\nSELECT ts, event_name from source_table where ts between '{{start_timestamp}}' AND '{{end_timestamp}}'\n\\);\n" +
 				"COMMIT;$",
 		},
 		{
@@ -377,7 +377,7 @@ COMMIT;`,
 			query: "SELECT dt, event_name from source_table where dt between '{{start_date}}' and '{{end_date}}'",
 			want: "^BEGIN TRANSACTION;\n" +
 				"DELETE FROM my\\.asset WHERE dt BETWEEN '{{start_date}}' AND '{{end_date}}';\n" +
-				"INSERT INTO my\\.asset SELECT dt, event_name from source_table where dt between '{{start_date}}' and '{{end_date}}';\n" +
+				"INSERT INTO my\\.asset BY NAME\nSELECT \\* FROM \\(\nSELECT dt, event_name from source_table where dt between '{{start_date}}' and '{{end_date}}'\n\\);\n" +
 				"COMMIT;$",
 		},
 	}
