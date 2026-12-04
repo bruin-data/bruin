@@ -424,12 +424,20 @@ environments:
           private_key_path: ${SF_KEY_PATH}
 `
 
+// projectPath is a file of the /project test project as the loader sees it, made absolute for this OS.
+func projectPath(t *testing.T, parts ...string) string {
+	t.Helper()
+	dir, err := filepath.Abs("/project")
+	require.NoError(t, err)
+	return filepath.Join(append([]string{dir}, parts...)...)
+}
+
 func keyFileProject(t *testing.T, key []byte) *Config {
 	t.Helper()
 	fs := afero.NewMemMapFs()
 	require.NoError(t, afero.WriteFile(fs, "/project/.bruin.yml", []byte(keyFileConfig), 0o600))
 	if key != nil {
-		require.NoError(t, afero.WriteFile(fs, "/project/keys/bq.json", key, 0o600))
+		require.NoError(t, afero.WriteFile(fs, projectPath(t, "keys", "bq.json"), key, 0o600))
 	}
 	cfg, err := LoadFromFileOrEnv(fs, "/project/.bruin.yml")
 	require.NoError(t, err)
@@ -448,7 +456,7 @@ func TestPlanVaultMoveAttachesKeyFiles(t *testing.T) {
 	}, plan.Moves)
 	assert.Empty(t, plan.Stays)
 	assert.Equal(t, "bq.json", plan.values["service_account_file"])
-	assert.Equal(t, keyFileUpload{name: "bq.json", path: filepath.FromSlash("/project/keys/bq.json"), contents: `{"type":"service_account"}`}, plan.uploads["service_account_file"])
+	assert.Equal(t, keyFileUpload{name: "bq.json", path: projectPath(t, "keys", "bq.json"), contents: `{"type":"service_account"}`}, plan.uploads["service_account_file"])
 }
 
 func TestPlanVaultMoveKeepsKeyFilesItCannotAttach(t *testing.T) {
@@ -467,7 +475,7 @@ func TestPlanVaultMoveKeepsKeyFilesItCannotAttach(t *testing.T) {
 			t.Parallel()
 			cfg := keyFileProject(t, tc.key)
 			if name == "a folder" {
-				require.NoError(t, cfg.fs.MkdirAll("/project/keys/bq.json", 0o755))
+				require.NoError(t, cfg.fs.MkdirAll(projectPath(t, "keys", "bq.json"), 0o755))
 			}
 			plan, err := cfg.PlanVaultMove("dev", "bq", "op://lessmore_dev")
 			require.NoError(t, err)
@@ -503,7 +511,7 @@ func TestMoveToVaultAttachesTheKeyFileAndDropsItsPath(t *testing.T) {
 		{label: "project_id", value: "analytics"},
 		{label: "service_account_file", value: "bq.json"},
 	}, writer.created[0].fields)
-	assert.Equal(t, []keyFileUpload{{name: "bq.json", path: filepath.FromSlash("/project/keys/bq.json"), contents: `{"type":"service_account"}`}}, writer.created[0].files)
+	assert.Equal(t, []keyFileUpload{{name: "bq.json", path: projectPath(t, "keys", "bq.json"), contents: `{"type":"service_account"}`}}, writer.created[0].files)
 
 	saved, err := afero.ReadFile(cfg.fs, "/project/.bruin.yml")
 	require.NoError(t, err)
@@ -519,7 +527,7 @@ environments:
           account: acme
           private_key_path: ${SF_KEY_PATH}
 `, string(saved))
-	kept, err := afero.Exists(cfg.fs, "/project/keys/bq.json")
+	kept, err := afero.Exists(cfg.fs, projectPath(t, "keys", "bq.json"))
 	require.NoError(t, err)
 	assert.True(t, kept, "the local key file is never deleted")
 }
@@ -527,6 +535,14 @@ environments:
 func TestPlanVaultMoveGivesEachAttachedKeyFileItsOwnName(t *testing.T) {
 	t.Parallel()
 	fs := afero.NewMemMapFs()
+	files := map[string]string{
+		"client":  projectPath(t, "certs", "client.pem"),
+		"client2": projectPath(t, "keys", "client.pem"),
+		"keyPath": projectPath(t, "certs", "key_path.pem"),
+		"client1": projectPath(t, "keys", "client (1).pem"),
+		"spaced":  projectPath(t, "keys", "my key (1).json"),
+		"oddExt":  projectPath(t, "keys", "bq.json(1)"),
+	}
 	require.NoError(t, afero.WriteFile(fs, "/project/.bruin.yml", []byte(`default_environment: dev
 environments:
   dev:
@@ -534,19 +550,19 @@ environments:
       payrails:
         - name: pay
           client_id: acme
-          cert_path: certs/client.pem
-          key_path: keys/client.pem
+          cert_path: '`+files["client"]+`'
+          key_path: '`+files["client2"]+`'
         - name: clash
           client_id: acme
-          cert_path: certs/key_path.pem
-          key_path: keys/client (1).pem
+          cert_path: '`+files["keyPath"]+`'
+          key_path: '`+files["client1"]+`'
       google_cloud_platform:
         - name: bq
           service_account_file: keys/my key (1).json
         - name: odd
           service_account_file: keys/bq.json(1)
 `), 0o600))
-	for _, file := range []string{"/project/certs/client.pem", "/project/keys/client.pem", "/project/certs/key_path.pem", "/project/keys/client (1).pem", "/project/keys/my key (1).json", "/project/keys/bq.json(1)"} {
+	for _, file := range files {
 		require.NoError(t, afero.WriteFile(fs, file, []byte("contents of "+file), 0o600))
 	}
 	cfg, err := LoadFromFileOrEnv(fs, "/project/.bruin.yml")
@@ -572,6 +588,38 @@ environments:
 	for _, upload := range plan.uploads {
 		assert.True(t, validReferencePart(upload.name), upload.name)
 	}
+}
+
+func TestPlanVaultMoveKeepsARelativeKeyPathBruinDoesNotResolve(t *testing.T) {
+	t.Parallel()
+	fs := afero.NewMemMapFs()
+	require.NoError(t, afero.WriteFile(fs, "/project/.bruin.yml", []byte(`default_environment: dev
+environments:
+  dev:
+    connections:
+      payrails:
+        - name: pay
+          client_id: acme
+          key_path: keys/client.pem
+      snowflake:
+        - name: sf
+          account: acme
+          private_key_path: keys/rsa_key.p8
+`), 0o600))
+	for _, file := range []string{"client.pem", "rsa_key.p8"} {
+		require.NoError(t, afero.WriteFile(fs, projectPath(t, "keys", file), []byte("key"), 0o600))
+	}
+	cfg, err := LoadFromFileOrEnv(fs, "/project/.bruin.yml")
+	require.NoError(t, err)
+
+	plan, err := cfg.PlanVaultMove("dev", "pay", "op://lessmore_dev")
+	require.NoError(t, err)
+	assert.Equal(t, []VaultMoveSetting{{Name: "key_path", Reason: "keys/client.pem is a relative path that Bruin reads from where it runs, so the key file can't be attached; write it as an absolute path to move it"}}, plan.Stays)
+	assert.Empty(t, plan.uploads)
+
+	plan, err = cfg.PlanVaultMove("dev", "sf", "op://lessmore_dev")
+	require.NoError(t, err)
+	assert.Equal(t, projectPath(t, "keys", "rsa_key.p8"), plan.uploads["private_key_path"].path, "a path the loader resolves is attached from there")
 }
 
 func TestMoveToVaultLeavesTheFileWhenTheAttachedKeyDoesNotMatch(t *testing.T) {

@@ -106,7 +106,7 @@ func (c *Config) PlanVaultMove(environment, name, vault string) (*VaultMovePlan,
 		return nil, fmt.Errorf("%s: %w", link.where(), err)
 	}
 	plan.structType = dereferenceType(conn.Type())
-	plan.sortSettings(entry, connType, plan.structType, keyFiles{fs: c.fs, dir: filepath.Dir(c.path)})
+	plan.sortSettings(entry, connType, plan.structType, keyFiles{fs: c.fs, loaded: conn.Elem()})
 	if len(plan.Moves) == 0 {
 		return nil, fmt.Errorf("%s: none of its settings can be moved", link.where())
 	}
@@ -277,10 +277,11 @@ func (p *VaultMovePlan) attachmentName(key, path string) string {
 	return name
 }
 
-// keyFiles reads the key files a connection points to, relative to the config file's folder like Bruin does.
+// keyFiles reads the key files a connection points to, at the paths Bruin uses: loaded holds the connection as
+// loaded, where some paths were already made absolute.
 type keyFiles struct {
-	fs  afero.Fs
-	dir string
+	fs     afero.Fs
+	loaded reflect.Value
 }
 
 // planUpload plans attaching the key file at path to the item, so the key moves instead of its path. It returns why
@@ -290,9 +291,12 @@ func (p *VaultMovePlan) planUpload(files keyFiles, key, path string, contentsWri
 	if contentsWritten {
 		return "the connection also sets " + contents
 	}
-	local := path
+	loaded, _ := yamlFieldValue(files.loaded, key)
+	local := loaded.String()
+	// Bruin reads a path it left relative from wherever it runs, which differs between connection types, so
+	// only a path it knows exactly is attached.
 	if !filepath.IsAbs(local) {
-		local = filepath.Join(files.dir, local)
+		return path + " is a relative path that Bruin reads from where it runs, so the key file can't be attached; write it as an absolute path to move it"
 	}
 	buf, reason := readKeyFile(files.fs, local)
 	if reason != "" {
