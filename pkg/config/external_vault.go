@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"iter"
 	"os"
-	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
@@ -553,20 +552,21 @@ func settingKeyForLabel(structType reflect.Type, label string) string {
 	return key
 }
 
-// attachmentPrefix marks an item's attached file among its fields, followed by the file's name.
+// attachmentPrefix marks, among an item's fields, the contents of the attachment that the field after it names.
 const attachmentPrefix = "attachment:"
 
 func describeLabel(label string) string {
-	if file, ok := strings.CutPrefix(label, attachmentPrefix); ok {
-		return fmt.Sprintf("the attachment '%s'", file)
+	if field, ok := strings.CutPrefix(label, attachmentPrefix); ok {
+		return fmt.Sprintf("the file named by '%s'", field)
 	}
 	return fmt.Sprintf("the field '%s'", label)
 }
 
-// attachmentSetting is the setting of structType an attached file sets: its name without the extension, matched like
-// a field label, where a setting that names a key file, such as service_account_file, means that key's contents.
-func attachmentSetting(structType reflect.Type, file string) string {
-	key := normalizeLabel(strings.TrimSuffix(file, filepath.Ext(file)))
+// attachmentSetting is the setting of structType that a key file named by field sets: the setting for the key's
+// contents, such as service_account_json for service_account_file. Where the type has none, it is field's own setting,
+// which then is refused like any path.
+func attachmentSetting(structType reflect.Type, field string) string {
+	key := normalizeLabel(field)
 	if contents := keyContentsSetting(structType, key); contents != "" {
 		return contents
 	}
@@ -604,44 +604,21 @@ var keyFileSettings = sync.OnceValue(func() map[string]bool {
 	keys := map[string]bool{}
 	connections := reflect.TypeOf(Connections{})
 	for i := range connections.NumField() {
-		list := connections.Field(i).Type
-		if list.Kind() != reflect.Slice {
-			continue
-		}
-		for name := range settingNames() {
-			if keyContentsSetting(list.Elem(), name) != "" {
-				keys[name] = true
-			}
+		if list := connections.Field(i).Type; list.Kind() == reflect.Slice {
+			addKeyFileSettings(keys, list.Elem(), list.Elem())
 		}
 	}
 	return keys
 })
 
-// isSettingAttachment reports whether an attached file is named after a setting of some connection type, so it is
-// worth downloading; which setting it sets depends on the connection's type.
-func isSettingAttachment(file string) bool {
-	return settingNames()[normalizeLabel(strings.TrimSuffix(file, filepath.Ext(file)))]
-}
-
-var settingNames = sync.OnceValue(func() map[string]bool {
-	names := map[string]bool{}
-	connections := reflect.TypeOf(Connections{})
-	for i := range connections.NumField() {
-		if list := connections.Field(i).Type; list.Kind() == reflect.Slice {
-			addSettingNames(names, list.Elem())
-		}
-	}
-	return names
-})
-
-func addSettingNames(names map[string]bool, conn reflect.Type) {
-	for i := range conn.NumField() {
-		field := conn.Field(i)
+func addKeyFileSettings(keys map[string]bool, conn, part reflect.Type) {
+	for i := range part.NumField() {
+		field := part.Field(i)
 		key, inline := yamlTagName(field)
 		if inline && field.Type.Kind() == reflect.Struct {
-			addSettingNames(names, field.Type)
-		} else if key != "" && key != "-" && key != "name" && key != externalVaultKey {
-			names[key] = true
+			addKeyFileSettings(keys, conn, field.Type)
+		} else if keyContentsSetting(conn, key) != "" {
+			keys[key] = true
 		}
 	}
 }

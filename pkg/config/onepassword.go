@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -103,9 +102,9 @@ func (onePasswordCLI) FetchItem(ctx context.Context, path string) (map[string]st
 
 const maxAttachmentSize = 1 << 20
 
-// readOnePasswordAttachments adds to fields, labelled with attachmentPrefix, the item's attachments that are named after
-// a setting or that a key-file field, such as service_account_file, names. A naming field is replaced by its
-// attachment, so it never becomes a path on this machine. Other attachments are never downloaded.
+// readOnePasswordAttachments replaces each key-file field that names one of the item's attachments, such as
+// service_account_file: keyfile.json, with that attachment's contents, labelled attachmentPrefix and the field, so the
+// field never becomes a path on this machine. Other attachments are never downloaded.
 func readOnePasswordAttachments(ctx context.Context, vault, item string, parsed onePasswordItem, fields map[string]string) error {
 	// IDs always fit in a reference, unlike some names.
 	if parsed.Vault.ID != "" && parsed.ID != "" {
@@ -117,7 +116,7 @@ func readOnePasswordAttachments(ctx context.Context, vault, item string, parsed 
 	}
 	for _, file := range parsed.Files {
 		field, isNamed := namedBy[file.Name]
-		if !isNamed && !isSettingAttachment(file.Name) {
+		if !isNamed {
 			continue
 		}
 		if file.Size > maxAttachmentSize {
@@ -137,16 +136,8 @@ func readOnePasswordAttachments(ctx context.Context, vault, item string, parsed 
 		if !utf8.Valid(content) {
 			return fmt.Errorf("the attachment %q is not text", file.Name)
 		}
-		label := attachmentPrefix + file.Name
-		if isNamed {
-			// Labelled after the field, so the attachment sets what a file at that field's path would.
-			delete(fields, field)
-			label = attachmentPrefix + field + filepath.Ext(file.Name)
-		}
-		if _, taken := fields[label]; taken {
-			return fmt.Errorf("the attachment %q and another one set the same setting", file.Name)
-		}
-		fields[label] = string(content)
+		delete(fields, field)
+		fields[attachmentPrefix+field] = string(content)
 	}
 	return nil
 }

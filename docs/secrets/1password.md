@@ -72,21 +72,19 @@ Each field of the item whose label is a setting name is used for that setting, f
 
 ### Key files attached to the item
 
-A key file attached to the item can set the connection's key. Point a field at it: give the item a field named after the setting that would hold the file's path, with the attachment's name as its value.
+A key file attached to the item can set the connection's key. Give the item a field named after the setting that would hold the file's path, with the attachment's name as its value:
 
 | Field | Value | Sets |
 |-------|-------|------|
 | `service_account_file` | `keyfile.json` | `service_account_json`, from the attached `keyfile.json` |
 | `private_key_path` | `rsa_key.p8` | `private_key`, from the attached `rsa_key.p8` |
 
-The field only picks one of the item's own attachments; it never becomes a path on your machine. A field whose value names no attachment of the item is refused, like any path setting.
+The field only picks one of the item's own attachments; it never becomes a path on your machine.
 
-Without such a field, a file is also read when its name, without the extension, is a setting name: `service_account_file.json` sets `service_account_json`, and `private_key.pem` sets `private_key`.
-
-- A path setting only works this way when the connection type has a setting for the key's contents; otherwise the attachment is refused like the path setting.
-- Other attachments are ignored and never downloaded.
+- Attachments no field names are ignored and never downloaded.
+- This works for settings that point to a key file and have a setting for the key's contents. Any other path field, or one whose value names no attachment, is refused like any path setting.
 - An attachment must be text and at most 1 MiB, and its name may contain only letters, digits, spaces, `-`, `_` and `.`.
-- A field and an attachment can't set the same setting.
+- A key from an attachment and a field can't set the same setting.
 
 Anyone who can edit an item decides where its connection points, such as its host, account or bucket, just like anyone who can edit `.bruin.yml`. Share a vault only with people you would let change your connections.
 
