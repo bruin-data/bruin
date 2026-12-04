@@ -2116,6 +2116,16 @@ type DB2Connection struct {
 	Database           string `yaml:"database,omitempty" json:"database" mapstructure:"database"`
 }
 
+func (DB2Connection) JSONSchemaExtend(s *jsonschema.Schema) {
+	allowNumericPort(s)
+}
+
+// allowNumericPort accepts `port: 1521` as well as a string for a string-typed port;
+// YAML decodes both into the field.
+func allowNumericPort(s *jsonschema.Schema) {
+	s.Properties.Set("port", &jsonschema.Schema{AnyOf: []*jsonschema.Schema{{Type: "integer"}, {Type: "string"}}})
+}
+
 func (c DB2Connection) GetName() string {
 	return c.Name
 }
@@ -2144,6 +2154,7 @@ func (OracleConnection) JSONSchemaExtend(s *jsonschema.Schema) {
 		{Required: []string{"service_name"}},
 		{Required: []string{"sid"}},
 	}
+	allowNumericPort(s)
 }
 
 func (c OracleConnection) GetName() string {
