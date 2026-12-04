@@ -234,6 +234,7 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 	if perr != nil {
 		return lineageError("Parse error: " + perr.Error()), nil //nolint:nilerr // reported in the response's errors field
 	}
+	parsed, targetColumns := unwrapWrittenQuery(parsed, d)
 	if !parsed.IsA(sqlengine.KQuery) {
 		return lineageError("Failed to parse query"), nil
 	}
@@ -289,8 +290,18 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 		}
 	}
 
+	// The columns a CREATE or INSERT column list names take the query's projections by position.
+	outputNames := make([]string, len(cols))
+	for i, col := range cols {
+		outputNames[i] = col.name
+		if len(targetColumns) == len(cols) && col.name != "*" {
+			outputNames[i] = targetColumns[i]
+		}
+	}
+
 	result := []lineageCol{}
-	for _, col := range cols {
+	for i, col := range cols {
+		outputName := outputNames[i]
 		func() {
 			defer func() { _ = recover() }()
 			ll := byColumn[col.name]
@@ -334,7 +345,7 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 			for _, p := range cl {
 				ups = append(ups, UpstreamColumn{Column: p.column, Table: p.table})
 			}
-			result = append(result, lineageCol{Name: col.name, Upstream: ups, Type: col.typ})
+			result = append(result, lineageCol{Name: outputName, Upstream: ups, Type: col.typ})
 		}()
 	}
 	sort.SliceStable(result, func(i, j int) bool { return result[i].Name < result[j].Name })
@@ -371,6 +382,90 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 		nonSelOut = append(nonSelOut, map[string]any{"name": c.Name, "upstream": c.Upstream})
 	}
 	return map[string]any{"columns": columnsOut, "non_selected_columns": nonSelOut, "errors": []string{}}, nil
+}
+
+// unwrapWrittenQuery returns the query a CREATE ... AS or INSERT ... SELECT statement writes, with
+// the names of its column list normalized for d (nil without a list). Other statements are
+// returned unchanged.
+func unwrapWrittenQuery(parsed *sqlengine.Expr, d *sqlengine.Dialect) (*sqlengine.Expr, []string) {
+	if !parsed.IsA(sqlengine.KCreate, sqlengine.KInsert) {
+		return parsed, nil
+	}
+	query := parsed.Expression()
+	if query == nil {
+		return parsed, nil
+	}
+	query = query.UnnestSubqueryOrParen()
+	if !query.IsA(sqlengine.KQuery) {
+		return parsed, nil
+	}
+	// A WITH clause written before INSERT belongs to the INSERT; the query needs its CTEs, ahead
+	// of any it defines itself.
+	if with := parsed.ArgE("with_"); with != nil {
+		if own := query.ArgE("with_"); own != nil {
+			own.Set("expressions", append(with.Expressions(), own.Expressions()...))
+		} else {
+			query.Set("with_", with)
+		}
+	}
+	var columns []string
+	if target := parsed.This(); target != nil && target.IsA(sqlengine.KSchema) {
+		for _, column := range sqlengine.NormalizeIdentifiers(target.Copy(), d).Expressions() {
+			// The list can also hold table constraints, such as PRIMARY KEY (id).
+			if column.IsA(sqlengine.KColumnDef, sqlengine.KIdentifier) {
+				columns = append(columns, column.Name())
+			}
+		}
+		aliasRepeatedProjections(query, columns)
+	}
+	return query, columns
+}
+
+// aliasRepeatedProjections names each projection of query whose name another projection shares
+// after the column it writes, so lineage, which traces projections by name, traces each one. A
+// name the query refers to outside its projections (GROUP BY x) is left alone, as renaming it would
+// leave that reference unresolved. Names compare case-insensitively, which at worst skips a rename.
+func aliasRepeatedProjections(query *sqlengine.Expr, columns []string) {
+	sel := query
+	for sel.IsA(sqlengine.KSetOperation) {
+		sel = sel.This().UnnestSubqueryOrParen()
+	}
+	if !sel.IsA(sqlengine.KSelect) || len(sel.Expressions()) != len(columns) {
+		return
+	}
+	count := map[string]int{}
+	isProjection := map[*sqlengine.Expr]bool{}
+	for _, projection := range sel.Expressions() {
+		if projection.IsStar() {
+			return
+		}
+		count[pyLower(projection.AliasOrName())]++
+		isProjection[projection] = true
+	}
+	for column := range sel.FindAll(sqlengine.KColumn) {
+		if column.TableName() != "" || count[pyLower(column.Name())] < 2 {
+			continue
+		}
+		inProjection := false
+		for p := column; p != nil && p != sel; p = p.Parent() {
+			if isProjection[p] {
+				inProjection = true
+				break
+			}
+		}
+		if !inProjection {
+			count[pyLower(column.Name())] = 0
+		}
+	}
+	projections := make([]*sqlengine.Expr, len(columns))
+	quoted := true
+	for i, projection := range sel.Expressions() {
+		projections[i] = projection
+		if count[pyLower(projection.AliasOrName())] > 1 {
+			projections[i] = sqlengine.AliasExpr(projection.Unalias(), columns[i], &quoted, true)
+		}
+	}
+	sel.Set("expressions", projections)
 }
 
 func sortUpstreamByColumnLower(u []UpstreamColumn) {

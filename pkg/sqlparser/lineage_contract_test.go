@@ -268,6 +268,92 @@ func TestSQLParserNonSelectedLineageClauseContracts(t *testing.T) {
 	}
 }
 
+// Assets that manage their own DDL or DML write a query with CREATE ... AS or INSERT ... SELECT.
+// Lineage covers that query; a column list renames its projections by position.
+func TestSQLParserColumnLineageContractCreateAndInsert(t *testing.T) {
+	schema := Schema{"raw.orders": {"id": "int", "amount": "int", "status": "varchar"}}
+	idAmount := []ColumnLineage{{"amount", uc("amount", "raw.orders"), ""}, {"id", uc("id", "raw.orders"), ""}}
+	renamed := []ColumnLineage{{"order_id", uc("id", "raw.orders"), ""}, {"total", uc("amount", "raw.orders"), ""}}
+	status := []ColumnLineage{{"status", uc("status", "raw.orders"), ""}}
+	cases := []struct {
+		name, query      string
+		want, wantNonSel []ColumnLineage
+	}{
+		{"ctas", "CREATE TABLE out.t AS SELECT id, amount FROM raw.orders WHERE status = 'paid'", idAmount, status},
+		{"create view", "CREATE VIEW out.v AS SELECT id, amount FROM raw.orders", idAmount, []ColumnLineage{}},
+		{"ctas with cte", "CREATE TABLE out.t AS WITH paid AS (SELECT id, amount FROM raw.orders WHERE status = 'paid') SELECT id, amount FROM paid", idAmount, status},
+		{"insert select", "INSERT INTO out.t SELECT id, amount FROM raw.orders", idAmount, []ColumnLineage{}},
+		{"insert column list", "INSERT INTO out.t (order_id, total) SELECT id, amount * 2 FROM raw.orders", renamed, []ColumnLineage{}},
+		{"insert union", "INSERT INTO out.t (order_id) SELECT id FROM raw.orders UNION ALL SELECT amount FROM raw.orders", []ColumnLineage{{"order_id", []UpstreamColumn{{"amount", "raw.orders"}, {"id", "raw.orders"}}, ""}}, []ColumnLineage{}},
+	}
+	upper := func(cols []ColumnLineage) []ColumnLineage {
+		out := make([]ColumnLineage, len(cols))
+		for i, c := range cols {
+			ups := make([]UpstreamColumn, len(c.Upstream))
+			for j, u := range c.Upstream {
+				ups[j] = UpstreamColumn{strings.ToUpper(u.Column), strings.ToUpper(u.Table)}
+			}
+			out[i] = ColumnLineage{strings.ToUpper(c.Name), ups, c.Type}
+		}
+		return out
+	}
+	for _, tc := range cases {
+		for _, dialect := range contractDialects {
+			t.Run(tc.name+"/"+dialect, func(t *testing.T) {
+				got, err := sharedSQLParser.ColumnLineage(tc.query, dialect, schema)
+				require.NoError(t, err)
+				// Types are covered elsewhere and are spelled differently per dialect.
+				for i := range got.Columns {
+					got.Columns[i].Type = ""
+				}
+				want, wantNonSel := tc.want, tc.wantNonSel
+				if uppercasesIdentifiers(dialect) {
+					want, wantNonSel = upper(want), upper(wantNonSel)
+				}
+				require.Equal(t, &Lineage{Columns: want, NonSelectedColumns: wantNonSel, Errors: []string{}}, got)
+			})
+		}
+	}
+
+	// Dialect-specific forms: a WITH before INSERT, a column list on CREATE, a parenthesized
+	// CTAS query, INSERT OVERWRITE, and identifier normalization of the column list.
+	dialectCases := []struct {
+		name, dialect, query string
+		want                 []ColumnLineage
+	}{
+		{"with before insert", "postgres", "WITH paid AS (SELECT id FROM raw.orders) INSERT INTO out.t (order_id) SELECT id FROM paid", []ColumnLineage{{"order_id", uc("id", "raw.orders"), ""}}},
+		{"with before insert", "tsql", "WITH paid AS (SELECT id FROM raw.orders) INSERT INTO out.t (order_id) SELECT id FROM paid", []ColumnLineage{{"order_id", uc("id", "raw.orders"), ""}}},
+		{"create view column list", "postgres", "CREATE VIEW out.v (order_id, total) AS SELECT id, amount FROM raw.orders", renamed},
+		{"ctas column definitions", "postgres", "CREATE TABLE out.t (order_id INT, total INT) AS SELECT id, amount FROM raw.orders", renamed},
+		{"parenthesized ctas", "snowflake", "CREATE OR REPLACE TRANSIENT TABLE out.t AS (SELECT id, amount FROM raw.orders)", upper(idAmount)},
+		{"insert overwrite", "databricks", "INSERT OVERWRITE TABLE out.t SELECT id, amount FROM raw.orders", idAmount},
+		{"column list normalized", "snowflake", `INSERT INTO out.t (Order_Id, "total") SELECT id, amount FROM raw.orders`, []ColumnLineage{{"ORDER_ID", uc("ID", "RAW.ORDERS"), ""}, {"total", uc("AMOUNT", "RAW.ORDERS"), ""}}},
+		{"bigquery insert without into", "bigquery", "INSERT out.t (order_id, total) SELECT id, amount FROM raw.orders", renamed},
+		{"repeated projection names", "postgres", "INSERT INTO out.t (order_id, total) SELECT id, amount AS id FROM raw.orders", renamed},
+		// A repeated name the query orders by keeps its alias, so the reference still resolves.
+		{"repeated name used in order by", "postgres", "INSERT INTO out.t (order_id, total) SELECT id AS x, id AS x FROM raw.orders ORDER BY X", []ColumnLineage{{"order_id", uc("id", "raw.orders"), ""}, {"total", uc("id", "raw.orders"), ""}}},
+		{"with before insert and in the query", "postgres", "WITH src AS (SELECT id FROM raw.orders) INSERT INTO out.t (order_id) WITH filtered AS (SELECT id FROM src) SELECT id FROM filtered", []ColumnLineage{{"order_id", uc("id", "raw.orders"), ""}}},
+		{"table constraint in column list", "snowflake", "CREATE TABLE out.t (order_id INT, PRIMARY KEY (order_id)) AS SELECT id FROM raw.orders", []ColumnLineage{{"ORDER_ID", uc("ID", "RAW.ORDERS"), ""}}},
+	}
+	for _, tc := range dialectCases {
+		t.Run(tc.name+"/"+tc.dialect, func(t *testing.T) {
+			got, err := sharedSQLParser.ColumnLineage(tc.query, tc.dialect, schema)
+			require.NoError(t, err)
+			for i := range got.Columns {
+				got.Columns[i].Type = ""
+			}
+			require.Equal(t, &Lineage{Columns: tc.want, NonSelectedColumns: []ColumnLineage{}, Errors: []string{}}, got)
+		})
+	}
+
+	// Statements that write no query still have no lineage.
+	for _, query := range []string{"CREATE TABLE out.t (id INT)", "INSERT INTO out.t (id) VALUES (1)"} {
+		got, err := sharedSQLParser.ColumnLineage(query, "postgres", schema)
+		require.NoError(t, err)
+		require.Equal(t, &Lineage{Columns: []ColumnLineage{}, NonSelectedColumns: []ColumnLineage{}, Errors: []string{"Failed to parse query"}}, got)
+	}
+}
+
 func TestSQLParserColumnLineageContractBoundaryAndInvalidInputs(t *testing.T) {
 	parser, err := NewSQLParserCached()
 	require.NoError(t, err)
