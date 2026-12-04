@@ -577,6 +577,11 @@ func renderAssetStrings(render RenderFunc, a *Asset) error {
 			return err
 		}
 	}
+	for column, method := range a.StarRocks.Aggregations {
+		if a.StarRocks.Aggregations[column], err = maybeRender(render, fmt.Sprintf("asset[%s].starrocks.aggregations[%s]", originalName, column), method); err != nil {
+			return err
+		}
+	}
 	for i := range a.StarRocks.Indexes {
 		idx := &a.StarRocks.Indexes[i]
 		if idx.Name, err = maybeRender(render, fmt.Sprintf("asset[%s].starrocks.indexes[%d].name", originalName, i), idx.Name); err != nil {

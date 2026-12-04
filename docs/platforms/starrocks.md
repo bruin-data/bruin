@@ -83,16 +83,24 @@ starrocks:
   partition_by: [event_date]        # PARTITION BY (event_date) (materialization.partition_by also accepted)
   partition_type: RANGE             # RANGE | LIST | EXPR
   order_by: [event_date]            # sort key, defaults to the key columns
-  indexes:
+  aggregations:                     # aggregate_key only: method for every value column
+    revenue: SUM                    # SUM | MAX | MIN | REPLACE | REPLACE_IF_NOT_NULL | HLL_UNION | BITMAP_UNION | PERCENTILE_UNION
+  indexes:                          # requires typed `columns`
     - name: idx_status
       columns: [status]
       type: BITMAP
-  dynamic_overwrite: true           # SET dynamic_overwrite = true before INSERT OVERWRITE (truncate+insert)
+  dynamic_overwrite: true           # sets dynamic_overwrite for the INSERT OVERWRITE of truncate+insert
   properties:
     replication_num: "1"
-  grants:
+  grants:                           # applied on every run, for every table strategy
     SELECT: [analyst_role]
 ```
+
+- `aggregate_key` tables need typed `columns` and an `aggregations` entry for every column that is not a key column; StarRocks rejects an aggregate table whose value columns have no aggregation method.
+- `indexes` need typed `columns`, and every index column has to be one of them. A table created from the query cannot declare indexes, so Bruin rejects that combination instead of silently dropping them.
+- `dynamic_overwrite` is set only for the `INSERT OVERWRITE` statement, on a connection that is closed afterwards, so it never affects other assets. `false` is sent explicitly too.
+- `grants` run after every successful run, so adding a role to an existing table takes effect on its next run without a rebuild.
+- Pipeline-level `default.starrocks` options only apply where they are supported: views inherit only `grants`, materialized views skip the table-only options, and tables skip `refresh_method`. The same options set on the asset itself are still rejected.
 
 #### Materialized views (`materialization.type: materialized_view`)
 
@@ -119,6 +127,8 @@ SELECT account_id, event_ts, COUNT(*) AS order_count
 FROM raw.orders
 GROUP BY 1, 2
 ```
+
+`refresh_method` defaults to `MANUAL`. On a normal run Bruin creates the view if it does not exist and then runs `REFRESH MATERIALIZED VIEW ... WITH SYNC MODE`, so the view keeps its data between runs and is populated before downstream assets run, including `DEFERRED` views. The view is only dropped and rebuilt with `--full-refresh`, so run one after changing its query or layout.
 
 `keys` sets the columns of the table's key clause (`DUPLICATE KEY`, `UNIQUE KEY` or `PRIMARY KEY`). Without it, the key is the columns marked `primary_key: true`, in the order they are declared. Unique and primary key tables require such columns; a duplicate key table created from typed `columns` with none marked uses the first declared column, and one created from the query lets StarRocks choose. `cluster_by` only sets the distribution, never the key. When neither `cluster_by` nor a key is set, `buckets` alone gives `DISTRIBUTED BY RANDOM BUCKETS n`.
 
