@@ -154,7 +154,7 @@ WHERE created_at >= {{ start_date }}
 
 #### DuckDB asset options (`duckdb:`) and external materialization
 
-The top-level `duckdb:` block configures DuckDB-specific external file exports (`materialization.type: external`) as well as per-asset extensions, session settings, and database attachments. These can also be set via `default.duckdb` in `pipeline.yml`: `extensions`, `settings`, and `attach` apply to every DuckDB asset, while the export fields apply only to `external` assets. Extensions, settings, and attachments run before schema creation and before pre-hooks, so both can use attached databases. String settings support Jinja templates such as `{{ var.env }}`; `location`, `options`, and `attach[].path` may also use run-time values such as `{{ start_date }}`.
+The top-level `duckdb:` block configures DuckDB-specific external file exports (`materialization.type: external`) as well as per-asset extensions, session settings, and database attachments. These can also be set via `default.duckdb` in `pipeline.yml`: `extensions`, `settings`, and `attach` apply to every DuckDB asset, while the export fields apply only to `external` assets. Extensions, settings, and attachments run before schema creation and before pre-hooks, so both can use attached databases. String settings support Jinja templates such as <code v-pre>{{ var.env }}</code>; `location`, `options`, and `attach[].path` may also use run-time values such as <code v-pre>{{ start_date }}</code>.
 
 | Field | Type | Applies To | Description |
 |-------|------|------------|-------------|
