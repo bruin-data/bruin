@@ -3935,7 +3935,7 @@ func (b *Builder) SetupDefaultsFromPipeline(ctx context.Context, asset *Asset, f
 		asset.Hooks.Post = append([]Hook(nil), defaults.Hooks.Post...)
 	}
 	mergeSnowflakeDefaults(&asset.Snowflake, defaults.Snowflake)
-	mergeAthenaDefaults(&asset.Athena, defaults.Athena)
+	mergeAthenaDefaults(&asset.Athena, defaults.Athena, asset.Materialization.Type != MaterializationTypeView)
 	mergeBigQueryDefaults(&asset.BigQuery, defaults.BigQuery)
 	if asset.Type == AssetTypeDatabricksQuery {
 		mergeDatabricksDefaults(asset, defaults.Databricks)
@@ -4037,8 +4037,14 @@ func mergeSnowflakeDefaults(target *SnowflakeConfig, defaults SnowflakeConfig) {
 	mergeStringSliceMapDefaults(&target.Grants, defaults.Grants)
 }
 
-func mergeAthenaDefaults(target *AthenaConfig, defaults AthenaConfig) {
+// mergeAthenaDefaults applies pipeline-level Athena defaults. Location and workgroup apply to every
+// asset; table storage options only apply when includeTableOptions is set, since views reject them.
+func mergeAthenaDefaults(target *AthenaConfig, defaults AthenaConfig, includeTableOptions bool) {
 	applyStringDefault(&target.Location, defaults.Location)
+	applyStringDefault(&target.Workgroup, defaults.Workgroup)
+	if !includeTableOptions {
+		return
+	}
 	applyStringDefault(&target.TableType, defaults.TableType)
 	applyStringDefault(&target.Format, defaults.Format)
 	applyStringDefault(&target.WriteCompression, defaults.WriteCompression)
@@ -4051,7 +4057,6 @@ func mergeAthenaDefaults(target *AthenaConfig, defaults AthenaConfig) {
 	if target.BucketCount == 0 {
 		target.BucketCount = defaults.BucketCount
 	}
-	applyStringDefault(&target.Workgroup, defaults.Workgroup)
 	if target.Optimize == nil && defaults.Optimize != nil {
 		value := *defaults.Optimize
 		target.Optimize = &value

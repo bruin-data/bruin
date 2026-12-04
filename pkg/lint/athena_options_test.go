@@ -50,3 +50,27 @@ func TestAthenaOptionsLint(t *testing.T) {
 		assert.Contains(t, issues[0].Description, "only supported when athena.table_type is 'hive'")
 	})
 }
+
+func TestEnsureAthenaTableOptionsAreValidHiveDDLPartitions(t *testing.T) {
+	t.Parallel()
+
+	asset := &pipeline.Asset{
+		Name: "analytics.events",
+		Type: pipeline.AssetTypeAthenaQuery,
+		Materialization: pipeline.Materialization{
+			Type:     pipeline.MaterializationTypeTable,
+			Strategy: pipeline.MaterializationStrategyDDL,
+		},
+		Athena:  pipeline.AthenaConfig{TableType: "hive", PartitionedBy: []string{"dt"}},
+		Columns: []pipeline.Column{{Name: "id", Type: "BIGINT"}},
+	}
+	issues, err := EnsureAthenaTableOptionsAreValid(t.Context(), &pipeline.Pipeline{}, asset)
+	require.NoError(t, err)
+	require.Len(t, issues, 1)
+	assert.Contains(t, issues[0].Description, `partition column "dt" to be declared in columns with a type`)
+
+	asset.Columns = append(asset.Columns, pipeline.Column{Name: "dt", Type: "STRING"})
+	issues, err = EnsureAthenaTableOptionsAreValid(t.Context(), &pipeline.Pipeline{}, asset)
+	require.NoError(t, err)
+	assert.Empty(t, issues)
+}

@@ -99,3 +99,48 @@ default:
 	assert.Equal(t, "zstd", a1.Athena.WriteCompression)
 	assert.Equal(t, map[string]string{"write_target_data_file_size_bytes": "536870912"}, a1.Athena.TableProperties)
 }
+
+func TestPipelineAthenaDefaultsSkipTableOptionsForViews(t *testing.T) {
+	t.Parallel()
+
+	var p pipeline.Pipeline
+	err := yaml.Unmarshal([]byte(`
+name: athena-pipeline
+default:
+  type: athena.sql
+  athena:
+    location: s3://lake/default
+    workgroup: default_wg
+    table_type: iceberg
+    format: parquet
+    write_compression: zstd
+    partitioned_by: [dt]
+    table_properties:
+      write_target_data_file_size_bytes: "536870912"
+    optimize: true
+    vacuum: true
+`), &p)
+	require.NoError(t, err)
+
+	builder := &pipeline.Builder{}
+	view, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{
+		Type:            pipeline.AssetTypeAthenaQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeView},
+	}, &p)
+	require.NoError(t, err)
+	assert.Equal(t, pipeline.AthenaConfig{
+		Location:  "s3://lake/default",
+		Workgroup: "default_wg",
+	}, view.Athena)
+
+	table, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{
+		Type:            pipeline.AssetTypeAthenaQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable},
+	}, &p)
+	require.NoError(t, err)
+	assert.Equal(t, "default_wg", table.Athena.Workgroup)
+	assert.Equal(t, "parquet", table.Athena.Format)
+	assert.Equal(t, []string{"dt"}, table.Athena.PartitionedBy)
+	require.NotNil(t, table.Athena.Optimize)
+	assert.True(t, *table.Athena.Optimize)
+}

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/athena"
 	"github.com/bruin-data/bruin/pkg/config"
 	"github.com/bruin-data/bruin/pkg/connection"
 	duck "github.com/bruin-data/bruin/pkg/duckdb"
@@ -108,6 +109,11 @@ func TestSetupExecutorsRunsChecksOnSourceAssets(t *testing.T) { //nolint:paralle
 		require.NoError(t, err, assetType)
 
 		assert.NotEqual(t, executor.NoOpOperator{}, executors[assetType][scheduler.TaskInstanceTypeColumnCheck], assetType)
+		if assetType == pipeline.AssetTypeAthenaSource {
+			// Athena routes checks through the asset's workgroup.
+			assert.IsType(t, &athena.CustomCheckOperator{}, executors[assetType][scheduler.TaskInstanceTypeCustomCheck], assetType)
+			continue
+		}
 		assert.IsType(t, &ansisql.CustomCheckOperator{}, unwrapDuckDBSession(executors[assetType][scheduler.TaskInstanceTypeCustomCheck]), assetType)
 	}
 }
