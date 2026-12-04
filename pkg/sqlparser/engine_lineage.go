@@ -399,17 +399,54 @@ func unwrapWrittenQuery(parsed *sqlengine.Expr, d *sqlengine.Dialect) (*sqlengin
 	if !query.IsA(sqlengine.KQuery) {
 		return parsed, nil
 	}
-	// A WITH clause written before INSERT belongs to the INSERT; the query needs its CTEs.
-	if with := parsed.ArgE("with_"); with != nil && query.ArgE("with_") == nil {
-		query.Set("with_", with)
+	// A WITH clause written before INSERT belongs to the INSERT; the query needs its CTEs, ahead
+	// of any it defines itself.
+	if with := parsed.ArgE("with_"); with != nil {
+		if own := query.ArgE("with_"); own != nil {
+			own.Set("expressions", append(with.Expressions(), own.Expressions()...))
+		} else {
+			query.Set("with_", with)
+		}
 	}
 	var columns []string
 	if target := parsed.This(); target != nil && target.IsA(sqlengine.KSchema) {
 		for _, column := range sqlengine.NormalizeIdentifiers(target.Copy(), d).Expressions() {
-			columns = append(columns, column.Name())
+			// The list can also hold table constraints, such as PRIMARY KEY (id).
+			if column.IsA(sqlengine.KColumnDef, sqlengine.KIdentifier) {
+				columns = append(columns, column.Name())
+			}
 		}
+		aliasRepeatedProjections(query, columns)
 	}
 	return query, columns
+}
+
+// aliasRepeatedProjections names each projection of query whose name another projection shares
+// after the column it writes, so lineage, which traces projections by name, traces each one.
+func aliasRepeatedProjections(query *sqlengine.Expr, columns []string) {
+	sel := query
+	for sel.IsA(sqlengine.KSetOperation) {
+		sel = sel.This().UnnestSubqueryOrParen()
+	}
+	if !sel.IsA(sqlengine.KSelect) || len(sel.Expressions()) != len(columns) {
+		return
+	}
+	count := map[string]int{}
+	for _, projection := range sel.Expressions() {
+		if projection.IsStar() {
+			return
+		}
+		count[projection.AliasOrName()]++
+	}
+	projections := make([]*sqlengine.Expr, len(columns))
+	quoted := true
+	for i, projection := range sel.Expressions() {
+		projections[i] = projection
+		if count[projection.AliasOrName()] > 1 {
+			projections[i] = sqlengine.AliasExpr(projection.Unalias(), columns[i], &quoted, true)
+		}
+	}
+	sel.Set("expressions", projections)
 }
 
 func sortUpstreamByColumnLower(u []UpstreamColumn) {

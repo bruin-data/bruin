@@ -329,6 +329,9 @@ func TestSQLParserColumnLineageContractCreateAndInsert(t *testing.T) {
 		{"insert overwrite", "databricks", "INSERT OVERWRITE TABLE out.t SELECT id, amount FROM raw.orders", idAmount},
 		{"column list normalized", "snowflake", `INSERT INTO out.t (Order_Id, "total") SELECT id, amount FROM raw.orders`, []ColumnLineage{{"ORDER_ID", uc("ID", "RAW.ORDERS"), ""}, {"total", uc("AMOUNT", "RAW.ORDERS"), ""}}},
 		{"bigquery insert without into", "bigquery", "INSERT out.t (order_id, total) SELECT id, amount FROM raw.orders", renamed},
+		{"repeated projection names", "postgres", "INSERT INTO out.t (order_id, total) SELECT id, amount AS id FROM raw.orders", renamed},
+		{"with before insert and in the query", "postgres", "WITH src AS (SELECT id FROM raw.orders) INSERT INTO out.t (order_id) WITH filtered AS (SELECT id FROM src) SELECT id FROM filtered", []ColumnLineage{{"order_id", uc("id", "raw.orders"), ""}}},
+		{"table constraint in column list", "snowflake", "CREATE TABLE out.t (order_id INT, PRIMARY KEY (order_id)) AS SELECT id FROM raw.orders", []ColumnLineage{{"ORDER_ID", uc("ID", "RAW.ORDERS"), ""}}},
 	}
 	for _, tc := range dialectCases {
 		t.Run(tc.name+"/"+tc.dialect, func(t *testing.T) {
