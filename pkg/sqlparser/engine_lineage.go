@@ -253,7 +253,7 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 		// A column that can't be placed, such as one from an upstream asset that declares no
 		// columns, keeps empty upstreams instead of failing the whole query, as in sqlglot's
 		// lineage. This runs last so queries the strict passes handle keep their results.
-		lenient, lerr := sqlengine.OptimizeSafeWith(parsed, nested, d, rules, map[string]any{"validate_qualify_columns": false})
+		lenient, lerr := sqlengine.OptimizeSafeWith(parsed, nested, d, rules, map[string]any{"validate_qualify_columns": false, "allow_partial_qualification": true})
 		if lerr != nil {
 			return lineageError("Schema Error: " + oerr.Error()), nil //nolint:nilerr // reported in the response's errors field
 		}

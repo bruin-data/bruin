@@ -301,6 +301,13 @@ func TestSQLParserColumnLineageContractUnresolvedColumnsKeepOthers(t *testing.T)
 			[]ColumnLineage{{"k", []UpstreamColumn{{"k", "s.a"}, {"k", "s.b"}}, ""}},
 		},
 		{
+			"qualified column missing from schema",
+			"SELECT o.id, o.amount FROM s.orders o",
+			Schema{"s.orders": {"id": "int"}},
+			[]ColumnLineage{{"amount", uc("amount", "s.orders"), ""}, {"id", uc("id", "s.orders"), ""}},
+			[]ColumnLineage{},
+		},
+		{
 			"table missing from schema",
 			"SELECT id FROM s.does_not_exist",
 			Schema{"s.o": {"id": "int"}},
