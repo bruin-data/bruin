@@ -27,6 +27,8 @@ Bruin takes the connection from the `--connection` flag, or from `source.connect
 - If `source.connection` names a connection that doesn't exist in the selected environment, Bruin also reports a warning. This lets validation pass in environments without credentials, such as CI.
 - If the connection passed to `--connection` doesn't exist, the command fails.
 
+If a model sets `domain` and the repository has a `glossary.yml` that doesn't define that domain, Bruin reports a warning. Without a glossary file, `domain` isn't checked.
+
 **Flags:**
 
 | Flag            | Alias         | Description                                                                 |

@@ -11,6 +11,7 @@ import (
 
 	"github.com/bruin-data/bruin/pkg/config"
 	"github.com/bruin-data/bruin/pkg/git"
+	"github.com/bruin-data/bruin/pkg/glossary"
 	"github.com/bruin-data/bruin/pkg/logger"
 	"github.com/bruin-data/bruin/pkg/semanticcheck"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
@@ -164,6 +165,8 @@ type semanticCommandCatalog struct {
 	Selected    []string
 	Connections *semanticConnectionResolver
 	Prefixer    *semanticSchemaPrefixer
+	// Glossary is nil when the repository has no glossary file.
+	Glossary *glossary.Glossary
 }
 
 func (c *semanticCommandCatalog) Close() {
@@ -238,7 +241,48 @@ func loadSemanticCommandCatalog(ctx context.Context, c *cli.Command, isDebug boo
 			logger:   makeLogger(isDebug),
 		},
 		Prefixer: &semanticSchemaPrefixer{prefix: cm.SelectedEnvironment.SchemaPrefix},
+		Glossary: loadSemanticGlossary(models, glossaryRootDir(semanticPath, configFilePath)),
 	}, nil
+}
+
+// glossaryRootDir is the root of the repository holding the models, which is
+// where glossary.yml lives. Outside a git repository it falls back to the
+// directory of .bruin.yml.
+func glossaryRootDir(semanticPath, configFilePath string) string {
+	for _, p := range []string{semanticPath, filepath.Dir(semanticPath)} {
+		if repo, err := git.FindRepoFromPath(p); err == nil {
+			return repo.Path
+		}
+	}
+	return filepath.Dir(configFilePath)
+}
+
+// loadSemanticGlossary returns the glossary at root, or nil when no model sets
+// a domain or there is no glossary. A glossary that fails to parse is skipped.
+func loadSemanticGlossary(models map[string]*semantic.Model, root string) *glossary.Glossary {
+	usesDomain := false
+	for _, m := range models {
+		if m != nil && m.Domain != "" {
+			usesDomain = true
+			break
+		}
+	}
+	if !usesDomain {
+		return nil
+	}
+
+	var found *glossary.Glossary
+	for _, name := range DefaultGlossaryReader.FileNames {
+		g, err := glossary.LoadGlossaryFromFile(filepath.Join(root, name))
+		if err != nil {
+			continue
+		}
+		if found == nil {
+			found = &glossary.Glossary{}
+		}
+		found.Merge(g)
+	}
+	return found
 }
 
 func resolveSemanticConfigPath(configFilePath, pathArg string) (string, error) {
@@ -464,6 +508,9 @@ func validateSemanticCatalog(ctx context.Context, catalog *semanticCommandCatalo
 	report := &semanticValidationReport{Path: catalog.Path, Valid: true, Models: []semanticModelValidation{}}
 	for _, name := range catalog.Selected {
 		entry := validateSemanticModel(ctx, catalog, name)
+		if model := catalog.Models[name]; model != nil && model.Domain != "" && catalog.Glossary != nil && catalog.Glossary.GetDomain(model.Domain) == nil {
+			entry.Warnings = append(entry.Warnings, fmt.Sprintf("domain '%s' is not defined in the glossary", model.Domain))
+		}
 		if !entry.Valid {
 			report.Valid = false
 		}
