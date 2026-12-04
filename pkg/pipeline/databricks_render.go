@@ -8,6 +8,17 @@ import "fmt"
 // Values without template markers are left untouched, so rendering twice is a no-op for plain values.
 // Slices and maps are copied rather than mutated in place because they may be shared with pipeline defaults.
 func RenderDatabricksConfig(render RenderFunc, assetName string, cfg *DatabricksConfig) error {
+	return renderDatabricksConfig(render, assetName, cfg, true)
+}
+
+// renderDatabricksBuildTimeConfig renders the Databricks settings for a variant build. The build-time
+// renderer only knows `var` and `variant`, so run-time SQL expressions such as
+// `replace_where: "dt >= '{{ start_date }}'"` are left for RenderDatabricksConfig at run time.
+func renderDatabricksBuildTimeConfig(render RenderFunc, assetName string, cfg *DatabricksConfig) error {
+	return renderDatabricksConfig(render, assetName, cfg, false)
+}
+
+func renderDatabricksConfig(render RenderFunc, assetName string, cfg *DatabricksConfig, includeRunTimeExpressions bool) error {
 	renderField := func(field, value string) (string, error) {
 		return maybeRender(render, fmt.Sprintf("asset[%s].databricks.%s", assetName, field), value)
 	}
@@ -19,7 +30,12 @@ func RenderDatabricksConfig(render RenderFunc, assetName string, cfg *Databricks
 		{"file_format", &cfg.FileFormat},
 		{"location", &cfg.Location},
 		{"location_root", &cfg.LocationRoot},
-		{"replace_where", &cfg.ReplaceWhere},
+	}
+	if includeRunTimeExpressions {
+		fields = append(fields, struct {
+			name  string
+			value *string
+		}{"replace_where", &cfg.ReplaceWhere})
 	}
 	for _, f := range fields {
 		rendered, err := renderField(f.name, *f.value)
