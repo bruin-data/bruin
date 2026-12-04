@@ -27,7 +27,7 @@ environments:
     connections:
       postgres:
         - name: analytics_pg
-          host: dev-db.lessmore.io
+          host: dev-db.acme.io
           port: 5432
           username: !!binary YnJ1aW4=
           password: sup3r-s3cret
@@ -45,11 +45,11 @@ func TestPlanVaultMoveSortsEverySettingWrittenInTheFile(t *testing.T) {
 	t.Setenv("PG_SCHEMA", "public")
 	cfg := loadForMove(t, moveConfig)
 
-	plan, err := cfg.PlanVaultMove("dev", "analytics_pg", "op://lessmore_dev")
+	plan, err := cfg.PlanVaultMove("dev", "analytics_pg", "op://acme_dev")
 	require.NoError(t, err)
 
 	assert.Equal(t, "postgres", plan.Type)
-	assert.Equal(t, "op://lessmore_dev/dev_analytics_pg", plan.Link)
+	assert.Equal(t, "op://acme_dev/dev_analytics_pg", plan.Link)
 	assert.Equal(t, []VaultMoveSetting{
 		{Name: "host"},
 		{Name: "port"},
@@ -85,7 +85,7 @@ environments:
           service_account_file: /keys/bq.json
           location: US
 `)
-	plan, err := cfg.PlanVaultMove("dev", "bq", "op://lessmore_dev")
+	plan, err := cfg.PlanVaultMove("dev", "bq", "op://acme_dev")
 	require.NoError(t, err)
 
 	assert.Equal(t, []VaultMoveSetting{{Name: "location"}}, plan.Moves)
@@ -104,17 +104,17 @@ func TestPlanVaultMoveWarnsWhenAnotherEnvironmentUsesTheVault(t *testing.T) {
     connections:
       postgres:
         - name: analytics_pg
-          bruin_external_vault: op://lessmore_dev/prod_analytics_pg
+          bruin_external_vault: op://acme_dev/prod_analytics_pg
   staging:
     connections:
       postgres:
         - name: analytics_pg
-          bruin_external_vault: op://lessmore_staging/staging_analytics_pg
+          bruin_external_vault: op://acme_staging/staging_analytics_pg
 `)
-	plan, err := cfg.PlanVaultMove("dev", "analytics_pg", "op://lessmore_dev")
+	plan, err := cfg.PlanVaultMove("dev", "analytics_pg", "op://acme_dev")
 	require.NoError(t, err)
 	assert.Equal(t, []string{
-		"environment 'prod' also links to op://lessmore_dev, so anyone who can open this vault can read the connections of both environments",
+		"environment 'prod' also links to op://acme_dev, so anyone who can open this vault can read the connections of both environments",
 	}, plan.Warnings)
 }
 
@@ -131,7 +131,7 @@ environments:
     connections:
       postgres:
         - name: linked_pg
-          bruin_external_vault: op://lessmore_dev/dev_linked_pg
+          bruin_external_vault: op://acme_dev/dev_linked_pg
         - name: twice
           password: a
         - *shared
@@ -149,14 +149,14 @@ environments:
 	}{
 		{name: "unknown environment", env: "prod", conn: "linked_pg", vault: "op://v", err: "environment 'prod' not found"},
 		{name: "unknown connection", env: "dev", conn: "missing", vault: "op://v", err: "connection 'missing' not found in environment 'dev'"},
-		{name: "already linked", env: "dev", conn: "linked_pg", vault: "op://v", err: "it already uses op://lessmore_dev/dev_linked_pg"},
+		{name: "already linked", env: "dev", conn: "linked_pg", vault: "op://v", err: "it already uses op://acme_dev/dev_linked_pg"},
 		{name: "duplicate name", env: "dev", conn: "twice", vault: "op://v", err: "another connection in the environment has the same name"},
 		{name: "shared entry", env: "dev", conn: "shared_pg", vault: "op://v", err: sharedInFile},
 		{name: "nothing to move", env: "dev", conn: "only_bruin_settings", vault: "op://v", err: "none of its settings can be moved"},
 		{name: "Bruin Cloud", env: "dev", conn: "cloud", vault: "op://v", err: "the Bruin Cloud connection can't use bruin_external_vault"},
 		{name: "vault with an item", env: "dev", conn: "only_bruin_settings", vault: "op://v/item", err: "op://v/item/dev_only_bruin_settings would not be a valid link: not a valid 1Password reference"},
 		{name: "vault like a flag", env: "dev", conn: "only_bruin_settings", vault: "op://-v", err: "not a valid 1Password reference"},
-		{name: "no scheme", env: "dev", conn: "only_bruin_settings", vault: "lessmore_dev", err: "is not a vault reference"},
+		{name: "no scheme", env: "dev", conn: "only_bruin_settings", vault: "acme_dev", err: "is not a vault reference"},
 		{name: "unknown provider", env: "dev", conn: "only_bruin_settings", vault: "bw://v", err: `unsupported vault scheme "bw"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -197,7 +197,7 @@ environments:
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			cfg := loadForMove(t, content)
-			_, err := cfg.PlanVaultMove("dev", "pg", "op://lessmore_dev")
+			_, err := cfg.PlanVaultMove("dev", "pg", "op://acme_dev")
 			require.ErrorContains(t, err, sharedInFile)
 		})
 	}
@@ -209,7 +209,7 @@ func TestPlanVaultMoveRefusesAConfigFromTheEnvironment(t *testing.T) {
 	cfg, err := LoadFromFileOrEnv(afero.NewMemMapFs(), "/project/.bruin.yml")
 	require.NoError(t, err)
 
-	_, err = cfg.PlanVaultMove("dev", "analytics_pg", "op://lessmore_dev")
+	_, err = cfg.PlanVaultMove("dev", "analytics_pg", "op://acme_dev")
 	require.ErrorIs(t, err, errConfigFromEnvironment)
 }
 
@@ -264,7 +264,7 @@ environments:
     connections:
       postgres:
         - name: analytics_pg
-          host: dev-db.lessmore.io
+          host: dev-db.acme.io
           port: 5432
           password: sup3r-s3cret # rotated monthly
           database: analytics
@@ -292,14 +292,14 @@ func TestMoveToVaultCreatesTheItemThenLinksTheConnection(t *testing.T) {
 	t.Setenv("OTHER_PASSWORD", "other-s3cret")
 	cfg, writer := movingConfig(t, nil)
 
-	plan, err := cfg.PlanVaultMove("dev", "analytics_pg", "op://lessmore_dev")
+	plan, err := cfg.PlanVaultMove("dev", "analytics_pg", "op://acme_dev")
 	require.NoError(t, err)
 	require.NoError(t, cfg.MoveToVault(t.Context(), plan))
 
 	require.Len(t, writer.created, 1)
 	assert.Equal(t, "dev_analytics_pg", writer.created[0].title)
 	assert.Equal(t, []vaultItemField{
-		{label: "host", value: "dev-db.lessmore.io"},
+		{label: "host", value: "dev-db.acme.io"},
 		{label: "port", value: "5432"},
 		{label: "password", value: "sup3r-s3cret", secret: true},
 		{label: "database", value: "analytics"},
@@ -316,7 +316,7 @@ environments:
         - name: analytics_pg
           schema: ${PG_SCHEMA}
           max_concurrent_assets: 4
-          bruin_external_vault: op://lessmore_dev/dev_analytics_pg
+          bruin_external_vault: op://acme_dev/dev_analytics_pg
         - name: other_pg
           password: ${OTHER_PASSWORD}
 `, string(saved))
@@ -326,11 +326,11 @@ environments:
 
 func TestMoveToVaultRefusesATakenItemName(t *testing.T) {
 	t.Parallel()
-	cfg, writer := movingConfig(t, map[string]map[string]string{"op://lessmore_dev/DEV_analytics_pg": {"password": "x"}})
+	cfg, writer := movingConfig(t, map[string]map[string]string{"op://acme_dev/DEV_analytics_pg": {"password": "x"}})
 
-	plan, err := cfg.PlanVaultMove("dev", "analytics_pg", "op://lessmore_dev")
+	plan, err := cfg.PlanVaultMove("dev", "analytics_pg", "op://acme_dev")
 	require.NoError(t, err)
-	require.ErrorContains(t, cfg.MoveToVault(t.Context(), plan), "op://lessmore_dev already has an item called 'DEV_analytics_pg'")
+	require.ErrorContains(t, cfg.MoveToVault(t.Context(), plan), "op://acme_dev already has an item called 'DEV_analytics_pg'")
 
 	assert.Empty(t, writer.created)
 	saved, err := afero.ReadFile(cfg.fs, "/project/.bruin.yml")
@@ -343,11 +343,11 @@ func TestMoveToVaultLeavesTheFileWhenTheItemDoesNotMatch(t *testing.T) {
 	cfg, writer := movingConfig(t, nil)
 	writer.tamper = func(fields map[string]string) { fields["password"] = "changed" }
 
-	plan, err := cfg.PlanVaultMove("dev", "analytics_pg", "op://lessmore_dev")
+	plan, err := cfg.PlanVaultMove("dev", "analytics_pg", "op://acme_dev")
 	require.NoError(t, err)
 	err = cfg.MoveToVault(t.Context(), plan)
 	require.ErrorContains(t, err, "the new item doesn't give the same value for password")
-	require.ErrorContains(t, err, "/project/.bruin.yml was not changed, and op://lessmore_dev/dev_analytics_pg holds a copy of the moved settings")
+	require.ErrorContains(t, err, "/project/.bruin.yml was not changed, and op://acme_dev/dev_analytics_pg holds a copy of the moved settings")
 	assert.NotContains(t, err.Error(), "sup3r-s3cret")
 
 	saved, err := afero.ReadFile(cfg.fs, "/project/.bruin.yml")
@@ -362,7 +362,7 @@ func TestMoveToVaultLeavesAFileChangedBeforeOrDuringTheMove(t *testing.T) {
 	t.Run("before", func(t *testing.T) {
 		t.Parallel()
 		cfg, writer := movingConfig(t, nil)
-		plan, err := cfg.PlanVaultMove("dev", "analytics_pg", "op://lessmore_dev")
+		plan, err := cfg.PlanVaultMove("dev", "analytics_pg", "op://acme_dev")
 		require.NoError(t, err)
 		require.NoError(t, afero.WriteFile(cfg.fs, "/project/.bruin.yml", []byte(edited), 0o600))
 
@@ -379,12 +379,12 @@ func TestMoveToVaultLeavesAFileChangedBeforeOrDuringTheMove(t *testing.T) {
 		writer.tamper = func(map[string]string) {
 			require.NoError(t, afero.WriteFile(cfg.fs, "/project/.bruin.yml", []byte(edited), 0o600))
 		}
-		plan, err := cfg.PlanVaultMove("dev", "analytics_pg", "op://lessmore_dev")
+		plan, err := cfg.PlanVaultMove("dev", "analytics_pg", "op://acme_dev")
 		require.NoError(t, err)
 
 		err = cfg.MoveToVault(t.Context(), plan)
 		require.ErrorContains(t, err, "the config file changed since it was read")
-		require.ErrorContains(t, err, "op://lessmore_dev/dev_analytics_pg holds a copy of the moved settings")
+		require.ErrorContains(t, err, "op://acme_dev/dev_analytics_pg holds a copy of the moved settings")
 		saved, err := afero.ReadFile(cfg.fs, "/project/.bruin.yml")
 		require.NoError(t, err)
 		assert.Equal(t, edited, string(saved))
@@ -394,7 +394,7 @@ func TestMoveToVaultLeavesAFileChangedBeforeOrDuringTheMove(t *testing.T) {
 func TestMoveToVaultRefusesAPlanWithoutValues(t *testing.T) {
 	t.Parallel()
 	cfg, writer := movingConfig(t, nil)
-	plan := &VaultMovePlan{Environment: "dev", Name: "analytics_pg", Type: "postgres", Link: "op://lessmore_dev/dev_analytics_pg", Moves: []VaultMoveSetting{{Name: "password"}}}
+	plan := &VaultMovePlan{Environment: "dev", Name: "analytics_pg", Type: "postgres", Link: "op://acme_dev/dev_analytics_pg", Moves: []VaultMoveSetting{{Name: "password"}}}
 
 	require.ErrorContains(t, cfg.MoveToVault(t.Context(), plan), "the plan has no values to move")
 	assert.Empty(t, writer.created)
@@ -405,7 +405,7 @@ func TestMoveToVaultNeedsAProviderThatCreatesItems(t *testing.T) {
 	cfg, _ := movingConfig(t, nil)
 	cfg.vaultFetcher = vaultProviders{"op": fakeProvider{}}
 
-	plan, err := cfg.PlanVaultMove("dev", "analytics_pg", "op://lessmore_dev")
+	plan, err := cfg.PlanVaultMove("dev", "analytics_pg", "op://acme_dev")
 	require.NoError(t, err)
 	require.ErrorContains(t, cfg.MoveToVault(t.Context(), plan), "items can't be created in op:// vaults yet")
 }
@@ -448,7 +448,7 @@ func TestPlanVaultMoveAttachesKeyFiles(t *testing.T) {
 	t.Parallel()
 	cfg := keyFileProject(t, []byte(`{"type":"service_account"}`))
 
-	plan, err := cfg.PlanVaultMove("dev", "bq", "op://lessmore_dev")
+	plan, err := cfg.PlanVaultMove("dev", "bq", "op://acme_dev")
 	require.NoError(t, err)
 	assert.Equal(t, []VaultMoveSetting{
 		{Name: "project_id"},
@@ -477,7 +477,7 @@ func TestPlanVaultMoveKeepsKeyFilesItCannotAttach(t *testing.T) {
 			if name == "a folder" {
 				require.NoError(t, cfg.fs.MkdirAll(projectPath(t, "keys", "bq.json"), 0o755))
 			}
-			plan, err := cfg.PlanVaultMove("dev", "bq", "op://lessmore_dev")
+			plan, err := cfg.PlanVaultMove("dev", "bq", "op://acme_dev")
 			require.NoError(t, err)
 			assert.Equal(t, []VaultMoveSetting{{Name: "service_account_file", Reason: tc.reason}}, plan.Stays)
 			assert.Empty(t, plan.uploads)
@@ -489,7 +489,7 @@ func TestPlanVaultMoveKeepsAKeyFileFromAnEnvironmentVariable(t *testing.T) {
 	t.Parallel()
 	cfg := keyFileProject(t, nil)
 
-	plan, err := cfg.PlanVaultMove("dev", "sf", "op://lessmore_dev")
+	plan, err := cfg.PlanVaultMove("dev", "sf", "op://acme_dev")
 	require.NoError(t, err)
 	assert.Equal(t, []VaultMoveSetting{{Name: "private_key_path", Reason: "it makes Bruin use a file, folder or login on this machine"}}, plan.Stays)
 	assert.Empty(t, plan.uploads)
@@ -502,7 +502,7 @@ func TestMoveToVaultAttachesTheKeyFileAndDropsItsPath(t *testing.T) {
 	cfg.vaultFetcher = vaultProviders{"op": writer}
 	cfg.previewCache = memoryPreviewCache()
 
-	plan, err := cfg.PlanVaultMove("dev", "bq", "op://lessmore_dev")
+	plan, err := cfg.PlanVaultMove("dev", "bq", "op://acme_dev")
 	require.NoError(t, err)
 	require.NoError(t, cfg.MoveToVault(t.Context(), plan))
 
@@ -521,7 +521,7 @@ environments:
     connections:
       google_cloud_platform:
         - name: bq
-          bruin_external_vault: op://lessmore_dev/dev_bq
+          bruin_external_vault: op://acme_dev/dev_bq
       snowflake:
         - name: sf
           account: acme
@@ -568,20 +568,20 @@ environments:
 	cfg, err := LoadFromFileOrEnv(fs, "/project/.bruin.yml")
 	require.NoError(t, err)
 
-	plan, err := cfg.PlanVaultMove("dev", "pay", "op://lessmore_dev")
+	plan, err := cfg.PlanVaultMove("dev", "pay", "op://acme_dev")
 	require.NoError(t, err)
 	assert.Equal(t, "client.pem", plan.uploads["cert_path"].name)
 	assert.Equal(t, "key_path.pem", plan.uploads["key_path"].name, "a second client.pem gets the setting's name")
 
-	plan, err = cfg.PlanVaultMove("dev", "bq", "op://lessmore_dev")
+	plan, err = cfg.PlanVaultMove("dev", "bq", "op://acme_dev")
 	require.NoError(t, err)
 	assert.Equal(t, "service_account_file.json", plan.uploads["service_account_file"].name, "a name a reference can't hold gets the setting's name")
 
-	plan, err = cfg.PlanVaultMove("dev", "odd", "op://lessmore_dev")
+	plan, err = cfg.PlanVaultMove("dev", "odd", "op://acme_dev")
 	require.NoError(t, err)
 	assert.Equal(t, "service_account_file", plan.uploads["service_account_file"].name, "an extension a reference can't hold is dropped")
 
-	plan, err = cfg.PlanVaultMove("dev", "clash", "op://lessmore_dev")
+	plan, err = cfg.PlanVaultMove("dev", "clash", "op://acme_dev")
 	require.NoError(t, err)
 	assert.Equal(t, "key_path.pem", plan.uploads["cert_path"].name)
 	assert.Equal(t, "key_path_2.pem", plan.uploads["key_path"].name, "a fallback name another file has is numbered")
@@ -612,12 +612,12 @@ environments:
 	cfg, err := LoadFromFileOrEnv(fs, "/project/.bruin.yml")
 	require.NoError(t, err)
 
-	plan, err := cfg.PlanVaultMove("dev", "pay", "op://lessmore_dev")
+	plan, err := cfg.PlanVaultMove("dev", "pay", "op://acme_dev")
 	require.NoError(t, err)
 	assert.Equal(t, []VaultMoveSetting{{Name: "key_path", Reason: "keys/client.pem is a relative path that Bruin reads from where it runs, so the key file can't be attached; write it as an absolute path to move it"}}, plan.Stays)
 	assert.Empty(t, plan.uploads)
 
-	plan, err = cfg.PlanVaultMove("dev", "sf", "op://lessmore_dev")
+	plan, err = cfg.PlanVaultMove("dev", "sf", "op://acme_dev")
 	require.NoError(t, err)
 	assert.Equal(t, projectPath(t, "keys", "rsa_key.p8"), plan.uploads["private_key_path"].path, "a path the loader resolves is attached from there")
 }
@@ -630,7 +630,7 @@ func TestMoveToVaultLeavesTheFileWhenTheAttachedKeyDoesNotMatch(t *testing.T) {
 	cfg.vaultFetcher = vaultProviders{"op": writer}
 	cfg.previewCache = memoryPreviewCache()
 
-	plan, err := cfg.PlanVaultMove("dev", "bq", "op://lessmore_dev")
+	plan, err := cfg.PlanVaultMove("dev", "bq", "op://acme_dev")
 	require.NoError(t, err)
 	err = cfg.MoveToVault(t.Context(), plan)
 	require.ErrorContains(t, err, "the new item doesn't give the same value for service_account_file")

@@ -39,7 +39,7 @@ func MoveConnectionToVault() *cli.Command {
 			},
 			&cli.StringFlag{
 				Name:     "vault",
-				Usage:    "the vault to create the item in, such as op://lessmore_dev",
+				Usage:    "the vault to create the item in, such as op://acme_dev",
 				Required: true,
 			},
 			&cli.BoolFlag{
