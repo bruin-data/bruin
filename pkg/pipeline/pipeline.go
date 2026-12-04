@@ -4217,10 +4217,16 @@ func mergeStarRocksDefaults(target *StarRocksConfig, defaults StarRocksConfig) {
 	if len(target.Keys) == 0 && len(defaults.Keys) > 0 {
 		target.Keys = append([]string(nil), defaults.Keys...)
 	}
-	if len(target.DistributedBy) == 0 && len(defaults.DistributedBy) > 0 {
+	// Random distribution takes no hash columns, so an asset that picks one layout does not
+	// inherit the other's settings and fail validation.
+	assetPicksRandom := strings.EqualFold(strings.TrimSpace(target.DistributedType), "random")
+	assetSetsHashColumns := len(target.DistributedBy) > 0
+	if !assetSetsHashColumns && !assetPicksRandom && len(defaults.DistributedBy) > 0 {
 		target.DistributedBy = append([]string(nil), defaults.DistributedBy...)
 	}
-	applyStringDefault(&target.DistributedType, defaults.DistributedType)
+	if !assetSetsHashColumns || !strings.EqualFold(strings.TrimSpace(defaults.DistributedType), "random") {
+		applyStringDefault(&target.DistributedType, defaults.DistributedType)
+	}
 	if target.Buckets == 0 {
 		target.Buckets = defaults.Buckets
 	}

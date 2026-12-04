@@ -75,6 +75,24 @@ default:
 		assert.Contains(t, issues[0].Description, `aggregation method for value column "revenue"`)
 	})
 
+	t.Run("random distribution asset overriding pipeline hash default passes lint", func(t *testing.T) {
+		t.Parallel()
+		p := &pipeline.Pipeline{DefaultValues: &pipeline.DefaultValues{
+			StarRocks: pipeline.StarRocksConfig{DistributedBy: []string{"tenant_id"}},
+		}}
+		asset := &pipeline.Asset{
+			Name:            "analytics.logs",
+			Type:            pipeline.AssetTypeStarRocksQuery,
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable},
+			StarRocks:       pipeline.StarRocksConfig{DistributedType: "random"},
+		}
+		asset, err := (&pipeline.Builder{}).SetupDefaultsFromPipeline(t.Context(), asset, p)
+		require.NoError(t, err)
+		issues, err := EnsureStarRocksTableOptionsAreValid(t.Context(), p, asset)
+		require.NoError(t, err)
+		assert.Empty(t, issues)
+	})
+
 	t.Run("invalid starrocks options caught by lint", func(t *testing.T) {
 		t.Parallel()
 		asset := &pipeline.Asset{

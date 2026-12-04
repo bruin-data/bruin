@@ -331,3 +331,55 @@ func TestPipelineStarRocksLayoutDefaultsYieldToAssetMaterializationAliases(t *te
 		assert.Equal(t, []string{"tenant_id"}, got.StarRocks.DistributedBy)
 	})
 }
+
+func TestPipelineStarRocksRandomDistributionOverridesDefaults(t *testing.T) {
+	t.Parallel()
+
+	t.Run("asset random distribution skips inherited hash columns", func(t *testing.T) {
+		t.Parallel()
+		p := &pipeline.Pipeline{DefaultValues: &pipeline.DefaultValues{
+			StarRocks: pipeline.StarRocksConfig{DistributedBy: []string{"tenant_id"}, DistributedType: "hash", Buckets: 8},
+		}}
+		asset := &pipeline.Asset{
+			Type:            pipeline.AssetTypeStarRocksQuery,
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable},
+			StarRocks:       pipeline.StarRocksConfig{DistributedType: "RANDOM"},
+		}
+		got, err := (&pipeline.Builder{}).SetupDefaultsFromPipeline(t.Context(), asset, p)
+		require.NoError(t, err)
+		assert.Empty(t, got.StarRocks.DistributedBy)
+		assert.Equal(t, "RANDOM", got.StarRocks.DistributedType)
+		assert.Equal(t, 8, got.StarRocks.Buckets)
+	})
+
+	t.Run("asset hash columns skip inherited random distribution", func(t *testing.T) {
+		t.Parallel()
+		p := &pipeline.Pipeline{DefaultValues: &pipeline.DefaultValues{
+			StarRocks: pipeline.StarRocksConfig{DistributedType: "random"},
+		}}
+		asset := &pipeline.Asset{
+			Type:            pipeline.AssetTypeStarRocksQuery,
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable},
+			StarRocks:       pipeline.StarRocksConfig{DistributedBy: []string{"account_id"}},
+		}
+		got, err := (&pipeline.Builder{}).SetupDefaultsFromPipeline(t.Context(), asset, p)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"account_id"}, got.StarRocks.DistributedBy)
+		assert.Empty(t, got.StarRocks.DistributedType)
+	})
+
+	t.Run("asset without distribution inherits both", func(t *testing.T) {
+		t.Parallel()
+		p := &pipeline.Pipeline{DefaultValues: &pipeline.DefaultValues{
+			StarRocks: pipeline.StarRocksConfig{DistributedBy: []string{"tenant_id"}, DistributedType: "hash"},
+		}}
+		asset := &pipeline.Asset{
+			Type:            pipeline.AssetTypeStarRocksQuery,
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable},
+		}
+		got, err := (&pipeline.Builder{}).SetupDefaultsFromPipeline(t.Context(), asset, p)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"tenant_id"}, got.StarRocks.DistributedBy)
+		assert.Equal(t, "hash", got.StarRocks.DistributedType)
+	})
+}
