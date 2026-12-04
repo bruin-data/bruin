@@ -241,15 +241,23 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 	aligned := alignSchemaCasing(schema, parsed)
 	nested := schemaDictToSchemaObject(aligned)
 
-	optimized, oerr := sqlengine.OptimizeSafe(parsed, nested, d, []sqlengine.OptimizerRule{
+	rules := []sqlengine.OptimizerRule{
 		sqlengine.RuleQualify, sqlengine.RuleUnnestSubqueries, sqlengine.RuleMergeSubqueries, sqlengine.RuleAnnotateTypes,
-	})
+	}
+	optimized, oerr := sqlengine.OptimizeSafe(parsed, nested, d, rules)
 	if oerr != nil {
 		base, _ := getDialect("")
 		optimized, oerr = sqlengine.OptimizeSafe(parsed, nested, base, nil)
-		if oerr != nil {
+	}
+	if oerr != nil {
+		// A column that can't be placed, such as one from an upstream asset that declares no
+		// columns, keeps empty upstreams instead of failing the whole query, as in sqlglot's
+		// lineage. This runs last so queries the strict passes handle keep their results.
+		lenient, lerr := sqlengine.OptimizeSafeWith(parsed, nested, d, rules, map[string]any{"validate_qualify_columns": false})
+		if lerr != nil {
 			return lineageError("Schema Error: " + oerr.Error()), nil //nolint:nilerr // reported in the response's errors field
 		}
+		optimized = lenient
 	}
 
 	cols, cerr := extractColumns(optimized)
