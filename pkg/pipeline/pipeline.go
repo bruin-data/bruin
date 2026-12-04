@@ -555,7 +555,7 @@ type NotificationCommon struct {
 }
 
 type SlackNotification struct {
-	Channel            string `json:"channel"`
+	Channel            string `yaml:"channel" json:"channel"`
 	NotificationCommon `yaml:",inline" json:",inline" mapstructure:",inline"`
 }
 
@@ -2454,7 +2454,7 @@ func LoadMacrosFromPath(macrosPath string, fs afero.Fs) ([]Macro, error) {
 	return LoadMacros(fs, macrosPath, true)
 }
 
-type MetadataPush struct {
+type MetadataPush struct { //nolint:recvcheck
 	Global   bool `json:"-"`
 	BigQuery bool `json:"bigquery" yaml:"bigquery" mapstructure:"bigquery"`
 }
@@ -2465,7 +2465,7 @@ func (mp *MetadataPush) HasAnyEnabled() bool {
 
 type Macro string
 
-type CatchupMode string
+type CatchupMode string //nolint:recvcheck
 
 const (
 	CatchupNone   CatchupMode = ""
@@ -2525,7 +2525,7 @@ func normalizeCatchupString(s string) CatchupMode {
 // renderPipelineStrings visitor in pkg/pipeline/variant.go so variant
 // materialization picks it up. The TestVariantVisitorCoversStringFields test
 // guards against silently regressing this.
-type Pipeline struct {
+type Pipeline struct { //nolint:recvcheck
 	LegacyID           string                 `json:"legacy_id" yaml:"id,omitempty" mapstructure:"id"`
 	Name               string                 `json:"name" yaml:"name,omitempty" mapstructure:"name"`
 	Tags               EmptyStringArray       `json:"tags" yaml:"tags,omitempty" mapstructure:"tags"`
@@ -2596,7 +2596,7 @@ func (p *Pipeline) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-type DefaultValues struct {
+type DefaultValues struct { //nolint:recvcheck
 	Type              string                 `json:"type" yaml:"type" mapstructure:"type"`
 	Description       string                 `json:"description,omitempty" yaml:"description,omitempty" mapstructure:"description"`
 	StartDate         string                 `json:"start_date,omitempty" yaml:"start_date,omitempty" mapstructure:"start_date"`
