@@ -448,7 +448,38 @@ func convertUnitTestExpected(e unitTestExpected) UnitTestExpected {
 }
 
 type athena struct {
-	QueryResultsPath string `yaml:"query_results_path"`
+	Location         string            `yaml:"location"`
+	QueryResultsPath string            `yaml:"query_results_path"`
+	TableType        string            `yaml:"table_type"`
+	Format           string            `yaml:"format"`
+	WriteCompression string            `yaml:"write_compression"`
+	PartitionedBy    []string          `yaml:"partitioned_by"`
+	BucketedBy       []string          `yaml:"bucketed_by"`
+	BucketCount      int               `yaml:"bucket_count"`
+	TableProperties  map[string]string `yaml:"table_properties"`
+	Workgroup        string            `yaml:"workgroup"`
+	Optimize         *bool             `yaml:"optimize"`
+	Vacuum           *bool             `yaml:"vacuum"`
+}
+
+func (a athena) toConfig() AthenaConfig {
+	loc := a.Location
+	if loc == "" {
+		loc = a.QueryResultsPath
+	}
+	return AthenaConfig{
+		Location:         loc,
+		TableType:        a.TableType,
+		Format:           a.Format,
+		WriteCompression: a.WriteCompression,
+		PartitionedBy:    a.PartitionedBy,
+		BucketedBy:       a.BucketedBy,
+		BucketCount:      a.BucketCount,
+		TableProperties:  a.TableProperties,
+		Workgroup:        a.Workgroup,
+		Optimize:         a.Optimize,
+		Vacuum:           a.Vacuum,
+	}
 }
 
 type doris struct {
@@ -700,7 +731,7 @@ func taskDefinitionToAsset(definition taskDefinition) (*Asset, error) {
 		CustomChecks:    make([]CustomCheck, len(definition.CustomChecks)),
 		Hooks:           definition.Hooks,
 		Snowflake:       definition.Snowflake,
-		Athena:          AthenaConfig{Location: definition.Athena.QueryResultsPath},
+		Athena:          definition.Athena.toConfig(),
 		BigQuery:        definition.BigQuery,
 		Databricks:      definition.Databricks,
 		DuckDB:          definition.DuckDB,
