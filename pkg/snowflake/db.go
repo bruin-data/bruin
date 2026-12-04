@@ -613,6 +613,8 @@ func (db *DB) existingObject(ctx context.Context, asset *pipeline.Asset) (fqn st
 		objectType = "TABLE"
 	case "VIEW":
 		materializationType = pipeline.MaterializationTypeView
+	case "DYNAMIC TABLE":
+		materializationType = pipeline.MaterializationTypeDynamicTable
 	default:
 		materializationType = pipeline.MaterializationTypeNone
 	}

@@ -447,12 +447,6 @@ func convertUnitTestExpected(e unitTestExpected) UnitTestExpected {
 	return out
 }
 
-type snowflake struct {
-	Warehouse      string `yaml:"warehouse"`
-	ExternalVolume string `yaml:"external_volume"`
-	BaseLocation   string `yaml:"base_location"`
-}
-
 type athena struct {
 	QueryResultsPath string `yaml:"query_results_path"`
 }
@@ -502,7 +496,7 @@ type taskDefinition struct {
 	UnitTests             []unitTest          `yaml:"unit_tests"`
 	Hooks                 Hooks               `yaml:"hooks"`
 	Tags                  []string            `yaml:"tags"`
-	Snowflake             snowflake           `yaml:"snowflake"`
+	Snowflake             SnowflakeConfig     `yaml:"snowflake"`
 	Athena                athena              `yaml:"athena"`
 	BigQuery              BigQueryConfig      `yaml:"bigquery"`
 	ClickHouse            ClickHouseConfig    `yaml:"clickhouse"`
@@ -711,14 +705,10 @@ func taskDefinitionToAsset(definition taskDefinition) (*Asset, error) {
 		Columns:         columns,
 		CustomChecks:    make([]CustomCheck, len(definition.CustomChecks)),
 		Hooks:           definition.Hooks,
-		Snowflake: SnowflakeConfig{
-			Warehouse:      definition.Snowflake.Warehouse,
-			ExternalVolume: definition.Snowflake.ExternalVolume,
-			BaseLocation:   definition.Snowflake.BaseLocation,
-		},
-		Athena:     AthenaConfig{Location: definition.Athena.QueryResultsPath},
-		BigQuery:   definition.BigQuery,
-		ClickHouse: definition.ClickHouse,
+		Snowflake:       definition.Snowflake,
+		Athena:          AthenaConfig{Location: definition.Athena.QueryResultsPath},
+		BigQuery:        definition.BigQuery,
+		ClickHouse:      definition.ClickHouse,
 		Doris: DorisConfig{
 			TableModel:    definition.Doris.TableModel,
 			DistributedBy: definition.Doris.DistributedBy,
