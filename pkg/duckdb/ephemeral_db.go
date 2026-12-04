@@ -408,6 +408,36 @@ func (e *EphemeralConnection) QueryContext(ctx context.Context, queryStr string,
 	}
 	defer cleanup()
 
+	return queryADBC(ctx, conn, queryStr, args...)
+}
+
+// QueryContextWithSetup runs setup statements (an asset's SessionPreamble, e.g. ATTACH)
+// and then the query on one session, so the query can use what the setup attached or set.
+//
+//nolint:ireturn
+func (e *EphemeralConnection) QueryContextWithSetup(ctx context.Context, setup, queryStr string, args ...any) (Rows, error) {
+	// Pass the setup too, so an ATTACH in it gets a per-operation instance.
+	conn, cleanup, err := e.openADBC(ctx, setup+"\n"+queryStr)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+
+	statements, err := splitStatements(setup)
+	if err != nil {
+		return nil, err
+	}
+	for _, statement := range statements {
+		if err := execADBCStatement(ctx, conn, statement); err != nil {
+			return nil, transactionError(err)
+		}
+	}
+
+	return queryADBC(ctx, conn, queryStr, args...)
+}
+
+//nolint:ireturn
+func queryADBC(ctx context.Context, conn adbc.Connection, queryStr string, args ...any) (Rows, error) {
 	stmt, err := conn.NewStatement()
 	if err != nil {
 		return nil, err
