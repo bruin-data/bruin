@@ -354,6 +354,160 @@ func TestSQLParserColumnLineageContractCreateAndInsert(t *testing.T) {
 	}
 }
 
+// A MERGE writes the values of its UPDATE SET and INSERT ... VALUES clauses into the target's
+// columns. A script's lineage is that of its last statement that is a query or writes one.
+func TestSQLParserColumnLineageContractMergeAndScripts(t *testing.T) {
+	schema := Schema{"raw.orders": {"id": "int", "amount": "int", "status": "varchar"}, "raw.adjustments": {"amount": "int"}, "out.t": {"id": "int", "amount": "int", "updates": "int"}}
+	merged := []ColumnLineage{
+		{"amount", []UpstreamColumn{{"amount", "out.t"}, {"amount", "raw.orders"}}, ""},
+		{"id", uc("id", "raw.orders"), ""},
+		{"updates", uc("updates", "out.t"), ""},
+	}
+	joinKeys := []ColumnLineage{{"id", []UpstreamColumn{{"id", "out.t"}, {"id", "raw.orders"}}, ""}}
+	cases := []struct {
+		name, query      string
+		want, wantNonSel []ColumnLineage
+	}{
+		{
+			"merge update and insert",
+			"MERGE INTO out.t USING raw.orders s ON t.id = s.id WHEN MATCHED THEN UPDATE SET amount = t.amount + s.amount, updates = t.updates + 1 WHEN NOT MATCHED THEN INSERT (id, amount, updates) VALUES (s.id, s.amount, 0)",
+			merged, joinKeys,
+		},
+		{
+			// An inserted row only exists in the source, so its bare columns are the source's.
+			"merge insert with bare columns",
+			"MERGE INTO out.t USING raw.orders s ON t.id = s.id WHEN NOT MATCHED THEN INSERT (id, amount) VALUES (id, amount)",
+			[]ColumnLineage{{"amount", uc("amount", "raw.orders"), ""}, {"id", uc("id", "raw.orders"), ""}},
+			joinKeys,
+		},
+		{
+			"merge from subquery",
+			"MERGE INTO out.t AS t USING (SELECT id, SUM(amount) AS total FROM raw.orders GROUP BY id) AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET amount = s.total WHEN NOT MATCHED THEN INSERT (id, amount) VALUES (s.id, s.total)",
+			[]ColumnLineage{{"amount", uc("amount", "raw.orders"), ""}, {"id", uc("id", "raw.orders"), ""}},
+			joinKeys,
+		},
+	}
+	upper := func(cols []ColumnLineage) []ColumnLineage {
+		out := make([]ColumnLineage, len(cols))
+		for i, c := range cols {
+			ups := make([]UpstreamColumn, len(c.Upstream))
+			for j, u := range c.Upstream {
+				ups[j] = UpstreamColumn{strings.ToUpper(u.Column), strings.ToUpper(u.Table)}
+			}
+			out[i] = ColumnLineage{strings.ToUpper(c.Name), ups, c.Type}
+		}
+		return out
+	}
+	check := func(t *testing.T, query, dialect string, want, wantNonSel []ColumnLineage) {
+		t.Helper()
+		got, err := sharedSQLParser.ColumnLineage(query, dialect, schema)
+		require.NoError(t, err)
+		// Types are covered elsewhere and are spelled differently per dialect.
+		for i := range got.Columns {
+			got.Columns[i].Type = ""
+		}
+		if uppercasesIdentifiers(dialect) {
+			want, wantNonSel = upper(want), upper(wantNonSel)
+		}
+		require.Equal(t, &Lineage{Columns: want, NonSelectedColumns: wantNonSel, Errors: []string{}}, got)
+	}
+	for _, tc := range cases {
+		for _, dialect := range contractDialects {
+			t.Run(tc.name+"/"+dialect, func(t *testing.T) { check(t, tc.query, dialect, tc.want, tc.wantNonSel) })
+		}
+	}
+
+	dialectCases := []struct {
+		name, dialect, query string
+		want, wantNonSel     []ColumnLineage
+	}{
+		{
+			"merge with delete by source", "bigquery",
+			"MERGE out.t AS t USING raw.orders AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET t.amount = s.amount WHEN NOT MATCHED THEN INSERT (id, amount) VALUES (s.id, s.amount) WHEN NOT MATCHED BY SOURCE THEN DELETE",
+			[]ColumnLineage{{"amount", uc("amount", "raw.orders"), ""}, {"id", uc("id", "raw.orders"), ""}},
+			joinKeys,
+		},
+		{
+			"merge not matched by source", "bigquery",
+			"MERGE out.t AS t USING raw.orders AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET amount = s.amount WHEN NOT MATCHED BY SOURCE THEN UPDATE SET amount = updates",
+			[]ColumnLineage{{"amount", []UpstreamColumn{{"amount", "raw.orders"}, {"updates", "out.t"}}, ""}},
+			joinKeys,
+		},
+		{
+			// Clause conditions, including a DELETE's, decide which rows are written.
+			"merge clause conditions", "snowflake",
+			"MERGE INTO out.t USING raw.orders s ON t.id = s.id WHEN MATCHED AND s.status = 'paid' THEN UPDATE SET amount = s.amount WHEN MATCHED AND s.status = 'void' THEN DELETE WHEN NOT MATCHED AND amount > 0 THEN INSERT (id, amount) VALUES (id, amount)",
+			[]ColumnLineage{{"amount", uc("amount", "raw.orders"), ""}, {"id", uc("id", "raw.orders"), ""}},
+			[]ColumnLineage{{"amount", uc("amount", "raw.orders"), ""}, {"id", []UpstreamColumn{{"id", "out.t"}, {"id", "raw.orders"}}, ""}, {"status", uc("status", "raw.orders"), ""}},
+		},
+		{"declared variables are not columns", "bigquery", "DECLARE since DATE DEFAULT CURRENT_DATE(); DECLARE a, B INT64 DEFAULT 1; SELECT id + b AS id, since AS as_of FROM raw.orders WHERE since < CURRENT_DATE() AND amount > A", []ColumnLineage{{"as_of", []UpstreamColumn{}, ""}, {"id", uc("id", "raw.orders"), ""}}, []ColumnLineage{{"amount", uc("amount", "raw.orders"), ""}}},
+		// BigQuery resolves a name that is both a variable and a column to the column, and the
+		// column a statement writes is never a variable.
+		{"declared name that is a column", "bigquery", "DECLARE id INT64 DEFAULT 1; SELECT id FROM raw.orders", []ColumnLineage{{"id", uc("id", "raw.orders"), ""}}, []ColumnLineage{}},
+		{
+			"declared name written by merge", "bigquery",
+			"DECLARE bonus INT64 DEFAULT 1; MERGE out.t AS t USING raw.orders AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET bonus = s.amount + bonus",
+			[]ColumnLineage{{"bonus", uc("amount", "raw.orders"), ""}},
+			joinKeys,
+		},
+		{
+			// A query nested in a clause resolves its columns against its own sources.
+			"merge value from nested query", "postgres",
+			"MERGE INTO out.t USING raw.orders s ON t.id = s.id WHEN NOT MATCHED THEN INSERT (id, amount) VALUES (id, (SELECT MAX(amount) FROM raw.adjustments))",
+			[]ColumnLineage{{"amount", uc("amount", "raw.adjustments"), ""}, {"id", uc("id", "raw.orders"), ""}},
+			joinKeys,
+		},
+		{
+			// Star actions write each source column to the target column of the same name.
+			"merge insert all by name", "snowflake",
+			"MERGE INTO out.t USING raw.orders s ON t.id = s.id WHEN MATCHED THEN UPDATE SET amount = s.amount WHEN NOT MATCHED THEN INSERT ALL BY NAME",
+			[]ColumnLineage{{"amount", uc("amount", "raw.orders"), ""}, {"id", uc("id", "raw.orders"), ""}, {"status", uc("status", "raw.orders"), ""}},
+			joinKeys,
+		},
+		{
+			"merge update and insert star", "databricks",
+			"MERGE INTO out.t USING raw.orders s ON t.id = s.id WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",
+			[]ColumnLineage{{"amount", uc("amount", "raw.orders"), ""}, {"id", uc("id", "raw.orders"), ""}, {"status", uc("status", "raw.orders"), ""}},
+			joinKeys,
+		},
+		{
+			// A source alias's column list renames the source's columns.
+			"merge insert all by name alias columns", "snowflake",
+			"MERGE INTO out.t USING (SELECT id, amount FROM raw.orders) AS s(k, v) ON t.id = s.k WHEN NOT MATCHED THEN INSERT ALL BY NAME",
+			[]ColumnLineage{{"k", uc("id", "raw.orders"), ""}, {"v", uc("amount", "raw.orders"), ""}},
+			joinKeys,
+		},
+		{"declare then select", "bigquery", "DECLARE since DATE DEFAULT CURRENT_DATE(); SELECT id, amount FROM raw.orders", []ColumnLineage{{"amount", uc("amount", "raw.orders"), ""}, {"id", uc("id", "raw.orders"), ""}}, []ColumnLineage{}},
+		{"transaction", "snowflake", "BEGIN; DELETE FROM out.t WHERE id > 1; INSERT INTO out.t (id, amount) SELECT id, amount FROM raw.orders; COMMIT;", []ColumnLineage{{"amount", uc("amount", "raw.orders"), ""}, {"id", uc("id", "raw.orders"), ""}}, []ColumnLineage{}},
+		{"merge in script", "postgres", "DELETE FROM out.t WHERE id < 0; MERGE INTO out.t USING raw.orders s ON t.id = s.id WHEN NOT MATCHED THEN INSERT (id) VALUES (s.id)", []ColumnLineage{{"id", uc("id", "raw.orders"), ""}}, joinKeys},
+		{"insert with two with clauses in script", "postgres", "DELETE FROM out.t; WITH src AS (SELECT id FROM raw.orders) INSERT INTO out.t (id) WITH filtered AS (SELECT id FROM src) SELECT id FROM filtered", []ColumnLineage{{"id", uc("id", "raw.orders"), ""}}, []ColumnLineage{}},
+		{"ctas after setup", "bigquery", "SET @@query_label = 'x'; CREATE OR REPLACE TABLE out.t AS SELECT id FROM raw.orders", []ColumnLineage{{"id", uc("id", "raw.orders"), ""}}, []ColumnLineage{}},
+	}
+	for _, tc := range dialectCases {
+		t.Run(tc.name+"/"+tc.dialect, func(t *testing.T) { check(t, tc.query, tc.dialect, tc.want, tc.wantNonSel) })
+	}
+
+	// Quoted source names keep their spelling, which Snowflake doesn't uppercase.
+	quoted, err := sharedSQLParser.ColumnLineage(`MERGE INTO out.t USING (SELECT id AS "Key", amount AS "Total" FROM raw.orders) s ON t.id = s."Key" WHEN NOT MATCHED THEN INSERT ALL BY NAME`, "snowflake", schema)
+	require.NoError(t, err)
+	require.Equal(t, []ColumnLineage{{"Key", uc("ID", "RAW.ORDERS"), "INT"}, {"Total", uc("AMOUNT", "RAW.ORDERS"), "INT"}}, quoted.Columns)
+
+	// A MERGE that assigns no values, one whose star action can't be expanded, and a script with
+	// no query have no lineage.
+	for _, tc := range []struct{ dialect, query string }{
+		{"postgres", "MERGE INTO out.t USING raw.orders s ON t.id = s.id WHEN MATCHED THEN DELETE"},
+		// A star action over a source whose columns are unknown would give partial lineage.
+		{"databricks", "MERGE INTO out.t USING raw.unknown s ON t.id = s.id WHEN MATCHED THEN UPDATE SET amount = s.amount WHEN NOT MATCHED THEN INSERT *"},
+		// INSERT ROW writes by the target's column order, which the schema doesn't keep.
+		{"bigquery", "MERGE out.t AS t USING (SELECT id, amount FROM raw.orders) AS s ON t.id = s.id WHEN NOT MATCHED THEN INSERT ROW"},
+		{"postgres", "CREATE TABLE out.t (id INT); INSERT INTO out.t VALUES (1)"},
+	} {
+		got, err := sharedSQLParser.ColumnLineage(tc.query, tc.dialect, schema)
+		require.NoError(t, err)
+		require.Equal(t, &Lineage{Columns: []ColumnLineage{}, NonSelectedColumns: []ColumnLineage{}, Errors: []string{"Failed to parse query"}}, got)
+	}
+}
+
 func TestSQLParserColumnLineageContractBoundaryAndInvalidInputs(t *testing.T) {
 	parser, err := NewSQLParserCached()
 	require.NoError(t, err)
@@ -383,10 +537,10 @@ func TestSQLParserColumnLineageContractBoundaryAndInvalidInputs(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, &Lineage{Columns: []ColumnLineage{}, NonSelectedColumns: []ColumnLineage{}, Errors: []string{"Parse error: " + contractSelectFromError}}, malformed)
 
-	// Multiple statements become a Block rather than a Query, rejected in-band.
+	// Multiple statements become a Block; lineage covers the last query.
 	multi, err := sharedSQLParser.ColumnLineage("SELECT 1 AS first; SELECT 2 AS second", "postgres", Schema{})
 	require.NoError(t, err)
-	require.Equal(t, &Lineage{Columns: []ColumnLineage{}, NonSelectedColumns: []ColumnLineage{}, Errors: []string{"Failed to parse query"}}, multi)
+	require.Equal(t, &Lineage{Columns: []ColumnLineage{{"second", []UpstreamColumn{}, "INT"}}, NonSelectedColumns: []ColumnLineage{}, Errors: []string{}}, multi)
 
 	unknown, err := sharedSQLParser.ColumnLineage("SELECT 1", "not-a-dialect", Schema{})
 	require.NoError(t, err)
