@@ -362,6 +362,61 @@ func TestRenderAssetParamsMutatorRendersStarRocksConfig(t *testing.T) {
 	assert.Equal(t, []string{"{{ var.status_col }}"}, sharedIndexColumns, "shared index columns must not be mutated")
 }
 
+func TestRenderAssetParamsMutatorRendersDuckDBConfig(t *testing.T) {
+	t.Parallel()
+	sharedExtensions := []string{"{{ var.ext }}"}
+	sharedSettings := map[string]string{"s3_region": "{{ var.region }}"}
+	sharedAttach := []pipeline.DuckDBAttach{{Path: "{{ var.aux_path }}", Alias: "aux"}}
+	asset := &pipeline.Asset{
+		Name:            "exports.orders",
+		Type:            pipeline.AssetTypeDuckDBQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeExternal},
+		DuckDB: pipeline.DuckDBConfig{
+			Location:    "s3://bucket/{{ var.env }}/orders",
+			Format:      "{{ var.format }}",
+			PartitionBy: []string{"{{ var.part_col }}"},
+			Options:     map[string]string{"compression": "{{ var.codec }}"},
+			Extensions:  sharedExtensions,
+			Settings:    sharedSettings,
+			Attach:      sharedAttach,
+		},
+	}
+	p := &pipeline.Pipeline{
+		Name: "pipe",
+		Variables: pipeline.Variables{
+			"env":      map[string]any{"type": "string", "default": "prod"},
+			"format":   map[string]any{"type": "string", "default": "parquet"},
+			"part_col": map[string]any{"type": "string", "default": "year"},
+			"codec":    map[string]any{"type": "string", "default": "zstd"},
+			"ext":      map[string]any{"type": "string", "default": "httpfs"},
+			"region":   map[string]any{"type": "string", "default": "eu-west-1"},
+			"aux_path": map[string]any{"type": "string", "default": "aux.duckdb"},
+		},
+	}
+
+	mutator := renderAssetParamsMutator(jinja.NewRenderer(jinja.Context{}))
+	runDate := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	ctx := context.WithValue(t.Context(), pipeline.RunConfigStartDate, runDate)
+	ctx = context.WithValue(ctx, pipeline.RunConfigEndDate, runDate)
+	ctx = context.WithValue(ctx, pipeline.RunConfigExecutionDate, runDate)
+	ctx = context.WithValue(ctx, pipeline.RunConfigRunID, "test-run-id")
+	_, err := mutator(ctx, asset, p)
+	require.NoError(t, err)
+
+	d := asset.DuckDB
+	assert.Equal(t, "s3://bucket/prod/orders", d.Location)
+	assert.Equal(t, "parquet", d.Format)
+	assert.Equal(t, []string{"year"}, d.PartitionBy)
+	assert.Equal(t, map[string]string{"compression": "zstd"}, d.Options)
+	assert.Equal(t, []string{"httpfs"}, d.Extensions)
+	assert.Equal(t, map[string]string{"s3_region": "eu-west-1"}, d.Settings)
+	require.Len(t, d.Attach, 1)
+	assert.Equal(t, "aux.duckdb", d.Attach[0].Path)
+	assert.Equal(t, []string{"{{ var.ext }}"}, sharedExtensions, "shared extension slices must not be mutated")
+	assert.Equal(t, map[string]string{"s3_region": "{{ var.region }}"}, sharedSettings, "shared setting maps must not be mutated")
+	assert.Equal(t, "{{ var.aux_path }}", sharedAttach[0].Path, "shared attach slices must not be mutated")
+}
+
 func TestRenderInferenceRowTemplatesAreDeferred(t *testing.T) {
 	t.Parallel()
 	asset := &pipeline.Asset{
