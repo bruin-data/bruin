@@ -245,8 +245,23 @@ func (c *Client) GetDBConnectionURI() (string, error) {
 }
 
 // Select runs a query and returns the results.
+// setupQueryConnection runs session setup statements before a query on the same session.
+type setupQueryConnection interface {
+	QueryContextWithSetup(ctx context.Context, setup, query string, args ...any) (Rows, error)
+}
+
 func (c *Client) Select(ctx context.Context, query *query.Query) ([][]interface{}, error) {
-	rows, err := c.connection.QueryContext(ctx, query.String())
+	var rows Rows
+	var err error
+	if setup := sessionSetupFromContext(ctx); setup != "" {
+		conn, ok := c.connection.(setupQueryConnection)
+		if !ok {
+			return nil, errors.New("this DuckDB connection cannot apply the asset's duckdb session setup")
+		}
+		rows, err = conn.QueryContextWithSetup(ctx, setup, query.String())
+	} else {
+		rows, err = c.connection.QueryContext(ctx, query.String())
+	}
 	if err != nil {
 		return nil, err
 	}
