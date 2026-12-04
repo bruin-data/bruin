@@ -1552,16 +1552,32 @@ func (d DorisConfig) IsZero() bool {
 	return d.TableModel == "" && len(d.DistributedBy) == 0 && d.Buckets == 0 && len(d.Properties) == 0
 }
 
-// StarRocksConfig carries StarRocks-specific table layout that has no
-// materialization-level equivalent. Distribution and partitioning are taken from
-// the materialization's `cluster_by` and `partition_by` fields respectively, so
-// they are intentionally absent here.
-type StarRocksConfig struct {
-	TableModel string            `json:"table_model,omitempty" yaml:"table_model,omitempty" mapstructure:"table_model"`
-	Keys       []string          `json:"keys,omitempty" yaml:"keys,omitempty" mapstructure:"keys"`
-	Buckets    int               `json:"buckets,omitempty" yaml:"buckets,omitempty" mapstructure:"buckets"`
-	OrderBy    []string          `json:"order_by,omitempty" yaml:"order_by,omitempty" mapstructure:"order_by"`
+type StarRocksIndex struct {
+	Name       string            `json:"name" yaml:"name" mapstructure:"name"`
+	Columns    []string          `json:"columns" yaml:"columns" mapstructure:"columns"`
+	Type       string            `json:"type,omitempty" yaml:"type,omitempty" mapstructure:"type"`
 	Properties map[string]string `json:"properties,omitempty" yaml:"properties,omitempty" mapstructure:"properties"`
+	Comment    string            `json:"comment,omitempty" yaml:"comment,omitempty" mapstructure:"comment"`
+}
+
+// StarRocksConfig carries StarRocks-specific table and materialized view options.
+// Materialization `cluster_by` and `partition_by` remain accepted as backward-compatible aliases
+// when `distributed_by` and `partition_by` under `starrocks` are not set.
+type StarRocksConfig struct {
+	Engine           string              `json:"engine,omitempty" yaml:"engine,omitempty" mapstructure:"engine"`
+	TableModel       string              `json:"table_model,omitempty" yaml:"table_model,omitempty" mapstructure:"table_model"`
+	Keys             []string            `json:"keys,omitempty" yaml:"keys,omitempty" mapstructure:"keys"`
+	DistributedBy    []string            `json:"distributed_by,omitempty" yaml:"distributed_by,omitempty" mapstructure:"distributed_by"`
+	DistributedType  string              `json:"distributed_type,omitempty" yaml:"distributed_type,omitempty" mapstructure:"distributed_type"`
+	Buckets          int                 `json:"buckets,omitempty" yaml:"buckets,omitempty" mapstructure:"buckets"`
+	PartitionBy      []string            `json:"partition_by,omitempty" yaml:"partition_by,omitempty" mapstructure:"partition_by"`
+	PartitionType    string              `json:"partition_type,omitempty" yaml:"partition_type,omitempty" mapstructure:"partition_type"`
+	OrderBy          []string            `json:"order_by,omitempty" yaml:"order_by,omitempty" mapstructure:"order_by"`
+	Indexes          []StarRocksIndex    `json:"indexes,omitempty" yaml:"indexes,omitempty" mapstructure:"indexes"`
+	RefreshMethod    string              `json:"refresh_method,omitempty" yaml:"refresh_method,omitempty" mapstructure:"refresh_method"`
+	DynamicOverwrite *bool               `json:"dynamic_overwrite,omitempty" yaml:"dynamic_overwrite,omitempty" mapstructure:"dynamic_overwrite"`
+	Properties       map[string]string   `json:"properties,omitempty" yaml:"properties,omitempty" mapstructure:"properties"`
+	Grants           map[string][]string `json:"grants,omitempty" yaml:"grants,omitempty" mapstructure:"grants"`
 }
 
 func (s StarRocksConfig) MarshalJSON() ([]byte, error) {
@@ -1574,7 +1590,11 @@ func (s StarRocksConfig) MarshalJSON() ([]byte, error) {
 }
 
 func (s StarRocksConfig) IsZero() bool {
-	return s.TableModel == "" && len(s.Keys) == 0 && s.Buckets == 0 && len(s.OrderBy) == 0 && len(s.Properties) == 0
+	return s.Engine == "" && s.TableModel == "" && len(s.Keys) == 0 &&
+		len(s.DistributedBy) == 0 && s.DistributedType == "" && s.Buckets == 0 &&
+		len(s.PartitionBy) == 0 && s.PartitionType == "" && len(s.OrderBy) == 0 &&
+		len(s.Indexes) == 0 && s.RefreshMethod == "" && s.DynamicOverwrite == nil &&
+		len(s.Properties) == 0 && len(s.Grants) == 0
 }
 
 type RoutingConfig struct {
@@ -4133,28 +4153,44 @@ func mergeDorisDefaults(target *DorisConfig, defaults DorisConfig) {
 }
 
 func mergeStarRocksDefaults(target *StarRocksConfig, defaults StarRocksConfig) {
-	if target.TableModel == "" {
-		target.TableModel = defaults.TableModel
-	}
+	applyStringDefault(&target.Engine, defaults.Engine)
+	applyStringDefault(&target.TableModel, defaults.TableModel)
 	if len(target.Keys) == 0 && len(defaults.Keys) > 0 {
 		target.Keys = append([]string(nil), defaults.Keys...)
 	}
+	if len(target.DistributedBy) == 0 && len(defaults.DistributedBy) > 0 {
+		target.DistributedBy = append([]string(nil), defaults.DistributedBy...)
+	}
+	applyStringDefault(&target.DistributedType, defaults.DistributedType)
 	if target.Buckets == 0 {
 		target.Buckets = defaults.Buckets
 	}
+	if len(target.PartitionBy) == 0 && len(defaults.PartitionBy) > 0 {
+		target.PartitionBy = append([]string(nil), defaults.PartitionBy...)
+	}
+	applyStringDefault(&target.PartitionType, defaults.PartitionType)
 	if len(target.OrderBy) == 0 && len(defaults.OrderBy) > 0 {
 		target.OrderBy = append([]string(nil), defaults.OrderBy...)
 	}
-	if len(defaults.Properties) > 0 {
-		if target.Properties == nil {
-			target.Properties = make(map[string]string, len(defaults.Properties))
-		}
-		for key, value := range defaults.Properties {
-			if _, exists := target.Properties[key]; !exists {
-				target.Properties[key] = value
+	if len(target.Indexes) == 0 && len(defaults.Indexes) > 0 {
+		target.Indexes = make([]StarRocksIndex, len(defaults.Indexes))
+		for i, idx := range defaults.Indexes {
+			cloned := idx
+			cloned.Columns = append([]string(nil), idx.Columns...)
+			if len(idx.Properties) > 0 {
+				cloned.Properties = make(map[string]string, len(idx.Properties))
+				maps.Copy(cloned.Properties, idx.Properties)
 			}
+			target.Indexes[i] = cloned
 		}
 	}
+	applyStringDefault(&target.RefreshMethod, defaults.RefreshMethod)
+	if target.DynamicOverwrite == nil && defaults.DynamicOverwrite != nil {
+		value := *defaults.DynamicOverwrite
+		target.DynamicOverwrite = &value
+	}
+	mergeStringMapDefaults(&target.Properties, defaults.Properties)
+	mergeStringSliceMapDefaults(&target.Grants, defaults.Grants)
 }
 
 func appendMissingStringValues[S ~[]E, E ~string](target *S, defaults S) {
