@@ -2468,7 +2468,14 @@
           "type": "string"
         },
         "port": {
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            }
+          ]
         },
         "database": {
           "type": "string"
@@ -4981,7 +4988,14 @@
           "type": "string"
         },
         "port": {
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            }
+          ]
         },
         "service_name": {
           "type": "string"
