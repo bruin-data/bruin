@@ -293,7 +293,7 @@ func Render() *cli.Command {
 				return err
 			}
 			if err := renderPlatformSettingsForRender(asset, forAsset); err != nil {
-				printError(err, c.String("output"), "Failed to render databricks settings:")
+				printError(err, c.String("output"), "Failed to render platform settings:")
 				return cli.Exit("", 1)
 			}
 			if err := renderAssetHooks(runCtx, pl, asset, forAsset); err != nil {
@@ -385,7 +385,10 @@ func Render() *cli.Command {
 // renderer, the same way `bruin run`'s asset mutator does, so they are validated and materialized
 // with their final values.
 func renderPlatformSettingsForRender(asset *pipeline.Asset, renderer jinja.RendererInterface) error {
-	return pipeline.RenderDatabricksConfig(renderer.Render, asset.Name, &asset.Databricks)
+	if err := pipeline.RenderDatabricksConfig(renderer.Render, asset.Name, &asset.Databricks); err != nil {
+		return err
+	}
+	return pipeline.RenderStarRocksConfig(renderer.Render, asset.Name, &asset.StarRocks)
 }
 
 func clickHouseClusterForRender(cm *config.Config, pl *pipeline.Pipeline, asset *pipeline.Asset) (string, error) {
