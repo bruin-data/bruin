@@ -2,6 +2,7 @@ package starrocks
 
 import (
 	"context"
+	"database/sql/driver"
 	"fmt"
 	"sort"
 	"strings"
@@ -88,6 +89,39 @@ func (c *Client) RunQueryWithoutResult(ctx context.Context, query *query.Query) 
 
 	_, err := c.conn.ExecContext(ctx, query.String())
 	if err != nil {
+		return errors.Wrap(err, "failed to execute query")
+	}
+
+	return nil
+}
+
+// RunQueryWithSessionVariables runs the query on a dedicated connection after
+// running the given SET statements on it. The connection is closed instead of
+// being returned to the pool afterwards, so the session variables never reach
+// statements of other assets that share the pool.
+func (c *Client) RunQueryWithSessionVariables(ctx context.Context, query *query.Query, setStatements []string) error {
+	if err := c.initializeDB(ctx); err != nil {
+		return err
+	}
+
+	conn, err := c.conn.Conn(ctx)
+	if err != nil {
+		return errors.Wrap(err, "failed to acquire a StarRocks connection")
+	}
+	defer func() {
+		// Returning driver.ErrBadConn makes database/sql discard the connection
+		// rather than put it back into the pool with the modified session.
+		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		_ = conn.Close()
+	}()
+
+	for _, statement := range setStatements {
+		if _, err := conn.ExecContext(ctx, statement); err != nil {
+			return errors.Wrapf(err, "failed to execute %q", statement)
+		}
+	}
+
+	if _, err := conn.ExecContext(ctx, query.String()); err != nil {
 		return errors.Wrap(err, "failed to execute query")
 	}
 

@@ -1573,6 +1573,7 @@ type StarRocksConfig struct {
 	PartitionBy      []string            `json:"partition_by,omitempty" yaml:"partition_by,omitempty" mapstructure:"partition_by"`
 	PartitionType    string              `json:"partition_type,omitempty" yaml:"partition_type,omitempty" mapstructure:"partition_type"`
 	OrderBy          []string            `json:"order_by,omitempty" yaml:"order_by,omitempty" mapstructure:"order_by"`
+	Aggregations     map[string]string   `json:"aggregations,omitempty" yaml:"aggregations,omitempty" mapstructure:"aggregations"`
 	Indexes          []StarRocksIndex    `json:"indexes,omitempty" yaml:"indexes,omitempty" mapstructure:"indexes"`
 	RefreshMethod    string              `json:"refresh_method,omitempty" yaml:"refresh_method,omitempty" mapstructure:"refresh_method"`
 	DynamicOverwrite *bool               `json:"dynamic_overwrite,omitempty" yaml:"dynamic_overwrite,omitempty" mapstructure:"dynamic_overwrite"`
@@ -1593,7 +1594,7 @@ func (s StarRocksConfig) IsZero() bool {
 	return s.Engine == "" && s.TableModel == "" && len(s.Keys) == 0 &&
 		len(s.DistributedBy) == 0 && s.DistributedType == "" && s.Buckets == 0 &&
 		len(s.PartitionBy) == 0 && s.PartitionType == "" && len(s.OrderBy) == 0 &&
-		len(s.Indexes) == 0 && s.RefreshMethod == "" && s.DynamicOverwrite == nil &&
+		len(s.Aggregations) == 0 && len(s.Indexes) == 0 && s.RefreshMethod == "" && s.DynamicOverwrite == nil &&
 		len(s.Properties) == 0 && len(s.Grants) == 0
 }
 
@@ -3855,7 +3856,7 @@ func (b *Builder) SetupDefaultsFromPipeline(ctx context.Context, asset *Asset, f
 		mergeClickHouseDefaults(&asset.ClickHouse, defaults.ClickHouse)
 	}
 	mergeDorisDefaults(&asset.Doris, defaults.Doris)
-	mergeStarRocksDefaults(&asset.StarRocks, defaults.StarRocks)
+	mergeStarRocksDefaults(&asset.StarRocks, starRocksDefaultsForMaterialization(asset.Materialization.Type, defaults.StarRocks))
 	if !defaults.Routing.IsZero() {
 		if asset.Routing == nil {
 			asset.Routing = defaults.Routing.Clone()
@@ -4152,6 +4153,31 @@ func mergeDorisDefaults(target *DorisConfig, defaults DorisConfig) {
 	}
 }
 
+// starRocksDefaultsForMaterialization drops the pipeline-level StarRocks defaults that do
+// not apply to an asset's materialization type, so a pipeline can set table defaults
+// such as `table_model` or `buckets` without breaking its views and materialized views.
+// Options set on the asset itself are still validated as before.
+func starRocksDefaultsForMaterialization(materializationType MaterializationType, defaults StarRocksConfig) StarRocksConfig {
+	switch materializationType {
+	case MaterializationTypeView:
+		return StarRocksConfig{Grants: defaults.Grants}
+	case MaterializationTypeMaterializedView:
+		defaults.Engine = ""
+		defaults.TableModel = ""
+		defaults.Keys = nil
+		defaults.OrderBy = nil
+		defaults.Aggregations = nil
+		defaults.Indexes = nil
+		defaults.DynamicOverwrite = nil
+		return defaults
+	case MaterializationTypeTable:
+		defaults.RefreshMethod = ""
+		return defaults
+	default:
+		return defaults
+	}
+}
+
 func mergeStarRocksDefaults(target *StarRocksConfig, defaults StarRocksConfig) {
 	applyStringDefault(&target.Engine, defaults.Engine)
 	applyStringDefault(&target.TableModel, defaults.TableModel)
@@ -4172,6 +4198,7 @@ func mergeStarRocksDefaults(target *StarRocksConfig, defaults StarRocksConfig) {
 	if len(target.OrderBy) == 0 && len(defaults.OrderBy) > 0 {
 		target.OrderBy = append([]string(nil), defaults.OrderBy...)
 	}
+	mergeStringMapDefaults(&target.Aggregations, defaults.Aggregations)
 	if len(target.Indexes) == 0 && len(defaults.Indexes) > 0 {
 		target.Indexes = make([]StarRocksIndex, len(defaults.Indexes))
 		for i, idx := range defaults.Indexes {

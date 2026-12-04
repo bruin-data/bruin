@@ -688,6 +688,7 @@ func buildFullyPopulatedPipelineForVisitorTest() *pipeline.Pipeline {
 			PartitionBy:     []string{"dt"},
 			PartitionType:   "RANGE",
 			OrderBy:         []string{"id"},
+			Aggregations:    map[string]string{"amount": "SUM"},
 			Indexes: []pipeline.StarRocksIndex{
 				{Name: "idx_status", Columns: []string{"status"}, Type: "BITMAP", Properties: map[string]string{"gram_num": "2"}, Comment: "status idx"},
 			},
@@ -803,6 +804,7 @@ func buildFullyPopulatedPipelineForVisitorTest() *pipeline.Pipeline {
 				PartitionBy:     []string{"dt"},
 				PartitionType:   "RANGE",
 				OrderBy:         []string{"id"},
+				Aggregations:    map[string]string{"amount": "SUM"},
 				Indexes: []pipeline.StarRocksIndex{
 					{Name: "idx_status", Columns: []string{"status"}, Type: "BITMAP", Properties: map[string]string{"gram_num": "2"}, Comment: "status idx"},
 				},
