@@ -2116,6 +2116,40 @@ func renderDuckDBConfigForValidation(ctx context.Context, p *pipeline.Pipeline, 
 		return asset, nil
 	}
 
+	render, err := validationRenderFunc(ctx, p, asset)
+	if err != nil {
+		return nil, err
+	}
+
+	rendered := *asset
+	if err := pipeline.RenderDuckDBConfig(render, asset.Name, &rendered.DuckDB); err != nil {
+		return nil, err
+	}
+	return &rendered, nil
+}
+
+// renderAthenaConfigForValidation returns a copy of the asset whose athena settings are rendered
+// with the validation run context, leaving the original asset untouched.
+func renderAthenaConfigForValidation(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) (*pipeline.Asset, error) {
+	if asset.Athena.IsZero() {
+		return asset, nil
+	}
+
+	render, err := validationRenderFunc(ctx, p, asset)
+	if err != nil {
+		return nil, err
+	}
+
+	rendered := *asset
+	if err := pipeline.RenderAthenaConfig(render, asset.Name, &rendered.Athena); err != nil {
+		return nil, err
+	}
+	return &rendered, nil
+}
+
+// validationRenderFunc returns a renderer for the asset with the validation run context
+// (yesterday's interval, pipeline variables), matching what run and render resolve.
+func validationRenderFunc(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) (pipeline.RenderFunc, error) {
 	validationCtx := ctx
 	if _, ok := ctx.Value(pipeline.RunConfigStartDate).(time.Time); !ok {
 		startDate := date.StartOfYesterdayUTC(time.Now())
@@ -2132,12 +2166,7 @@ func renderDuckDBConfigForValidation(ctx context.Context, p *pipeline.Pipeline, 
 	if err != nil {
 		return nil, err
 	}
-
-	rendered := *asset
-	if err := pipeline.RenderDuckDBConfig(r.Render, asset.Name, &rendered.DuckDB); err != nil {
-		return nil, err
-	}
-	return &rendered, nil
+	return r.Render, nil
 }
 
 func EnsureAthenaTableOptionsAreValid(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
@@ -2145,7 +2174,19 @@ func EnsureAthenaTableOptionsAreValid(ctx context.Context, p *pipeline.Pipeline,
 		return []*Issue{}, nil
 	}
 
-	if err := athena.ValidateTableOptions(asset); err != nil {
+	// Run and render resolve templated settings before validating them, so validate a
+	// rendered copy here too; `table_type: "{{ var.table_type }}"` must not fail as a raw template.
+	rendered, err := renderAthenaConfigForValidation(ctx, p, asset)
+	if err != nil {
+		return []*Issue{ //nolint:nilerr
+			{
+				Task:        asset,
+				Description: fmt.Sprintf("failed to render athena settings for asset %s: %v", asset.Name, err),
+			},
+		}, nil
+	}
+
+	if err := athena.ValidateTableOptions(rendered); err != nil {
 		return []*Issue{ //nolint:nilerr
 			{
 				Task:        asset,
