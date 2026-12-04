@@ -422,7 +422,9 @@ func unwrapWrittenQuery(parsed *sqlengine.Expr, d *sqlengine.Dialect) (*sqlengin
 }
 
 // aliasRepeatedProjections names each projection of query whose name another projection shares
-// after the column it writes, so lineage, which traces projections by name, traces each one.
+// after the column it writes, so lineage, which traces projections by name, traces each one. A
+// name the query refers to outside its projections (GROUP BY x) is left alone, as renaming it would
+// leave that reference unresolved.
 func aliasRepeatedProjections(query *sqlengine.Expr, columns []string) {
 	sel := query
 	for sel.IsA(sqlengine.KSetOperation) {
@@ -432,11 +434,28 @@ func aliasRepeatedProjections(query *sqlengine.Expr, columns []string) {
 		return
 	}
 	count := map[string]int{}
+	isProjection := map[*sqlengine.Expr]bool{}
 	for _, projection := range sel.Expressions() {
 		if projection.IsStar() {
 			return
 		}
 		count[projection.AliasOrName()]++
+		isProjection[projection] = true
+	}
+	for column := range sel.FindAll(sqlengine.KColumn) {
+		if column.TableName() != "" || count[column.Name()] < 2 {
+			continue
+		}
+		inProjection := false
+		for p := column; p != nil && p != sel; p = p.Parent() {
+			if isProjection[p] {
+				inProjection = true
+				break
+			}
+		}
+		if !inProjection {
+			count[column.Name()] = 0
+		}
 	}
 	projections := make([]*sqlengine.Expr, len(columns))
 	quoted := true
