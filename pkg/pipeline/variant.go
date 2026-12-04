@@ -486,7 +486,7 @@ func renderAssetStrings(render RenderFunc, a *Asset) error {
 			}
 		}
 	}
-	if a.Athena.Location, err = maybeRender(render, fmt.Sprintf("asset[%s].athena.location", originalName), a.Athena.Location); err != nil {
+	if err = RenderAthenaConfig(render, originalName, &a.Athena); err != nil {
 		return err
 	}
 	if err = renderDatabricksBuildTimeConfig(render, originalName, &a.Databricks); err != nil {

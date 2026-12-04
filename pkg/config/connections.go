@@ -238,6 +238,7 @@ type AthenaConnection struct { //nolint:recvcheck
 	QueryResultsPath   string `yaml:"query_results_path,omitempty" json:"query_results_path" mapstructure:"query_results_path"`
 	Region             string `yaml:"region,omitempty" json:"region,omitempty" mapstructure:"region"`
 	Database           string `yaml:"database,omitempty" json:"database,omitempty" mapstructure:"database"`
+	Workgroup          string `yaml:"workgroup,omitempty" json:"workgroup,omitempty" mapstructure:"workgroup"`
 	Profile            string `yaml:"profile,omitempty" json:"profile,omitempty" mapstructure:"profile"`
 	EndpointURL        string `yaml:"endpoint_url,omitempty" json:"endpoint_url,omitempty" mapstructure:"endpoint_url"`
 
@@ -297,6 +298,10 @@ func (c AthenaConnection) MarshalYAML() (interface{}, error) {
 
 	if c.Database != "" {
 		m["database"] = c.Database
+	}
+
+	if c.Workgroup != "" {
+		m["workgroup"] = c.Workgroup
 	}
 
 	if c.Region != "" && !c.regionSetFromProfile {

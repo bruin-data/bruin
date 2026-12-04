@@ -2,6 +2,7 @@ package athena
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
@@ -93,6 +94,12 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	conn, ok := rawConn.(Client)
 	if !ok {
 		return errors.Errorf("connection '%s' is not an athena connection", connName)
+	}
+
+	if wg := strings.TrimSpace(t.Athena.Workgroup); wg != "" {
+		if wgClient, ok := conn.(interface{ ForWorkgroup(workgroup string) Client }); ok {
+			conn = wgClient.ForWorkgroup(wg)
+		}
 	}
 
 	q := queries[0]

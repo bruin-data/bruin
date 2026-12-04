@@ -3,6 +3,7 @@ package athena
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
@@ -40,15 +41,166 @@ func errorMaterializer(asset *pipeline.Asset, query, location string) ([]string,
 	return nil, fmt.Errorf("materialization strategy %s is not supported for materialization type %s and asset type %s", asset.Materialization.Strategy, asset.Materialization.Type, asset.Type)
 }
 
+var validAthenaFormats = map[string]bool{
+	"PARQUET":  true,
+	"ORC":      true,
+	"AVRO":     true,
+	"JSON":     true,
+	"TEXTFILE": true,
+}
+
+func escapeAthenaString(s string) string {
+	return strings.ReplaceAll(s, "'", "''")
+}
+
+func resolveAthenaTableType(asset *pipeline.Asset) string {
+	tt := strings.ToLower(strings.TrimSpace(asset.Athena.TableType))
+	if tt == "" {
+		return "iceberg"
+	}
+	return tt
+}
+
+func resolveAthenaLocation(asset *pipeline.Asset, defaultLocation string) string {
+	loc := strings.TrimSpace(asset.Athena.Location)
+	if loc == "" {
+		loc = strings.TrimSpace(defaultLocation)
+	}
+	return strings.TrimRight(loc, "/")
+}
+
+func effectivePartitionColumns(asset *pipeline.Asset) []string {
+	if len(asset.Athena.PartitionedBy) > 0 {
+		out := make([]string, 0, len(asset.Athena.PartitionedBy))
+		for _, p := range asset.Athena.PartitionedBy {
+			if trimmed := strings.TrimSpace(p); trimmed != "" {
+				out = append(out, trimmed)
+			}
+		}
+		return out
+	}
+	if pb := strings.TrimSpace(asset.Materialization.PartitionBy); pb != "" {
+		return []string{pb}
+	}
+	return nil
+}
+
+func formatAthenaStringArray(items []string) string {
+	quoted := make([]string, len(items))
+	for i, item := range items {
+		quoted[i] = fmt.Sprintf("'%s'", escapeAthenaString(strings.TrimSpace(item)))
+	}
+	return "ARRAY[" + strings.Join(quoted, ", ") + "]"
+}
+
+// ValidateTableOptions validates Athena-specific asset configuration options so `bruin validate`
+// and `bruin run` agree on which configurations are supported.
+func ValidateTableOptions(asset *pipeline.Asset) error {
+	if asset.Athena.IsZero() {
+		return nil
+	}
+
+	cfg := asset.Athena
+
+	if tt := strings.ToLower(strings.TrimSpace(cfg.TableType)); tt != "" && tt != "iceberg" && tt != "hive" {
+		return fmt.Errorf("athena.table_type must be 'iceberg' or 'hive', got %q", cfg.TableType)
+	}
+
+	if f := strings.TrimSpace(cfg.Format); f != "" && !validAthenaFormats[strings.ToUpper(f)] {
+		return fmt.Errorf("athena.format %q is not supported; supported formats are PARQUET, ORC, AVRO, JSON, TEXTFILE", cfg.Format)
+	}
+
+	for i, col := range cfg.PartitionedBy {
+		if strings.TrimSpace(col) == "" {
+			return fmt.Errorf("athena.partitioned_by[%d] must not be empty", i)
+		}
+	}
+	for i, col := range cfg.BucketedBy {
+		if strings.TrimSpace(col) == "" {
+			return fmt.Errorf("athena.bucketed_by[%d] must not be empty", i)
+		}
+	}
+	if cfg.BucketCount < 0 {
+		return errors.New("athena.bucket_count must be greater than 0")
+	}
+	if len(cfg.BucketedBy) > 0 && cfg.BucketCount <= 0 {
+		return errors.New("athena.bucket_count must be greater than 0 when athena.bucketed_by is set")
+	}
+	if cfg.BucketCount > 0 && len(cfg.BucketedBy) == 0 {
+		return errors.New("athena.bucketed_by is required when athena.bucket_count is set")
+	}
+
+	for k := range cfg.TableProperties {
+		if strings.TrimSpace(k) == "" {
+			return errors.New("athena.table_properties keys must not be empty")
+		}
+	}
+
+	tableType := resolveAthenaTableType(asset)
+	if (len(cfg.BucketedBy) > 0 || cfg.BucketCount > 0) && tableType != "hive" {
+		return errors.New("athena.bucketed_by and athena.bucket_count are only supported when athena.table_type is 'hive'")
+	}
+	if ((cfg.Optimize != nil && *cfg.Optimize) || (cfg.Vacuum != nil && *cfg.Vacuum)) && tableType != "iceberg" {
+		return errors.New("athena.optimize and athena.vacuum are only supported for Iceberg tables")
+	}
+
+	if asset.Materialization.Type == pipeline.MaterializationTypeView {
+		if cfg.TableType != "" || cfg.Format != "" || cfg.WriteCompression != "" ||
+			len(cfg.PartitionedBy) > 0 || len(cfg.BucketedBy) > 0 || cfg.BucketCount != 0 ||
+			len(cfg.TableProperties) > 0 || (cfg.Optimize != nil && *cfg.Optimize) || (cfg.Vacuum != nil && *cfg.Vacuum) {
+			return errors.New("table options under athena are not supported for views")
+		}
+	}
+
+	return nil
+}
+
+func buildAthenaMaintenanceStatements(asset *pipeline.Asset) []string {
+	var stmts []string
+	if asset.Athena.Optimize != nil && *asset.Athena.Optimize {
+		stmts = append(stmts, fmt.Sprintf("OPTIMIZE %s REWRITE DATA USING BIN_PACK", asset.Name))
+	}
+	if asset.Athena.Vacuum != nil && *asset.Athena.Vacuum {
+		stmts = append(stmts, "VACUUM "+asset.Name)
+	}
+	return stmts
+}
+
+func buildSortedAthenaWithProperties(props map[string]string) []string {
+	if len(props) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(props))
+	for k := range props {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, fmt.Sprintf("%s='%s'", k, escapeAthenaString(props[k])))
+	}
+	return out
+}
+
 func viewMaterializer(asset *pipeline.Asset, query, location string) ([]string, error) {
+	if err := ValidateTableOptions(asset); err != nil {
+		return nil, err
+	}
 	return []string{fmt.Sprintf("CREATE OR REPLACE VIEW %s AS\n%s", asset.Name, query)}, nil
 }
 
 func buildAppendQuery(asset *pipeline.Asset, query, location string) ([]string, error) {
-	return []string{fmt.Sprintf("INSERT INTO %s %s", asset.Name, query)}, nil
+	if err := ValidateTableOptions(asset); err != nil {
+		return nil, err
+	}
+	stmts := []string{fmt.Sprintf("INSERT INTO %s %s", asset.Name, query)}
+	return append(stmts, buildAthenaMaintenanceStatements(asset)...), nil
 }
 
 func buildIncrementalQuery(task *pipeline.Asset, query, location string) ([]string, error) {
+	if err := ValidateTableOptions(task); err != nil {
+		return nil, err
+	}
 	if err := ansisql.RejectDeleteInsertPredicate(task, "Athena"); err != nil {
 		return nil, err
 	}
@@ -61,27 +213,34 @@ func buildIncrementalQuery(task *pipeline.Asset, query, location string) ([]stri
 	}
 
 	tempTableName := "__bruin_tmp_" + helpers.PrefixGenerator()
+	effectiveLoc := resolveAthenaLocation(task, location)
 
 	queries := []string{
-		fmt.Sprintf("CREATE TABLE %s WITH (table_type='ICEBERG', is_external=false, location='%s/%s') AS %s\n", tempTableName, location, tempTableName, query),
+		fmt.Sprintf("CREATE TABLE %s WITH (table_type='ICEBERG', is_external=false, location='%s/%s') AS %s\n", tempTableName, effectiveLoc, tempTableName, query),
 		fmt.Sprintf("\nDELETE FROM %s WHERE %s in (SELECT DISTINCT %s FROM %s)", task.Name, mat.IncrementalKey, mat.IncrementalKey, tempTableName),
 		fmt.Sprintf("INSERT INTO %s SELECT * FROM %s", task.Name, tempTableName),
 		"DROP TABLE IF EXISTS " + tempTableName,
 	}
 
-	return queries, nil
+	return append(queries, buildAthenaMaintenanceStatements(task)...), nil
 }
 
 func buildTruncateInsertQuery(task *pipeline.Asset, query, location string) ([]string, error) {
+	if err := ValidateTableOptions(task); err != nil {
+		return nil, err
+	}
 	// Athena doesn't support TRUNCATE for external tables, use DELETE instead
 	queries := []string{
 		"DELETE FROM " + task.Name,
 		fmt.Sprintf("INSERT INTO %s %s", task.Name, query),
 	}
-	return queries, nil
+	return append(queries, buildAthenaMaintenanceStatements(task)...), nil
 }
 
 func buildMergeQuery(asset *pipeline.Asset, query, location string) ([]string, error) {
+	if err := ValidateTableOptions(asset); err != nil {
+		return nil, err
+	}
 	if len(asset.Columns) == 0 {
 		return []string{}, fmt.Errorf("materialization strategy %s requires the `columns` field to be set", asset.Materialization.Strategy)
 	}
@@ -131,10 +290,13 @@ func buildMergeQuery(asset *pipeline.Asset, query, location string) ([]string, e
 		fmt.Sprintf("WHEN NOT MATCHED THEN INSERT(%s) VALUES(%s)", allColumnValues, strings.Join(columnNamesWithSource, ", ")),
 	}
 
-	return []string{strings.Join(queries, " ")}, nil
+	return append([]string{strings.Join(queries, " ")}, buildAthenaMaintenanceStatements(asset)...), nil
 }
 
 func buildCreateReplaceQuery(task *pipeline.Asset, query, location string) ([]string, error) {
+	if err := ValidateTableOptions(task); err != nil {
+		return nil, err
+	}
 	switch task.Materialization.Strategy {
 	case pipeline.MaterializationStrategySCD2ByTime:
 		return buildSCD2ByTimeFullRefresh(task, query, location)
@@ -144,24 +306,60 @@ func buildCreateReplaceQuery(task *pipeline.Asset, query, location string) ([]st
 		query = strings.TrimSuffix(query, ";")
 
 		tempTableName := "__bruin_tmp_" + helpers.PrefixGenerator()
+		effectiveLoc := resolveAthenaLocation(task, location)
+		partCols := effectivePartitionColumns(task)
 
-		var partitionBy string
-		if task.Materialization.PartitionBy != "" {
-			partitionBy = fmt.Sprintf(", partitioning = ARRAY['%s']", task.Materialization.PartitionBy)
+		var withProps []string
+		if resolveAthenaTableType(task) == "hive" {
+			format := strings.ToUpper(strings.TrimSpace(task.Athena.Format))
+			if format == "" {
+				format = "PARQUET"
+			}
+			withProps = append(
+				withProps,
+				"table_type='HIVE'",
+				fmt.Sprintf("format='%s'", format),
+				fmt.Sprintf("external_location='%s/%s'", effectiveLoc, tempTableName),
+			)
+			if comp := strings.ToUpper(strings.TrimSpace(task.Athena.WriteCompression)); comp != "" {
+				withProps = append(withProps, fmt.Sprintf("write_compression='%s'", comp))
+			}
+			if len(partCols) > 0 {
+				withProps = append(withProps, "partitioned_by = "+formatAthenaStringArray(partCols))
+			}
+			if len(task.Athena.BucketedBy) > 0 && task.Athena.BucketCount > 0 {
+				withProps = append(
+					withProps,
+					"bucketed_by = "+formatAthenaStringArray(task.Athena.BucketedBy),
+					fmt.Sprintf("bucket_count = %d", task.Athena.BucketCount),
+				)
+			}
+			withProps = append(withProps, buildSortedAthenaWithProperties(task.Athena.TableProperties)...)
+		} else {
+			withProps = append(
+				withProps,
+				"table_type='ICEBERG'",
+				"is_external=false",
+				fmt.Sprintf("location='%s/%s'", effectiveLoc, tempTableName),
+			)
+			if format := strings.ToUpper(strings.TrimSpace(task.Athena.Format)); format != "" {
+				withProps = append(withProps, fmt.Sprintf("format='%s'", format))
+			}
+			if comp := strings.ToUpper(strings.TrimSpace(task.Athena.WriteCompression)); comp != "" {
+				withProps = append(withProps, fmt.Sprintf("write_compression='%s'", comp))
+			}
+			if len(partCols) > 0 {
+				withProps = append(withProps, "partitioning = "+formatAthenaStringArray(partCols))
+			}
+			withProps = append(withProps, buildSortedAthenaWithProperties(task.Athena.TableProperties)...)
 		}
 
-		return []string{
-			fmt.Sprintf(
-				"CREATE TABLE %s WITH (table_type='ICEBERG', is_external=false, location='%s/%s'%s) AS %s",
-				tempTableName,
-				location,
-				tempTableName,
-				partitionBy,
-				query,
-			),
+		stmts := []string{
+			fmt.Sprintf("CREATE TABLE %s WITH (%s) AS %s", tempTableName, strings.Join(withProps, ", "), query),
 			"DROP TABLE IF EXISTS " + task.Name,
 			fmt.Sprintf("ALTER TABLE %s RENAME TO %s", tempTableName, task.Name),
-		}, nil
+		}
+		return append(stmts, buildAthenaMaintenanceStatements(task)...), nil
 	}
 }
 
@@ -197,10 +395,13 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string, location string
 			asset.Name, query),
 	}
 
-	return queries, nil
+	return append(queries, buildAthenaMaintenanceStatements(asset)...), nil
 }
 
 func buildDDLQuery(asset *pipeline.Asset, query string, location string) ([]string, error) {
+	if err := ValidateTableOptions(asset); err != nil {
+		return nil, err
+	}
 	columnDefs := make([]string, 0, len(asset.Columns))
 	for _, col := range asset.Columns {
 		def := fmt.Sprintf("%s %s", col.Name, col.SQLType())
@@ -211,9 +412,78 @@ func buildDDLQuery(asset *pipeline.Asset, query string, location string) ([]stri
 		columnDefs = append(columnDefs, def)
 	}
 
+	effectiveLoc := resolveAthenaLocation(asset, location)
+	partCols := effectivePartitionColumns(asset)
 	partitionedBy := ""
-	if asset.Materialization.PartitionBy != "" {
-		partitionedBy = fmt.Sprintf("\nPARTITIONED BY (%s)", asset.Materialization.PartitionBy)
+	if len(partCols) > 0 {
+		partitionedBy = fmt.Sprintf("\nPARTITIONED BY (%s)", strings.Join(partCols, ", "))
+	}
+
+	if resolveAthenaTableType(asset) == "hive" {
+		format := strings.ToUpper(strings.TrimSpace(asset.Athena.Format))
+		if format == "" {
+			format = "PARQUET"
+		}
+		clusteredBy := ""
+		if len(asset.Athena.BucketedBy) > 0 && asset.Athena.BucketCount > 0 {
+			clusteredBy = fmt.Sprintf("\nCLUSTERED BY (%s) INTO %d BUCKETS", strings.Join(asset.Athena.BucketedBy, ", "), asset.Athena.BucketCount)
+		}
+		props := make(map[string]string, len(asset.Athena.TableProperties)+1)
+		for k, v := range asset.Athena.TableProperties {
+			props[k] = v
+		}
+		if comp := strings.ToUpper(strings.TrimSpace(asset.Athena.WriteCompression)); comp != "" {
+			if _, exists := props["parquet.compression"]; !exists && format == "PARQUET" {
+				props["parquet.compression"] = comp
+			} else if _, exists := props["orc.compress"]; !exists && format == "ORC" {
+				props["orc.compress"] = comp
+			}
+		}
+		tblPropsClause := ""
+		if len(props) > 0 {
+			keys := make([]string, 0, len(props))
+			for k := range props {
+				keys = append(keys, k)
+			}
+			slices.Sort(keys)
+			pairs := make([]string, 0, len(keys))
+			for _, k := range keys {
+				pairs = append(pairs, fmt.Sprintf("'%s'='%s'", escapeAthenaString(k), escapeAthenaString(props[k])))
+			}
+			tblPropsClause = "\nTBLPROPERTIES(" + strings.Join(pairs, ", ") + ")"
+		}
+		ddlQuery := fmt.Sprintf(
+			"CREATE EXTERNAL TABLE IF NOT EXISTS %s (\n"+
+				"%s\n"+
+				")%s%s\nSTORED AS %s\nLOCATION '%s/%s'%s",
+			asset.Name,
+			strings.Join(columnDefs, ",\n"),
+			partitionedBy,
+			clusteredBy,
+			format,
+			effectiveLoc,
+			asset.Name,
+			tblPropsClause,
+		)
+		return []string{ddlQuery}, nil
+	}
+
+	tblProps := []string{"'table_type'='ICEBERG'"}
+	if format := strings.ToUpper(strings.TrimSpace(asset.Athena.Format)); format != "" {
+		tblProps = append(tblProps, fmt.Sprintf("'format'='%s'", format))
+	}
+	if comp := strings.ToUpper(strings.TrimSpace(asset.Athena.WriteCompression)); comp != "" {
+		tblProps = append(tblProps, fmt.Sprintf("'write_compression'='%s'", comp))
+	}
+	if len(asset.Athena.TableProperties) > 0 {
+		keys := make([]string, 0, len(asset.Athena.TableProperties))
+		for k := range asset.Athena.TableProperties {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			tblProps = append(tblProps, fmt.Sprintf("'%s'='%s'", escapeAthenaString(k), escapeAthenaString(asset.Athena.TableProperties[k])))
+		}
 	}
 
 	ddlQuery := fmt.Sprintf(
@@ -222,12 +492,13 @@ func buildDDLQuery(asset *pipeline.Asset, query string, location string) ([]stri
 			")"+
 			"%s"+
 			"\nLOCATION '%s/%s'"+
-			"\nTBLPROPERTIES('table_type'='ICEBERG')",
+			"\nTBLPROPERTIES(%s)",
 		asset.Name,
 		strings.Join(columnDefs, ",\n"),
 		partitionedBy,
-		location,
+		effectiveLoc,
 		asset.Name,
+		strings.Join(tblProps, ", "),
 	)
 
 	return []string{ddlQuery}, nil
@@ -261,9 +532,10 @@ func buildSCD2ByColumnQuery(asset *pipeline.Asset, query, location string) ([]st
 		return nil, fmt.Errorf("materialization strategy %s requires the primary_key field to be set on at least one column", asset.Materialization.Strategy)
 	}
 
+	location = resolveAthenaLocation(asset, location)
 	var partitionBy string
-	if asset.Materialization.PartitionBy != "" {
-		partitionBy = fmt.Sprintf(", partitioning = ARRAY['%s']", asset.Materialization.PartitionBy)
+	if partCols := effectivePartitionColumns(asset); len(partCols) > 0 {
+		partitionBy = ", partitioning = " + formatAthenaStringArray(partCols)
 	}
 
 	tempTableName := "__bruin_tmp_" + helpers.PrefixGenerator()
@@ -378,9 +650,10 @@ func buildSCD2ByColumnFullRefresh(asset *pipeline.Asset, query, location string)
 		return nil, errors.New("materialization strategy 'SCD2_by_column' requires the `primary_key` field to be set on at least one column")
 	}
 
+	location = resolveAthenaLocation(asset, location)
 	var partitionBy string
-	if asset.Materialization.PartitionBy != "" {
-		partitionBy = fmt.Sprintf(", partitioning = ARRAY['%s']", asset.Materialization.PartitionBy)
+	if partCols := effectivePartitionColumns(asset); len(partCols) > 0 {
+		partitionBy = ", partitioning = " + formatAthenaStringArray(partCols)
 	} else {
 		partitionBy = ", partitioning = ARRAY['_valid_from']"
 	}
@@ -442,7 +715,7 @@ func buildSCD2ByTimeQuery(asset *pipeline.Asset, query, location string) ([]stri
 		}
 		if col.Name == asset.Materialization.IncrementalKey {
 			lcType := strings.ToLower(col.Type)
-			if lcType != "timestamp" && lcType != "date" {
+			if !strings.Contains(lcType, "timestamp") && lcType != "date" {
 				return nil, errors.New("incremental_key must be TIMESTAMP or DATE in SCD2_by_time strategy")
 			}
 		}
@@ -456,9 +729,10 @@ func buildSCD2ByTimeQuery(asset *pipeline.Asset, query, location string) ([]stri
 		return nil, fmt.Errorf("materialization strategy %s requires the primary_key field to be set on at least one column", asset.Materialization.Strategy)
 	}
 
+	location = resolveAthenaLocation(asset, location)
 	var partitionBy string
-	if asset.Materialization.PartitionBy != "" {
-		partitionBy = fmt.Sprintf(", partitioning = ARRAY['%s']", asset.Materialization.PartitionBy)
+	if partCols := effectivePartitionColumns(asset); len(partCols) > 0 {
+		partitionBy = ", partitioning = " + formatAthenaStringArray(partCols)
 	}
 
 	tempTableName := "__bruin_tmp_" + helpers.PrefixGenerator()
@@ -562,9 +836,10 @@ func buildSCD2ByTimeFullRefresh(asset *pipeline.Asset, query, location string) (
 		return nil, errors.New("materialization strategy 'SCD2_by_time' requires the `primary_key` field to be set on at least one column")
 	}
 
+	location = resolveAthenaLocation(asset, location)
 	var partitionBy string
-	if asset.Materialization.PartitionBy != "" {
-		partitionBy = fmt.Sprintf(", partitioning = ARRAY['%s']", asset.Materialization.PartitionBy)
+	if partCols := effectivePartitionColumns(asset); len(partCols) > 0 {
+		partitionBy = ", partitioning = " + formatAthenaStringArray(partCols)
 	} else {
 		// Default partitioning for SCD2 by time
 		partitionBy = ", partitioning = ARRAY['_valid_from']"
