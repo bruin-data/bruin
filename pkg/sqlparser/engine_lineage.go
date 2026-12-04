@@ -234,13 +234,15 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 	if perr != nil {
 		return lineageError("Parse error: " + perr.Error()), nil //nolint:nilerr // reported in the response's errors field
 	}
+	var variables map[string]bool
 	if parsed.IsA(sqlengine.KBlock) {
-		variables := declaredVariables(parsed)
+		variables = declaredVariables(parsed, schema)
 		parsed = lastWrittenStatement(parsed, d)
-		replaceVariables(parsed, variables)
 	}
 	isMerge := parsed.IsA(sqlengine.KMerge)
 	parsed, targetColumns := unwrapWrittenQuery(parsed, d)
+	// After unwrapping, so the columns a statement writes are never taken for variables.
+	replaceVariables(parsed, variables)
 	if !parsed.IsA(sqlengine.KQuery) {
 		return lineageError("Failed to parse query"), nil
 	}
@@ -576,18 +578,29 @@ func tableIdentifier(table *sqlengine.Expr) *sqlengine.Expr {
 	return table.This()
 }
 
-// qualifyBareColumns points the columns in e that name no table at table.
+// qualifyBareColumns points the columns in e that name no table at table, leaving those of
+// queries nested in e to their own sources.
 func qualifyBareColumns(e, table *sqlengine.Expr) {
 	for column := range e.FindAll(sqlengine.KColumn) {
-		if column.TableName() == "" {
+		if column.TableName() == "" && column.FindAncestor(sqlengine.KSelect) == nil {
 			column.Set("table", table.Copy())
 		}
 	}
 }
 
 // declaredVariables returns the lowercased names of the variables a script's DECLARE statements
-// declare (BigQuery's DECLARE x, y INT64).
-func declaredVariables(block *sqlengine.Expr) map[string]bool {
+// declare (BigQuery's DECLARE x, y INT64), leaving out names a table in schema has a column of:
+// BigQuery resolves such a name to the column.
+func declaredVariables(block *sqlengine.Expr, schema *rawSchema) map[string]bool {
+	columns := map[string]bool{}
+	for _, table := range schema.tables {
+		if table == nil {
+			continue
+		}
+		for _, name := range table.Keys() {
+			columns[pyLower(name)] = true
+		}
+	}
 	names := map[string]bool{}
 	for _, statement := range block.Expressions() {
 		if statement == nil || !statement.IsA(sqlengine.KDeclare) {
@@ -595,21 +608,23 @@ func declaredVariables(block *sqlengine.Expr) map[string]bool {
 		}
 		for _, item := range statement.Expressions() {
 			for _, name := range item.ArgL("this") {
-				names[pyLower(name.Name())] = true
+				if !columns[pyLower(name.Name())] {
+					names[pyLower(name.Name())] = true
+				}
 			}
 		}
 	}
 	return names
 }
 
-// replaceVariables turns the bare columns of statement that name a declared variable into
-// variables, so they are not looked up as table columns.
-func replaceVariables(statement *sqlengine.Expr, variables map[string]bool) {
+// replaceVariables turns the bare columns of query that name a declared variable into variables,
+// so they are not looked up as table columns.
+func replaceVariables(query *sqlengine.Expr, variables map[string]bool) {
 	if len(variables) == 0 {
 		return
 	}
 	var found []*sqlengine.Expr
-	for column := range statement.FindAll(sqlengine.KColumn) {
+	for column := range query.FindAll(sqlengine.KColumn) {
 		if column.TableName() == "" && variables[pyLower(column.Name())] {
 			found = append(found, column)
 		}

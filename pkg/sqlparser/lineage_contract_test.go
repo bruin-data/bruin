@@ -357,7 +357,7 @@ func TestSQLParserColumnLineageContractCreateAndInsert(t *testing.T) {
 // A MERGE writes the values of its UPDATE SET and INSERT ... VALUES clauses into the target's
 // columns. A script's lineage is that of its last statement that is a query or writes one.
 func TestSQLParserColumnLineageContractMergeAndScripts(t *testing.T) {
-	schema := Schema{"raw.orders": {"id": "int", "amount": "int", "status": "varchar"}, "out.t": {"id": "int", "amount": "int", "updates": "int"}}
+	schema := Schema{"raw.orders": {"id": "int", "amount": "int", "status": "varchar"}, "raw.adjustments": {"amount": "int"}, "out.t": {"id": "int", "amount": "int", "updates": "int"}}
 	merged := []ColumnLineage{
 		{"amount", []UpstreamColumn{{"amount", "out.t"}, {"amount", "raw.orders"}}, ""},
 		{"id", uc("id", "raw.orders"), ""},
@@ -441,6 +441,22 @@ func TestSQLParserColumnLineageContractMergeAndScripts(t *testing.T) {
 			[]ColumnLineage{{"amount", uc("amount", "raw.orders"), ""}, {"id", []UpstreamColumn{{"id", "out.t"}, {"id", "raw.orders"}}, ""}, {"status", uc("status", "raw.orders"), ""}},
 		},
 		{"declared variables are not columns", "bigquery", "DECLARE since DATE DEFAULT CURRENT_DATE(); DECLARE a, B INT64 DEFAULT 1; SELECT id + b AS id, since AS as_of FROM raw.orders WHERE since < CURRENT_DATE() AND amount > A", []ColumnLineage{{"as_of", []UpstreamColumn{}, ""}, {"id", uc("id", "raw.orders"), ""}}, []ColumnLineage{{"amount", uc("amount", "raw.orders"), ""}}},
+		// BigQuery resolves a name that is both a variable and a column to the column, and the
+		// column a statement writes is never a variable.
+		{"declared name that is a column", "bigquery", "DECLARE id INT64 DEFAULT 1; SELECT id FROM raw.orders", []ColumnLineage{{"id", uc("id", "raw.orders"), ""}}, []ColumnLineage{}},
+		{
+			"declared name written by merge", "bigquery",
+			"DECLARE bonus INT64 DEFAULT 1; MERGE out.t AS t USING raw.orders AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET bonus = s.amount + bonus",
+			[]ColumnLineage{{"bonus", uc("amount", "raw.orders"), ""}},
+			joinKeys,
+		},
+		{
+			// A query nested in a clause resolves its columns against its own sources.
+			"merge value from nested query", "postgres",
+			"MERGE INTO out.t USING raw.orders s ON t.id = s.id WHEN NOT MATCHED THEN INSERT (id, amount) VALUES (id, (SELECT MAX(amount) FROM raw.adjustments))",
+			[]ColumnLineage{{"amount", uc("amount", "raw.adjustments"), ""}, {"id", uc("id", "raw.orders"), ""}},
+			joinKeys,
+		},
 		{"declare then select", "bigquery", "DECLARE since DATE DEFAULT CURRENT_DATE(); SELECT id, amount FROM raw.orders", []ColumnLineage{{"amount", uc("amount", "raw.orders"), ""}, {"id", uc("id", "raw.orders"), ""}}, []ColumnLineage{}},
 		{"transaction", "snowflake", "BEGIN; DELETE FROM out.t WHERE id > 1; INSERT INTO out.t (id, amount) SELECT id, amount FROM raw.orders; COMMIT;", []ColumnLineage{{"amount", uc("amount", "raw.orders"), ""}, {"id", uc("id", "raw.orders"), ""}}, []ColumnLineage{}},
 		{"merge in script", "postgres", "DELETE FROM out.t WHERE id < 0; MERGE INTO out.t USING raw.orders s ON t.id = s.id WHEN NOT MATCHED THEN INSERT (id) VALUES (s.id)", []ColumnLineage{{"id", uc("id", "raw.orders"), ""}}, joinKeys},
