@@ -259,34 +259,8 @@ type QueryConfig struct {
 	Schema Schema `json:"schema"`
 }
 
-var assetTypeDialectMap = map[pipeline.AssetType]string{
-	pipeline.AssetTypeBigqueryQuery:     "bigquery",
-	pipeline.AssetTypeSnowflakeQuery:    "snowflake",
-	pipeline.AssetTypePostgresQuery:     "postgres",
-	pipeline.AssetTypeMySQLQuery:        "mysql",
-	pipeline.AssetTypeDorisQuery:        "doris",
-	pipeline.AssetTypeStarRocksQuery:    "starrocks",
-	pipeline.AssetTypeRedshiftQuery:     "redshift",
-	pipeline.AssetTypeAthenaQuery:       "athena",
-	pipeline.AssetTypeTrinoQuery:        "trino",
-	pipeline.AssetTypeDremioQuery:       "trino",
-	pipeline.AssetTypeSailQuery:         "trino",
-	pipeline.AssetTypeSparkQuery:        "spark",
-	pipeline.AssetTypeFabricSparkQuery:  "spark",
-	pipeline.AssetTypeClickHouse:        "clickhouse",
-	pipeline.AssetTypeDatabricksQuery:   "databricks",
-	pipeline.AssetTypeMsSQLQuery:        "tsql",
-	pipeline.AssetTypeSynapseQuery:      "tsql",
-	pipeline.AssetTypeDuckDBQuery:       "duckdb",
-	pipeline.AssetTypeMotherduckQuery:   "duckdb",
-	pipeline.AssetTypeOracleQuery:       "oracle",
-	pipeline.AssetTypeFabricQuery:       "fabric",
-	pipeline.AssetTypeFabricQueryLegacy: "fabric",
-	pipeline.AssetTypeVerticaQuery:      "postgres",
-}
-
 func AssetTypeToDialect(assetType pipeline.AssetType) (string, error) {
-	dialect, ok := assetTypeDialectMap[assetType]
+	dialect, ok := pipeline.SQLAssetDialects[assetType]
 	if !ok {
 		return "", fmt.Errorf("unsupported asset type %s", assetType)
 	}
@@ -426,71 +400,15 @@ func (s *SQLParser) IsSingleSelectQuery(sql string, dialect string) (bool, error
 	return resp.IsSingleSelect, nil
 }
 
-func (s *SQLParser) GetMissingDependenciesForAsset(asset *pipeline.Asset, pipeline *pipeline.Pipeline, renderer jinja.RendererInterface) ([]string, error) {
-	return getMissingDependenciesForAsset(s, asset, pipeline, renderer)
-}
-
-func getMissingDependenciesForAsset(p Parser, asset *pipeline.Asset, pl *pipeline.Pipeline, renderer jinja.RendererInterface) ([]string, error) {
-	if err := p.Start(); err != nil {
-		return []string{}, errors.Wrap(err, "failed to start sql parser")
+func (s *SQLParser) GetMissingDependenciesForAsset(asset *pipeline.Asset, pl *pipeline.Pipeline, renderer jinja.RendererInterface) ([]string, error) {
+	if !asset.CheckSQLDependencies() {
+		return []string{}, nil
 	}
-
-	dialect, err := AssetTypeToDialect(asset.Type)
-	if err != nil {
-		return []string{}, nil //nolint:nilerr
-	}
-
-	renderedQ, err := renderer.Render(mergeMacrosWithQuery(asset.ExecutableFile.Content, pl.Macros))
+	query, err := renderer.Render(mergeMacrosWithQuery(asset.ExecutableFile.Content, pl.Macros))
 	if err != nil {
 		return []string{}, errors.New("failed to render the query before parsing the SQL")
 	}
-
-	tables, err := p.UsedTables(renderedQ, dialect)
-	if err != nil {
-		return []string{}, errors.Wrap(err, "failed to get used tables")
-	}
-
-	if len(tables) == 0 && len(asset.Upstreams) == 0 {
-		return []string{}, nil
-	}
-
-	pipelineAssetNames := make(map[string]bool, len(pl.Assets))
-	for _, a := range pl.Assets {
-		pipelineAssetNames[strings.ToLower(a.Name)] = true
-	}
-
-	usedTableNameMap := make(map[string]string, len(tables))
-	for _, table := range tables {
-		usedTableNameMap[strings.ToLower(table)] = table
-	}
-
-	depsNameMap := make(map[string]string, len(asset.Upstreams))
-	for _, upstream := range asset.Upstreams {
-		if upstream.Type != "asset" {
-			continue
-		}
-
-		depsNameMap[strings.ToLower(upstream.Value)] = upstream.Value
-	}
-
-	missingDependencies := make([]string, 0)
-	for usedTable, actualReferenceName := range usedTableNameMap {
-		if usedTable == asset.Name || actualReferenceName == asset.Name {
-			continue
-		}
-
-		if _, ok := depsNameMap[usedTable]; ok {
-			continue
-		}
-
-		if _, ok := pipelineAssetNames[usedTable]; !ok {
-			continue
-		}
-
-		missingDependencies = append(missingDependencies, actualReferenceName)
-	}
-
-	return missingDependencies, nil
+	return pl.MissingSQLDependencies(asset, query)
 }
 
 func mergeMacrosWithQuery(query string, macros []pipeline.Macro) string {

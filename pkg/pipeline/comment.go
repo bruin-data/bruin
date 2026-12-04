@@ -274,6 +274,10 @@ func commentRowsToTask(commentRows []string) (*Asset, error) {
 
 			continue
 		case "depends":
+			if value == "" || value == "[]" {
+				task.explicitEmptyDepends = true
+				continue
+			}
 			values := strings.Split(value, ",")
 			for _, v := range values {
 				task.Upstreams = append(task.Upstreams, Upstream{Type: "asset", Value: strings.TrimSpace(v), Columns: make([]DependsColumn, 0), Mode: UpstreamModeFull})

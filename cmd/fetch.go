@@ -1453,22 +1453,25 @@ func GetPipelineAndAsset(ctx context.Context, inputPath string, fs afero.Fs, con
 		errorPrinter.Println("\nHint: You need to run this command with a path to the asset file itself directly.")
 		return nil, err
 	}
-	task, err := DefaultPipelineBuilder.CreateAssetFromFile(inputPath, foundPipeline)
-	if err != nil {
-		errorPrinter.Printf("Failed to build asset: %v. Are you sure you used the correct path?\n", err.Error())
-		return nil, err
-	}
+	task := foundPipeline.GetAssetByPath(inputPath)
 	if task == nil {
-		errorPrinter.Printf("The given file path doesn't seem to be a Bruin task definition: '%s'\n", inputPath)
-		return nil, err
-	}
+		// A standalone asset may sit outside the pipeline's assets directory.
+		task, err = DefaultPipelineBuilder.CreateAssetFromFile(inputPath, foundPipeline)
+		if err != nil {
+			errorPrinter.Printf("Failed to build asset: %v. Are you sure you used the correct path?\n", err.Error())
+			return nil, err
+		}
+		if task == nil {
+			errorPrinter.Printf("The given file path doesn't seem to be a Bruin task definition: '%s'\n", inputPath)
+			return nil, err
+		}
 
-	task, err = DefaultPipelineBuilder.MutateAsset(ctx, task, foundPipeline)
-	if err != nil {
-		errorPrinter.Printf("Failed to mutate asset '%s': %v\n", task.Name, err)
-		return nil, err
+		task, err = DefaultPipelineBuilder.MutateAsset(ctx, task, foundPipeline)
+		if err != nil {
+			errorPrinter.Printf("Failed to mutate asset '%s': %v\n", task.Name, err)
+			return nil, err
+		}
 	}
-
 	return &ppInfo{
 		Pipeline: foundPipeline,
 		Asset:    task,

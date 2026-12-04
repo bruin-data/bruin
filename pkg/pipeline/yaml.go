@@ -697,6 +697,8 @@ func taskDefinitionToAsset(definition taskDefinition) (*Asset, error) {
 	}
 
 	task := Asset{
+		explicitEmptyDepends: definition.Depends != nil && len(definition.Depends) == 0,
+
 		ID:              hash(definition.Name),
 		URI:             definition.URI,
 		Name:            definition.Name,

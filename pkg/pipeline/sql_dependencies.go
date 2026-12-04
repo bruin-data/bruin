@@ -1,0 +1,235 @@
+package pipeline
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/bruin-data/bruin/pkg/sqlengine"
+)
+
+// SQLAssetDialects maps executable SQL asset types to their parser dialect.
+var SQLAssetDialects = map[AssetType]string{
+	AssetTypeBigqueryQuery:     "bigquery",
+	AssetTypeSnowflakeQuery:    "snowflake",
+	AssetTypePostgresQuery:     "postgres",
+	AssetTypeMySQLQuery:        "mysql",
+	AssetTypeDorisQuery:        "doris",
+	AssetTypeStarRocksQuery:    "starrocks",
+	AssetTypeRedshiftQuery:     "redshift",
+	AssetTypeAthenaQuery:       "athena",
+	AssetTypeTrinoQuery:        "trino",
+	AssetTypeDremioQuery:       "trino",
+	AssetTypeSailQuery:         "trino",
+	AssetTypeSparkQuery:        "spark",
+	AssetTypeFabricSparkQuery:  "spark",
+	AssetTypeClickHouse:        "clickhouse",
+	AssetTypeDatabricksQuery:   "databricks",
+	AssetTypeMsSQLQuery:        "tsql",
+	AssetTypeSynapseQuery:      "tsql",
+	AssetTypeDuckDBQuery:       "duckdb",
+	AssetTypeMotherduckQuery:   "duckdb",
+	AssetTypeOracleQuery:       "oracle",
+	AssetTypeFabricQuery:       "fabric",
+	AssetTypeFabricQueryLegacy: "fabric",
+	AssetTypeVerticaQuery:      "postgres",
+}
+
+// declaredUpstreams returns the dependencies that belong in the asset definition.
+func (a *Asset) declaredUpstreams() []Upstream {
+	var declared []Upstream
+	for _, dep := range a.Upstreams {
+		if !dep.Implicit {
+			declared = append(declared, dep)
+		}
+	}
+	return declared
+}
+
+// ApplyJSONPatch applies the editor's partial asset payload. Removing the last
+// declaration opts out of inference. A patch targeting just upstreams declares
+// the list it sends, so an empty list opts out. A full metadata round trip of
+// an asset with no declarations preserves omission.
+func (a *Asset) ApplyJSONPatch(body []byte) error {
+	var patch map[string]json.RawMessage
+	if err := json.Unmarshal(body, &patch); err != nil {
+		return err
+	}
+	hadDeclarations := len(a.declaredUpstreams()) > 0
+	if err := json.Unmarshal(body, a); err != nil {
+		return err
+	}
+	if mode, present := patch["explicit_empty_depends"]; present {
+		return json.Unmarshal(mode, &a.explicitEmptyDepends)
+	}
+	upstreams, present := patch["upstreams"]
+	if present && len(patch) == 1 {
+		for i := range a.Upstreams {
+			a.Upstreams[i].Implicit = false
+		}
+	}
+	if present && (hadDeclarations || len(patch) == 1) {
+		a.explicitEmptyDepends = string(upstreams) != "null" && len(a.declaredUpstreams()) == 0
+	}
+	return nil
+}
+
+type sqlAssetIndex map[string]*Asset
+
+func newSQLAssetIndex(assets []*Asset) sqlAssetIndex {
+	index := make(sqlAssetIndex, len(assets))
+	for _, a := range assets {
+		key := strings.ToLower(a.Name)
+		if _, exists := index[key]; exists {
+			// Two assets differing only by case cannot be resolved unambiguously.
+			index[key] = nil
+		} else {
+			index[key] = a
+		}
+	}
+	return index
+}
+
+// MissingSQLDependencies matches read tables in the rendered query to pipeline assets.
+// Assets that opted out of SQL inference with `depends: []` have none.
+func (p *Pipeline) MissingSQLDependencies(a *Asset, renderedSQL string) ([]string, error) {
+	if !a.CheckSQLDependencies() {
+		return []string{}, nil
+	}
+	return newSQLAssetIndex(p.Assets).missing(a, renderedSQL)
+}
+
+// CheckSQLDependencies reports whether dependency checking or filling applies.
+func (a *Asset) CheckSQLDependencies() bool {
+	return a != nil && a.IsSQLAsset() && (!a.explicitEmptyDepends || len(a.declaredUpstreams()) > 0)
+}
+
+func (idx sqlAssetIndex) missing(a *Asset, query string) ([]string, error) {
+	names, err := sqlengine.SourceTables(query, SQLAssetDialects[a.Type])
+	if err != nil {
+		return []string{}, fmt.Errorf("failed to get used tables: %w", err)
+	}
+	seen := map[string]bool{strings.ToLower(a.Name): true}
+	for _, dep := range a.Upstreams {
+		if dep.Type == selectorAssetDependencyType {
+			seen[strings.ToLower(dep.Value)] = true
+		}
+	}
+	result := []string{}
+	for _, name := range names {
+		up := idx[strings.ToLower(prefixSchemaComponent(name, a.schemaPrefix))]
+		if up == nil && a.schemaPrefix != "" {
+			up = idx[strings.ToLower(name)]
+		}
+		if up == nil {
+			continue
+		}
+		key := strings.ToLower(up.Name)
+		if !seen[key] {
+			result = append(result, up.Name)
+			seen[key] = true
+		}
+	}
+	slices.Sort(result)
+	return result, nil
+}
+
+// NeedsSQLDependencyInference reports whether resolving this asset's upstreams
+// requires the rest of the pipeline. Raw assets can inherit their SQL type.
+func (a *Asset) NeedsSQLDependencyInference(defaults *DefaultValues) bool {
+	if a == nil || a.explicitEmptyDepends || !strings.HasSuffix(a.ExecutableFile.Path, ".sql") {
+		return false
+	}
+	typ := a.Type
+	if typ == "" && defaults != nil {
+		typ = AssetType(defaults.Type)
+	}
+	return IsSQLAssetType(typ) && !slices.ContainsFunc(a.Upstreams, func(u Upstream) bool { return !u.Implicit })
+}
+
+// MissingSQLDependenciesForAsset renders the queries the asset may execute and
+// returns their missing dependencies. A persisted declaration must cover both refresh modes.
+func (p *Pipeline) MissingSQLDependenciesForAsset(ctx context.Context, a *Asset, render SQLDependencyRenderer, allRefreshModes bool) ([]string, error) {
+	if !a.CheckSQLDependencies() {
+		return nil, nil
+	}
+	idx := newSQLAssetIndex(p.Assets)
+	if !allRefreshModes || !a.FullRefreshEnabled(true) || a.FullRefreshEnabled(false) || !containsTemplate(a.ExecutableFile.Content) {
+		return idx.resolve(ctx, p, a, render)
+	}
+	ordinary, err := idx.resolve(context.WithValue(ctx, RunConfigFullRefresh, false), p, a, render)
+	if err != nil {
+		return nil, err
+	}
+	full, err := idx.resolve(context.WithValue(ctx, RunConfigFullRefresh, true), p, a, render)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Equal(ordinary, full) {
+		return nil, fmt.Errorf("asset %q needs different dependencies on ordinary and full-refresh runs; keep SQL inference or declare the intended upstreams", a.Name)
+	}
+	return ordinary, nil
+}
+
+func (idx sqlAssetIndex) resolve(ctx context.Context, p *Pipeline, a *Asset, render SQLDependencyRenderer) ([]string, error) {
+	query := a.ExecutableFile.Content
+	if !containsTemplate(query) && !strings.Contains(query, "{#") {
+		return idx.missing(a, query)
+	}
+	if render == nil {
+		return nil, fmt.Errorf("no SQL dependency renderer for asset %q", a.Name)
+	}
+	rendered, err := render(ctx, p, a)
+	var deps []string
+	if err == nil {
+		deps, err = idx.missing(a, rendered)
+	}
+	runFullRefresh, _ := ctx.Value(RunConfigFullRefresh).(bool)
+	if a.FullRefreshEnabled(runFullRefresh) || !canBootstrapSQLAsset(a) {
+		return deps, err
+	}
+	// The runtime can switch to the bootstrap query after scheduling, even
+	// when full refresh is restricted.
+	fullRefreshSQL, renderErr := render(ctx, p, a.FirstRun())
+	if renderErr != nil || fullRefreshSQL == rendered {
+		return deps, errors.Join(err, renderErr)
+	}
+	fullRefreshDeps, parseErr := idx.missing(a, fullRefreshSQL)
+	deps = slices.Concat(deps, fullRefreshDeps)
+	slices.Sort(deps)
+	return slices.Compact(deps), errors.Join(err, parseErr)
+}
+
+// canBootstrapSQLAsset reports whether a run may switch the asset to its
+// first-run query, mirroring autocreate.Operator. Whether a missing table is
+// created is only known from the connection at run time, so only platforms
+// whose runs never switch are excluded. Pre hooks block the first run unless
+// the platform's operator checks them (autocreate.PreHookChecker), which
+// StarRocks does at run time.
+func canBootstrapSQLAsset(a *Asset) bool {
+	switch {
+	case !a.Materialization.LoadsExistingTable():
+		return false
+	case a.Type == AssetTypeDremioQuery || a.Type == AssetTypeMotherduckQuery:
+		return false
+	default:
+		return len(a.Hooks.Pre) == 0 || a.Type == AssetTypeStarRocksQuery
+	}
+}
+
+func (b *Builder) inferSQLDependencies(ctx context.Context, p *Pipeline) {
+	idx := newSQLAssetIndex(p.Assets)
+	for _, a := range p.Assets {
+		if !a.NeedsSQLDependencyInference(nil) {
+			continue
+		}
+		// A rendering or parsing error can be reported by the used-tables validator.
+		deps, _ := idx.resolve(ctx, p, a, b.config.RenderSQL)
+		for _, dep := range deps {
+			a.Upstreams = append(a.Upstreams, Upstream{Type: selectorAssetDependencyType, Value: dep, Mode: UpstreamModeFull, Columns: []DependsColumn{}, Implicit: true})
+		}
+	}
+}

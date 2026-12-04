@@ -1,0 +1,97 @@
+package pipeline
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestMissingSQLDependenciesHonoursOptOut(t *testing.T) {
+	t.Parallel()
+	gate := Upstream{Type: "uri", Value: "upstream-pipeline/gate", Implicit: true}
+	tests := []struct {
+		name  string
+		asset *Asset
+		want  []string
+	}{
+		{"inferred", &Asset{Name: "report"}, []string{"raw.orders"}},
+		{"opted out", &Asset{Name: "report", explicitEmptyDepends: true}, []string{}},
+		{"opted out with default depends", &Asset{Name: "report", explicitEmptyDepends: true, Upstreams: []Upstream{gate}}, []string{}},
+		{"opted out then declared", &Asset{Name: "report", explicitEmptyDepends: true, Upstreams: []Upstream{{Type: "asset", Value: "other"}}}, []string{"raw.orders"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			tt.asset.Type = AssetTypeDuckDBQuery
+			p := &Pipeline{Assets: []*Asset{{Name: "raw.orders"}, {Name: "other"}, tt.asset}}
+			got, err := p.MissingSQLDependencies(tt.asset, "SELECT * FROM raw.orders")
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestFormatKeepsDeclarationForImplicitUpstream(t *testing.T) {
+	t.Parallel()
+	a := Asset{Upstreams: []Upstream{
+		{Type: "asset", Value: "raw", Implicit: true},
+		{Type: "asset", Value: "raw", Mode: UpstreamModeSymbolic},
+	}}
+	content, err := a.FormatContent()
+	require.NoError(t, err)
+	require.YAMLEq(t, "depends: [{asset: raw, mode: symbolic}]", string(content))
+}
+
+func TestPatchClearingUpstreams(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		initial   []Upstream
+		body      string
+		wantEmpty bool
+	}{
+		{"clear last declaration", []Upstream{{Type: "asset", Value: "raw"}}, `{"description":"edited","upstreams":[]}`, true},
+		{"preserve omission on editor round trip", nil, `{"description":"edited","upstreams":[]}`, false},
+		{"opt out alongside another edit", nil, `{"description":"edited","upstreams":[],"explicit_empty_depends":true}`, true},
+		{"explicit opt out", nil, `{"upstreams":[]}`, true},
+		{"resume inference", []Upstream{{Type: "asset", Value: "raw"}}, `{"upstreams":null}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a := Asset{Upstreams: tc.initial}
+			require.NoError(t, a.ApplyJSONPatch([]byte(tc.body)))
+			data, err := a.FormatContent()
+			require.NoError(t, err)
+			require.Equal(t, tc.wantEmpty, strings.Contains(string(data), "depends: []"))
+		})
+	}
+}
+
+func TestUpstreamsOnlyPatchDeclaresSentImplicitEntries(t *testing.T) {
+	t.Parallel()
+	inferred := []Upstream{
+		{Type: "asset", Value: "raw.orders", Mode: UpstreamModeFull, Columns: []DependsColumn{}, Implicit: true},
+		{Type: "asset", Value: "raw.customers", Mode: UpstreamModeFull, Columns: []DependsColumn{}, Implicit: true},
+	}
+	for _, tc := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{"resend inferred list", `{"upstreams":[{"type":"asset","value":"raw.orders","columns":[],"mode":"full","implicit":true},{"type":"asset","value":"raw.customers","columns":[],"mode":"full","implicit":true}]}`, "depends: [raw.orders, raw.customers]"},
+		{"drop one inferred edge", `{"upstreams":[{"type":"asset","value":"raw.orders","columns":[],"mode":"full","implicit":true}]}`, "depends: [raw.orders]"},
+		{"add an edge", `{"upstreams":[{"type":"asset","value":"raw.orders","columns":[],"mode":"full","implicit":true},{"type":"asset","value":"raw.items","columns":[],"mode":"full"}]}`, "depends: [raw.orders, raw.items]"},
+		{"full payload keeps inference", `{"description":"edited","upstreams":[{"type":"asset","value":"raw.orders","columns":[],"mode":"full","implicit":true}]}`, "description: edited"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a := Asset{Upstreams: slices.Clone(inferred)}
+			require.NoError(t, a.ApplyJSONPatch([]byte(tc.body)))
+			data, err := a.FormatContent()
+			require.NoError(t, err)
+			require.YAMLEq(t, tc.want, string(data))
+		})
+	}
+}

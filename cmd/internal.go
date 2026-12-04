@@ -686,15 +686,20 @@ func (r *ParseCommand) Run(ctx context.Context, assetPath string, lineage bool, 
 		return cli.Exit("", 1)
 	}
 
-	// column-level lineage requires the whole pipeline to be parsed by nature, therefore we need to use the default pipeline builder.
-	// however, since the primary usecase of this command requires speed, we'll use a faster alternative if there's no lineage requested.
-	if lineage {
+	// Load siblings only when the result needs the dependency graph.
+	if lineage || asset.NeedsSQLDependencyInference(rawPipe.DefaultValues) {
 		loadOpts := []pipeline.CreatePipelineOption{pipeline.WithMutate()}
 		if variantName != "" {
 			loadOpts = append(loadOpts, pipeline.WithVariant(variantName))
 		}
 		foundPipeline, err = DefaultPipelineBuilder.CreatePipelineFromPath(ctx, pipelineDefinitionPath, loadOpts...)
-	} else {
+		if err != nil && lineage {
+			printErrorJSON(err)
+			return cli.Exit("", 1)
+		}
+	}
+	if foundPipeline == nil {
+		// The editor can still inspect this asset while a sibling is invalid.
 		foundPipeline = rawPipe
 		if variantName != "" {
 			if err := foundPipeline.ApplyVariantVariables(variantName); err != nil {
@@ -710,21 +715,20 @@ func (r *ParseCommand) Run(ctx context.Context, assetPath string, lineage bool, 
 		return cli.Exit("", 1)
 	}
 
-	asset, err = DefaultPipelineBuilder.MutateAsset(ctx, asset, foundPipeline)
-	if err != nil {
-		printErrorJSON(err)
-		return cli.Exit("", 1)
-	}
-
-	// Render the standalone asset's templated fields against the variant's
-	// variables. The pipeline-level rendering already happened inside
-	// CreatePipelineFromPath for the lineage path; here we ensure the loose
-	// asset (CreateAssetFromFile) also reflects the variant.
-	if variantName != "" {
-		render := jinja.VariantRendererFactory(foundPipeline.Variables.Value(), variantName)
-		if err := pipeline.RenderAssetTemplatedFields(asset, render); err != nil {
+	if graphAsset := foundPipeline.GetAssetByPath(absoluteAssetPath); graphAsset != nil {
+		asset = graphAsset
+	} else {
+		asset, err = DefaultPipelineBuilder.MutateAsset(ctx, asset, foundPipeline)
+		if err != nil {
 			printErrorJSON(err)
 			return cli.Exit("", 1)
+		}
+		if variantName != "" {
+			render := jinja.VariantRendererFactory(foundPipeline.Variables.Value(), variantName)
+			if err := pipeline.RenderAssetTemplatedFields(asset, render); err != nil {
+				printErrorJSON(err)
+				return cli.Exit("", 1)
+			}
 		}
 	}
 
@@ -795,7 +799,7 @@ func PatchAsset() *cli.Command {
 		Flags: []cli.Flag{
 			&cli.StringFlag{
 				Name:     "body",
-				Usage:    "the JSON object containing the patch body",
+				Usage:    "the JSON patch body (set upstreams to [] and explicit_empty_depends to true to disable SQL dependency inference)",
 				Required: false,
 			},
 			&cli.BoolFlag{
@@ -833,7 +837,7 @@ func PatchAsset() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			err = json.Unmarshal([]byte(c.String("body")), &asset)
+			err = asset.ApplyJSONPatch([]byte(c.String("body")))
 			if err != nil {
 				printErrorJSON(errors2.Wrap(err, "failed to patch the asset with the given json body"))
 				return cli.Exit("", 1)
