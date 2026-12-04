@@ -13,9 +13,11 @@ import (
 )
 
 // Materializer wraps pipeline.Materializer to validate DuckDB options and prepend
-// per-asset DuckDB session statements (extensions, settings, attach).
+// per-asset DuckDB session statements (extensions, settings, attach). It wraps
+// hooks itself so pre-hooks run after the session setup and can use attachments.
 type Materializer struct {
 	*pipeline.Materializer
+	Hoister pipeline.DeclareHoister
 }
 
 func NewMaterializer(fullRefresh bool) *Materializer {
@@ -27,6 +29,11 @@ func NewMaterializer(fullRefresh bool) *Materializer {
 	}
 }
 
+// WrapsHooks tells callers not to wrap hooks around the rendered query again.
+func (m *Materializer) WrapsHooks() bool {
+	return true
+}
+
 func (m *Materializer) Render(asset *pipeline.Asset, query string) (string, error) {
 	if err := ValidateTableOptions(asset); err != nil {
 		return "", err
@@ -36,8 +43,9 @@ func (m *Materializer) Render(asset *pipeline.Asset, query string) (string, erro
 	if err != nil {
 		return "", err
 	}
+	rendered = pipeline.WrapHooks(rendered, asset.Hooks, m.Hoister, asset.Type)
 
-	preamble := buildSessionPreamble(asset.DuckDB)
+	preamble := SessionPreamble(asset.DuckDB)
 	if preamble == "" {
 		return rendered, nil
 	}
@@ -202,7 +210,10 @@ func formatDuckDBOptionValue(val string) string {
 	return fmt.Sprintf("'%s'", escapeDuckDBString(trimmed))
 }
 
-func buildSessionPreamble(cfg pipeline.DuckDBConfig) string {
+// SessionPreamble returns the per-asset DuckDB session statements (INSTALL/LOAD,
+// SET, ATTACH). Every query runs on a fresh session, so these must be prepended
+// to each script that depends on them, including schema creation.
+func SessionPreamble(cfg pipeline.DuckDBConfig) string {
 	var stmts []string
 
 	for _, ext := range cfg.Extensions {
@@ -243,6 +254,19 @@ func buildSessionPreamble(cfg pipeline.DuckDBConfig) string {
 	}
 
 	return strings.Join(stmts, "\n")
+}
+
+// CreatesRelation reports whether running the asset creates a table or view.
+// External exports only write files unless duckdb.create_view is enabled.
+func CreatesRelation(asset *pipeline.Asset) bool {
+	switch asset.Materialization.Type {
+	case pipeline.MaterializationTypeNone:
+		return false
+	case pipeline.MaterializationTypeExternal:
+		return asset.DuckDB.CreateView != nil && *asset.DuckDB.CreateView
+	default:
+		return true
+	}
 }
 
 func externalMaterializer(asset *pipeline.Asset, query string) (string, error) {

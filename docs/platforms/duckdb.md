@@ -115,7 +115,7 @@ A Quack connection can be used by ingestr assets, [quality checks](../quality/ov
 
 DuckDB assets should use the type `duckdb.sql` and if you specify a connection it must be of the `duckdb` type. For detailed parameters, you can check [Definition Schema](../assets/definition-schema.md) page.
 
-Asset names may be `table`, `schema.table`, or `catalog.schema.table`. A three-part name targets an attached database (catalog); Bruin creates the schema in that catalog automatically, but the catalog must already be attached.
+Asset names may be `table`, `schema.table`, or `catalog.schema.table`. A three-part name targets an attached database (catalog); Bruin creates the schema in that catalog automatically, but the catalog must already be attached, for example through the asset's `duckdb.attach` list.
 
 ### Examples
 
@@ -154,7 +154,7 @@ WHERE created_at >= {{ start_date }}
 
 #### DuckDB asset options (`duckdb:`) and external materialization
 
-The top-level `duckdb:` block configures DuckDB-specific external file exports (`materialization.type: external`) as well as per-asset extensions, session settings, and database attachments (also inheritable via `default.duckdb` in `pipeline.yml`):
+The top-level `duckdb:` block configures DuckDB-specific external file exports (`materialization.type: external`) as well as per-asset extensions, session settings, and database attachments. These can also be set via `default.duckdb` in `pipeline.yml`: `extensions`, `settings`, and `attach` apply to every DuckDB asset, while the export fields apply only to `external` assets. Extensions, settings, and attachments run before schema creation and before pre-hooks, so both can use attached databases.
 
 | Field | Type | Applies To | Description |
 |-------|------|------------|-------------|
