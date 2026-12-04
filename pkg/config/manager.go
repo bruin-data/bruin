@@ -260,12 +260,61 @@ func GetConnectionsSchema() (string, error) {
 	return string(jsonStringSchema), nil
 }
 
+// linkableDefinitions are the schema definitions of the connection types that can use bruin_external_vault: all but
+// the ones checkExternalVaultLink refuses.
+func linkableDefinitions() map[string]bool {
+	names := map[string]bool{}
+	connections := reflect.TypeOf(Connections{})
+	for i := range connections.NumField() {
+		field := connections.Field(i)
+		if field.Type.Kind() != reflect.Slice {
+			continue
+		}
+		connType, _ := yamlTagName(field)
+		if checkExternalVaultLink(connType, "op://vault/item") == nil {
+			names[dereferenceType(field.Type.Elem()).Name()] = true
+		}
+	}
+	return names
+}
+
+// requireSettingsUnlessLinked relaxes a connection definition's required settings for a connection that uses
+// bruin_external_vault, whose settings can come from the vault item; only its name stays required.
+func requireSettingsUnlessLinked(def *jsonschema.Schema) *jsonschema.Schema {
+	if def == nil || def.Properties == nil {
+		return def
+	}
+	if _, linkable := def.Properties.Get(externalVaultKey); !linkable {
+		return def
+	}
+	always := []string{}
+	unlinked := []string{}
+	for _, key := range def.Required {
+		if key == "name" {
+			always = append(always, key)
+		} else {
+			unlinked = append(unlinked, key)
+		}
+	}
+	if len(unlinked) == 0 {
+		return def
+	}
+	relaxed := *def
+	relaxed.Required = always
+	relaxed.If = &jsonschema.Schema{Required: []string{externalVaultKey}}
+	relaxed.Else = &jsonschema.Schema{Required: unlinked}
+	return &relaxed
+}
+
 // GetConfigSchema returns the JSON schema of a .bruin.yml file.
 func GetConfigSchema() (string, error) {
 	schema := (&jsonschema.Reflector{FieldNameTag: "yaml"}).Reflect(&Config{})
 	// Connection definitions come from the json-tag reflection so they keep the same
 	// required fields as GetConnectionsSchema; most yaml tags are omitempty.
 	for name, def := range jsonschema.Reflect(&Connections{}).Definitions {
+		if linkableDefinitions()[name] {
+			def = requireSettingsUnlessLinked(def)
+		}
 		schema.Definitions[name] = def
 	}
 	// default_environment falls back to "default" when omitted.

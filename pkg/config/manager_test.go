@@ -4957,8 +4957,53 @@ func TestConfigSchema(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal([]byte(connRaw), &conns))
 	for name, connDef := range conns.Defs {
-		assert.JSONEq(t, string(connDef), string(schema.Defs[name]), name)
+		// Apart from the settings a linked connection may leave to its vault item, definitions are the same.
+		var fromConfig map[string]any
+		require.NoError(t, json.Unmarshal(schema.Defs[name], &fromConfig))
+		if elseClause, ok := fromConfig["else"].(map[string]any); ok {
+			fromConfig["required"] = append(fromConfig["required"].([]any), elseClause["required"].([]any)...)
+			delete(fromConfig, "if")
+			delete(fromConfig, "else")
+		}
+		var fromConnections map[string]any
+		require.NoError(t, json.Unmarshal(connDef, &fromConnections))
+		if required, ok := fromConnections["required"].([]any); ok {
+			slices.SortFunc(required, func(a, b any) int { return strings.Compare(a.(string), b.(string)) })
+		}
+		if required, ok := fromConfig["required"].([]any); ok {
+			slices.SortFunc(required, func(a, b any) int { return strings.Compare(a.(string), b.(string)) })
+		}
+		assert.Equal(t, fromConnections, fromConfig, name)
 	}
+}
+
+func TestConfigSchemaRequiresSettingsOnlyForConnectionsWithoutALink(t *testing.T) {
+	t.Parallel()
+
+	raw, err := GetConfigSchema()
+	require.NoError(t, err)
+	var schema struct {
+		Defs map[string]struct {
+			Required []string `json:"required"`
+			If       *struct {
+				Required []string `json:"required"`
+			} `json:"if"`
+			Else *struct {
+				Required []string `json:"required"`
+			} `json:"else"`
+		} `json:"$defs"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(raw), &schema))
+
+	pg := schema.Defs["PostgresConnection"]
+	assert.Equal(t, []string{"name"}, pg.Required)
+	require.NotNil(t, pg.If)
+	assert.Equal(t, []string{"bruin_external_vault"}, pg.If.Required)
+	require.NotNil(t, pg.Else)
+	assert.ElementsMatch(t, []string{"username", "password", "host", "port", "database"}, pg.Else.Required)
+
+	bruinCloud := schema.Defs["BruinCloudConnection"]
+	assert.Nil(t, bruinCloud.If, "a connection that can't be linked keeps its required settings")
 }
 
 func TestConnectionCustomMarshalersPreserveMaxConcurrentAssets(t *testing.T) {
