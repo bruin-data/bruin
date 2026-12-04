@@ -66,4 +66,19 @@ func TestSnowflakeDynamicTableAndOptionsLint(t *testing.T) {
 		require.Len(t, issues, 1)
 		assert.Contains(t, issues[0].Description, "snowflake.target_lag is required")
 	})
+
+	t.Run("dynamic_table without a snowflake block caught by snowflake lint rule", func(t *testing.T) {
+		t.Parallel()
+		asset := &pipeline.Asset{
+			Name: "analytics.dt_orders",
+			Type: pipeline.AssetTypeSnowflakeQuery,
+			Materialization: pipeline.Materialization{
+				Type: pipeline.MaterializationTypeDynamicTable,
+			},
+		}
+		issues, err := EnsureSnowflakeTableOptionsAreValid(t.Context(), &pipeline.Pipeline{}, asset)
+		require.NoError(t, err)
+		require.Len(t, issues, 1)
+		assert.Contains(t, issues[0].Description, "snowflake.target_lag is required")
+	})
 }
