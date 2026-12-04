@@ -492,7 +492,7 @@ func renderAssetStrings(render RenderFunc, a *Asset) error {
 	if err = renderDatabricksBuildTimeConfig(render, originalName, &a.Databricks); err != nil {
 		return err
 	}
-	if err = RenderDuckDBConfig(render, originalName, &a.DuckDB); err != nil {
+	if err = renderDuckDBBuildTimeConfig(render, originalName, &a.DuckDB); err != nil {
 		return err
 	}
 	if a.ClickHouse.Engine, err = maybeRender(render, fmt.Sprintf("asset[%s].clickhouse.engine", originalName), a.ClickHouse.Engine); err != nil {

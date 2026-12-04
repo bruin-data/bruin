@@ -15,6 +15,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/bigquery"
 	"github.com/bruin-data/bruin/pkg/clickhouse"
 	"github.com/bruin-data/bruin/pkg/databricks"
+	"github.com/bruin-data/bruin/pkg/date"
 	duck "github.com/bruin-data/bruin/pkg/duckdb"
 	"github.com/bruin-data/bruin/pkg/executor"
 	"github.com/bruin-data/bruin/pkg/glossary"
@@ -2082,7 +2083,19 @@ func EnsureDuckDBTableOptionsAreValid(ctx context.Context, p *pipeline.Pipeline,
 		return []*Issue{}, nil
 	}
 
-	if err := duck.ValidateTableOptions(asset); err != nil {
+	// Run and render resolve templated settings before validating them, so validate a
+	// rendered copy here too; `format: "{{ var.format }}"` must not fail as a raw template.
+	rendered, err := renderDuckDBConfigForValidation(ctx, p, asset)
+	if err != nil {
+		return []*Issue{ //nolint:nilerr
+			{
+				Task:        asset,
+				Description: fmt.Sprintf("failed to render duckdb settings for asset %s: %v", asset.Name, err),
+			},
+		}, nil
+	}
+
+	if err := duck.ValidateTableOptions(rendered); err != nil {
 		return []*Issue{ //nolint:nilerr
 			{
 				Task:        asset,
@@ -2092,6 +2105,38 @@ func EnsureDuckDBTableOptionsAreValid(ctx context.Context, p *pipeline.Pipeline,
 	}
 
 	return []*Issue{}, nil
+}
+
+// renderDuckDBConfigForValidation returns a copy of the asset whose duckdb settings are rendered
+// with the validation run context (yesterday's interval, pipeline variables), leaving the
+// original asset untouched.
+func renderDuckDBConfigForValidation(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) (*pipeline.Asset, error) {
+	if asset.DuckDB.IsZero() {
+		return asset, nil
+	}
+
+	validationCtx := ctx
+	if _, ok := ctx.Value(pipeline.RunConfigStartDate).(time.Time); !ok {
+		startDate := date.StartOfYesterdayUTC(time.Now())
+		endDate := time.Date(startDate.Year(), startDate.Month(), startDate.Day(), 23, 59, 59, 999999999, time.UTC)
+		validationCtx = context.WithValue(validationCtx, pipeline.RunConfigStartDate, startDate)
+		validationCtx = context.WithValue(validationCtx, pipeline.RunConfigEndDate, endDate)
+		validationCtx = context.WithValue(validationCtx, pipeline.RunConfigExecutionDate, startDate)
+	}
+	if _, ok := validationCtx.Value(pipeline.RunConfigRunID).(string); !ok {
+		validationCtx = context.WithValue(validationCtx, pipeline.RunConfigRunID, "validation-run-id")
+	}
+
+	r, err := intervalRenderer.CloneForAsset(validationCtx, p, asset)
+	if err != nil {
+		return nil, err
+	}
+
+	rendered := *asset
+	if err := pipeline.RenderDuckDBConfig(r.Render, asset.Name, &rendered.DuckDB); err != nil {
+		return nil, err
+	}
+	return &rendered, nil
 }
 
 func ensureDataVaultHubColumnsAreValid(asset *pipeline.Asset) []*Issue {
