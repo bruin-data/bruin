@@ -145,7 +145,7 @@ bruin cloud teams roles --output json   # each role's full permission list
 
 #### `teams groups`
 
-Manage the team's groups, the same as Team Settings → Groups. A group can carry a team role that everyone in it gets on top of their own role. Needs a personal API key with **Add, remove and change team members**. That permission is never part of a preset: tick it under **Custom**.
+Manage the team's groups, the same as Team Settings → Groups. A group can carry a team role that everyone in it gets on top of their own role. Needs a personal API key with **Add, remove and change team members**: it comes with **Full access** (including at `bruin login`), or tick it under **Custom**. **Edit, no delete** doesn't include it.
 
 ```bash
 bruin cloud teams groups list
