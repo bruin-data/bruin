@@ -661,6 +661,16 @@ func buildFullyPopulatedPipelineForVisitorTest() *pipeline.Pipeline {
 			Schedule:          &pipeline.DatabricksSchedule{Cron: "0 0 * * * ?", Timezone: "UTC", Every: "1 HOUR"},
 			Grants:            map[string][]string{"SELECT": {"analysts"}},
 		},
+		DuckDB: pipeline.DuckDBConfig{
+			Location:    "output/orders.parquet",
+			Format:      "parquet",
+			Delimiter:   ",",
+			PartitionBy: []string{"year"},
+			Options:     map[string]string{"compression": "zstd"},
+			Extensions:  []string{"httpfs"},
+			Settings:    map[string]string{"threads": "4"},
+			Attach:      []pipeline.DuckDBAttach{{Path: "aux.duckdb", Alias: "aux", Type: "duckdb"}},
+		},
 		ClickHouse: pipeline.ClickHouseConfig{
 			Engine:     "ReplacingMergeTree(version)",
 			OrderBy:    []string{"id"},
@@ -775,6 +785,16 @@ func buildFullyPopulatedPipelineForVisitorTest() *pipeline.Pipeline {
 				ReplaceWhere:      "dt >= '2026-01-01'",
 				Schedule:          &pipeline.DatabricksSchedule{Cron: "0 0 * * * ?", Timezone: "UTC", Every: "1 HOUR"},
 				Grants:            map[string][]string{"SELECT": {"analysts"}},
+			},
+			DuckDB: pipeline.DuckDBConfig{
+				Location:    "output/orders.parquet",
+				Format:      "parquet",
+				Delimiter:   ",",
+				PartitionBy: []string{"year"},
+				Options:     map[string]string{"compression": "zstd"},
+				Extensions:  []string{"httpfs"},
+				Settings:    map[string]string{"threads": "4"},
+				Attach:      []pipeline.DuckDBAttach{{Path: "aux.duckdb", Alias: "aux", Type: "duckdb"}},
 			},
 			ClickHouse: pipeline.ClickHouseConfig{
 				Engine:     "ReplacingMergeTree(version)",

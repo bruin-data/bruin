@@ -152,6 +152,45 @@ WHERE created_at >= {{ start_date }}
   AND created_at < {{ end_date }}
 ```
 
+#### DuckDB asset options (`duckdb:`) and external materialization
+
+The top-level `duckdb:` block configures DuckDB-specific external file exports (`materialization.type: external`) as well as per-asset extensions, session settings, and database attachments (also inheritable via `default.duckdb` in `pipeline.yml`):
+
+| Field | Type | Applies To | Description |
+|-------|------|------------|-------------|
+| `location` | String | `external` | Output file path or URI (e.g. `out/orders.parquet` or `s3://bucket/orders`). Defaults to `<asset_name>.<format>`. |
+| `format` | String | `external` | Export format: `parquet` (default), `csv`, or `json`. |
+| `delimiter` | String | `external` (`csv`) | Field delimiter for CSV exports. |
+| `partition_by` | List | `external` | Columns for Hive-partitioned `COPY ... TO ... (PARTITION_BY (...))`. |
+| `options` | Map | `external` | Extra DuckDB `COPY` options (e.g. `compression: zstd`, `header: true`, `overwrite_or_ignore: true`). |
+| `create_view` | Boolean | `external` | When `true`, creates a DuckDB view (`CREATE OR REPLACE VIEW <name> AS SELECT * FROM read_<format>(...)`) over the exported files. |
+| `extensions` | List | All `duckdb.sql` | DuckDB extensions to `INSTALL` and `LOAD` before executing the asset (e.g. `httpfs`, `spatial`). |
+| `settings` | Map | All `duckdb.sql` | Session-scoped `SET <key> = <val>` settings (e.g. `threads`, `memory_limit`, `s3_region`). |
+| `attach` | List | All `duckdb.sql` | Databases to `ATTACH IF NOT EXISTS` before execution (`path`, optional `alias`, `type`, `read_only`). |
+
+```bruin-sql
+/* @bruin
+name: analytics.orders_export
+type: duckdb.sql
+materialization:
+  type: external
+duckdb:
+  location: s3://my-bucket/exports/orders
+  format: parquet
+  partition_by: [year, month]
+  options:
+    compression: zstd
+    overwrite_or_ignore: true
+  create_view: true
+  extensions: [httpfs]
+  settings:
+    s3_region: us-east-1
+@bruin */
+
+SELECT *, year(order_date) AS year, month(order_date) AS month
+FROM raw.orders
+```
+
 ### `duckdb.sensor.query`
 
 Checks if a query returns any results in DuckDB, runs every 5 minutes until this query returns any results.
