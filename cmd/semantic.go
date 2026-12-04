@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -165,8 +166,8 @@ type semanticCommandCatalog struct {
 	Selected    []string
 	Connections *semanticConnectionResolver
 	Prefixer    *semanticSchemaPrefixer
-	// Glossary is nil when the repository has no glossary file.
-	Glossary *glossary.Glossary
+	Glossary    *glossary.Glossary
+	GlossaryErr error
 }
 
 func (c *semanticCommandCatalog) Close() {
@@ -229,7 +230,7 @@ func loadSemanticCommandCatalog(ctx context.Context, c *cli.Command, isDebug boo
 	ctx = context.WithValue(ctx, config.ConfigFilePathContextKey, configFilePath)
 	ctx = context.WithValue(ctx, config.EnvironmentNameContextKey, cm.SelectedEnvironmentName)
 
-	return &semanticCommandCatalog{
+	catalog := &semanticCommandCatalog{
 		Path:     semanticPath,
 		Models:   models,
 		Invalid:  invalid,
@@ -241,25 +242,20 @@ func loadSemanticCommandCatalog(ctx context.Context, c *cli.Command, isDebug boo
 			logger:   makeLogger(isDebug),
 		},
 		Prefixer: &semanticSchemaPrefixer{prefix: cm.SelectedEnvironment.SchemaPrefix},
-		Glossary: loadSemanticGlossary(models, glossaryRootDir(semanticPath, configFilePath)),
-	}, nil
+	}
+	catalog.Glossary, catalog.GlossaryErr = loadSemanticGlossary(models, glossaryRootDir(semanticPath, configFilePath))
+	return catalog, nil
 }
 
-// glossaryRootDir is the root of the repository holding the models, which is
-// where glossary.yml lives. Outside a git repository it falls back to the
-// directory of .bruin.yml.
+// Falls back to the .bruin.yml directory outside a git repository.
 func glossaryRootDir(semanticPath, configFilePath string) string {
-	for _, p := range []string{semanticPath, filepath.Dir(semanticPath)} {
-		if repo, err := git.FindRepoFromPath(p); err == nil {
-			return repo.Path
-		}
+	if repo, err := git.FindRepoFromPath(semanticPath); err == nil {
+		return repo.Path
 	}
 	return filepath.Dir(configFilePath)
 }
 
-// loadSemanticGlossary returns the glossary at root, or nil when no model sets
-// a domain or there is no glossary. A glossary that fails to parse is skipped.
-func loadSemanticGlossary(models map[string]*semantic.Model, root string) *glossary.Glossary {
+func loadSemanticGlossary(models map[string]*semantic.Model, root string) (*glossary.Glossary, error) {
 	usesDomain := false
 	for _, m := range models {
 		if m != nil && m.Domain != "" {
@@ -268,21 +264,24 @@ func loadSemanticGlossary(models map[string]*semantic.Model, root string) *gloss
 		}
 	}
 	if !usesDomain {
-		return nil
+		return nil, nil
 	}
 
 	var found *glossary.Glossary
 	for _, name := range DefaultGlossaryReader.FileNames {
 		g, err := glossary.LoadGlossaryFromFile(filepath.Join(root, name))
-		if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
 			continue
+		}
+		if err != nil {
+			return nil, err
 		}
 		if found == nil {
 			found = &glossary.Glossary{}
 		}
 		found.Merge(g)
 	}
-	return found
+	return found, nil
 }
 
 func resolveSemanticConfigPath(configFilePath, pathArg string) (string, error) {
@@ -508,8 +507,13 @@ func validateSemanticCatalog(ctx context.Context, catalog *semanticCommandCatalo
 	report := &semanticValidationReport{Path: catalog.Path, Valid: true, Models: []semanticModelValidation{}}
 	for _, name := range catalog.Selected {
 		entry := validateSemanticModel(ctx, catalog, name)
-		if model := catalog.Models[name]; model != nil && model.Domain != "" && catalog.Glossary != nil && catalog.Glossary.GetDomain(model.Domain) == nil {
-			entry.Warnings = append(entry.Warnings, fmt.Sprintf("domain '%s' is not defined in the glossary", model.Domain))
+		if model := catalog.Models[name]; model != nil && model.Domain != "" {
+			switch {
+			case catalog.GlossaryErr != nil:
+				entry.Warnings = append(entry.Warnings, fmt.Sprintf("could not read the glossary to check domain '%s': %v", model.Domain, catalog.GlossaryErr))
+			case catalog.Glossary != nil && catalog.Glossary.GetDomain(model.Domain) == nil:
+				entry.Warnings = append(entry.Warnings, fmt.Sprintf("domain '%s' is not defined in the glossary", model.Domain))
+			}
 		}
 		if !entry.Valid {
 			report.Valid = false
