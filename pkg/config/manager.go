@@ -278,8 +278,9 @@ func linkableDefinitions() map[string]bool {
 	return names
 }
 
-// requireSettingsUnlessLinked relaxes a connection definition's required settings for a connection that uses
-// bruin_external_vault, whose settings can come from the vault item; only its name stays required.
+// requireSettingsUnlessLinked relaxes a connection definition's settings checks for a connection that uses
+// bruin_external_vault, whose settings can come from the vault item: only its name stays required, and the other
+// required settings and the "one of these" rules apply only without a link.
 func requireSettingsUnlessLinked(def *jsonschema.Schema) *jsonschema.Schema {
 	if def == nil || def.Properties == nil {
 		return def
@@ -296,14 +297,22 @@ func requireSettingsUnlessLinked(def *jsonschema.Schema) *jsonschema.Schema {
 			unlinked = append(unlinked, key)
 		}
 	}
-	if len(unlinked) == 0 {
+	if len(unlinked) == 0 && len(def.AnyOf) == 0 && len(def.OneOf) == 0 {
 		return def
 	}
 	relaxed := *def
 	relaxed.Required = always
-	relaxed.If = &jsonschema.Schema{Required: []string{externalVaultKey}}
-	relaxed.Else = &jsonschema.Schema{Required: unlinked}
+	relaxed.AnyOf, relaxed.OneOf = nil, nil
+	// An empty link is no link, so it keeps the settings checks.
+	linkSet := jsonschema.NewProperties()
+	linkSet.Set(externalVaultKey, &jsonschema.Schema{Type: "string", MinLength: ptr(uint64(1))})
+	relaxed.If = &jsonschema.Schema{Required: []string{externalVaultKey}, Properties: linkSet}
+	relaxed.Else = &jsonschema.Schema{Required: unlinked, AnyOf: def.AnyOf, OneOf: def.OneOf}
 	return &relaxed
+}
+
+func ptr[T any](v T) *T {
+	return &v
 }
 
 // GetConfigSchema returns the JSON schema of a .bruin.yml file.
