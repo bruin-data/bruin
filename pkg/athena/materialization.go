@@ -178,6 +178,9 @@ func ValidateTableOptions(asset *pipeline.Asset) error {
 	if ((cfg.Optimize != nil && *cfg.Optimize) || (cfg.Vacuum != nil && *cfg.Vacuum)) && tableType != "iceberg" {
 		return errors.New("athena.optimize and athena.vacuum are only supported for Iceberg tables")
 	}
+	if (len(cfg.BucketedBy) > 0 || cfg.BucketCount > 0) && asset.Materialization.Strategy == pipeline.MaterializationStrategyAppend {
+		return errors.New("athena.bucketed_by and athena.bucket_count are not supported with the append strategy; Athena cannot INSERT INTO bucketed Hive tables")
+	}
 	if tableType == "hive" && athenaIcebergOnlyStrategies[asset.Materialization.Strategy] {
 		return fmt.Errorf("materialization strategy %s is not supported when athena.table_type is 'hive'; Athena supports it only for Iceberg tables", asset.Materialization.Strategy)
 	}

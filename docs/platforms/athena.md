@@ -142,7 +142,7 @@ The top-level `athena:` block configures Athena-specific storage, table layout, 
 | `format` | String | `table` | Storage format. Iceberg: `PARQUET`, `ORC`, or `AVRO`. Hive: also `JSON` or `TEXTFILE`. |
 | `write_compression` | String | `table` | Compression codec (e.g. `SNAPPY`, `GZIP`, `ZSTD`, `LZ4`). |
 | `partitioned_by` | List | `table` | Partition columns or Iceberg partition transforms (e.g. `["day(order_ts)", "region"]`). For Hive `ddl` tables, each partition column must be declared in `columns` with a type. |
-| `bucketed_by` | List | `table` (`hive`) | Hash-bucketing columns (requires `table_type: hive` and `bucket_count`). |
+| `bucketed_by` | List | `table` (`hive`) | Hash-bucketing columns (requires `table_type: hive` and `bucket_count`). Not supported with the `append` strategy, since Athena cannot `INSERT INTO` bucketed Hive tables. |
 | `bucket_count` | Integer | `table` (`hive`) | Number of buckets for Hive bucketing. |
 | `table_properties` | Map | `table` | Custom Athena `WITH (...)` / `TBLPROPERTIES (...)` entries. In `WITH (...)`, Athena's numeric and boolean properties (such as `vacuum_max_snapshot_age_seconds` or `bucket_count`) are written as literals, e.g. `vacuum_max_snapshot_age_seconds=86400`, and all other properties, including delimiters, stay quoted strings; `TBLPROPERTIES` values are always strings. |
 | `workgroup` | String | All `athena.sql` | Per-asset Athena WorkGroup override, also used for the asset's quality checks. |
