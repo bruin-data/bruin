@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bruin-data/bruin/pkg/athena"
 	"github.com/bruin-data/bruin/pkg/bigquery"
 	"github.com/bruin-data/bruin/pkg/clickhouse"
 	"github.com/bruin-data/bruin/pkg/databricks"
@@ -2137,6 +2138,23 @@ func renderDuckDBConfigForValidation(ctx context.Context, p *pipeline.Pipeline, 
 		return nil, err
 	}
 	return &rendered, nil
+}
+
+func EnsureAthenaTableOptionsAreValid(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
+	if asset.Type != pipeline.AssetTypeAthenaQuery {
+		return []*Issue{}, nil
+	}
+
+	if err := athena.ValidateTableOptions(asset); err != nil {
+		return []*Issue{ //nolint:nilerr
+			{
+				Task:        asset,
+				Description: err.Error(),
+			},
+		}, nil
+	}
+
+	return []*Issue{}, nil
 }
 
 func ensureDataVaultHubColumnsAreValid(asset *pipeline.Asset) []*Issue {

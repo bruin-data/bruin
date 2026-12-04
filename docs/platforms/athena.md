@@ -2,8 +2,8 @@
 
 Bruin supports AWS Athena as a query engine, which means you can use Bruin to build tables and views in your data lake with Athena.
 
-> [!WARNING]
-> Bruin materializations will always create Iceberg tables on Athena. You can still write SQL scripts for legacy tables and not use [materialization](../assets/materialization.md) features.
+> [!NOTE]
+> Bruin materializations create Iceberg tables on Athena by default (`table_type: iceberg`). You can configure Hive tables (`table_type: hive`), file format, compression, multi-column partitioning, bucketing, workgroups, and Iceberg maintenance under the asset-level `athena:` block.
 
 ## Connection
 
@@ -18,6 +18,7 @@ connections:
           access_key_id: "XXXXXXXX"
           secret_access_key: "YYYYYYYY"
           query_results_path: "s3://some-bucket/some-path"
+          workgroup: "analytics" # optional
           session_token: "ZZZZZZZ" # optional
           profile: "some_profile" # optional
 ```
@@ -98,25 +99,55 @@ from sales_data
 group by order_date;
 ```
 
-Bruin Athena assets support partitioning by one column only
+Bruin Athena assets support single-column partitioning via `materialization.partition_by` as well as multi-column partitioning and Iceberg transforms via `athena.partitioned_by`:
 
 ```bruin-sql
 /* @bruin
-name: daily_sales_analysis.view
+name: daily_sales_analysis.orders
 type: athena.sql
 materialization:
-    type: table
-    partition_by: order_date # <----------
+  type: table
+athena:
+  location: s3://my-lake-bucket/sales
+  table_type: iceberg
+  format: parquet
+  write_compression: zstd
+  partitioned_by:
+    - day(order_ts)
+    - region
+  table_properties:
+    vacuum_max_snapshot_age_seconds: "86400"
+  workgroup: analytics_wg
+  optimize: true
+  vacuum: true
 @bruin */
 
 select
-    order_date,
+    order_ts,
+    region,
     sum(total_amount) as total_sales,
-    count(distinct order_id) as total_orders,
-    avg(total_amount) as avg_order_value
+    count(distinct order_id) as total_orders
 from sales_data
-group by order_date;
+group by 1, 2;
 ```
+
+#### Athena asset options (`athena:`)
+
+The top-level `athena:` block configures Athena-specific storage, table layout, maintenance, and workgroup options (also inheritable via `default.athena` in `pipeline.yml`):
+
+| Field | Type | Applies To | Description |
+|-------|------|------------|-------------|
+| `location` | String | `table` | Per-asset S3 location overriding the connection's `query_results_path` (`query_results_path` is also accepted as a YAML alias). |
+| `table_type` | String | `table` | Table architecture: `iceberg` (default) or `hive`. |
+| `format` | String | `table` | Storage format: `PARQUET`, `ORC`, `AVRO`, `JSON`, or `TEXTFILE`. |
+| `write_compression` | String | `table` | Compression codec (e.g. `SNAPPY`, `GZIP`, `ZSTD`, `LZ4`). |
+| `partitioned_by` | List | `table` | Partition columns or Iceberg partition transforms (e.g. `["day(order_ts)", "region"]`). |
+| `bucketed_by` | List | `table` (`hive`) | Hash-bucketing columns (requires `table_type: hive` and `bucket_count`). |
+| `bucket_count` | Integer | `table` (`hive`) | Number of buckets for Hive bucketing. |
+| `table_properties` | Map | `table` | Custom Athena `WITH (...)` / `TBLPROPERTIES (...)` entries. |
+| `workgroup` | String | All `athena.sql` | Per-asset Athena WorkGroup override. |
+| `optimize` | Boolean | `table` (`iceberg`) | Runs `OPTIMIZE <table> REWRITE DATA USING BIN_PACK` after materialization. |
+| `vacuum` | Boolean | `table` (`iceberg`) | Runs `VACUUM <table>` after materialization. |
 
 ### `athena.seed`
 

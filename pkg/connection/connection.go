@@ -611,6 +611,7 @@ func (m *Manager) AddAthenaConnectionFromConfig(connection *config.AthenaConnect
 		SecretAccessKey: connection.SecretKey,
 		SessionToken:    connection.SessionToken,
 		Database:        connection.Database,
+		Workgroup:       connection.Workgroup,
 		Endpoint:        connection.EndpointURL,
 	})
 	m.availableConnections[connection.Name] = m.Athena[connection.Name]
