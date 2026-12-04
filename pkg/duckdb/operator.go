@@ -119,7 +119,9 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		return errors.Errorf("connection '%s' uses quack: true, which supports ingestr assets and quality checks but not duckdb.sql assets yet", connName)
 	}
 
-	if t.Materialization.Type != pipeline.MaterializationTypeNone {
+	needsSchema := t.Materialization.Type != pipeline.MaterializationTypeNone &&
+		(t.Materialization.Type != pipeline.MaterializationTypeExternal || (t.DuckDB.CreateView != nil && *t.DuckDB.CreateView))
+	if needsSchema {
 		err = conn.CreateSchemaIfNotExist(ctx, t)
 		if err != nil {
 			return err
