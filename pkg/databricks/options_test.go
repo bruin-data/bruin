@@ -383,3 +383,100 @@ func TestDatabricksSCD2FullRefreshIncludesTableClauses(t *testing.T) {
 		"LOCATION 's3://bucket/root/customers'\n"+
 		"TBLPROPERTIES ('delta.enableChangeDataFeed' = 'true') AS\nSELECT\n"), got[0])
 }
+
+func TestDatabricksNonDeltaFormatsAvoidCreateOrReplace(t *testing.T) {
+	t.Parallel()
+
+	m := NewMaterializer(false)
+	newAsset := func(cfg pipeline.DatabricksConfig) *pipeline.Asset {
+		return &pipeline.Asset{
+			Name: "analytics.orders",
+			Type: pipeline.AssetTypeDatabricksQuery,
+			Materialization: pipeline.Materialization{
+				Type:     pipeline.MaterializationTypeTable,
+				Strategy: pipeline.MaterializationStrategyCreateReplace,
+			},
+			Databricks: cfg,
+		}
+	}
+
+	t.Run("parquet without location stages a temp table", func(t *testing.T) {
+		t.Parallel()
+		got, err := m.Render(newAsset(pipeline.DatabricksConfig{FileFormat: "parquet"}), "SELECT 1")
+		require.NoError(t, err)
+		require.Len(t, got, 3)
+		assert.Regexp(t, `^CREATE TABLE analytics\.__bruin_tmp_\w+\nUSING PARQUET AS\nSELECT 1;$`, got[0])
+		assert.Equal(t, "DROP TABLE IF EXISTS analytics.orders;", got[1])
+		assert.Regexp(t, `^ALTER TABLE analytics\.__bruin_tmp_\w+ RENAME TO analytics\.orders;$`, got[2])
+		for _, stmt := range got {
+			assert.NotContains(t, stmt, "CREATE OR REPLACE")
+		}
+	})
+
+	t.Run("csv with location drops and recreates in place", func(t *testing.T) {
+		t.Parallel()
+		got, err := m.Render(newAsset(pipeline.DatabricksConfig{FileFormat: "csv", LocationRoot: "s3://bucket/root"}), "SELECT 1")
+		require.NoError(t, err)
+		assert.Equal(t, []string{
+			"DROP TABLE IF EXISTS analytics.orders;",
+			"CREATE TABLE analytics.orders\nUSING CSV\nLOCATION 's3://bucket/root/orders' AS\nSELECT 1",
+		}, got)
+	})
+
+	t.Run("delta and iceberg keep CREATE OR REPLACE", func(t *testing.T) {
+		t.Parallel()
+		for _, format := range []string{"delta", "ICEBERG"} {
+			got, err := m.Render(newAsset(pipeline.DatabricksConfig{FileFormat: format}), "SELECT 1")
+			require.NoError(t, err, format)
+			require.Len(t, got, 1, format)
+			assert.True(t, strings.HasPrefix(got[0], "CREATE OR REPLACE TABLE analytics.orders\nUSING "), format)
+		}
+	})
+
+	t.Run("first run of an append asset uses the plain-create path", func(t *testing.T) {
+		t.Parallel()
+		asset := newAsset(pipeline.DatabricksConfig{FileFormat: "orc"})
+		asset.Materialization.Strategy = pipeline.MaterializationStrategyAppend
+		got, err := NewMaterializer(true).Render(asset, "SELECT 1")
+		require.NoError(t, err)
+		for _, stmt := range got {
+			assert.NotContains(t, stmt, "CREATE OR REPLACE")
+		}
+	})
+}
+
+func TestDatabricksNonDeltaFormatsRejectDeltaDML(t *testing.T) {
+	t.Parallel()
+
+	for _, strategy := range []pipeline.MaterializationStrategy{
+		pipeline.MaterializationStrategyMerge,
+		pipeline.MaterializationStrategyDeleteInsert,
+		pipeline.MaterializationStrategyTimeInterval,
+		pipeline.MaterializationStrategySCD2ByColumn,
+		pipeline.MaterializationStrategySCD2ByTime,
+	} {
+		asset := &pipeline.Asset{
+			Type:            pipeline.AssetTypeDatabricksQuery,
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: strategy},
+			Databricks:      pipeline.DatabricksConfig{FileFormat: "parquet"},
+		}
+		err := ValidateTableOptions(asset)
+		require.Error(t, err, strategy)
+		assert.Contains(t, err.Error(), "requires a delta or iceberg table", strategy)
+
+		asset.Databricks.FileFormat = "iceberg"
+		require.NoError(t, ValidateTableOptions(asset), strategy)
+	}
+
+	appendAsset := &pipeline.Asset{
+		Type:            pipeline.AssetTypeDatabricksQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+		Databricks:      pipeline.DatabricksConfig{FileFormat: "json", ReplaceWhere: "dt >= '2024-01-01'"},
+	}
+	err := ValidateTableOptions(appendAsset)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "databricks.replace_where requires a delta or iceberg table")
+
+	appendAsset.Databricks.ReplaceWhere = ""
+	require.NoError(t, ValidateTableOptions(appendAsset))
+}
