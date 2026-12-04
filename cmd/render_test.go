@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bruin-data/bruin/pkg/athena"
 	"github.com/bruin-data/bruin/pkg/databricks"
 	duck "github.com/bruin-data/bruin/pkg/duckdb"
 	"github.com/bruin-data/bruin/pkg/jinja"
@@ -949,4 +950,41 @@ func TestRenderPlatformSettingsForRenderResolvesDuckDBTemplates(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, got, "SET s3_region = 'eu-west-1';")
 	assert.Contains(t, got, "TO 's3://bucket/prod/orders.parquet'")
+}
+
+func TestRenderPlatformSettingsForRenderResolvesAthenaTemplates(t *testing.T) {
+	t.Parallel()
+
+	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
+	pl := &pipeline.Pipeline{
+		Name: "pipe",
+		Variables: pipeline.Variables{
+			"env":      map[string]any{"type": "string", "default": "prod"},
+			"part_col": map[string]any{"type": "string", "default": "region"},
+		},
+	}
+	asset := &pipeline.Asset{
+		Name: "analytics.orders",
+		Type: pipeline.AssetTypeAthenaQuery,
+		Materialization: pipeline.Materialization{
+			Type:     pipeline.MaterializationTypeTable,
+			Strategy: pipeline.MaterializationStrategyCreateReplace,
+		},
+		Athena: pipeline.AthenaConfig{
+			Location:      "s3://lake/{{ var.env }}/orders",
+			PartitionedBy: []string{"{{ var.part_col }}"},
+		},
+	}
+
+	renderer := jinja.NewRendererWithStartEndDatesAndMacros(&start, &end, &start, pl.Name, "your-run-id", pl.Variables.Value(), "")
+	forAsset, err := renderer.CloneForAsset(context.Background(), pl, asset)
+	require.NoError(t, err)
+	require.NoError(t, renderPlatformSettingsForRender(asset, forAsset))
+
+	got, err := athena.NewMaterializer(false).Render(asset, "SELECT 1", "s3://default")
+	require.NoError(t, err)
+	require.NotEmpty(t, got)
+	assert.Contains(t, got[0], "location='s3://lake/prod/orders/__bruin_tmp_")
+	assert.Contains(t, got[0], "partitioning = ARRAY['region']")
 }
