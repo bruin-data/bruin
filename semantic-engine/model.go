@@ -11,6 +11,7 @@ type Model struct {
 	Name        string       `yaml:"name" json:"name"`
 	Label       string       `yaml:"label,omitempty" json:"label,omitempty"`
 	Description string       `yaml:"description,omitempty" json:"description,omitempty"`
+	Domain      string       `yaml:"domain,omitempty" json:"domain,omitempty"`
 	Source      Source       `yaml:"source" json:"source"`
 	PrimaryKey  string       `yaml:"primary_key,omitempty" json:"primary_key,omitempty"`
 	Joins       []Join       `yaml:"joins,omitempty" json:"joins,omitempty"`
