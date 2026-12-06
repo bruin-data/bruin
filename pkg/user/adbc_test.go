@@ -64,8 +64,11 @@ func TestADBCDriverMigration(t *testing.T) {
 			assert.Equal(t, filepath.Join(cfg.Location, "duckdb.toml"), path)
 
 			require.NoError(t, os.RemoveAll(old))
+			lock := filepath.Join(home, "new home", homeMigrationLock)
+			require.NoError(t, os.Chmod(lock, 0))
 			_, err = EnsureADBCDriverConfig("duckdb")
-			require.NoError(t, err)
+			require.NoError(t, err, "a migrated driver must not need the shared lock")
+			require.NoError(t, os.Chmod(lock, 0o600))
 			driver, err = config.GetDriver(cfg, "duckdb")
 			require.NoError(t, err)
 			contents, err := os.ReadFile(driver.Driver.Shared.Get(config.PlatformTuple()))

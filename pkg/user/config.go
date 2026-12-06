@@ -106,12 +106,16 @@ func (c *ConfigManager) EnsureHomeDirExists() error {
 	}
 
 	if os.Getenv("BRUIN_HOME") != "" {
+		marker := filepath.Join(c.bruinHomeDir, homeMigrationMarker)
+		// Users of a shared home may lack write access to the lockfile.
+		if _, err := c.fs.Stat(marker); err == nil {
+			return nil
+		}
 		unlock, err := lockHomeMigration(c.fs, c.bruinHomeDir)
 		if err != nil {
 			return err
 		}
 		defer unlock()
-		marker := filepath.Join(c.bruinHomeDir, homeMigrationMarker)
 		if _, err := c.fs.Stat(marker); os.IsNotExist(err) {
 			if c.userHomeDir != "" {
 				if err := copyHomeFiles(c.fs, filepath.Join(c.userHomeDir, bruinHomeDir), c.bruinHomeDir, nil); err != nil {

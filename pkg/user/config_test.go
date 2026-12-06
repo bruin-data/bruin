@@ -164,6 +164,32 @@ func (fs destinationAppearingFs) Open(name string) (afero.File, error) { //nolin
 	return fs.Fs.Open(name)
 }
 
+func TestBruinHomeSharedWithoutLockAccess(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file permissions")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	destination := filepath.Join(t.TempDir(), "bruin")
+	t.Setenv("BRUIN_HOME", destination)
+	_, err := NewConfigManager(nil).EnsureAndGetBruinHomeDir()
+	require.NoError(t, err)
+
+	// Mode 0 also sets the read-only attribute on Windows, which denies O_CREATE opens.
+	lock := filepath.Join(destination, homeMigrationLock)
+	require.NoError(t, os.Chmod(lock, 0))
+	t.Cleanup(func() { _ = os.Chmod(lock, 0o600) })
+
+	got, err := NewConfigManager(nil).EnsureAndGetBruinHomeDir()
+	require.NoError(t, err)
+	assert.Equal(t, destination, got)
+
+	require.NoError(t, os.Remove(filepath.Join(destination, homeMigrationMarker)))
+	_, err = NewConfigManager(nil).EnsureAndGetBruinHomeDir()
+	require.ErrorContains(t, err, "failed to lock bruin home migration")
+}
+
 func TestBruinHomeMigrationPreservesConcurrentDestination(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
