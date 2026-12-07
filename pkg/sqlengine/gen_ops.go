@@ -429,6 +429,10 @@ func (g *Generator) intdivSQL(expression *Expr) string {
 // truncatedDivSQL writes integer division as a cast of the quotient, which is truncated first
 // where the cast would round it: CAST(7 / 2 AS BIGINT) is 4 in Snowflake.
 func (g *Generator) truncatedDivSQL(this, divisor *Expr) string {
+	// A quotient on the left is written on its own: binary() would flatten it into this one.
+	if this.IsA(KDiv) {
+		this = New(KParen, "this", this)
+	}
 	div := New(KDiv, "this", this, "expression", divisor)
 	if g.s.CAST_TO_INT_ROUNDS {
 		div = New(KTrunc, "this", div)
@@ -463,14 +467,11 @@ func (g *Generator) divSQL(expression *Expr) string {
 			l.Replace(genDCast(l.Copy(), DT_DOUBLE, nil))
 		}
 	} else if !g.d.S.TYPED_DIVISION && expression.ArgB("typed") {
-		// An integer literal is an integer too: Postgres's 7 / 2 is 3.
-		isInt := func(e *Expr) bool { return e.IsInt() || genDIsTypeSet(e, DataType_INTEGER_TYPES) }
-		if isInt(l) && isInt(r) {
+		if divIsInt(l) && divIsInt(r) {
 			// Native integer division depends on the target's operand types, which may differ
 			// from the source's (FLOOR(int) is DOUBLE in DuckDB), unless the operands are integer
-			// literals or casts.
-			if (l.IsInt() || l.IsA(KCast)) && (r.IsInt() || r.IsA(KCast)) &&
-				(expression.ArgB("safe") || !g.s.SAFE_INT_DIVISION) {
+			// literals, casts or integer quotients.
+			if divIsNativeInt(l) && divIsNativeInt(r) && (expression.ArgB("safe") || !g.s.SAFE_INT_DIVISION) {
 				return g.sql(New(KIntDiv, "this", l, "expression", r))
 			}
 			return g.truncatedDivSQL(l, r)
@@ -478,6 +479,32 @@ func (g *Generator) divSQL(expression *Expr) string {
 	}
 
 	return g.binary(expression, "/")
+}
+
+func divUnparen(e *Expr) *Expr {
+	for e.IsA(KParen) {
+		e = e.This()
+	}
+	return e
+}
+
+// divIsIntQuotient reports whether e divides integers as integers, like Postgres's 7 / 2.
+func divIsIntQuotient(e *Expr) bool {
+	e = divUnparen(e)
+	return e.IsA(KIntDiv) || (e.IsA(KDiv) && e.ArgB("typed") && divIsInt(e.Left()) && divIsInt(e.Right()))
+}
+
+// divIsInt reports whether e is an integer operand of division: an integer literal (also in
+// parentheses), an expression typed as an integer, or an integer quotient.
+func divIsInt(e *Expr) bool {
+	e = divUnparen(e)
+	return e.IsInt() || genDIsTypeSet(e, DataType_INTEGER_TYPES) || divIsIntQuotient(e)
+}
+
+// divIsNativeInt reports whether e is an integer in the target too, whatever its types.
+func divIsNativeInt(e *Expr) bool {
+	e = divUnparen(e)
+	return e.IsInt() || e.IsA(KCast) || divIsIntQuotient(e)
 }
 
 // safedivideSQL renders safe division as IF(d <> 0, n / d, NULL).
