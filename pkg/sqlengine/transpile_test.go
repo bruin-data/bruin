@@ -1,6 +1,7 @@
 package sqlengine
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -28,19 +29,31 @@ var generatorDialects = []string{
 // with "Unsupported expression type list". They are now dropped and reported as unsupported.
 func TestRedshiftDistributionPropertiesTranspile(t *testing.T) {
 	t.Parallel()
-	inputs := map[string]string{
-		"CREATE TABLE t (a INTEGER, b INTEGER) DISTKEY(a) SORTKEY(a, b)":          "CREATE TABLE t (a INT, b INT)",
-		"CREATE TABLE t (a INTEGER) DISTSTYLE KEY DISTKEY(a) COMPOUND SORTKEY(a)": "CREATE TABLE t (a INT)",
-		"CREATE TABLE t DISTSTYLE ALL AS SELECT 1 AS a":                           "CREATE TABLE t AS SELECT 1 AS a",
+	const (
+		distKey   = "Unsupported property distkeyproperty"
+		distStyle = "Unsupported property diststyleproperty"
+		sortKey   = "Unsupported property sortkeyproperty"
+	)
+	cases := []struct {
+		sql, postgres string
+		// reported are the drops reported under UnsupportedLevel Raise, in order.
+		reported []string
+	}{
+		{"CREATE TABLE t (a INTEGER) DISTKEY(a)", "CREATE TABLE t (a INT)", []string{distKey}},
+		{"CREATE TABLE t (a INTEGER) SORTKEY(a)", "CREATE TABLE t (a INT)", []string{sortKey}},
+		{"CREATE TABLE t (a INTEGER) DISTSTYLE EVEN", "CREATE TABLE t (a INT)", []string{distStyle}},
+		{"CREATE TABLE t (a INTEGER, b INTEGER) DISTKEY(a) SORTKEY(a, b)", "CREATE TABLE t (a INT, b INT)", []string{distKey, sortKey}},
+		{"CREATE TABLE t (a INTEGER) DISTSTYLE KEY DISTKEY(a) COMPOUND SORTKEY(a)", "CREATE TABLE t (a INT)", []string{distStyle, distKey, sortKey}},
+		{"CREATE TABLE t DISTSTYLE ALL AS SELECT 1 AS a", "CREATE TABLE t AS SELECT 1 AS a", []string{distStyle}},
 	}
 	raise := ErrorLevelRaise
-	for sql, want := range inputs {
-		e, err := MustDialect("redshift").ParseOne(sql, nil)
+	for _, c := range cases {
+		e, err := MustDialect("redshift").ParseOne(c.sql, nil)
 		if err != nil {
-			t.Fatalf("%s: %v", sql, err)
+			t.Fatalf("%s: %v", c.sql, err)
 		}
-		if got, err := MustDialect("redshift").Generate(e, nil); err != nil || got != sql {
-			t.Errorf("[redshift] %s: got %q, %v", sql, got, err)
+		if got, err := MustDialect("redshift").Generate(e, nil); err != nil || got != c.sql {
+			t.Errorf("[redshift] %s: got %q, %v", c.sql, got, err)
 		}
 		for _, w := range generatorDialects {
 			if w == "redshift" {
@@ -48,25 +61,29 @@ func TestRedshiftDistributionPropertiesTranspile(t *testing.T) {
 			}
 			got, err := MustDialect(w).Generate(e, nil)
 			if err != nil {
-				t.Errorf("[redshift -> %s] %s: %v", w, sql, err)
+				t.Errorf("[redshift -> %s] %s: %v", w, c.sql, err)
 				continue
 			}
 			// Targets differ in how they write the rest of the statement; the properties must be gone.
 			for _, kw := range []string{"DISTKEY", "DISTSTYLE", "SORTKEY"} {
 				if strings.Contains(got, kw) {
-					t.Errorf("[redshift -> %s] %s: kept %s: %s", w, sql, kw, got)
+					t.Errorf("[redshift -> %s] %s: kept %s: %s", w, c.sql, kw, got)
 				}
 			}
-			if w == "postgres" && got != want {
-				t.Errorf("[redshift -> postgres] %s:\n got %s\nwant %s", sql, got, want)
+			if w == "postgres" && got != c.postgres {
+				t.Errorf("[redshift -> postgres] %s:\n got %s\nwant %s", c.sql, got, c.postgres)
 			}
 			// T-SQL writes CTAS as SELECT ... INTO, which drops every property without a report.
-			if (w == "tsql" || w == "fabric") && strings.Contains(sql, " AS SELECT") {
+			if (w == "tsql" || w == "fabric") && strings.Contains(c.sql, " AS SELECT") {
 				continue
 			}
-			if _, err := MustDialect(w).Generate(e, &GenerateOptions{UnsupportedLevel: &raise}); err == nil ||
-				!strings.Contains(err.Error(), "Unsupported property") {
-				t.Errorf("[redshift -> %s] %s: dropping a property must be reported, got %v", w, sql, err)
+			_, err = MustDialect(w).Generate(e, &GenerateOptions{UnsupportedLevel: &raise, MaxUnsupported: 10})
+			var reported []string
+			if err != nil {
+				reported = strings.Split(err.Error(), "\n\n")
+			}
+			if !slices.Equal(reported, c.reported) {
+				t.Errorf("[redshift -> %s] %s:\n reported %q\n want     %q", w, c.sql, reported, c.reported)
 			}
 		}
 	}
