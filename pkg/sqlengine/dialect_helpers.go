@@ -1543,7 +1543,13 @@ func filterArrayUsingUnnest(g *Generator, e *Expr) string {
 	filtered := SelectExpr(selectAlias).
 		SelectFrom(AliasTableExpr(unnest, nil, []any{alias}, nil, true), true).
 		QueryWhere([]*Expr{cond}, true, true)
-	return g.sql(New(KArray, "expressions", []*Expr{filtered}))
+	result := New(KArray, "expressions", []*Expr{filtered})
+	if array := e.This(); !array.IsA(KArray) {
+		// UNNEST(NULL) has no rows, so a NULL array would come back empty instead of NULL.
+		isNull := New(KIs, "this", array.Copy(), "expression", Null())
+		result = New(KCase, "ifs", []*Expr{New(KIf, "this", isNull, "true", Null())}, "default", result)
+	}
+	return g.sql(result)
 }
 
 func arrayCompactSQL(g *Generator, e *Expr) string {

@@ -687,11 +687,16 @@ func (g *Generator) addArrayaggNullFilter(arrayAggSQL string, arrayAggExpr *Expr
 
 	parent := arrayAggExpr.Parent()
 	if parent.IsA(KFilter) {
+		// DISTINCT is already present in the agg function, do not propagate it to FILTER as well
+		if columnExpr.IsA(KDistinct) && len(columnExpr.Expressions()) == 1 {
+			columnExpr = columnExpr.Expressions()[0]
+		}
 		parentCond := parent.Expression().This()
-		notNull := genENot(genEBinop(KIs, columnExpr, Null()), true)
+		notNull := genENot(genEBinop(KIs, columnExpr.Copy(), Null()), true)
 		parentCond.Replace(genECombine([]*Expr{parentCond, notNull}, KAnd, true, true))
-	} else if columnExpr.Find(KColumn) != nil {
-		// Do not add the filter if the input is not a column (e.g. literal, struct etc)
+	} else if columnExpr.Find(KColumn) != nil || hasIgnoreNulls(arrayAggExpr) {
+		// Do not add the filter if the input is not a column (e.g. literal, struct etc), unless
+		// IGNORE NULLS was written: then the input can be NULL, as in CAST(NULL AS INT64).
 		// DISTINCT is already present in the agg function, do not propagate it to FILTER as well
 		var thisSQL string
 		if columnExpr.IsA(KDistinct) {
@@ -703,6 +708,20 @@ func (g *Generator) addArrayaggNullFilter(arrayAggSQL string, arrayAggExpr *Expr
 	}
 
 	return arrayAggSQL
+}
+
+// hasIgnoreNulls reports whether IGNORE NULLS was written on agg: around it (with or without a
+// FILTER), or inside its argument, before an ORDER BY.
+func hasIgnoreNulls(agg *Expr) bool {
+	parent := agg.Parent()
+	if parent.IsA(KFilter) {
+		parent = parent.Parent()
+	}
+	this := agg.This()
+	if this.IsA(KOrder) {
+		this = this.This()
+	}
+	return parent.IsA(KIgnoreNulls) || this.IsA(KIgnoreNulls)
 }
 
 // arrayAggIgnoreNullsSQL writes IGNORE NULLS on ARRAY_AGG for a target whose ARRAY_AGG keeps

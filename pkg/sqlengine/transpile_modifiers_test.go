@@ -18,8 +18,12 @@ func TestTranspileKeepsDroppedModifiers(t *testing.T) {
 	cases := []struct{ read, write, sql, want string }{
 		// EXISTS with a lambda predicate.
 		{"databricks", "duckdb", "SELECT EXISTS(col, x -> 1 <= x) FROM t", "SELECT (ARRAY_LENGTH(LIST_FILTER(col, LAMBDA x : 1 <= x)) <> 0) FROM t"},
-		{"databricks", "postgres", "SELECT EXISTS(col, x -> 1 <= x) FROM t", "SELECT (CARDINALITY(ARRAY(SELECT x FROM UNNEST(col) AS _t0(x) WHERE 1 <= x)) <> 0) FROM t"},
-		{"databricks", "bigquery", "SELECT EXISTS(col, x -> 1 <= x) FROM t", "SELECT (ARRAY_LENGTH(ARRAY(SELECT x FROM UNNEST(col) AS x WHERE 1 <= x)) <> 0) FROM t"},
+		{"databricks", "postgres", "SELECT EXISTS(col, x -> 1 <= x) FROM t", "SELECT (CARDINALITY(CASE WHEN col IS NULL THEN NULL ELSE ARRAY(SELECT x FROM UNNEST(col) AS _t0(x) WHERE 1 <= x) END) <> 0) FROM t"},
+		{"databricks", "bigquery", "SELECT EXISTS(col, x -> 1 <= x) FROM t", "SELECT (ARRAY_LENGTH(CASE WHEN col IS NULL THEN NULL ELSE ARRAY(SELECT x FROM UNNEST(col) AS x WHERE 1 <= x) END) <> 0) FROM t"},
+		// UNNEST(NULL) has no rows, so filtering a NULL array must not make it empty; an array
+		// literal is never NULL.
+		{"databricks", "postgres", "SELECT FILTER(col, x -> x > 0) FROM t", "SELECT CASE WHEN col IS NULL THEN NULL ELSE ARRAY(SELECT x FROM UNNEST(col) AS _t0(x) WHERE x > 0) END FROM t"},
+		{"databricks", "bigquery", "SELECT EXISTS(ARRAY(1, 2), x -> x > 1)", "SELECT (ARRAY_LENGTH(ARRAY(SELECT x FROM UNNEST([1, 2]) AS x WHERE x > 1)) <> 0)"},
 		{"databricks", "clickhouse", "SELECT EXISTS(col, x -> 1 <= x) FROM t", "SELECT (LENGTH(arrayFilter(x -> 1 <= x, col)) <> 0) FROM t"},
 		{"databricks", "trino", "SELECT EXISTS(col, x -> 1 <= x) FROM t", "SELECT ANY_MATCH(col, x -> 1 <= x) FROM t"},
 		{"databricks", "spark", "SELECT EXISTS(col, x -> 1 <= x) FROM t", "SELECT EXISTS(col, x -> 1 <= x) FROM t"},
@@ -35,6 +39,9 @@ func TestTranspileKeepsDroppedModifiers(t *testing.T) {
 		{"bigquery", "duckdb", "SELECT ARRAY_AGG(x IGNORE NULLS ORDER BY y) FROM t", "SELECT ARRAY_AGG(x ORDER BY y NULLS FIRST) FILTER(WHERE x IS NOT NULL) FROM t"},
 		{"bigquery", "duckdb", "SELECT ARRAY_AGG(DISTINCT x IGNORE NULLS) FROM t", "SELECT ARRAY_AGG(DISTINCT x) FILTER(WHERE x IS NOT NULL) FROM t"},
 		{"bigquery", "duckdb", "SELECT ARRAY_AGG(x IGNORE NULLS ORDER BY z) FILTER (WHERE y > 0) FROM t", "SELECT ARRAY_AGG(x ORDER BY z NULLS FIRST) FILTER(WHERE y > 0 AND NOT x IS NULL) FROM t"},
+		{"bigquery", "duckdb", "SELECT ARRAY_AGG(DISTINCT x IGNORE NULLS) FILTER (WHERE y > 0) FROM t", "SELECT ARRAY_AGG(DISTINCT x) FILTER(WHERE y > 0 AND NOT x IS NULL) FROM t"},
+		// An input without a column can still be NULL.
+		{"bigquery", "duckdb", "SELECT ARRAY_AGG(CAST(NULL AS INT64) IGNORE NULLS) FROM t", "SELECT ARRAY_AGG(CAST(NULL AS BIGINT)) FILTER(WHERE CAST(NULL AS BIGINT) IS NOT NULL) FROM t"},
 		{"bigquery", "postgres", "SELECT ARRAY_AGG(x IGNORE NULLS) FROM t", "SELECT ARRAY_AGG(x) FILTER(WHERE x IS NOT NULL) FROM t"},
 		{"bigquery", "postgres", "SELECT ARRAY_AGG(x IGNORE NULLS) FILTER (WHERE y > 0) FROM t", "SELECT ARRAY_AGG(x) FILTER(WHERE y > 0 AND NOT x IS NULL) FROM t"},
 		{"bigquery", "duckdb", "SELECT ARRAY_AGG(x) FROM t", "SELECT ARRAY_AGG(x) FROM t"},
