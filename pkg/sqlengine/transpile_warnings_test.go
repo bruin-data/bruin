@@ -33,6 +33,16 @@ func TestGeneratorWarnings(t *testing.T) {
 		t.Errorf("PIVOT to Postgres: got %q, warnings %q, logged %q; want warnings and log %q", out, g.Warnings(), logged, want)
 	}
 
+	// Athena renders through a Trino generator; its warnings are the caller's too.
+	logged = nil
+	athena := MustDialect("athena").NewGenerator(nil)
+	if _, err := athena.Generate(pivot, true); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(athena.Warnings(), want) || !slices.Equal(logged, want) {
+		t.Errorf("PIVOT to Athena: got warnings %q, logged %q; want %q", athena.Warnings(), logged, want)
+	}
+
 	// Each Generate reports only its own warnings.
 	logged = nil
 	if _, err := g.Generate(plain, true); err != nil {
