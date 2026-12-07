@@ -67,33 +67,6 @@ func OutputColumnNames(query, dialect string) (names []string, err error) {
 	return names, nil
 }
 
-// TrimTrailingSemicolon drops the query's last semicolon even when a comment follows it, and
-// ends a query that finishes in a comment with a newline so SQL appended after it still runs.
-func TrimTrailingSemicolon(query, dialect string) string {
-	query = strings.TrimSpace(query)
-	d, err := getDialect(normalizeDialect(dialect))
-	if err != nil {
-		return strings.TrimSuffix(query, ";")
-	}
-	tokens, err := d.TokenizeScript(query)
-	if err != nil || len(tokens) == 0 {
-		return strings.TrimSuffix(query, ";")
-	}
-
-	runes := []rune(query)
-	last := tokens[len(tokens)-1]
-	end := int(last.End) + 1
-	if last.Type == sqlengine.TK_SEMICOLON {
-		runes = append(runes[:last.Start:last.Start], runes[end:]...)
-		end = int(last.Start)
-	}
-	trimmed := strings.TrimSpace(string(runes))
-	if len([]rune(trimmed)) > end {
-		return trimmed + "\n"
-	}
-	return trimmed
-}
-
 func sqlOf(d *sqlengine.Dialect, e *sqlengine.Expr) string {
 	s, err := d.Generate(e, nil)
 	if err != nil {
