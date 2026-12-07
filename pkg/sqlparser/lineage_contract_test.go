@@ -2,6 +2,8 @@
 package sqlparser
 
 import (
+	"fmt"
+	"sort"
 	"strings"
 	"testing"
 
@@ -310,4 +312,40 @@ func TestSQLParserColumnLineageContractBoundaryAndInvalidInputs(t *testing.T) {
 // uppercasesIdentifiers reports whether the dialect normalizes unquoted identifiers to upper case.
 func uppercasesIdentifiers(dialect string) bool {
 	return dialect == "oracle" || dialect == "snowflake"
+}
+
+// Wide marts and long CASE mappings routinely exceed 10 KB, the limit the parser used to ship
+// with. Built from the gap-analysis repro: 2,600 aggregated columns, about 100 KB.
+func TestSQLParserColumnLineageContractWideQueryWithinDefaultLimit(t *testing.T) {
+	const width = 2600
+	parts := make([]string, width)
+	for i := range parts {
+		parts[i] = fmt.Sprintf("SUM(o.amount_%d) AS total_amount_%d", i, i)
+	}
+	query := "SELECT " + strings.Join(parts, ", ") + " FROM raw.orders o"
+	require.Greater(t, len(query), 100_000)
+
+	parser, err := NewSQLParser(false)
+	require.NoError(t, err)
+	for _, dialect := range contractDialects {
+		t.Run(dialect, func(t *testing.T) {
+			got, err := parser.ColumnLineage(query, dialect, Schema{})
+			require.NoError(t, err)
+			want := make([]ColumnLineage, width)
+			for i := range want {
+				name, column, table := fmt.Sprintf("total_amount_%d", i), fmt.Sprintf("amount_%d", i), "raw.orders"
+				if uppercasesIdentifiers(dialect) {
+					name, column, table = strings.ToUpper(name), strings.ToUpper(column), strings.ToUpper(table)
+				}
+				want[i] = ColumnLineage{name, uc(column, table), "UNKNOWN"}
+			}
+			sort.Slice(want, func(i, j int) bool { return want[i].Name < want[j].Name })
+			require.Equal(t, &Lineage{Columns: want, NonSelectedColumns: []ColumnLineage{}, Errors: []string{}}, got)
+		})
+	}
+
+	// The default still bounds pathological inputs, without parsing them.
+	tooLong, err := parser.ColumnLineage(strings.Repeat("x", DefaultMaxQueryLength+1), "bigquery", Schema{})
+	require.NoError(t, err)
+	require.Equal(t, &Lineage{Columns: []ColumnLineage{}, NonSelectedColumns: []ColumnLineage{}, Errors: []string{"query is too long skipping column lineage analysis"}}, tooLong)
 }

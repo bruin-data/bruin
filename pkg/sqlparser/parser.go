@@ -26,14 +26,19 @@ type SQLParser struct {
 	startMutex sync.Mutex
 }
 
+// DefaultMaxQueryLength is the largest SQL, in bytes, that ColumnLineage analyzes by default.
+// Lineage time grows linearly with query size (about 0.5 s for 1 MiB), so the bound only stops
+// pathological inputs such as generated multi-megabyte queries.
+const DefaultMaxQueryLength = 1 << 20
+
 func NewSQLParser(randomize bool) (*SQLParser, error) {
-	return NewSQLParserWithConfig(randomize, 10000)
+	return NewSQLParserWithConfig(randomize, DefaultMaxQueryLength)
 }
 
 // NewSQLParserCached creates a SQLParser. It is kept for API compatibility: parsing no longer
 // needs any extracted files, so cached and uncached parsers are equivalent.
 func NewSQLParserCached() (*SQLParser, error) {
-	return newSQLParserInternal("bruin-cli-embedded-cached", false, 10000), nil
+	return newSQLParserInternal("bruin-cli-embedded-cached", false, DefaultMaxQueryLength), nil
 }
 
 func NewSQLParserWithConfig(randomize bool, maxQueryLength int) (*SQLParser, error) {
