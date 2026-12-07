@@ -5,11 +5,8 @@ import (
 	"testing"
 )
 
-// TestIntervalOfExpressionTranspile covers intervals of a non-constant value written for
-// Postgres, Redshift and Snowflake, whose INTERVAL takes a single constant string. DuckDB's
-// d + INTERVAL (n % 7) DAY became d + INTERVAL DAY, dropping the value, and INTERVAL n DAY became
-// INTERVAL 'n DAY', the column's name as text. Postgres and Redshift now multiply one unit by
-// the value; the Postgres outputs parse with pglast and give the source's dates in DuckDB.
+// TestIntervalOfExpressionTranspile checks that computed interval values are preserved in
+// Postgres and Redshift and reported as unsupported in Snowflake.
 func TestIntervalOfExpressionTranspile(t *testing.T) {
 	t.Parallel()
 	cases := []struct{ read, write, sql, want string }{
