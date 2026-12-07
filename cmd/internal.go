@@ -790,6 +790,11 @@ func PatchAsset() *cli.Command {
 				Required:    false,
 				DefaultText: "false",
 			},
+			&cli.StringFlag{
+				Name:     "variant",
+				Usage:    "the pipeline variant that produced the patch payload, when patching an asset in a variant pipeline",
+				Required: false,
+			},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			assetPath := c.Args().Get(0)
@@ -820,7 +825,7 @@ func PatchAsset() *cli.Command {
 			}
 
 			body := []byte(c.String("body"))
-			patchCtx := patchContextForAsset(ctx, assetPath, asset, body)
+			patchCtx := patchContextForAsset(ctx, assetPath, asset, body, c.String("variant"))
 			err = asset.ApplyJSONPatch(body, patchCtx)
 			if err != nil {
 				printErrorJSON(errors2.Wrap(err, "failed to patch the asset with the given json body"))
@@ -838,7 +843,7 @@ func PatchAsset() *cli.Command {
 	}
 }
 
-func patchContextForAsset(ctx context.Context, assetPath string, asset *pipeline.Asset, body []byte) pipeline.JSONPatchContext {
+func patchContextForAsset(ctx context.Context, assetPath string, asset *pipeline.Asset, body []byte, variantName string) pipeline.JSONPatchContext {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return pipeline.JSONPatchContext{}
@@ -881,26 +886,42 @@ func patchContextForAsset(ctx context.Context, assetPath string, asset *pipeline
 	if !asset.NeedsSQLDependencyInference(rawPipe.DefaultValues) {
 		return patchCtx
 	}
-	loadOpts := []pipeline.CreatePipelineOption{pipeline.WithMutate()}
+
+	variantsToCheck := []string{""}
 	if len(rawPipe.Variants) > 0 {
-		loadOpts = append(loadOpts, pipeline.WithVariant(rawPipe.Variants.Names()[0]))
-	}
-	foundPipeline, err := DefaultPipelineBuilder.CreatePipelineFromPath(ctx, pipelineDefinitionPath, loadOpts...)
-	if err != nil || foundPipeline == nil {
-		return patchCtx
-	}
-	if foundPipeline.DefaultValues != nil && len(foundPipeline.DefaultValues.Upstreams) > 0 {
-		patchCtx.DefaultUpstreams = foundPipeline.DefaultValues.Upstreams
-	}
-	graphAsset := foundPipeline.GetAssetByPath(absoluteAssetPath)
-	if graphAsset == nil {
-		return patchCtx
-	}
-	for _, u := range graphAsset.Upstreams {
-		if u.Implicit {
-			patchCtx.InferredUpstreams = append(patchCtx.InferredUpstreams, u)
+		if variantName != "" {
+			variantsToCheck = []string{variantName}
+		} else {
+			variantsToCheck = rawPipe.Variants.Names()
 		}
 	}
+
+	var inferredSets [][]pipeline.Upstream
+	for _, variant := range variantsToCheck {
+		loadOpts := []pipeline.CreatePipelineOption{pipeline.WithMutate()}
+		if variant != "" {
+			loadOpts = append(loadOpts, pipeline.WithVariant(variant))
+		}
+		foundPipeline, loadErr := DefaultPipelineBuilder.CreatePipelineFromPath(ctx, pipelineDefinitionPath, loadOpts...)
+		if loadErr != nil || foundPipeline == nil {
+			return patchCtx
+		}
+		if foundPipeline.DefaultValues != nil && len(foundPipeline.DefaultValues.Upstreams) > 0 {
+			patchCtx.DefaultUpstreams = append(patchCtx.DefaultUpstreams, foundPipeline.DefaultValues.Upstreams...)
+		}
+		graphAsset := foundPipeline.GetAssetByPath(absoluteAssetPath)
+		if graphAsset == nil {
+			return patchCtx
+		}
+		var inferred []pipeline.Upstream
+		for _, u := range graphAsset.Upstreams {
+			if u.Implicit {
+				inferred = append(inferred, u)
+			}
+		}
+		inferredSets = append(inferredSets, inferred)
+	}
+	patchCtx.InferredUpstreamSets = inferredSets
 	return patchCtx
 }
 
