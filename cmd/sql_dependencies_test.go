@@ -352,6 +352,14 @@ func TestInternalParsePatchNonDefaultVariantKeepsInference(t *testing.T) { //nol
 	require.NotContains(t, string(content), "other/gate-one")
 	require.Contains(t, string(content), "other/gate-two")
 	require.Contains(t, string(content), "- a")
+
+	// A standalone SQL asset outside assets/ or tasks/ can still be patched in a variant pipeline.
+	standalonePath := filepath.Join(dir, "standalone.sql")
+	require.NoError(t, os.WriteFile(standalonePath, []byte("-- @bruin.name: standalone\nSELECT * FROM {{ var.source }}\n"), 0o644))
+	require.NoError(t, PatchAsset().Run(t.Context(), []string{"patch-asset", "--variant", "one", "--body", `{"upstreams":[]}`, standalonePath}))
+	content, err = os.ReadFile(standalonePath)
+	require.NoError(t, err)
+	require.Contains(t, string(content), "depends: []")
 }
 
 func TestFillVariantSQLDependencies(t *testing.T) { //nolint:paralleltest // Writes to the shared process stdout.
