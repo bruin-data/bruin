@@ -610,8 +610,8 @@ func (p *Parser) parseImpl(parseMethod func(p *Parser) *Expr, rawTokens []*Token
 	return p.parseBatchStatements(parseMethod, false)
 }
 
-// Logger receives log messages (parse errors under ErrorLevelWarn). It discards them by default;
-// embedders can replace it.
+// Logger receives log messages: parse errors and generator unsupported-feature messages under
+// ErrorLevelWarn. It discards them by default; embedders can replace it.
 var Logger = func(msg string) {}
 
 func (p *Parser) checkErrors() {
