@@ -318,7 +318,7 @@ func TestSQLInferredCycle(t *testing.T) {
 	dir, builder := sqlDependencyPipeline(t, map[string]string{
 		"pipeline.yml": "name: deps\ndefault:\n  type: duckdb.sql",
 		"assets/a.sql": "-- @bruin.name: a\nSELECT * FROM b",
-		"assets/b.sql": "-- @bruin.name: b\n-- @bruin.depends: a\nSELECT 1",
+		"assets/b.sql": "-- @bruin.name: b\nSELECT * FROM a",
 	})
 	pl, err := builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithMutate())
 	require.NoError(t, err)
@@ -328,4 +328,29 @@ func TestSQLInferredCycle(t *testing.T) {
 	a, b := pl.GetAssetByName("a"), pl.GetAssetByName("b")
 	require.Equal(t, []*pipeline.Asset{b}, a.GetFullUpstream())
 	require.Equal(t, []*pipeline.Asset{b}, a.GetFullDownstream())
+}
+
+func TestSQLInferenceSkipsCycleWithDeclaredDependencies(t *testing.T) {
+	t.Parallel()
+	dir, builder := sqlDependencyPipeline(t, map[string]string{
+		"pipeline.yml":        "name: deps\ndefault:\n  type: duckdb.sql",
+		"assets/raw.sql":      "-- @bruin.name: raw\nSELECT 1 AS id",
+		"assets/direct_a.sql": "-- @bruin.name: direct_a\nSELECT * FROM raw JOIN direct_b ON true",
+		"assets/direct_b.sql": "-- @bruin.name: direct_b\n-- @bruin.depends: direct_a\nSELECT 1",
+		"assets/floor.sql":    "-- @bruin.name: floor\nSELECT * FROM raw WHERE NOT EXISTS (SELECT 1 FROM snapshot)",
+		"assets/mid.sql":      "-- @bruin.name: mid\n-- @bruin.depends: floor\nSELECT * FROM floor",
+		"assets/snapshot.sql": "-- @bruin.name: snapshot\n-- @bruin.depends: mid\nSELECT * FROM mid",
+	})
+	pl, err := builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithMutate())
+	require.NoError(t, err)
+
+	issues, err := lint.EnsurePipelineHasNoCycles(t.Context(), pl)
+	require.NoError(t, err)
+	require.Empty(t, issues)
+
+	raw := pl.GetAssetByName("raw")
+	require.Equal(t, []*pipeline.Asset{raw}, pl.GetAssetByName("direct_a").GetUpstream())
+	require.Equal(t, []*pipeline.Asset{raw}, pl.GetAssetByName("floor").GetUpstream())
+	require.Equal(t, []*pipeline.Asset{pl.GetAssetByName("floor"), raw}, pl.GetAssetByName("mid").GetFullUpstream())
+	require.Equal(t, []*pipeline.Asset{pl.GetAssetByName("mid"), pl.GetAssetByName("floor"), raw}, pl.GetAssetByName("snapshot").GetFullUpstream())
 }

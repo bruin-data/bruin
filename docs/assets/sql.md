@@ -34,7 +34,7 @@ When a SQL asset omits `depends`, Bruin parses its query and adds upstream edges
 
 Bruin renders Jinja before detecting dependencies, so conditional SQL contributes the tables in the rendered branch. For incremental tables that Bruin can create on their first run, it also includes sources from the full-refresh branch because the destination may be missing. If rendering or parsing fails, the pipeline still loads with its configured dependencies. Use an explicit `depends` list for dynamic SQL, cross-pipeline URIs, or dependencies that apply across branches.
 
-An explicit list takes precedence for that asset. Set `depends: []` to disable SQL inference for it. Pipeline-level default dependencies still apply. Formatting an asset or saving other edits through the editor leaves an omitted `depends` field absent. Editing the dependency list itself in the editor writes it to `depends`. Otherwise, Bruin infers the upstreams again the next time it loads the pipeline. To write dependencies into asset files, run `bruin patch fill-asset-dependencies`.
+An explicit list takes precedence for that asset, and inference will not add an upstream edge to an asset that already depends on this asset through declared dependencies. Set `depends: []` to disable SQL inference for it. Pipeline-level default dependencies still apply. Formatting an asset or saving other edits through the editor leaves an omitted `depends` field absent. Editing the dependency list itself in the editor writes it to `depends`. Otherwise, Bruin infers the upstreams again the next time it loads the pipeline. To write dependencies into asset files, run `bruin patch fill-asset-dependencies`.
 
 ## Examples
 

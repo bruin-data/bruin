@@ -222,14 +222,63 @@ func canBootstrapSQLAsset(a *Asset) bool {
 
 func (b *Builder) inferSQLDependencies(ctx context.Context, p *Pipeline) {
 	idx := newSQLAssetIndex(p.Assets)
+	declaredDownstream := buildDeclaredDownstreamGraph(p.Assets)
 	for _, a := range p.Assets {
 		if !a.NeedsSQLDependencyInference(nil) {
 			continue
 		}
 		// A rendering or parsing error can be reported by the used-tables validator.
 		deps, _ := idx.resolve(ctx, p, a, b.config.RenderSQL)
+		if len(deps) == 0 {
+			continue
+		}
+		blocked := reachableDeclaredDownstream(a.Name, declaredDownstream)
 		for _, dep := range deps {
+			if blocked[dep] {
+				continue
+			}
 			a.Upstreams = append(a.Upstreams, Upstream{Type: selectorAssetDependencyType, Value: dep, Mode: UpstreamModeFull, Columns: []DependsColumn{}, Implicit: true})
 		}
 	}
+}
+
+func buildDeclaredDownstreamGraph(assets []*Asset) map[string][]string {
+	downstream := make(map[string][]string)
+	for _, a := range assets {
+		for _, u := range a.Upstreams {
+			if u.Type != "" && u.Type != selectorAssetDependencyType {
+				continue
+			}
+			if u.Value == "" {
+				continue
+			}
+			downstream[u.Value] = append(downstream[u.Value], a.Name)
+		}
+	}
+	return downstream
+}
+
+// reachableDeclaredDownstream returns every asset that already transitively depends on start
+// through pre-inference dependencies, so SQL inference does not contradict them with a cycle.
+func reachableDeclaredDownstream(start string, downstream map[string][]string) map[string]bool {
+	next := downstream[start]
+	if len(next) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(next))
+	queue := slices.Clone(next)
+	for _, n := range queue {
+		seen[n] = true
+	}
+	for len(queue) > 0 {
+		curr := queue[0]
+		queue = queue[1:]
+		for _, child := range downstream[curr] {
+			if !seen[child] {
+				seen[child] = true
+				queue = append(queue, child)
+			}
+		}
+	}
+	return seen
 }
