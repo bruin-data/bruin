@@ -84,6 +84,36 @@ func TestOutputColumnNames(t *testing.T) {
 			wantErr: "the column name 'ID' is used twice",
 		},
 		{
+			name:    "quoted names that differ in case are different columns in Postgres",
+			query:   `SELECT "Id", "id" FROM t`,
+			dialect: "postgres",
+			want:    []string{`"Id"`, `"id"`},
+		},
+		{
+			name:    "a quoted name matches the unquoted name it folds to",
+			query:   `SELECT a.id, b."id" FROM a JOIN b ON a.k = b.k`,
+			dialect: "postgres",
+			wantErr: "is used twice",
+		},
+		{
+			name:    "BigQuery names never differ by case, even quoted",
+			query:   "SELECT a.`Id`, b.`id` FROM d.a AS a JOIN d.b AS b ON a.k = b.k",
+			dialect: "bigquery",
+			wantErr: "is used twice",
+		},
+		{
+			name:    "UNION BY NAME can't be read from its first SELECT",
+			query:   "SELECT 1 AS a, 2 AS b UNION ALL SELECT 3, 4 UNION ALL BY NAME SELECT 5 AS b, 6 AS a",
+			dialect: "duckdb",
+			wantErr: "BY NAME",
+		},
+		{
+			name:    "SELECT AS STRUCT returns one column",
+			query:   "SELECT AS STRUCT 1 AS a, 2 AS b",
+			dialect: "bigquery",
+			wantErr: "SELECT AS STRUCT returns a single column",
+		},
+		{
 			name:    "more than one statement",
 			query:   "DELETE FROM t WHERE 1 = 1; SELECT id FROM s",
 			dialect: "bigquery",
