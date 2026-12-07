@@ -320,6 +320,10 @@ func (c AthenaConnection) MarshalYAML() (interface{}, error) {
 		m["secret_access_key"] = c.SecretKey
 	}
 
+	if c.SessionToken != "" {
+		m["session_token"] = c.SessionToken
+	}
+
 	return m, nil
 }
 

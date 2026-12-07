@@ -447,22 +447,8 @@ func convertUnitTestExpected(e unitTestExpected) UnitTestExpected {
 	return out
 }
 
-type snowflake struct {
-	Warehouse      string `yaml:"warehouse"`
-	ExternalVolume string `yaml:"external_volume"`
-	BaseLocation   string `yaml:"base_location"`
-}
-
 type athena struct {
 	QueryResultsPath string `yaml:"query_results_path"`
-}
-
-type bigquery struct {
-	RequirePartitionFilter  *bool    `yaml:"require_partition_filter"`
-	PartitionExpirationDays *float64 `yaml:"partition_expiration_days"`
-	PartitionKeyImmutable   *bool    `yaml:"partition_key_immutable"`
-	StorageURI              string   `yaml:"storage_uri"`
-	CloudResourceConnection string   `yaml:"cloud_resource_connection"`
 }
 
 type doris struct {
@@ -510,9 +496,9 @@ type taskDefinition struct {
 	UnitTests             []unitTest          `yaml:"unit_tests"`
 	Hooks                 Hooks               `yaml:"hooks"`
 	Tags                  []string            `yaml:"tags"`
-	Snowflake             snowflake           `yaml:"snowflake"`
+	Snowflake             SnowflakeConfig     `yaml:"snowflake"`
 	Athena                athena              `yaml:"athena"`
-	BigQuery              bigquery            `yaml:"bigquery"`
+	BigQuery              BigQueryConfig      `yaml:"bigquery"`
 	ClickHouse            ClickHouseConfig    `yaml:"clickhouse"`
 	Doris                 doris               `yaml:"doris"`
 	StarRocks             starrocks           `yaml:"starrocks"`
@@ -719,20 +705,10 @@ func taskDefinitionToAsset(definition taskDefinition) (*Asset, error) {
 		Columns:         columns,
 		CustomChecks:    make([]CustomCheck, len(definition.CustomChecks)),
 		Hooks:           definition.Hooks,
-		Snowflake: SnowflakeConfig{
-			Warehouse:      definition.Snowflake.Warehouse,
-			ExternalVolume: definition.Snowflake.ExternalVolume,
-			BaseLocation:   definition.Snowflake.BaseLocation,
-		},
-		Athena: AthenaConfig{Location: definition.Athena.QueryResultsPath},
-		BigQuery: BigQueryConfig{
-			RequirePartitionFilter:  definition.BigQuery.RequirePartitionFilter,
-			PartitionExpirationDays: definition.BigQuery.PartitionExpirationDays,
-			PartitionKeyImmutable:   definition.BigQuery.PartitionKeyImmutable,
-			StorageURI:              definition.BigQuery.StorageURI,
-			CloudResourceConnection: definition.BigQuery.CloudResourceConnection,
-		},
-		ClickHouse: definition.ClickHouse,
+		Snowflake:       definition.Snowflake,
+		Athena:          AthenaConfig{Location: definition.Athena.QueryResultsPath},
+		BigQuery:        definition.BigQuery,
+		ClickHouse:      definition.ClickHouse,
 		Doris: DorisConfig{
 			TableModel:    definition.Doris.TableModel,
 			DistributedBy: definition.Doris.DistributedBy,

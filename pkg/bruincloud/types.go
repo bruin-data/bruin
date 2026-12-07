@@ -37,6 +37,19 @@ type TeamMember struct {
 	GroupRoles []GroupRoleLine `json:"group_roles"`
 }
 
+// AddTeamMembersResult says, per address, who was added and who wasn't, and why.
+type AddTeamMembersResult struct {
+	Added      []string        `json:"added"`
+	Failed     []MemberFailure `json:"failed"`
+	NotGrouped []MemberFailure `json:"not_grouped,omitempty"`
+}
+
+// MemberFailure is an address that couldn't be added, or added but not put into the groups.
+type MemberFailure struct {
+	Email   string `json:"email"`
+	Message string `json:"message"`
+}
+
 // GroupRoleLine is a team role someone gets through a group.
 type GroupRoleLine struct {
 	Role     string `json:"role"`

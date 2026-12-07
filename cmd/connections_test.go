@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -957,7 +959,7 @@ func TestListConnections_VaultBackend(t *testing.T) {
 	)
 
 	r := ConnectionsCommand{}
-	require.NoError(t, r.ListConnections(ctx, ".", "json", "", "", false))
+	require.NoError(t, r.ListConnections(ctx, ".", "json", "", "", false, false))
 
 	// Run the full command from a directory without .git: the vault backend must
 	// not trigger local config discovery (which requires a git repo).
@@ -973,4 +975,36 @@ func TestListConnections_VaultBackend(t *testing.T) {
 	}
 	require.NoError(t, app.Run(context.Background(),
 		[]string{"bruin", "--secrets-backend", "vault", "connections", "list", "-o", "json"}))
+}
+
+//nolint:paralleltest // it sets PG_PASSWORD and replaces stdout.
+func TestListConnectionsAsWrittenKeepsReferences(t *testing.T) {
+	t.Setenv("PG_PASSWORD", "sup3r-s3cret")
+	configPath := filepath.Join(t.TempDir(), ".bruin.yml")
+	require.NoError(t, os.WriteFile(configPath, []byte(`default_environment: dev
+environments:
+  dev:
+    connections:
+      postgres:
+        - name: pg
+          host: db.internal
+          port: 5432
+          password: ${PG_PASSWORD}
+`), 0o600))
+	r := ConnectionsCommand{}
+
+	for _, environment := range []string{"dev", ""} {
+		out, err := captureStdout(t, func() error {
+			return r.ListConnections(context.Background(), ".", "json", environment, configPath, true, true)
+		})
+		require.NoError(t, err)
+		assert.Contains(t, out, `"password":"${PG_PASSWORD}"`)
+		assert.NotContains(t, out, "sup3r-s3cret")
+	}
+
+	out, err := captureStdout(t, func() error {
+		return r.ListConnections(context.Background(), ".", "json", "dev", configPath, true, false)
+	})
+	require.NoError(t, err)
+	assert.Contains(t, out, `"password":"sup3r-s3cret"`, "without the flag, the output is unchanged")
 }

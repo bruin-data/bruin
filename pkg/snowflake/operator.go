@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
@@ -128,7 +129,7 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		return errors.Errorf("connection '%s' is not a snowflake connection", connName)
 	}
 
-	if warehouse, ok := t.Parameters.GetString("warehouse"); ok && warehouse != "" {
+	if warehouse := resolveWarehouse(t); warehouse != "" {
 		conn = o.connectionForWarehouse(ctx, ctx.Value(executor.KeyPrinter), conn, connName, warehouse)
 	}
 
@@ -171,9 +172,15 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	if len(t.Tags) > 0 {
 		tagFields["tags"] = t.Tags
 	}
+	if customTag := strings.TrimSpace(t.Snowflake.QueryTag); customTag != "" {
+		tagFields["query_tag"] = customTag
+	}
 	queryTag, err := ansisql.BuildAnnotationJSON(ctx, tagFields)
 	if err != nil {
 		return errors.Wrap(err, "failed to build annotation query tag")
+	}
+	if queryTag == "" {
+		queryTag = strings.TrimSpace(t.Snowflake.QueryTag)
 	}
 	if queryTag != "" {
 		ctx = gosnowflake.WithQueryTag(ctx, queryTag)

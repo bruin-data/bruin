@@ -560,7 +560,8 @@ func (db *DB) CreateSchemaIfNotExist(ctx context.Context, asset *pipeline.Asset)
 }
 
 // existingObject looks up the object that holds the asset's name. objectType is the keyword for DROP:
-// "TABLE" for base tables, otherwise the raw TABLE_TYPE such as "VIEW", or empty when nothing exists.
+// "TABLE" for base tables, "DYNAMIC TABLE" for dynamic tables, otherwise the raw TABLE_TYPE such as
+// "VIEW", or empty when nothing exists.
 func (db *DB) existingObject(ctx context.Context, asset *pipeline.Asset) (fqn string, objectType string, materializationType pipeline.MaterializationType, isIceberg bool, err error) {
 	tableComponents := strings.Split(asset.Name, ".")
 	var databaseName string
@@ -581,7 +582,7 @@ func (db *DB) existingObject(ctx context.Context, asset *pipeline.Asset) (fqn st
 	fqn = fmt.Sprintf("%s.%s.%s", databaseName, schemaName, tableName)
 
 	queryStr := fmt.Sprintf(
-		`SELECT TABLE_TYPE, IS_ICEBERG FROM %s.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '%s' AND TABLE_NAME = '%s'`,
+		`SELECT TABLE_TYPE, IS_ICEBERG, IS_DYNAMIC FROM %s.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '%s' AND TABLE_NAME = '%s'`,
 		databaseName, schemaName, tableName,
 	)
 
@@ -607,12 +608,21 @@ func (db *DB) existingObject(ctx context.Context, asset *pipeline.Asset) (fqn st
 			isIceberg = strings.EqualFold(icebergField, "YES")
 		}
 	}
+	// Snowflake reports dynamic tables as TABLE_TYPE = 'BASE TABLE' with IS_DYNAMIC = 'YES',
+	// and they can only be dropped with DROP DYNAMIC TABLE.
+	if len(result[0]) > 2 {
+		if dynamicField, ok := result[0][2].(string); ok && strings.EqualFold(dynamicField, "YES") {
+			objectType = "DYNAMIC TABLE"
+		}
+	}
 	switch objectType {
 	case "BASE TABLE":
 		materializationType = pipeline.MaterializationTypeTable
 		objectType = "TABLE"
 	case "VIEW":
 		materializationType = pipeline.MaterializationTypeView
+	case "DYNAMIC TABLE":
+		materializationType = pipeline.MaterializationTypeDynamicTable
 	default:
 		materializationType = pipeline.MaterializationTypeNone
 	}

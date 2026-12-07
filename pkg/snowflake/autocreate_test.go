@@ -298,7 +298,7 @@ func TestAutoCreateFirstRun(t *testing.T) {
 
 	const (
 		lookupSCD2Columns = "SELECT column_name, data_type FROM information_schema.columns WHERE UPPER(table_schema) = 'ANALYTICS' AND UPPER(table_name) = 'ORDERS'"
-		lookupObjectType  = "SELECT TABLE_TYPE, IS_ICEBERG FROM MYDB.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'ANALYTICS' AND TABLE_NAME = 'ORDERS'"
+		lookupObjectType  = "SELECT TABLE_TYPE, IS_ICEBERG, IS_DYNAMIC FROM MYDB.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'ANALYTICS' AND TABLE_NAME = 'ORDERS'"
 	)
 
 	tests := []struct {

@@ -103,3 +103,57 @@ func TestCloudTeamsMembersShowsRolesFromGroups(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out, "Operator (Finance)")
 }
+
+//nolint:paralleltest // CLI runs share process-wide stdout and environment.
+func TestCloudTeamsGroupsUpdateAddsAndRemovesSingleMembers(t *testing.T) {
+	seen := fakeDataAppAPI(t, map[string]string{"PUT /team/groups/4": teamGroupResponse})
+
+	_, err := runTeams(t, "groups", "update", "--group-id", "4", "--add-member", "sam@example.com", "--remove-member", "alex@example.com")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"add_members": []any{"sam@example.com"}, "remove_members": []any{"alex@example.com"}}, (*seen)[0].Body)
+
+	_, err = runTeams(t, "groups", "update", "--group-id", "4", "--member", "alex@example.com", "--add-member", "sam@example.com")
+	require.Error(t, err)
+	assert.Len(t, *seen, 1)
+}
+
+//nolint:paralleltest // CLI runs share process-wide stdout and environment.
+func TestCloudTeamsMembersAddSendsTheFormInput(t *testing.T) {
+	seen := fakeDataAppAPI(t, map[string]string{"POST /team/members": `{"added":["sam@example.com"],"failed":[]}`})
+
+	out, err := runTeams(t, "members", "add", "--email", "sam@example.com", "--role", "viewer", "--group-id", "4", "--group-id", "5", "--expires-in-days", "30")
+	require.NoError(t, err)
+	assert.Contains(t, out, "sam@example.com")
+	assert.Equal(t, map[string]any{"emails": []any{"sam@example.com"}, "role": "viewer", "groups": []any{float64(4), float64(5)}, "expires_in_days": float64(30)}, (*seen)[0].Body)
+}
+
+//nolint:paralleltest // CLI runs share process-wide stdout and environment.
+func TestCloudTeamsMembersAddFailsWhenSomeoneIsLeftOut(t *testing.T) {
+	fakeDataAppAPI(t, map[string]string{"POST /team/members": `{"added":["sam@example.com"],"failed":[{"email":"kim@example.com","message":"This user already belongs to the team."}]}`})
+
+	out, err := runTeams(t, "members", "add", "--email", "sam@example.com", "--email", "kim@example.com", "--role", "viewer")
+	require.Error(t, err)
+	assert.Contains(t, out, "kim@example.com")
+}
+
+//nolint:paralleltest // CLI runs share process-wide stdout and environment.
+func TestCloudTeamsMembersRefusesFlagsBeforeAddAndUnknownCommands(t *testing.T) {
+	seen := fakeDataAppAPI(t, map[string]string{"POST /team/members": `{"added":["sam@example.com"],"failed":[]}`, "GET /team/members": `{"members":[]}`})
+
+	_, err := runTeams(t, "members", "--team", "acme", "add", "--email", "sam@example.com", "--role", "viewer")
+	require.Error(t, err)
+	_, err = runTeams(t, "members", "ad")
+	require.Error(t, err)
+	assert.Empty(t, *seen)
+}
+
+//nolint:paralleltest // CLI runs share process-wide stdout and environment.
+func TestCloudTeamsMembersAddWorksWithTheTeamAndKeyFromTheEnvironment(t *testing.T) {
+	seen := fakeDataAppAPI(t, map[string]string{"POST /team/members": `{"added":["sam@example.com"],"failed":[]}`})
+	t.Setenv("BRUIN_CLOUD_TEAM", "acme")
+	t.Setenv("BRUIN_CLOUD_API_KEY", "user-key")
+
+	_, err := runCloudCLI(t, "teams", "members", "add", "--email", "sam@example.com", "--role", "viewer")
+	require.NoError(t, err)
+	require.Len(t, *seen, 1)
+}
