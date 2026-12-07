@@ -501,11 +501,9 @@ func cloudTeamsMembersAdd() *cli.Command {
 			output := c.String("output")
 
 			// The parent's own flags would be ignored here, e.g. --team before "add" would add people to the default team.
-			for _, f := range c.Lineage()[1].Flags {
-				if f.IsSet() {
-					printError(fmt.Errorf("put --%s after \"add\"", f.Names()[0]), output, "Invalid flags")
-					return cli.Exit("", 1)
-				}
+			if name := flagTypedOn(c.Lineage()[1]); name != "" {
+				printError(fmt.Errorf("put --%s after \"add\"", name), output, "Invalid flags")
+				return cli.Exit("", 1)
 			}
 
 			body := map[string]any{"emails": c.StringSlice("email"), "role": c.String("role")}
@@ -548,6 +546,26 @@ func cloudTeamsMembersAdd() *cli.Command {
 			return nil
 		},
 	}
+}
+
+// flagTypedOn names a string flag given on cmd's command line, not just filled from its environment variable.
+func flagTypedOn(cmd *cli.Command) string {
+	for _, f := range cmd.Flags {
+		sf, ok := f.(*cli.StringFlag)
+		if !ok || !sf.IsSet() {
+			continue
+		}
+		fromEnv := false
+		for _, key := range sf.Sources.EnvKeys() {
+			if v, found := os.LookupEnv(key); found && v == cmd.String(sf.Name) {
+				fromEnv = true
+			}
+		}
+		if !fromEnv {
+			return sf.Name
+		}
+	}
+	return ""
 }
 
 // --- Config ---

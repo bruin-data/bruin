@@ -146,3 +146,14 @@ func TestCloudTeamsMembersRefusesFlagsBeforeAddAndUnknownCommands(t *testing.T) 
 	require.Error(t, err)
 	assert.Empty(t, *seen)
 }
+
+//nolint:paralleltest // CLI runs share process-wide stdout and environment.
+func TestCloudTeamsMembersAddWorksWithTheTeamAndKeyFromTheEnvironment(t *testing.T) {
+	seen := fakeDataAppAPI(t, map[string]string{"POST /team/members": `{"added":["sam@example.com"],"failed":[]}`})
+	t.Setenv("BRUIN_CLOUD_TEAM", "acme")
+	t.Setenv("BRUIN_CLOUD_API_KEY", "user-key")
+
+	_, err := runCloudCLI(t, "teams", "members", "add", "--email", "sam@example.com", "--role", "viewer")
+	require.NoError(t, err)
+	require.Len(t, *seen, 1)
+}
