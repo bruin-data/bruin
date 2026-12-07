@@ -289,6 +289,7 @@ func customizeMySQL(d *Dialect) {
 
 	P.h.parseAlterTableRename = mysqlParseAlterTableRename
 	P.h.parseRange = mysqlParseRange
+	P.h.parseBitwise = mysqlParseBitwise
 	P.h.parseColumnConstraint = mysqlParseColumnConstraint
 	P.h.parseAlterDropAction = mysqlParseAlterDropAction
 	P.h.parseGeneratedAsIdentity = mysqlParseGeneratedAsIdentity
@@ -845,4 +846,39 @@ func mysqlParsePrimaryKey(p *Parser, wrappedOptional bool, inProps bool, namedPr
 	}
 	this.Set("options", options)
 	return this
+}
+
+// mysqlParseBitwise parses MySQL's bitwise operators by their precedence, from loosest to
+// tightest: |, then &, then << and >>, all above + and -. The base parser reads them as one
+// left-to-right level, so 1 & 2 << 1 was (1 & 2) << 1 instead of 1 & (2 << 1).
+func mysqlParseBitwise(p *Parser) *Expr {
+	this := mysqlParseBitwiseAnd(p)
+	for p.match(TK_PIPE) {
+		this = p.expression(New(KBitwiseOr, "this", this, "expression", mysqlParseBitwiseAnd(p)))
+	}
+	return this
+}
+
+func mysqlParseBitwiseAnd(p *Parser) *Expr {
+	this := mysqlParseBitwiseShift(p)
+	for p.match(TK_AMP) {
+		this = p.expression(New(KBitwiseAnd, "this", this, "expression", mysqlParseBitwiseShift(p)))
+	}
+	return this
+}
+
+func mysqlParseBitwiseShift(p *Parser) *Expr {
+	this := p.parseTerm()
+	for {
+		var kind Kind
+		switch {
+		case p.matchPair(TK_LT, TK_LT):
+			kind = KBitwiseLeftShift
+		case p.matchPair(TK_GT, TK_GT):
+			kind = KBitwiseRightShift
+		default:
+			return this
+		}
+		this = p.expression(New(kind, "this", this, "expression", p.parseTerm()))
+	}
 }

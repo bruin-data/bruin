@@ -14,6 +14,7 @@ type parserHooks struct {
 	parseAlterTableRename              func(p *Parser) *Expr
 	parseAlterTableSet                 func(p *Parser) *Expr
 	parseAssignment                    func(p *Parser) *Expr
+	parseBitwise                       func(p *Parser) *Expr
 	parseBracket                       func(p *Parser, this *Expr) *Expr
 	parseBracketKeyValue               func(p *Parser, isMap bool) *Expr
 	parseCharsetName                   func(p *Parser) *Expr
@@ -111,6 +112,7 @@ func defaultParserHooks() parserHooks {
 		parseAlterTableRename:              (*Parser).baseParseAlterTableRename,
 		parseAlterTableSet:                 (*Parser).baseParseAlterTableSet,
 		parseAssignment:                    (*Parser).baseParseAssignment,
+		parseBitwise:                       (*Parser).baseParseBitwise,
 		parseBracket:                       (*Parser).baseParseBracket,
 		parseBracketKeyValue:               (*Parser).baseParseBracketKeyValue,
 		parseCharsetName:                   (*Parser).baseParseCharsetName,
@@ -322,6 +324,10 @@ func (p *Parser) parseExtract() *Expr {
 
 func (p *Parser) parseFieldDef() *Expr {
 	return p.s.h.parseFieldDef(p)
+}
+
+func (p *Parser) parseBitwise() *Expr {
+	return p.s.h.parseBitwise(p)
 }
 
 func (p *Parser) parseFactorOperand() *Expr {
