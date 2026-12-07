@@ -502,9 +502,10 @@ func customizeClickHouseGenerator(d *Dialect) {
 			return renameFunc("editDistance")(g, e)
 		},
 		KParseDatetime: func(g *Generator, e *Expr) string {
-			var format any
-			if f := g.formatTime(e, nil, nil); f != "" {
-				format = f
+			// Only a string literal was mapped when parsed; any other format is kept as written.
+			format := e.Arg("format")
+			if e.ArgE("format").IsString() {
+				format = g.formatTime(e, nil, nil)
 			}
 			return g.fn("parseDateTime", e.Arg("this"), format, e.Arg("zone"))
 		},

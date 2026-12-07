@@ -13,6 +13,8 @@ func TestClickHouseTimeFormatTranspile(t *testing.T) {
 		{"duckdb", "clickhouse", "SELECT STRFTIME(ts, '%H:%M %B %A')", "SELECT formatDateTime(ts, '%H:%i %M %W')"},
 		{"clickhouse", "clickhouse", "SELECT formatDateTime(ts, '%H:%i %M %W')", "SELECT formatDateTime(ts, '%H:%i %M %W')"},
 		{"clickhouse", "clickhouse", "SELECT parseDateTime(s, '%Y-%m-%d %H:%i:%s')", "SELECT parseDateTime(s, '%Y-%m-%d %H:%i:%s')"},
+		// A format that is not a string literal is not mapped either way.
+		{"clickhouse", "clickhouse", "SELECT parseDateTime(s, ('%M %d %Y')), parseDateTime(s, f)", "SELECT parseDateTime(s, ('%M %d %Y')), parseDateTime(s, f)"},
 	}
 	for _, c := range cases {
 		if got := transpileOne(t, c.read, c.write, c.sql); got != c.want {
