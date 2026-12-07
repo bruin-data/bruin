@@ -394,6 +394,14 @@ func snowflakeEliminateDotVariantLookup(expression *Expr) *Expr {
 
 func customizeSnowflakeGenerator(d *Dialect) {
 	G := d.G
+	// Snowflake's interval constants only add to or subtract from dates: they cannot be
+	// multiplied, so an interval of a non-constant value has no form here.
+	G.h.intervalSQL = func(g *Generator, e *Expr) string {
+		if value := e.This(); value != nil && !value.IsA(KLiteral) && e.ArgE("unit") != nil && !e.ArgE("unit").IsA(KIntervalSpan) {
+			g.unsupported("INTERVAL of a non-constant value is unsupported in Snowflake")
+		}
+		return g.baseIntervalSQL(e)
+	}
 
 	for _, k := range []string{"cluster", "distribute", "sort"} {
 		delete(G.AFTER_HAVING_MODIFIER_TRANSFORMS, k)
