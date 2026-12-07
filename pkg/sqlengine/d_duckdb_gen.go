@@ -282,6 +282,7 @@ func duckdbCustomizeGenerator(d *Dialect) {
 
 	// Per-kind methods that only DuckDB defines (dispatched after TRANSFORMS).
 	M := G.methods
+	M[KTriggerProperties] = triggerPropertiesSQL(triggerSupport{statementLevel: true, referencing: true})
 	M[KTimeSlice] = duckdbTimesliceSQL
 	M[KBitmapBucketNumber] = duckdbBitmapbucketnumberSQL
 	M[KBitmapBitPosition] = duckdbBitmapbitpositionSQL
