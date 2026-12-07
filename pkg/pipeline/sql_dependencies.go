@@ -246,10 +246,7 @@ func buildDeclaredDownstreamGraph(assets []*Asset) map[string][]string {
 	downstream := make(map[string][]string)
 	for _, a := range assets {
 		for _, u := range a.Upstreams {
-			if u.Type != "" && u.Type != selectorAssetDependencyType {
-				continue
-			}
-			if u.Value == "" {
+			if (u.Type != "" && u.Type != selectorAssetDependencyType) || u.Mode == UpstreamModeSymbolic || u.Value == "" {
 				continue
 			}
 			downstream[u.Value] = append(downstream[u.Value], a.Name)
