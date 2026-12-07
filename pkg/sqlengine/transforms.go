@@ -516,11 +516,13 @@ func unnestJoinToLateralView(sel, join *Expr) bool {
 	// then run before the unnest (and before a condition moved to WHERE), keeping rows it drops.
 	// A later join that uses the unnested values would refer to them before they exist, unless it
 	// is an UNNEST too: its LATERAL VIEW follows this one.
+	// Names are compared without case: most dialects fold unquoted names, and a false match
+	// only reports the join instead of reordering it.
 	tableName, columns := "", newStrSet()
 	if alias := join.This().ArgE("alias"); alias != nil {
-		tableName = alias.Name()
+		tableName = pyLower(alias.Name())
 		for _, c := range alias.ArgL("columns") {
-			columns.Add(c.Name())
+			columns.Add(pyLower(c.Name()))
 		}
 		if len(columns) == 0 && tableName != "" {
 			columns.Add(tableName)
@@ -529,14 +531,14 @@ func unnestJoinToLateralView(sel, join *Expr) bool {
 	// A qualified name reaches the unnest through its alias or, for a column-only alias such as
 	// BigQuery's UNNEST(arr) AS x, through a struct field like x.id.
 	usesUnnest := func(col *Expr) bool {
-		if t := col.TableName(); t != "" {
+		if t := pyLower(col.TableName()); t != "" {
 			if tableName == "" {
 				return columns.Has(t)
 			}
 			// In t.x.id, t is the alias and x the unnested value; in t.b.id, t is a schema.
-			return t == tableName || (col.Text("db") == tableName && columns.Has(t))
+			return t == tableName || (pyLower(col.Text("db")) == tableName && columns.Has(t))
 		}
-		return columns.Has(col.Name())
+		return columns.Has(pyLower(col.Name()))
 	}
 	joins := sel.ArgL("joins")
 	for i := tfmListIndex(joins, join) + 1; i < len(joins); i++ {

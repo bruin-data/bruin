@@ -72,6 +72,8 @@ func TestJoinUnnestWithoutLateralViewFormIsReported(t *testing.T) {
 		"SELECT b.id FROM a CROSS JOIN UNNEST(a.arr) AS t(x) JOIN b ON b.id = x":                           "used by a later join condition",
 		"SELECT b.id FROM a CROSS JOIN UNNEST(a.arr) AS t(x) JOIN b ON b.id = t.x":                         "used by a later join condition",
 		"SELECT b.id FROM a CROSS JOIN UNNEST(a.arr) AS t(x) JOIN b ON b.id = t.x.id":                      "used by a later join condition",
+		"SELECT b.id FROM a CROSS JOIN UNNEST(a.arr) AS t(X) JOIN b ON b.id = T.x.id":                      "used by a later join condition",
+		"SELECT b.id FROM a CROSS JOIN UNNEST(a.arr) AS t(X) JOIN b ON b.id = x":                           "used by a later join condition",
 		"SELECT s.z FROM a CROSS JOIN UNNEST(a.arr) AS t(x) CROSS JOIN LATERAL (SELECT t.x + 1 AS z) AS s": "used by a later join condition",
 		"SELECT s.z FROM a CROSS JOIN UNNEST(a.arr) AS t(x) CROSS JOIN LATERAL (SELECT x + 1 AS z) AS s":   "used by a later join condition",
 	}
