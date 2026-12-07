@@ -53,12 +53,13 @@ func (a *Asset) declaredUpstreams() []Upstream {
 
 // JSONPatchContext supplies pipeline-derived upstreams so ApplyJSONPatch can
 // avoid persisting inherited defaults or unchanged SQL-inferred dependencies
-// even when the caller omits the `implicit` flag. InferredUpstreamSets holds
-// one inferred set per applicable variant (or a single set for pipelines
-// without variants).
+// even when the caller omits the `implicit` flag. HasInferredSet distinguishes
+// an asset whose inferred set was resolved (possibly empty) from calls with no
+// pipeline context.
 type JSONPatchContext struct {
-	DefaultUpstreams     []Upstream
-	InferredUpstreamSets [][]Upstream
+	DefaultUpstreams  []Upstream
+	InferredUpstreams []Upstream
+	HasInferredSet    bool
 }
 
 // ApplyJSONPatch applies the editor's partial asset payload. Removing the last
@@ -111,27 +112,20 @@ func (a *Asset) ApplyJSONPatch(body []byte, patchCtx ...JSONPatchContext) error 
 				submittedNonDefault = append(submittedNonDefault, u)
 			}
 		}
-		if len(ctx.InferredUpstreamSets) > 0 {
-			matchedInferred := false
-			for _, set := range ctx.InferredUpstreamSets {
-				var expectedInferred []Upstream
-				for _, u := range set {
-					if !isInheritedDefault(u) {
-						expectedInferred = append(expectedInferred, u)
-					}
-				}
-				if upstreamsMatchSet(submittedNonDefault, expectedInferred) {
-					matchedInferred = true
-					break
+		if ctx.HasInferredSet {
+			var expectedInferred []Upstream
+			for _, u := range ctx.InferredUpstreams {
+				if !isInheritedDefault(u) {
+					expectedInferred = append(expectedInferred, u)
 				}
 			}
-			if matchedInferred {
+			if UpstreamsMatchSet(submittedNonDefault, expectedInferred) {
 				for i := range a.Upstreams {
 					a.Upstreams[i].Implicit = true
 				}
 			} else {
-				// The submitted non-default list does not match any applicable
-				// variant's inferred set, so persist the edit.
+				// The submitted non-default list differs from the inferred set
+				// (entries were added, modified, or cleared), so persist the edit.
 				for i := range a.Upstreams {
 					if !isInheritedDefault(a.Upstreams[i]) {
 						a.Upstreams[i].Implicit = false
@@ -185,7 +179,9 @@ func containsMatchingUpstream(list []Upstream, target Upstream) bool {
 	})
 }
 
-func upstreamsMatchSet(candidates, expected []Upstream) bool {
+// UpstreamsMatchSet reports whether two upstream slices contain the same set
+// of dependencies, ignoring order, duplicates, and the Implicit provenance flag.
+func UpstreamsMatchSet(candidates, expected []Upstream) bool {
 	if len(candidates) == 0 && len(expected) == 0 {
 		return true
 	}

@@ -128,8 +128,9 @@ func TestApplyJSONPatchWithPipelineContext(t *testing.T) {
 	rawOrders := Upstream{Type: "asset", Value: "raw.orders", Mode: UpstreamModeFull}
 	rawCustomers := Upstream{Type: "asset", Value: "raw.customers", Mode: UpstreamModeFull}
 	ctx := JSONPatchContext{
-		DefaultUpstreams:     []Upstream{gate},
-		InferredUpstreamSets: [][]Upstream{{rawOrders, rawCustomers}},
+		DefaultUpstreams:  []Upstream{gate},
+		InferredUpstreams: []Upstream{rawOrders, rawCustomers},
+		HasInferredSet:    true,
 	}
 
 	tests := []struct {
