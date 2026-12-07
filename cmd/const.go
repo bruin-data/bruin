@@ -72,6 +72,10 @@ func renderAssetParamsMutator(renderer jinja.RendererInterface) pipeline.AssetMu
 			a.Parameters[key] = renderedValue
 		}
 
+		if err := pipeline.RenderSnowflakeConfig(renderer.Render, a.Name, &a.Snowflake); err != nil {
+			return nil, err
+		}
+
 		return a, nil
 	}
 }

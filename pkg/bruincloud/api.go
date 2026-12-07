@@ -160,6 +160,15 @@ func (c *APIClient) ListTeamMembers(ctx context.Context) ([]TeamMember, error) {
 	return resp.Members, err
 }
 
+// AddTeamMembers adds people to the team, like the Add Member form. It needs a personal token with team:member:manage.
+func (c *APIClient) AddTeamMembers(ctx context.Context, body map[string]any) (*AddTeamMembersResult, error) {
+	var resp AddTeamMembersResult
+	if err := c.doRequest(ctx, http.MethodPost, "/team/members", body, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
 // ListTeamGroups returns the team's groups. It needs a personal token with team:member:manage.
 func (c *APIClient) ListTeamGroups(ctx context.Context) ([]TeamGroup, error) {
 	var resp struct {

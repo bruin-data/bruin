@@ -120,12 +120,15 @@ func CastToType(e *Expr, typ string) *Expr {
 // OptimizeSafe runs Optimize and returns its errors instead of panicking. schema is the nested
 // schema map, wrapped in a MappingSchema for the dialect; nil rules means DefaultOptimizerRules.
 func OptimizeSafe(e *Expr, schema *SchemaMap, d *Dialect, rules []OptimizerRule) (out *Expr, err error) {
+	return OptimizeSafeWith(e, schema, d, rules, nil)
+}
+
+// OptimizeSafeWith is OptimizeSafe with extra rule options (see OptimizeContext.Kwargs), such as
+// "validate_qualify_columns".
+func OptimizeSafeWith(e *Expr, schema *SchemaMap, d *Dialect, rules []OptimizerRule, kwargs map[string]any) (out *Expr, err error) {
 	defer recoverToError(&err)
-	if rules == nil {
-		rules = DefaultOptimizerRules
-	}
 	ms := NewMappingSchema(schema, nil, d, true, nil)
-	return Optimize(e, ms, d, rules), nil
+	return OptimizeWith(e, &OptimizeContext{Schema: ms, Dialect: d, Kwargs: kwargs}, rules), nil
 }
 
 // pyTypeName names the type of a raw argument value the way Python error messages do.
