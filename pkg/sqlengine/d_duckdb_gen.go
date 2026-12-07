@@ -262,7 +262,7 @@ func duckdbCustomizeGenerator(d *Dialect) {
 	T[KDatetimeTrunc] = func(g *Generator, e *Expr) string {
 		this := CastExpr(e.This(), DT_DATETIME, true, nil)
 		if weekStart := duckdbWeekTruncStartDow(e.ArgE("unit")); weekStart != 0 {
-			return g.sql(duckdbBuildWeekTruncExpression(this, weekStart, true, false))
+			return g.sql(duckdbWeekTruncOperand(e, duckdbBuildWeekTruncExpression(this, weekStart, true, false)))
 		}
 		return g.fn("DATE_TRUNC", unitToStr(e, "DAY"), this)
 	}

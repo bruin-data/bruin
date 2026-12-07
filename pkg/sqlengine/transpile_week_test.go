@@ -34,6 +34,8 @@ func TestBigQueryWeekStartTranspile(t *testing.T) {
 		// DATE_TRUNC keeps a timestamp input's type: only a DATE result is cast back to DATE.
 		{"bigquery", "duckdb", "SELECT DATE_TRUNC(TIMESTAMP '2024-03-05 12:00:00+00', WEEK)", "SELECT DATE_TRUNC('WEEK', CAST('2024-03-05 12:00:00+00' AS TIMESTAMPTZ) + INTERVAL '1' DAY) + INTERVAL '-1' DAY"},
 		{"bigquery", "duckdb", "SELECT DATE_TRUNC(DATETIME '2024-03-05 12:00:00', WEEK)", "SELECT DATE_TRUNC('WEEK', CAST('2024-03-05 12:00:00' AS TIMESTAMP) + INTERVAL '1' DAY) + INTERVAL '-1' DAY"},
+		// As an operand, the shifted truncation stays grouped: 7 days, not 5.
+		{"bigquery", "duckdb", "SELECT ts - DATE_TRUNC(CAST(x AS TIMESTAMP), WEEK), ts - TIMESTAMP_TRUNC(CAST(x AS TIMESTAMP), WEEK), dt - DATETIME_TRUNC(dt2, WEEK) FROM t", "SELECT ts - (DATE_TRUNC('WEEK', CAST(x AS TIMESTAMPTZ) + INTERVAL '1' DAY) + INTERVAL '-1' DAY), ts - (DATE_TRUNC('WEEK', CAST(x AS TIMESTAMPTZ) + INTERVAL '1' DAY) + INTERVAL '-1' DAY), dt - (DATE_TRUNC('WEEK', CAST(dt2 AS TIMESTAMP) + INTERVAL '1' DAY) + INTERVAL '-1' DAY) FROM t"},
 		// BigQuery round trips keep the bare WEEK.
 		{"bigquery", "bigquery", "SELECT DATE_TRUNC(d, WEEK), TIMESTAMP_TRUNC(ts, WEEK), LAST_DAY(d, WEEK) FROM t", "SELECT DATE_TRUNC(d, WEEK), TIMESTAMP_TRUNC(ts, WEEK), LAST_DAY(d, WEEK) FROM t"},
 		{"bigquery", "bigquery", "SELECT DATE_TRUNC(d, WEEK(MONDAY)) FROM t", "SELECT DATE_TRUNC(d, WEEK(MONDAY)) FROM t"},
