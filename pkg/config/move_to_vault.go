@@ -199,10 +199,8 @@ func (p *VaultMovePlan) sortSettings(entry *yaml.Node, connType string, structTy
 				p.Moves = append(p.Moves, setting)
 				continue
 			}
-		case usesThisMachine(connType, key.Value):
-			setting.Reason = "it makes Bruin use a file, folder or login on this machine"
-		case securitySettings[key.Value]:
-			setting.Reason = "it controls how the connection is secured"
+		case isLocalPath(connType, key.Value):
+			setting.Reason = "it is a path on this machine"
 		case value.Kind != yaml.ScalarNode || !isYAMLScalarKind(dereferenceType(field.Type).Kind()):
 			setting.Reason = "only single values can be read from an item"
 		case !plainScalarTags[value.ShortTag()]:

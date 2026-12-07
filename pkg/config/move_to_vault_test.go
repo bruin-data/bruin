@@ -55,10 +55,10 @@ func TestPlanVaultMoveSortsEverySettingWrittenInTheFile(t *testing.T) {
 		{Name: "port"},
 		{Name: "password", Secret: true},
 		{Name: "database"},
+		{Name: "ssl_mode"},
 	}, plan.Moves, "read_only: false is the same as not set")
 	assert.Equal(t, []VaultMoveSetting{
 		{Name: "username", Reason: "it uses the YAML tag !!binary"},
-		{Name: "ssl_mode", Reason: "it controls how the connection is secured"},
 		{Name: "max_concurrent_assets", Reason: "Bruin reads it before opening any connection"},
 		{Name: "use_cloud", Reason: "Bruin reads it before opening any connection"},
 		{Name: "schema", Reason: "it reads an environment variable, and values in an item are used as they are"},
@@ -491,7 +491,7 @@ func TestPlanVaultMoveKeepsAKeyFileFromAnEnvironmentVariable(t *testing.T) {
 
 	plan, err := cfg.PlanVaultMove("dev", "sf", "op://acme_dev")
 	require.NoError(t, err)
-	assert.Equal(t, []VaultMoveSetting{{Name: "private_key_path", Reason: "it makes Bruin use a file, folder or login on this machine"}}, plan.Stays)
+	assert.Equal(t, []VaultMoveSetting{{Name: "private_key_path", Reason: "it is a path on this machine"}}, plan.Stays)
 	assert.Empty(t, plan.uploads)
 }
 

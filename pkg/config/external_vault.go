@@ -433,11 +433,8 @@ func fillFromExternalVault(ctx context.Context, target reflect.Value, ref extern
 		if field, ok := yamlFieldValue(target.Elem(), key); ok && !field.IsZero() {
 			return nil, fmt.Errorf("%s: '%s' is set both in the config file and in %s, remove it from one of them", ref.where(), key, ref.ref.uri)
 		}
-		if usesThisMachine(ref.connType, key) {
-			return nil, fmt.Errorf("%s: '%s' can't be read from %s because it makes Bruin use a file, folder or login on this machine; keep it in the config file", ref.where(), key, ref.ref.uri)
-		}
-		if securitySettings[key] {
-			return nil, fmt.Errorf("%s: '%s' can't be read from %s because it controls how the connection is secured; keep it in the config file", ref.where(), key, ref.ref.uri)
+		if isLocalPath(ref.connType, key) {
+			return nil, fmt.Errorf("%s: '%s' can't be read from %s because it is a path on this machine; keep it in the config file", ref.where(), key, ref.ref.uri)
 		}
 
 		fieldType, _ := yamlFieldType(structType, key)
@@ -454,50 +451,30 @@ func fillFromExternalVault(ctx context.Context, target reflect.Value, ref extern
 	return settings, nil
 }
 
-// machineSettings make Bruin use something on this machine: a file it opens or uploads, a folder it writes to,
-// or the user's own cloud login. Whoever edits a vault item must not be able to pick those, so they stay in the
-// config file.
-var machineSettings = map[string]bool{
-	"service_account_file":                true,
-	"private_key_path":                    true,
-	"key_path":                            true,
-	"cert_path":                           true,
-	"ssl_ca_path":                         true,
-	"ssl_cert_path":                       true,
-	"ssl_key_path":                        true,
-	"ca_bundle":                           true,
-	"trace_file":                          true,
-	"wallet":                              true,
-	"temp_directory":                      true,
-	"table_location":                      true,
-	"table_path":                          true,
-	"profile":                             true,
-	"use_application_default_credentials": true,
-	"use_azure_default_credential":        true,
-}
-
-// securitySettings turn encryption or certificate checks on or off. A file that leaves one empty or false must
-// not let the vault item weaken the connection, so they stay in the config file.
-var securitySettings = map[string]bool{
-	"ssl":             true,
-	"use_ssl":         true,
-	"rest_use_ssl":    true,
-	"ssl_mode":        true,
-	"ssl_verify":      true,
-	"disable_ssl":     true,
-	"tls":             true,
-	"tlsmode":         true,
-	"grpc_tls":        true,
-	"tls_skip_verify": true,
-	"verify_certs":    true,
-	"secure":          true,
+// localPathSettings are paths on this machine: files Bruin opens or uploads and folders it writes to. An item can
+// set anything about the connection, but not make Bruin read or write files on the machine that reads it, and a path
+// wouldn't exist on another machine anyway; key files travel as attachments instead.
+var localPathSettings = map[string]bool{
+	"service_account_file": true,
+	"private_key_path":     true,
+	"key_path":             true,
+	"cert_path":            true,
+	"ssl_ca_path":          true,
+	"ssl_cert_path":        true,
+	"ssl_key_path":         true,
+	"ca_bundle":            true,
+	"trace_file":           true,
+	"wallet":               true,
+	"temp_directory":       true,
+	"table_location":       true,
+	"table_path":           true,
 }
 
 // localPathConnections are the connection types whose "path" is a local file; for others it is remote.
 var localPathConnections = map[string]bool{"duckdb": true, "sqlite": true, "csv": true}
 
-func usesThisMachine(connType, key string) bool {
-	return machineSettings[key] || (key == "path" && localPathConnections[connType])
+func isLocalPath(connType, key string) bool {
+	return localPathSettings[key] || (key == "path" && localPathConnections[connType])
 }
 
 // labelAliases maps labels of 1Password's built-in item types to Bruin setting names.
