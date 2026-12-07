@@ -143,7 +143,7 @@ bruin cloud teams roles --output json   # each role's full permission list
 
 `members` also shows the roles someone gets through groups, e.g. `Operator (Finance)`.
 
-Add people with `members add`, the same as Team Settings → Members → Add. It needs the same personal API key as `teams groups` below, and you can only give roles whose permissions you have yourself. People without a Bruin account get an email to set their password. It exits with an error if anyone wasn't added.
+Add people with `members add`, the same as Team Settings → Members → Add. It needs the same personal API key as `teams groups` below, and you can only give roles whose permissions you have yourself. People without a Bruin account get an email to set their password. It exits with an error if anyone wasn't added, or was added but not put into the groups.
 
 ```bash
 bruin cloud teams members add --email alex@example.com --email sam@example.com --role viewer

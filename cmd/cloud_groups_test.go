@@ -135,3 +135,14 @@ func TestCloudTeamsMembersAddFailsWhenSomeoneIsLeftOut(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, out, "kim@example.com")
 }
+
+//nolint:paralleltest // CLI runs share process-wide stdout and environment.
+func TestCloudTeamsMembersRefusesFlagsBeforeAddAndUnknownCommands(t *testing.T) {
+	seen := fakeDataAppAPI(t, map[string]string{"POST /team/members": `{"added":["sam@example.com"],"failed":[]}`, "GET /team/members": `{"members":[]}`})
+
+	_, err := runTeams(t, "members", "--team", "acme", "add", "--email", "sam@example.com", "--role", "viewer")
+	require.Error(t, err)
+	_, err = runTeams(t, "members", "ad")
+	require.Error(t, err)
+	assert.Empty(t, *seen)
+}

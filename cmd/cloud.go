@@ -449,6 +449,11 @@ func cloudTeamsMembers() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
+			if c.Args().Present() {
+				printError(fmt.Errorf("unknown command %q (did you mean add?)", c.Args().First()), output, "Invalid command")
+				return cli.Exit("", 1)
+			}
+
 			client, err := newCloudClient(c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
@@ -494,6 +499,14 @@ func cloudTeamsMembersAdd() *cli.Command {
 		Action: func(ctx context.Context, c *cli.Command) error {
 			defer RecoverFromPanic()
 			output := c.String("output")
+
+			// The parent's own flags would be ignored here, e.g. --team before "add" would add people to the default team.
+			for _, f := range c.Lineage()[1].Flags {
+				if f.IsSet() {
+					printError(fmt.Errorf("put --%s after \"add\"", f.Names()[0]), output, "Invalid flags")
+					return cli.Exit("", 1)
+				}
+			}
 
 			body := map[string]any{"emails": c.StringSlice("email"), "role": c.String("role")}
 			if c.IsSet("group-id") {
