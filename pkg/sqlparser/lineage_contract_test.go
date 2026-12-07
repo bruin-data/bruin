@@ -2,6 +2,8 @@
 package sqlparser
 
 import (
+	"fmt"
+	"sort"
 	"strings"
 	"testing"
 
@@ -77,7 +79,8 @@ func TestSQLParserColumnLineageContractPlatformFeatures(t *testing.T) {
 		{"databricks explode lambda", "databricks", `SELECT id, x, transform(nums, n -> n + 1) AS bumped FROM src LATERAL VIEW explode(items) e AS x`, Schema{"src": {"id": "bigint", "items": "array<string>", "nums": "array<int>"}}, []ColumnLineage{{"bumped", uc("nums", "src"), "UNKNOWN"}, {"id", uc("id", "src"), "BIGINT"}, {"x", uc("items", "src"), "ARRAY<TEXT>"}}, nil},
 		// The engine currently cannot resolve the ARRAY JOIN alias; freeze the omission rather than
 		// claiming support.
-		{"clickhouse array join sumIf unsupported", "clickhouse", `SELECT id, x, sumIf(amount, active) AS total FROM src ARRAY JOIN items AS x GROUP BY id, x`, Schema{"src": {"id": "UInt64", "items": "Array(String)", "amount": "Float64", "active": "Bool"}}, []ColumnLineage{}, []string{"Schema Error: Column 'x' could not be resolved. Line: 1, Col: 12"}},
+		// Known bug: the ARRAY JOIN alias x is attributed to a src.x column rather than to src.items.
+		{"clickhouse array join sumIf", "clickhouse", `SELECT id, x, sumIf(amount, active) AS total FROM src ARRAY JOIN items AS x GROUP BY id, x`, Schema{"src": {"id": "UInt64", "items": "Array(String)", "amount": "Float64", "active": "Bool"}}, []ColumnLineage{{"id", uc("id", "src"), "UBIGINT"}, {"total", []UpstreamColumn{{"active", "src"}, {"amount", "src"}}, "UNKNOWN"}, {"x", uc("x", "src"), "UNKNOWN"}}, nil},
 		{"oracle hierarchy level", "oracle", `SELECT id, parent_id, LEVEL AS depth FROM nodes START WITH parent_id IS NULL CONNECT BY PRIOR id = parent_id`, Schema{"nodes": {"id": "NUMBER", "parent_id": "NUMBER"}}, []ColumnLineage{{"DEPTH", []UpstreamColumn{}, "UNKNOWN"}, {"ID", uc("ID", "NODES"), "DECIMAL"}, {"PARENT_ID", uc("PARENT_ID", "NODES"), "DECIMAL"}}, nil},
 		{"mysql json", "mysql", `SELECT id, JSON_UNQUOTE(JSON_EXTRACT(payload, '$.name')) AS name FROM users`, Schema{"users": {"id": "int", "payload": "json"}}, []ColumnLineage{{"id", uc("id", "users"), "INT"}, {"name", uc("payload", "users"), "UNKNOWN"}}, nil},
 		{"doris arrays bitmap", "doris", `SELECT id, ARRAY_SIZE(tags) AS n, BITMAP_COUNT(users) AS users FROM metrics`, Schema{"metrics": {"id": "BIGINT", "tags": "ARRAY<STRING>", "users": "BITMAP"}}, []ColumnLineage{{"id", uc("id", "metrics"), "BIGINT"}, {"n", uc("tags", "metrics"), "BIGINT"}, {"users", uc("users", "metrics"), "UNKNOWN"}}, nil},
@@ -86,7 +89,7 @@ func TestSQLParserColumnLineageContractPlatformFeatures(t *testing.T) {
 		{"athena row cast", "athena", `SELECT id, CAST(ROW(id, name) AS ROW(k BIGINT, label VARCHAR)) AS record FROM users`, Schema{"users": {"id": "bigint", "name": "varchar"}}, []ColumnLineage{{"id", uc("id", "users"), "BIGINT"}, {"record", []UpstreamColumn{{"id", "users"}, {"name", "users"}}, "STRUCT<k BIGINT, label VARCHAR>"}}, nil},
 		// The correlated aggregate loses the payment amount dependency today.
 		{"tsql cross apply", "tsql", `SELECT o.id, x.total FROM orders o CROSS APPLY (SELECT SUM(amount) AS total FROM payments p WHERE p.order_id=o.id) x`, Schema{"orders": {"id": "int"}, "payments": {"order_id": "int", "amount": "decimal(10,2)"}}, []ColumnLineage{{"id", uc("id", "orders"), "INT"}, {"total", uc("id", "orders"), "UNKNOWN"}}, nil},
-		{"fabric pivot unresolved", "fabric", `SELECT customer, [Q1] FROM sales PIVOT(SUM(amount) FOR quarter IN ([Q1], [Q2])) p`, Schema{"sales": {"customer": "int", "quarter": "varchar", "amount": "int"}}, []ColumnLineage{}, []string{"Schema Error: Ambiguous column 'Q1' (Line: 1, Col: 71)"}},
+		{"fabric pivot", "fabric", `SELECT customer, [Q1] FROM sales PIVOT(SUM(amount) FOR quarter IN ([Q1], [Q2])) p`, Schema{"sales": {"customer": "int", "quarter": "varchar", "amount": "int"}}, []ColumnLineage{{"Q1", uc("amount", "sales"), "BIGINT"}, {"customer", uc("customer", "sales"), "INT"}}, nil},
 		{"redshift json path", "redshift", `SELECT id, JSON_EXTRACT_PATH_TEXT(payload, 'name') AS name FROM events`, Schema{"events": {"id": "bigint", "payload": "varchar"}}, []ColumnLineage{{"id", uc("id", "events"), "BIGINT"}, {"name", uc("payload", "events"), "UNKNOWN"}}, nil},
 		{"clickhouse aggregate combinators", "clickhouse", `SELECT sumIf(amount, active) AS total, uniqExact(user_id) AS users FROM events`, Schema{"events": {"amount": "Float64", "active": "Bool", "user_id": "UInt64"}}, []ColumnLineage{{"total", []UpstreamColumn{{"active", "events"}, {"amount", "events"}}, "UNKNOWN"}, {"users", uc("user_id", "events"), "UNKNOWN"}}, nil},
 	}
@@ -104,6 +107,8 @@ func TestSQLParserColumnLineageContractPlatformFeatures(t *testing.T) {
 				wantNonSelected = []ColumnLineage{{"payload", uc("payload", "app.users"), ""}}
 			case "trino unnest ordinality":
 				wantNonSelected = []ColumnLineage{{"items", uc("items", "events"), ""}}
+			case "clickhouse array join sumIf":
+				wantNonSelected = []ColumnLineage{{"id", uc("id", "src"), ""}, {"items", uc("items", "src"), ""}}
 			case "tsql cross apply":
 				wantNonSelected = []ColumnLineage{{"id", uc("id", "orders"), ""}, {"order_id", uc("order_id", "payments"), ""}}
 			}
@@ -202,13 +207,13 @@ func TestSQLParserColumnLineageProjectionContracts(t *testing.T) {
 		{"missing schema infers unknown type", "postgres", "SELECT missing AS x FROM t", Schema{}, []ColumnLineage{{"x", uc("missing", "t"), "UNKNOWN"}}, nil},
 		{"star without schema stays star", "postgres", "SELECT * FROM t", Schema{}, []ColumnLineage{{"*", uc("*", "t"), "UNKNOWN"}}, nil},
 		{"star expands and sorts names", "postgres", "SELECT t.* FROM t", Schema{"t": {"z": "bigint", "a": "boolean"}}, []ColumnLineage{{"a", uc("a", "t"), "BOOLEAN"}, {"z", uc("z", "t"), "BIGINT"}}, nil},
-		{"known schema missing column", "postgres", "SELECT id FROM known", Schema{"known": {"other": "int"}}, []ColumnLineage{}, []string{"Schema Error: Column 'id' could not be resolved. Line: 1, Col: 9"}},
-		{"ambiguous join", "postgres", "SELECT id FROM a JOIN b ON a.id=b.id", Schema{"a": {"id": "int"}, "b": {"id": "int"}}, []ColumnLineage{}, []string{"Schema Error: Column 'id' could not be resolved. Line: 1, Col: 9"}},
+		// A column missing from the only source's schema is attributed to that source, as in sqlglot.
+		{"known schema missing column", "postgres", "SELECT id FROM known", Schema{"known": {"other": "int"}}, []ColumnLineage{{"id", uc("id", "known"), "UNKNOWN"}}, nil},
 		{"window dependencies include partition and ordering", "postgres", "SELECT SUM(amount) OVER(PARTITION BY region ORDER BY ts ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS rolling FROM t", Schema{"t": {"amount": "int", "region": "varchar", "ts": "timestamp"}}, []ColumnLineage{{"rolling", []UpstreamColumn{{"amount", "t"}, {"region", "t"}, {"ts", "t"}}, "BIGINT"}}, nil},
 		{"count star has no upstream", "postgres", "SELECT COUNT(*) AS n FROM t", Schema{"t": {"id": "int"}}, []ColumnLineage{{"n", []UpstreamColumn{}, "BIGINT"}}, nil},
 		{"union takes first branch type", "postgres", "SELECT a AS out FROM left_rows UNION ALL SELECT b AS other FROM right_rows", Schema{"left_rows": {"a": "int"}, "right_rows": {"b": "bigint"}}, []ColumnLineage{{"out", []UpstreamColumn{{"a", "left_rows"}, {"b", "right_rows"}}, "INT"}}, nil},
 		{"star except replace", "bigquery", "SELECT * EXCEPT(secret) REPLACE(amount * 2 AS amount) FROM t", Schema{"t": {"id": "int64", "secret": "string", "amount": "numeric"}}, []ColumnLineage{{"amount", uc("amount", "t"), "DECIMAL"}, {"id", uc("id", "t"), "BIGINT"}}, nil},
-		{"quoted mixed case schema unresolved", "postgres", `SELECT "Mixed" AS "Output" FROM "raw"."Orders"`, Schema{"raw.Orders": {"Mixed": "int"}}, []ColumnLineage{}, []string{"Schema Error: Column 'Mixed' could not be resolved. Line: 1, Col: 14"}},
+		{"quoted mixed case schema", "postgres", `SELECT "Mixed" AS "Output" FROM "raw"."Orders"`, Schema{"raw.Orders": {"Mixed": "int"}}, []ColumnLineage{{"Output", uc("Mixed", "raw.Orders"), "UNKNOWN"}}, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -341,6 +346,80 @@ func TestSQLParserColumnLineageContractStarCTEWithoutSchema(t *testing.T) {
 	}
 }
 
+// Upstream assets often declare no columns (sources, seeds, external tables). A column that
+// can't be placed gets no upstream, and the other columns keep their lineage.
+func TestSQLParserColumnLineageContractUnresolvedColumnsKeepOthers(t *testing.T) {
+	cases := []struct {
+		name, query      string
+		schema           Schema
+		want, wantNonSel []ColumnLineage
+	}{
+		{
+			"partial schema join",
+			"SELECT o.id, amount, segment FROM raw.orders o JOIN raw.customers c ON o.cid = c.id",
+			Schema{"raw.orders": {"id": "int", "amount": "int", "cid": "int"}},
+			[]ColumnLineage{{"amount", uc("amount", "raw.orders"), ""}, {"id", uc("id", "raw.orders"), ""}, {"segment", []UpstreamColumn{}, ""}},
+			[]ColumnLineage{{"cid", uc("cid", "raw.orders"), ""}, {"id", uc("id", "raw.customers"), ""}},
+		},
+		{
+			"no schema join",
+			"SELECT name, total FROM s.customers c JOIN s.orders o ON c.id = o.customer_id",
+			Schema{},
+			[]ColumnLineage{{"name", []UpstreamColumn{}, ""}, {"total", []UpstreamColumn{}, ""}},
+			[]ColumnLineage{{"customer_id", uc("customer_id", "s.orders"), ""}, {"id", uc("id", "s.customers"), ""}},
+		},
+		{
+			"ambiguous column",
+			"SELECT id, a.k FROM s.a JOIN s.b ON a.k = b.k",
+			Schema{"s.a": {"id": "int", "k": "int"}, "s.b": {"id": "int", "k": "int"}},
+			[]ColumnLineage{{"id", []UpstreamColumn{}, ""}, {"k", uc("k", "s.a"), ""}},
+			[]ColumnLineage{{"k", []UpstreamColumn{{"k", "s.a"}, {"k", "s.b"}}, ""}},
+		},
+		{
+			"qualified column missing from schema",
+			"SELECT o.id, o.amount FROM s.orders o",
+			Schema{"s.orders": {"id": "int"}},
+			[]ColumnLineage{{"amount", uc("amount", "s.orders"), ""}, {"id", uc("id", "s.orders"), ""}},
+			[]ColumnLineage{},
+		},
+		{
+			"table missing from schema",
+			"SELECT id FROM s.does_not_exist",
+			Schema{"s.o": {"id": "int"}},
+			[]ColumnLineage{{"id", uc("id", "s.does_not_exist"), ""}},
+			[]ColumnLineage{},
+		},
+	}
+	upper := func(cols []ColumnLineage) []ColumnLineage {
+		out := make([]ColumnLineage, len(cols))
+		for i, c := range cols {
+			ups := make([]UpstreamColumn, len(c.Upstream))
+			for j, u := range c.Upstream {
+				ups[j] = UpstreamColumn{strings.ToUpper(u.Column), strings.ToUpper(u.Table)}
+			}
+			out[i] = ColumnLineage{strings.ToUpper(c.Name), ups, c.Type}
+		}
+		return out
+	}
+	for _, tc := range cases {
+		for _, dialect := range contractDialects {
+			t.Run(tc.name+"/"+dialect, func(t *testing.T) {
+				got, err := sharedSQLParser.ColumnLineage(tc.query, dialect, tc.schema)
+				require.NoError(t, err)
+				// Types are covered elsewhere and are spelled differently per dialect.
+				for i := range got.Columns {
+					got.Columns[i].Type = ""
+				}
+				want, wantNonSel := tc.want, tc.wantNonSel
+				if uppercasesIdentifiers(dialect) {
+					want, wantNonSel = upper(want), upper(wantNonSel)
+				}
+				require.Equal(t, &Lineage{Columns: want, NonSelectedColumns: wantNonSel, Errors: []string{}}, got)
+			})
+		}
+	}
+}
+
 func TestSQLParserColumnLineageContractBoundaryAndInvalidInputs(t *testing.T) {
 	parser, err := NewSQLParserCached()
 	require.NoError(t, err)
@@ -383,4 +462,40 @@ func TestSQLParserColumnLineageContractBoundaryAndInvalidInputs(t *testing.T) {
 // uppercasesIdentifiers reports whether the dialect normalizes unquoted identifiers to upper case.
 func uppercasesIdentifiers(dialect string) bool {
 	return dialect == "oracle" || dialect == "snowflake"
+}
+
+// Wide marts and long CASE mappings routinely exceed 10 KB, the limit the parser used to ship
+// with. Built from the gap-analysis repro: 2,600 aggregated columns, about 100 KB.
+func TestSQLParserColumnLineageContractWideQueryWithinDefaultLimit(t *testing.T) {
+	const width = 2600
+	parts := make([]string, width)
+	for i := range parts {
+		parts[i] = fmt.Sprintf("SUM(o.amount_%d) AS total_amount_%d", i, i)
+	}
+	query := "SELECT " + strings.Join(parts, ", ") + " FROM raw.orders o"
+	require.Greater(t, len(query), 100_000)
+
+	parser, err := NewSQLParser(false)
+	require.NoError(t, err)
+	for _, dialect := range contractDialects {
+		t.Run(dialect, func(t *testing.T) {
+			got, err := parser.ColumnLineage(query, dialect, Schema{})
+			require.NoError(t, err)
+			want := make([]ColumnLineage, width)
+			for i := range want {
+				name, column, table := fmt.Sprintf("total_amount_%d", i), fmt.Sprintf("amount_%d", i), "raw.orders"
+				if uppercasesIdentifiers(dialect) {
+					name, column, table = strings.ToUpper(name), strings.ToUpper(column), strings.ToUpper(table)
+				}
+				want[i] = ColumnLineage{name, uc(column, table), "UNKNOWN"}
+			}
+			sort.Slice(want, func(i, j int) bool { return want[i].Name < want[j].Name })
+			require.Equal(t, &Lineage{Columns: want, NonSelectedColumns: []ColumnLineage{}, Errors: []string{}}, got)
+		})
+	}
+
+	// The default still bounds pathological inputs, without parsing them.
+	tooLong, err := parser.ColumnLineage(strings.Repeat("x", DefaultMaxQueryLength+1), "bigquery", Schema{})
+	require.NoError(t, err)
+	require.Equal(t, &Lineage{Columns: []ColumnLineage{}, NonSelectedColumns: []ColumnLineage{}, Errors: []string{"query is too long skipping column lineage analysis"}}, tooLong)
 }

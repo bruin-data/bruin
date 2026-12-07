@@ -190,7 +190,7 @@ func TestAKeyFileFieldThatNamesNoAttachmentIsStillRefused(t *testing.T) {
 	cfg := loadWithVault(t, linkedBigQuery, &cachingFetcher{next: defaultVaultProviders})
 
 	_, err := cfg.ExternalVaultConnection(t.Context(), "bq")
-	require.ErrorContains(t, err, "'service_account_file' can't be read from op://Eng/bq because it makes Bruin use a file, folder or login on this machine")
+	require.ErrorContains(t, err, "'service_account_file' can't be read from op://Eng/bq because it is a path on this machine")
 }
 
 //nolint:paralleltest // it replaces PATH and the op time limit.
@@ -225,7 +225,7 @@ environments:
 `, &cachingFetcher{next: defaultVaultProviders})
 
 	_, err := cfg.ExternalVaultConnection(t.Context(), "ads")
-	require.ErrorContains(t, err, "'key_path' can't be read from op://Eng/ads because it makes Bruin use a file, folder or login on this machine")
+	require.ErrorContains(t, err, "'key_path' can't be read from op://Eng/ads because it is a path on this machine")
 }
 
 //nolint:paralleltest // it replaces PATH and the op time limit.

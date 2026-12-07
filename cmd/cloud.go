@@ -439,14 +439,20 @@ func cloudTeamsRoles() *cli.Command {
 func cloudTeamsMembers() *cli.Command {
 	return &cli.Command{
 		Name:  "members",
-		Usage: "List the team's members and their roles (read-only; needs a personal API token)",
+		Usage: "List the team's members and their roles (needs a personal API token)",
 		Flags: []cli.Flag{
 			apiKeyFlag(),
 			outputFlag(),
 		},
+		Commands: []*cli.Command{cloudTeamsMembersAdd()},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			defer RecoverFromPanic()
 			output := c.String("output")
+
+			if c.Args().Present() {
+				printError(fmt.Errorf("unknown command %q (did you mean add?)", c.Args().First()), output, "Invalid command")
+				return cli.Exit("", 1)
+			}
 
 			client, err := newCloudClient(c)
 			if err != nil {
@@ -476,6 +482,90 @@ func cloudTeamsMembers() *cli.Command {
 			return nil
 		},
 	}
+}
+
+func cloudTeamsMembersAdd() *cli.Command {
+	return &cli.Command{
+		Name:  "add",
+		Usage: "Add people to the team with a role and, optionally, groups (needs a personal API token with team:member:manage)",
+		Flags: []cli.Flag{
+			apiKeyFlag(),
+			outputFlag(),
+			&cli.StringSliceFlag{Name: "email", Usage: "email address to add (repeat for more, up to 50); people without a Bruin account get an email to set their password", Required: true},
+			&cli.StringFlag{Name: "role", Usage: "team role key (see: bruin cloud teams roles)", Required: true},
+			&cli.IntSliceFlag{Name: "group-id", Usage: "group to put them in (see: bruin cloud teams groups list; repeat for more)"},
+			&cli.IntFlag{Name: "expires-in-days", Usage: "remove their access after this many days"},
+		},
+		Action: func(ctx context.Context, c *cli.Command) error {
+			defer RecoverFromPanic()
+			output := c.String("output")
+
+			// The parent's own flags would be ignored here, e.g. --team before "add" would add people to the default team.
+			if name := flagTypedOn(c.Lineage()[1]); name != "" {
+				printError(fmt.Errorf("put --%s after \"add\"", name), output, "Invalid flags")
+				return cli.Exit("", 1)
+			}
+
+			body := map[string]any{"emails": c.StringSlice("email"), "role": c.String("role")}
+			if c.IsSet("group-id") {
+				body["groups"] = c.IntSlice("group-id")
+			}
+			if c.IsSet("expires-in-days") {
+				body["expires_in_days"] = c.Int("expires-in-days")
+			}
+
+			client, err := newCloudClient(c)
+			if err != nil {
+				printError(err, output, "Failed to create API client")
+				return cli.Exit("", 1)
+			}
+			result, err := client.AddTeamMembers(ctx, body)
+			if err != nil {
+				printError(err, output, "Failed to add members")
+				return cli.Exit("", 1)
+			}
+
+			if output == "json" {
+				data, _ := json.MarshalIndent(result, "", "  ")
+				fmt.Println(string(data))
+			} else {
+				if len(result.Added) > 0 {
+					successPrinter.Printf("Added %s.\n", strings.Join(result.Added, ", "))
+				}
+				for _, f := range result.Failed {
+					errorPrinter.Printf("Not added %s: %s\n", f.Email, f.Message)
+				}
+				for _, f := range result.NotGrouped {
+					warningPrinter.Printf("Added %s but not to the groups: %s\n", f.Email, f.Message)
+				}
+			}
+			// Partial success still exits 1, so scripts notice who was left out.
+			if len(result.Failed) > 0 || len(result.NotGrouped) > 0 {
+				return cli.Exit("", 1)
+			}
+			return nil
+		},
+	}
+}
+
+// flagTypedOn names a string flag given on cmd's command line, not just filled from its environment variable.
+func flagTypedOn(cmd *cli.Command) string {
+	for _, f := range cmd.Flags {
+		sf, ok := f.(*cli.StringFlag)
+		if !ok || !sf.IsSet() {
+			continue
+		}
+		fromEnv := false
+		for _, key := range sf.Sources.EnvKeys() {
+			if v, found := os.LookupEnv(key); found && v == cmd.String(sf.Name) {
+				fromEnv = true
+			}
+		}
+		if !fromEnv {
+			return sf.Name
+		}
+	}
+	return ""
 }
 
 // --- Config ---
