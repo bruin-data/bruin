@@ -3,6 +3,7 @@ package sqlengine
 import (
 	"encoding/hex"
 	"math/big"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -81,23 +82,46 @@ func postgresDayMonthYearSQL(g *Generator, e *Expr) string {
 
 // postgresDateDiffSQL renders DATEDIFF with DATE subtraction, an EXTRACT(epoch ...) factor or
 // AGE(), depending on the unit.
+// postgresDateDiffBoundaryUnits are the units whose boundary-counting differences (Snowflake's
+// DATEDIFF, BigQuery's DATE_DIFF) truncate both operands to the unit first.
+var postgresDateDiffBoundaryUnits = newStrSet("MICROSECOND", "MILLISECOND", "SECOND", "MINUTE", "HOUR", "WEEK", "MONTH", "QUARTER", "YEAR")
+
 func postgresDateDiffSQL(g *Generator, expression *Expr) string {
+	// A week unit with a start day, such as BigQuery's WEEK (Sunday), counts weeks too.
+	weekStart, _ := weekUnitToDow(expression.ArgE("unit"))
 	unit := pyUpper(expression.Text("unit"))
+	if weekStart != 0 {
+		unit = "WEEK"
+	}
 	if unit == "" {
 		unit = "DAY"
 	}
+	boundary := expression.ArgB("date_part_boundary")
 
 	// Dialects like MySQL count crossed day boundaries, which maps to DATE subtraction
-	if unit == "DAY" && expression.ArgB("date_part_boundary") {
+	if unit == "DAY" && boundary {
 		this := CastExpr(expression.This(), DT_DATE, true, nil)
 		expr := CastExpr(expression.Expression(), DT_DATE, true, nil)
 		return g.sql(ParenExpr(dhBinop(KSub, this, expr), true))
 	}
 
+	timestampSQL := func(operand *Expr) string {
+		value := CastExpr(operand, DT_TIMESTAMP, true, nil)
+		if boundary && postgresDateDiffBoundaryUnits.Has(unit) {
+			if weekStart != 0 && weekStart != 1 {
+				// Shift the requested week start onto Monday before truncating both operands.
+				shift := ((1-weekStart)%7 + 7) % 7
+				value = dhBinop(KAdd, value, New(KInterval, "this", LiteralString(strconv.Itoa(shift)), "unit", VarExpr("DAY")))
+			}
+			value = New(KDateTrunc, "this", value, "unit", LiteralString(unit))
+		}
+		return g.sql(value)
+	}
+
 	factor, hasFactor := postgresDateDiffFactor[unit]
 
-	end := "CAST(" + g.sqlKey(expression, "this") + " AS TIMESTAMP)"
-	start := "CAST(" + g.sqlKey(expression, "expression") + " AS TIMESTAMP)"
+	end := timestampSQL(expression.This())
+	start := timestampSQL(expression.Expression())
 
 	if hasFactor {
 		return "CAST(EXTRACT(epoch FROM " + end + " - " + start + ")" + factor + " AS BIGINT)"
