@@ -137,8 +137,23 @@ func TestRedshiftRegexpReplace(t *testing.T) {
 		{"postgres", "redshift", "SELECT REGEXP_REPLACE(s, 'x', 'y', 'gi') FROM t", "SELECT REGEXP_REPLACE(s, 'x', 'y', 1, 'i') FROM t"},
 	})
 
-	// Redshift cannot replace only one match, nor take other flags.
+	// A 'g' flag or an occurrence of 0 replaces every match, as Redshift does: nothing to report.
 	raise := ErrorLevelRaise
+	for _, c := range []struct{ read, sql, want string }{
+		{"postgres", "SELECT REGEXP_REPLACE(s, 'x', 'y', 'gi')", "SELECT REGEXP_REPLACE(s, 'x', 'y', 1, 'i')"},
+		{"postgres", "SELECT REGEXP_REPLACE(s, 'x', 'y', 'g')", "SELECT REGEXP_REPLACE(s, 'x', 'y')"},
+		{"snowflake", "SELECT REGEXP_REPLACE(s, 'x', 'y', 1, 0)", "SELECT REGEXP_REPLACE(s, 'x', 'y', 1)"},
+	} {
+		e, err := MustDialect(c.read).ParseOne(c.sql, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := MustDialect("redshift").Generate(e, &GenerateOptions{UnsupportedLevel: &raise}); err != nil || got != c.want {
+			t.Errorf("[%s -> redshift] %s: got %s, %v; want %s", c.read, c.sql, got, err, c.want)
+		}
+	}
+
+	// Redshift cannot replace only one match, nor take other flags.
 	for _, c := range []struct{ read, sql, msg string }{
 		{"postgres", "SELECT REGEXP_REPLACE(s, 'x', 'y')", "REGEXP_REPLACE of a single occurrence is unsupported in Redshift"},
 		{"snowflake", "SELECT REGEXP_REPLACE(s, 'x', 'y', 1, 2)", "REGEXP_REPLACE of a single occurrence is unsupported in Redshift"},

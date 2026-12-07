@@ -442,11 +442,17 @@ func redshiftUnixToTimeSQL(g *Generator, expression *Expr) string {
 // [, parameters]]). Redshift always replaces every match, so a single occurrence is reported, and
 // its parameters are c, i and p only: no 'g' is added, and other flags are reported.
 func redshiftRegexpReplaceSQL(g *Generator, e *Expr) string {
-	occurrence := e.ArgE("occurrence")
-	if e.ArgB("single_replace") || (occurrence != nil && !(occurrence.IsInt() && dhIsZero(occurrence))) {
+	occurrence, modifiers := e.ArgE("occurrence"), e.ArgE("modifiers")
+	// An occurrence of 0, or Postgres's 'g' flag, replaces every match; otherwise single_replace
+	// (Postgres's default) or any other occurrence replaces one.
+	single := e.ArgB("single_replace") && !(modifiers != nil && modifiers.IsString() && strings.Contains(modifiers.Name(), "g"))
+	if occurrence != nil {
+		single = !(occurrence.IsInt() && dhIsZero(occurrence))
+	}
+	if single {
 		g.unsupported("REGEXP_REPLACE of a single occurrence is unsupported in Redshift, which replaces every match")
 	}
-	position, modifiers := e.ArgE("position"), e.ArgE("modifiers")
+	position := e.ArgE("position")
 	if modifiers != nil && modifiers.IsString() {
 		flags := strings.ReplaceAll(modifiers.Name(), "g", "")
 		if strings.Trim(flags, "cip") != "" {
