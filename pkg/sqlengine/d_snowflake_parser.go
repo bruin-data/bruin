@@ -10,17 +10,6 @@ func snowflakeKwargsKV(b *builderKwargs) []any {
 	return kv
 }
 
-func snowflakeIsDateUnit(e *Expr) bool {
-	if e == nil {
-		return false
-	}
-	switch pyLower(e.Name()) {
-	case "day", "week", "month", "quarter", "year", "year_month":
-		return true
-	}
-	return false
-}
-
 // snowflakeBuildApproxTopK builds APPROX_TOP_K(column [, k] [, counters]); k defaults to 1, as in Snowflake.
 func snowflakeBuildApproxTopK(args []*Expr, _ *Dialect) *Expr {
 	if len(args) == 1 {
@@ -248,11 +237,8 @@ func snowflakeDateTruncToTime(args []*Expr, d *Dialect) *Expr {
 		// A missing input panics; the message keeps its historical wording.
 		panic(&ValueError{Msg: "'NoneType' object has no attribute 'is_type'"})
 	}
-	isTimeInput := dhIsType(trunc.This(), DT_TIME, DT_TIMETZ)
-	if (trunc.IsA(KTimestampTrunc) && snowflakeIsDateUnit(unit) || isTimeInput) ||
-		(trunc.IsA(KDateTrunc) && !snowflakeIsDateUnit(unit)) {
-		trunc.Set("input_type_preserved", true)
-	}
+	// Snowflake's DATE_TRUNC returns its input's type for every unit: a DATE stays a DATE.
+	trunc.Set("input_type_preserved", true)
 	return trunc
 }
 
