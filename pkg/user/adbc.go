@@ -62,11 +62,6 @@ func EnsureADBCDriverConfig(name string) (config.Config, error) {
 		return config.Config{}, err
 	}
 	cfg := config.Config{Level: config.ConfigEnv, Location: filepath.Join(home, "adbc")}
-	manifest := filepath.Join(cfg.Location, name+".toml")
-	// Manifests are published last, so an existing one needs no lock.
-	if _, err := os.Lstat(manifest); err == nil {
-		return cfg, nil
-	}
 	homeMigrationMu.Lock()
 	defer homeMigrationMu.Unlock()
 	unlock, err := lockHomeMigration(afero.NewOsFs(), home)
@@ -74,6 +69,7 @@ func EnsureADBCDriverConfig(name string) (config.Config, error) {
 		return cfg, err
 	}
 	defer unlock()
+	manifest := filepath.Join(cfg.Location, name+".toml")
 	if _, err := os.Lstat(manifest); err == nil {
 		return cfg, nil
 	} else if !os.IsNotExist(err) {
