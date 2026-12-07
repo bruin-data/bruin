@@ -2,6 +2,7 @@ package sqlparser
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/bruin-data/bruin/pkg/sqlengine"
 	"github.com/pkg/errors"
@@ -36,7 +37,7 @@ func OutputColumnNames(query, dialect string) (names []string, err error) {
 		return nil, errors.New("the asset must be a single SELECT query")
 	}
 
-	first := queries[0]
+	first := queries[0].Unnest()
 	for first.IsA(sqlengine.KSetOperation) {
 		if first.ArgB("by_name") {
 			return nil, errors.New("a set operation matched BY NAME can't be read from its first SELECT; list the columns in a wrapping SELECT")
@@ -64,6 +65,9 @@ func OutputColumnNames(query, dialect string) (names []string, err error) {
 
 		// The dialect decides whether case matters, e.g. Postgres keeps quoted "Id" and "id" apart.
 		key := d.NormalizeIdentifier(ident.Copy()).Name()
+		if caseInsensitiveColumns[dialect] {
+			key = strings.ToLower(key)
+		}
 		if prev, ok := seen[key]; ok {
 			return nil, errors.Errorf("the column name '%s' is used twice ('%s' and '%s'); rename one with AS", ident.Name(), prev, sqlOf(d, sel))
 		}
@@ -78,6 +82,10 @@ func OutputColumnNames(query, dialect string) (names []string, err error) {
 
 	return names, nil
 }
+
+// The parser treats these engines as case-sensitive because of their table names, but their
+// column names never differ by case, even quoted.
+var caseInsensitiveColumns = map[string]bool{"mysql": true, "doris": true, "starrocks": true}
 
 func sqlOf(d *sqlengine.Dialect, e *sqlengine.Expr) string {
 	s, err := d.Generate(e, nil)

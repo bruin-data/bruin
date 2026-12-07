@@ -114,6 +114,24 @@ func TestOutputColumnNames(t *testing.T) {
 			wantErr: "SELECT AS STRUCT returns a single column",
 		},
 		{
+			name:    "parentheses around the query don't hide BY NAME",
+			query:   "((SELECT 1 AS a) UNION BY NAME (SELECT 2 AS a))",
+			dialect: "duckdb",
+			wantErr: "BY NAME",
+		},
+		{
+			name:    "parentheses around the query don't hide SELECT AS STRUCT",
+			query:   "(SELECT AS STRUCT 1 AS a, 2 AS b)",
+			dialect: "bigquery",
+			wantErr: "SELECT AS STRUCT returns a single column",
+		},
+		{
+			name:    "MySQL column names never differ by case, even quoted",
+			query:   "SELECT 1 AS id, 2 AS `ID`",
+			dialect: "mysql",
+			wantErr: "is used twice",
+		},
+		{
 			name:    "more than one statement",
 			query:   "DELETE FROM t WHERE 1 = 1; SELECT id FROM s",
 			dialect: "bigquery",
