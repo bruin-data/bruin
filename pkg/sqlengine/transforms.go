@@ -508,6 +508,33 @@ func unnestJoinToLateralView(sel, join *Expr) bool {
 		panic(&UnsupportedError{Msg: kind + " JOIN UNNEST cannot be transpiled to LATERAL VIEW EXPLODE"})
 	}
 
+	// NATURAL (and ASOF, POSITIONAL, ...) joins match on columns that no ON clause names.
+	if method := pyUpper(join.Text("method")); method != "" {
+		panic(&UnsupportedError{Msg: method + " JOIN UNNEST cannot be transpiled to LATERAL VIEW EXPLODE"})
+	}
+	// LATERAL VIEW applies after every join of the FROM clause. A later RIGHT or FULL join would
+	// then run before the unnest (and before a condition moved to WHERE), keeping rows it drops.
+	// A later join that uses the unnested values would refer to them before they exist.
+	names := newStrSet()
+	if alias := join.This().ArgE("alias"); alias != nil {
+		for _, c := range append([]*Expr{alias.This()}, alias.ArgL("columns")...) {
+			if c.Name() != "" {
+				names.Add(c.Name())
+			}
+		}
+	}
+	joins := sel.ArgL("joins")
+	for i := tfmListIndex(joins, join) + 1; i < len(joins); i++ {
+		if s := pyUpper(joins[i].Text("side")); s == "RIGHT" || s == "FULL" {
+			panic(&UnsupportedError{Msg: "JOIN UNNEST followed by a " + s + " JOIN cannot be transpiled to LATERAL VIEW EXPLODE"})
+		}
+		for col := range joins[i].FindAll(KColumn) {
+			if names.Has(col.TableName()) || (col.TableName() == "" && names.Has(col.Name())) {
+				panic(&UnsupportedError{Msg: "JOIN UNNEST used by a later join condition cannot be transpiled to LATERAL VIEW EXPLODE"})
+			}
+		}
+	}
+
 	on := join.ArgE("on")
 	onTrue := on == nil || (on.IsA(KBoolean) && on.ArgB("this"))
 	if len(join.ArgL("using")) > 0 {

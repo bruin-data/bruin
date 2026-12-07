@@ -23,6 +23,10 @@ func TestJoinUnnestToLateralViewKeepsJoinSemantics(t *testing.T) {
 		{"trino", "SELECT x FROM a JOIN UNNEST(a.arr) AS t(x) ON TRUE", "SELECT x FROM a LATERAL VIEW EXPLODE(a.arr) t AS x"},
 		{"trino", "SELECT x FROM a JOIN UNNEST(a.arr) AS t(x) ON x > 0", "SELECT x FROM a LATERAL VIEW EXPLODE(a.arr) t AS x WHERE x > 0"},
 		{"trino", "SELECT x FROM a INNER JOIN UNNEST(a.arr) AS t(x) ON x > 0 WHERE a.id = 1", "SELECT x FROM a LATERAL VIEW EXPLODE(a.arr) t AS x WHERE a.id = 1 AND x > 0"},
+		// A RIGHT join before the unnest keeps its place: LATERAL VIEW follows it either way, and a
+		// later LEFT join commutes with the unnest of a's array.
+		{"trino", "SELECT x FROM a RIGHT JOIN b ON a.id = b.id CROSS JOIN UNNEST(a.arr) AS t(x)", "SELECT x FROM a RIGHT JOIN b ON a.id = b.id LATERAL VIEW EXPLODE(a.arr) t AS x"},
+		{"trino", "SELECT x FROM a CROSS JOIN UNNEST(a.arr) AS t(x) LEFT JOIN b ON a.id = b.id", "SELECT x FROM a LEFT JOIN b ON a.id = b.id LATERAL VIEW EXPLODE(a.arr) t AS x"},
 		// Each join keeps its own kind when there are several.
 		{
 			"trino",
@@ -48,6 +52,11 @@ func TestJoinUnnestWithoutLateralViewFormIsReported(t *testing.T) {
 		"SELECT x FROM a LEFT JOIN UNNEST(a.arr) AS t(x) ON x > 0": "LEFT JOIN UNNEST with a join condition other than TRUE",
 		"SELECT x FROM a RIGHT JOIN UNNEST(a.arr) AS t(x) ON TRUE": "RIGHT JOIN UNNEST cannot be transpiled",
 		"SELECT x FROM a FULL JOIN UNNEST(a.arr) AS t(x) ON TRUE":  "FULL JOIN UNNEST cannot be transpiled",
+		// NATURAL joins match on the shared column x, which no ON clause names.
+		"SELECT x FROM a NATURAL LEFT JOIN UNNEST(a.arr) AS t(x)": "NATURAL JOIN UNNEST cannot be transpiled",
+		// LATERAL VIEW applies after every join, so a later RIGHT or FULL join would run first.
+		"SELECT b.id FROM a JOIN UNNEST(a.arr) AS t(x) ON a.id > 0 RIGHT JOIN b ON a.id = b.id": "followed by a RIGHT JOIN",
+		"SELECT b.id FROM a CROSS JOIN UNNEST(a.arr) AS t(x) FULL JOIN b ON a.id = b.id":        "followed by a FULL JOIN",
 	}
 	for sql, msg := range cases {
 		e, err := MustDialect("trino").ParseOne(sql, nil)
