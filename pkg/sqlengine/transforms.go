@@ -514,24 +514,46 @@ func unnestJoinToLateralView(sel, join *Expr) bool {
 	}
 	// LATERAL VIEW applies after every join of the FROM clause. A later RIGHT or FULL join would
 	// then run before the unnest (and before a condition moved to WHERE), keeping rows it drops.
-	// A later join that uses the unnested values would refer to them before they exist.
-	names := newStrSet()
+	// A later join that uses the unnested values would refer to them before they exist, unless it
+	// is an UNNEST too: its LATERAL VIEW follows this one.
+	tableName, columns := "", newStrSet()
 	if alias := join.This().ArgE("alias"); alias != nil {
-		for _, c := range append([]*Expr{alias.This()}, alias.ArgL("columns")...) {
-			if c.Name() != "" {
-				names.Add(c.Name())
-			}
+		tableName = alias.Name()
+		for _, c := range alias.ArgL("columns") {
+			columns.Add(c.Name())
 		}
+		if len(columns) == 0 && tableName != "" {
+			columns.Add(tableName)
+		}
+	}
+	usesUnnest := func(col *Expr) bool {
+		if t := col.TableName(); t != "" {
+			return t == tableName
+		}
+		return columns.Has(col.Name())
 	}
 	joins := sel.ArgL("joins")
 	for i := tfmListIndex(joins, join) + 1; i < len(joins); i++ {
 		if s := pyUpper(joins[i].Text("side")); s == "RIGHT" || s == "FULL" {
 			panic(&UnsupportedError{Msg: "JOIN UNNEST followed by a " + s + " JOIN cannot be transpiled to LATERAL VIEW EXPLODE"})
 		}
-		for col := range joins[i].FindAll(KColumn) {
-			if names.Has(col.TableName()) || (col.TableName() == "" && names.Has(col.Name())) {
-				panic(&UnsupportedError{Msg: "JOIN UNNEST used by a later join condition cannot be transpiled to LATERAL VIEW EXPLODE"})
+		if this := joins[i].This(); this.IsA(KUnnest) || (this.IsA(KLateral) && this.This().IsA(KUnnest)) {
+			continue
+		}
+		// A nested query resolves unqualified names in its own scope, so only a reference
+		// qualified with the unnest's alias can reach it there.
+		used := false
+		for node := range joins[i].DFS(func(n *Expr) bool { return n.IsA(KQuery) }) {
+			if node.IsA(KColumn) {
+				used = used || usesUnnest(node)
+			} else if node.IsA(KQuery) && tableName != "" {
+				for col := range node.FindAll(KColumn) {
+					used = used || col.TableName() == tableName
+				}
 			}
+		}
+		if used {
+			panic(&UnsupportedError{Msg: "JOIN UNNEST used by a later join condition cannot be transpiled to LATERAL VIEW EXPLODE"})
 		}
 	}
 

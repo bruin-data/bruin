@@ -27,6 +27,16 @@ func TestJoinUnnestToLateralViewKeepsJoinSemantics(t *testing.T) {
 		// later LEFT join commutes with the unnest of a's array.
 		{"trino", "SELECT x FROM a RIGHT JOIN b ON a.id = b.id CROSS JOIN UNNEST(a.arr) AS t(x)", "SELECT x FROM a RIGHT JOIN b ON a.id = b.id LATERAL VIEW EXPLODE(a.arr) t AS x"},
 		{"trino", "SELECT x FROM a CROSS JOIN UNNEST(a.arr) AS t(x) LEFT JOIN b ON a.id = b.id", "SELECT x FROM a LEFT JOIN b ON a.id = b.id LATERAL VIEW EXPLODE(a.arr) t AS x"},
+		// A later UNNEST may unnest an earlier one: its LATERAL VIEW follows it.
+		{
+			"trino",
+			"SELECT y FROM a CROSS JOIN UNNEST(a.arr) AS t(x) CROSS JOIN UNNEST(t.x) AS u(y)",
+			"SELECT y FROM a LATERAL VIEW EXPLODE(a.arr) t AS x LATERAL VIEW EXPLODE(t.x) u AS y",
+		},
+		// A later join may reuse the unnest's names for its own: a table named x, or a column x
+		// of its own nested query.
+		{"trino", "SELECT t.x FROM a CROSS JOIN UNNEST(a.arr) AS t(x) JOIN x ON a.id = x.id", "SELECT t.x FROM a JOIN x ON a.id = x.id LATERAL VIEW EXPLODE(a.arr) t AS x"},
+		{"trino", "SELECT t.x FROM a CROSS JOIN UNNEST(a.arr) AS t(x) JOIN (SELECT x FROM b) AS s ON a.id = s.x", "SELECT t.x FROM a JOIN (SELECT x FROM b) AS s ON a.id = s.x LATERAL VIEW EXPLODE(a.arr) t AS x"},
 		// Each join keeps its own kind when there are several.
 		{
 			"trino",
@@ -57,6 +67,10 @@ func TestJoinUnnestWithoutLateralViewFormIsReported(t *testing.T) {
 		// LATERAL VIEW applies after every join, so a later RIGHT or FULL join would run first.
 		"SELECT b.id FROM a JOIN UNNEST(a.arr) AS t(x) ON a.id > 0 RIGHT JOIN b ON a.id = b.id": "followed by a RIGHT JOIN",
 		"SELECT b.id FROM a CROSS JOIN UNNEST(a.arr) AS t(x) FULL JOIN b ON a.id = b.id":        "followed by a FULL JOIN",
+		// A later join that uses the unnested values would run before they exist.
+		"SELECT b.id FROM a CROSS JOIN UNNEST(a.arr) AS t(x) JOIN b ON b.id = x":                           "used by a later join condition",
+		"SELECT b.id FROM a CROSS JOIN UNNEST(a.arr) AS t(x) JOIN b ON b.id = t.x":                         "used by a later join condition",
+		"SELECT s.z FROM a CROSS JOIN UNNEST(a.arr) AS t(x) CROSS JOIN LATERAL (SELECT t.x + 1 AS z) AS s": "used by a later join condition",
 	}
 	for sql, msg := range cases {
 		e, err := MustDialect("trino").ParseOne(sql, nil)
