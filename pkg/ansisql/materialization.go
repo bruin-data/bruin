@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
+	"github.com/pkg/errors"
 )
 
 func GetColumnsWithMergeLogic(asset *pipeline.Asset) []pipeline.Column {
@@ -52,6 +54,18 @@ func BuildIncrementalDelete(table, condition, predicate string) string {
 
 	conditions := AddIncrementalPredicate([]string{condition}, predicate)
 	return fmt.Sprintf("DELETE FROM %s AS target WHERE %s", table, strings.Join(conditions, " AND "))
+}
+
+// BuildInsertByName writes the query's columns into the table's columns of the same name, so a
+// reordered SELECT doesn't swap values and a column left out of the SELECT gets NULL.
+func BuildInsertByName(table, query, dialect string) (string, error) {
+	query = sqlparser.TrimTrailingSemicolon(query, dialect)
+	columns, err := sqlparser.OutputColumnNames(query, dialect)
+	if err != nil {
+		return "", errors.Wrapf(err, "failed to find the column names to insert into %s", table)
+	}
+
+	return fmt.Sprintf("INSERT INTO %s (%s)\n%s", table, strings.Join(columns, ", "), query), nil
 }
 
 // BuildTruncateInsertQuery creates a truncate+insert query that works for standard ANSI SQL databases.

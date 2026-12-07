@@ -99,3 +99,18 @@ func TestRejectDeleteInsertPredicate(t *testing.T) {
 	asset.Materialization.IncrementalPredicate = "dt >= '2026-07-01'"
 	require.EqualError(t, RejectDeleteInsertPredicate(asset, "Trino"), "incremental_predicate is not supported for Trino delete+insert materialization")
 }
+
+func TestBuildInsertByName(t *testing.T) {
+	t.Parallel()
+
+	got, err := BuildInsertByName("co.cities", "SELECT id, country, city\nFROM raw.cities;\n", "bigquery")
+	require.NoError(t, err)
+	assert.Equal(t, "INSERT INTO co.cities (id, country, city)\nSELECT id, country, city\nFROM raw.cities", got)
+
+	got, err = BuildInsertByName("co.cities", "SELECT id FROM raw.cities; -- note", "bigquery")
+	require.NoError(t, err)
+	assert.Equal(t, "INSERT INTO co.cities (id)\nSELECT id FROM raw.cities -- note\n", got)
+
+	_, err = BuildInsertByName("co.cities", "SELECT * FROM raw.cities", "bigquery")
+	require.ErrorContains(t, err, "failed to find the column names to insert into co.cities: '*' hides the column names")
+}
