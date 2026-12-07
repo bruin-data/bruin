@@ -298,6 +298,41 @@ func TestInternalParsePatchStrippedImplicitAndUpstreamsOnly(t *testing.T) { //no
 	})
 }
 
+func TestInternalParsePatchNonDefaultVariantKeepsInference(t *testing.T) { //nolint:paralleltest // Writes to the shared process stdout.
+	dir, builder := sqlDependencyPipeline(t, map[string]string{
+		".git/HEAD":         "ref: refs/heads/main",
+		"pipeline.yml":      "name: p\ndefault: {type: duckdb.sql}\nvariables:\n  source: {type: string, default: a}\nvariants:\n  one: {source: a}\n  two: {source: b}",
+		"assets/report.sql": "-- @bruin.name: report\nSELECT * FROM {{ var.source }}",
+		"assets/a.sql":      "-- @bruin.name: a\nSELECT 1",
+		"assets/b.sql":      "-- @bruin.name: b\nSELECT 1",
+	})
+	path := filepath.Join(dir, "assets", "report.sql")
+	out, err := captureStdout(t, func() error {
+		return ParseAsset().Run(t.Context(), []string{"parse-asset", "--variant", "two", path})
+	})
+	require.NoError(t, err, out)
+	var parsed struct {
+		Asset map[string]json.RawMessage `json:"asset"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &parsed))
+	parsed.Asset["description"] = json.RawMessage(`"Edited from variant two"`)
+	body, err := json.Marshal(parsed.Asset)
+	require.NoError(t, err)
+
+	// Patching without --variant must not freeze variant two's inferred edge.
+	require.NoError(t, PatchAsset().Run(t.Context(), []string{"patch-asset", "--body", string(body), path}))
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Contains(t, string(content), "Edited from variant two")
+	require.NotContains(t, string(content), "depends:")
+
+	for variant, wantUpstream := range map[string]string{"one": "a", "two": "b"} {
+		pl, err := builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithVariant(variant), pipeline.WithMutate())
+		require.NoError(t, err)
+		require.Equal(t, []*pipeline.Asset{pl.GetAssetByName(wantUpstream)}, pl.GetAssetByName("report").GetUpstream())
+	}
+}
+
 func TestFillVariantSQLDependencies(t *testing.T) { //nolint:paralleltest // Writes to the shared process stdout.
 	const query = "-- @bruin.name: {{ var.schema }}.report\nSELECT * FROM {{ var.schema }}.report UNION ALL SELECT * FROM {{ var.schema }}.orders UNION ALL SELECT * FROM {{ variant }}.items"
 	for _, tt := range []string{"file", "pipeline"} { //nolint:paralleltest // Subtests share stdout.

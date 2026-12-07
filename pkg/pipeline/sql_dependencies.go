@@ -53,10 +53,12 @@ func (a *Asset) declaredUpstreams() []Upstream {
 
 // JSONPatchContext supplies pipeline-derived upstreams so ApplyJSONPatch can
 // avoid persisting inherited defaults or unchanged SQL-inferred dependencies
-// even when the caller omits the `implicit` flag.
+// even when the caller omits the `implicit` flag. InferredUpstreamSets holds
+// one inferred set per applicable variant (or a single set for pipelines
+// without variants).
 type JSONPatchContext struct {
-	DefaultUpstreams  []Upstream
-	InferredUpstreams []Upstream
+	DefaultUpstreams     []Upstream
+	InferredUpstreamSets [][]Upstream
 }
 
 // ApplyJSONPatch applies the editor's partial asset payload. Removing the last
@@ -103,35 +105,43 @@ func (a *Asset) ApplyJSONPatch(body []byte, patchCtx ...JSONPatchContext) error 
 			}
 		}
 	} else if !hadDeclarations && !isNull {
-		var expectedInferred []Upstream
-		for _, u := range ctx.InferredUpstreams {
-			if !isInheritedDefault(u) {
-				expectedInferred = append(expectedInferred, u)
-			}
-		}
 		var submittedNonDefault []Upstream
 		for _, u := range a.Upstreams {
 			if !isInheritedDefault(u) {
 				submittedNonDefault = append(submittedNonDefault, u)
 			}
 		}
-		switch {
-		case len(expectedInferred) > 0 && upstreamsMatchSet(submittedNonDefault, expectedInferred):
-			for i := range a.Upstreams {
-				a.Upstreams[i].Implicit = true
-			}
-		case len(expectedInferred) > 0:
-			// The submitted non-default list differs from the inferred set
-			// (entries were added, modified, or cleared), so persist the change.
-			for i := range a.Upstreams {
-				if !isInheritedDefault(a.Upstreams[i]) {
-					a.Upstreams[i].Implicit = false
+		if len(ctx.InferredUpstreamSets) > 0 {
+			matchedInferred := false
+			for _, set := range ctx.InferredUpstreamSets {
+				var expectedInferred []Upstream
+				for _, u := range set {
+					if !isInheritedDefault(u) {
+						expectedInferred = append(expectedInferred, u)
+					}
+				}
+				if upstreamsMatchSet(submittedNonDefault, expectedInferred) {
+					matchedInferred = true
+					break
 				}
 			}
-			if len(a.declaredUpstreams()) == 0 {
-				a.explicitEmptyDepends = true
+			if matchedInferred {
+				for i := range a.Upstreams {
+					a.Upstreams[i].Implicit = true
+				}
+			} else {
+				// The submitted non-default list does not match any applicable
+				// variant's inferred set, so persist the edit.
+				for i := range a.Upstreams {
+					if !isInheritedDefault(a.Upstreams[i]) {
+						a.Upstreams[i].Implicit = false
+					}
+				}
+				if len(a.declaredUpstreams()) == 0 {
+					a.explicitEmptyDepends = true
+				}
 			}
-		case len(a.declaredUpstreams()) > 0:
+		} else if len(a.declaredUpstreams()) > 0 {
 			for i := range a.Upstreams {
 				if !isInheritedDefault(a.Upstreams[i]) {
 					a.Upstreams[i].Implicit = false
@@ -176,6 +186,9 @@ func containsMatchingUpstream(list []Upstream, target Upstream) bool {
 }
 
 func upstreamsMatchSet(candidates, expected []Upstream) bool {
+	if len(candidates) == 0 && len(expected) == 0 {
+		return true
+	}
 	if len(expected) == 0 || len(candidates) == 0 {
 		return false
 	}
