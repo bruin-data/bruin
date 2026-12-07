@@ -1,0 +1,64 @@
+package sqlengine
+
+import (
+	"strings"
+	"testing"
+)
+
+// TestJoinUnnestToLateralViewKeepsJoinSemantics covers joins over UNNEST written for the
+// dialects that turn them into LATERAL VIEW EXPLODE. A LEFT JOIN used to become a plain LATERAL
+// VIEW, an inner join, so rows whose array is empty or NULL disappeared; an inner join's ON
+// condition was dropped; and RIGHT/FULL joins and LEFT joins with a condition silently became
+// inner joins.
+func TestJoinUnnestToLateralViewKeepsJoinSemantics(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ read, sql, want string }{
+		// LATERAL VIEW OUTER keeps the outer row, with NULLs, like LEFT JOIN ... ON TRUE.
+		{"trino", "SELECT x FROM a LEFT JOIN UNNEST(a.arr) AS t(x) ON TRUE", "SELECT x FROM a LATERAL VIEW OUTER EXPLODE(a.arr) t AS x"},
+		{"trino", "SELECT x FROM a LEFT OUTER JOIN UNNEST(a.arr) AS t(x) ON TRUE", "SELECT x FROM a LATERAL VIEW OUTER EXPLODE(a.arr) t AS x"},
+		{"bigquery", "SELECT x FROM a LEFT JOIN UNNEST(a.arr) AS x", "SELECT x FROM a LATERAL VIEW OUTER EXPLODE(a.arr) AS x"},
+		{"postgres", "SELECT x FROM a LEFT JOIN LATERAL UNNEST(a.arr) AS t(x) ON TRUE", "SELECT x FROM a LATERAL VIEW OUTER EXPLODE(a.arr) t AS x"},
+		// Inner joins stay plain LATERAL VIEWs; a join condition moves to WHERE.
+		{"trino", "SELECT x FROM a CROSS JOIN UNNEST(a.arr) AS t(x)", "SELECT x FROM a LATERAL VIEW EXPLODE(a.arr) t AS x"},
+		{"trino", "SELECT x FROM a JOIN UNNEST(a.arr) AS t(x) ON TRUE", "SELECT x FROM a LATERAL VIEW EXPLODE(a.arr) t AS x"},
+		{"trino", "SELECT x FROM a JOIN UNNEST(a.arr) AS t(x) ON x > 0", "SELECT x FROM a LATERAL VIEW EXPLODE(a.arr) t AS x WHERE x > 0"},
+		{"trino", "SELECT x FROM a INNER JOIN UNNEST(a.arr) AS t(x) ON x > 0 WHERE a.id = 1", "SELECT x FROM a LATERAL VIEW EXPLODE(a.arr) t AS x WHERE a.id = 1 AND x > 0"},
+		// Each join keeps its own kind when there are several.
+		{
+			"trino",
+			"SELECT x, y FROM a LEFT JOIN UNNEST(a.xs) AS t(x) ON TRUE CROSS JOIN UNNEST(a.ys) AS u(y)",
+			"SELECT x, y FROM a LATERAL VIEW OUTER EXPLODE(a.xs) t AS x LATERAL VIEW EXPLODE(a.ys) u AS y",
+		},
+	}
+	for _, write := range []string{"spark", "spark2", "hive", "databricks"} {
+		for _, c := range cases {
+			if got := transpileOne(t, c.read, write, c.sql); got != c.want {
+				t.Errorf("[%s -> %s] %s:\n got %s\nwant %s", c.read, write, c.sql, got, c.want)
+			}
+		}
+	}
+}
+
+// TestJoinUnnestWithoutLateralViewFormIsReported covers joins over UNNEST that LATERAL VIEW
+// cannot express. They used to become inner joins without a word; now they are reported.
+func TestJoinUnnestWithoutLateralViewFormIsReported(t *testing.T) {
+	t.Parallel()
+	raise := ErrorLevelRaise
+	cases := map[string]string{
+		"SELECT x FROM a LEFT JOIN UNNEST(a.arr) AS t(x) ON x > 0": "LEFT JOIN UNNEST with a join condition other than TRUE",
+		"SELECT x FROM a RIGHT JOIN UNNEST(a.arr) AS t(x) ON TRUE": "RIGHT JOIN UNNEST cannot be transpiled",
+		"SELECT x FROM a FULL JOIN UNNEST(a.arr) AS t(x) ON TRUE":  "FULL JOIN UNNEST cannot be transpiled",
+	}
+	for sql, msg := range cases {
+		e, err := MustDialect("trino").ParseOne(sql, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, write := range []string{"spark", "spark2", "hive", "databricks"} {
+			_, err := MustDialect(write).Generate(e, &GenerateOptions{UnsupportedLevel: &raise})
+			if err == nil || !strings.Contains(err.Error(), msg) {
+				t.Errorf("[trino -> %s] %s: got %v, want a report containing %q", write, sql, err, msg)
+			}
+		}
+	}
+}

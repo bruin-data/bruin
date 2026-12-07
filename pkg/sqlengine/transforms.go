@@ -444,6 +444,8 @@ func transformUnnestToExplodeFull(expression *Expr, unnestUsingArraysZip bool) *
 					panic(&UnsupportedError{Msg: "CROSS JOIN UNNEST to LATERAL VIEW EXPLODE transformation requires an alias"})
 				}
 
+				outer := unnestJoinToLateralView(expression, join)
+
 				exprs := unnest.Expressions()
 				// unnestZipExprs changes the number of unnest.expressions, so record it here
 				hasMultiExpr := len(exprs) > 1
@@ -482,6 +484,7 @@ func transformUnnestToExplodeFull(expression *Expr, unnestUsingArraysZip bool) *
 						KLateral,
 						"this", New(udtfType(unnest, hasMultiExpr), "this", exprs[k]),
 						"view", true,
+						"outer", outer,
 						"alias", New(KTableAlias, "this", alias.This(), "columns", aliasCols),
 					))
 				}
@@ -490,6 +493,44 @@ func transformUnnestToExplodeFull(expression *Expr, unnestUsingArraysZip bool) *
 	}
 
 	return expression
+}
+
+// unnestJoinToLateralView checks that a join over UNNEST keeps its meaning as a LATERAL VIEW and
+// reports whether the view must be OUTER. LATERAL VIEW is a cross join, and LATERAL VIEW OUTER a
+// left join ON TRUE: it keeps the row, with NULLs, when the array is empty or NULL. An inner
+// join's condition moves to WHERE. Any other join cannot be written as a LATERAL VIEW and fails,
+// instead of silently losing its outer rows or its condition.
+func unnestJoinToLateralView(sel, join *Expr) bool {
+	side := pyUpper(join.Text("side"))
+	switch kind := pyUpper(join.Text("kind")); kind {
+	case "", "INNER", "CROSS", "OUTER":
+	default:
+		panic(&UnsupportedError{Msg: kind + " JOIN UNNEST cannot be transpiled to LATERAL VIEW EXPLODE"})
+	}
+
+	on := join.ArgE("on")
+	onTrue := on == nil || (on.IsA(KBoolean) && on.ArgB("this"))
+	if len(join.ArgL("using")) > 0 {
+		onTrue = false
+	}
+
+	switch side {
+	case "":
+		if !onTrue {
+			if on == nil {
+				panic(&UnsupportedError{Msg: "JOIN UNNEST ... USING cannot be transpiled to LATERAL VIEW EXPLODE"})
+			}
+			tfmWhere(sel, []any{on}, true, false)
+		}
+		return false
+	case "LEFT":
+		if !onTrue {
+			panic(&UnsupportedError{Msg: "LEFT JOIN UNNEST with a join condition other than TRUE cannot be transpiled to LATERAL VIEW OUTER EXPLODE"})
+		}
+		return true
+	default:
+		panic(&UnsupportedError{Msg: side + " JOIN UNNEST cannot be transpiled to LATERAL VIEW EXPLODE"})
+	}
 }
 
 // transformExplodeProjectionToUnnest returns a transform that converts explode/posexplode
