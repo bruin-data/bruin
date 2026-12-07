@@ -301,7 +301,7 @@ func TestInternalParsePatchStrippedImplicitAndUpstreamsOnly(t *testing.T) { //no
 func TestInternalParsePatchNonDefaultVariantKeepsInference(t *testing.T) { //nolint:paralleltest // Writes to the shared process stdout.
 	dir, builder := sqlDependencyPipeline(t, map[string]string{
 		".git/HEAD":         "ref: refs/heads/main",
-		"pipeline.yml":      "name: p\ndefault: {type: duckdb.sql}\nvariables:\n  source: {type: string, default: a}\nvariants:\n  one: {source: a}\n  two: {source: b}",
+		"pipeline.yml":      "name: p\ndefault:\n  type: duckdb.sql\n  depends: [{uri: 'other/gate-{{ variant }}'}]\nvariables:\n  source: {type: string, default: a}\nvariants:\n  one: {source: a}\n  two: {source: b}",
 		"assets/report.sql": "-- @bruin.name: report\nSELECT * FROM {{ var.source }}",
 		"assets/a.sql":      "-- @bruin.name: a\nSELECT 1",
 		"assets/b.sql":      "-- @bruin.name: b\nSELECT 1",
@@ -319,18 +319,39 @@ func TestInternalParsePatchNonDefaultVariantKeepsInference(t *testing.T) { //nol
 	body, err := json.Marshal(parsed.Asset)
 	require.NoError(t, err)
 
-	// Patching without --variant must not freeze variant two's inferred edge.
-	require.NoError(t, PatchAsset().Run(t.Context(), []string{"patch-asset", "--body", string(body), path}))
+	// Patching upstreams without --variant must be rejected when variants have different dependencies.
+	patchCmd := PatchAsset()
+	patchCmd.ExitErrHandler = func(context.Context, *cli.Command, error) {}
+	_, err = captureStdout(t, func() error {
+		return patchCmd.Run(t.Context(), []string{"patch-asset", "--body", string(body), path})
+	})
+	require.Error(t, err)
+
+	// Patching a non-upstreams field still works without --variant.
+	require.NoError(t, PatchAsset().Run(t.Context(), []string{"patch-asset", "--body", `{"description":"metadata only"}`, path}))
+
+	// Patching with --variant two keeps omission and preserves both variants' inference.
+	require.NoError(t, PatchAsset().Run(t.Context(), []string{"patch-asset", "--variant", "two", "--body", string(body), path}))
 	content, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Contains(t, string(content), "Edited from variant two")
 	require.NotContains(t, string(content), "depends:")
+	require.NotContains(t, string(content), "other/gate-two")
 
 	for variant, wantUpstream := range map[string]string{"one": "a", "two": "b"} {
 		pl, err := builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithVariant(variant), pipeline.WithMutate())
 		require.NoError(t, err)
 		require.Equal(t, []*pipeline.Asset{pl.GetAssetByName(wantUpstream)}, pl.GetAssetByName("report").GetUpstream())
 	}
+
+	// Adding another variant's default via upstreams-only patch under --variant one keeps it (does not treat variant two's default as inherited).
+	addBody := `{"upstreams":[{"type":"uri","value":"other/gate-one","mode":"full","implicit":true},{"type":"uri","value":"other/gate-two","mode":"full"},{"type":"asset","value":"a","mode":"full","implicit":true}]}`
+	require.NoError(t, PatchAsset().Run(t.Context(), []string{"patch-asset", "--variant", "one", "--body", addBody, path}))
+	content, err = os.ReadFile(path)
+	require.NoError(t, err)
+	require.NotContains(t, string(content), "other/gate-one")
+	require.Contains(t, string(content), "other/gate-two")
+	require.Contains(t, string(content), "- a")
 }
 
 func TestFillVariantSQLDependencies(t *testing.T) { //nolint:paralleltest // Writes to the shared process stdout.
