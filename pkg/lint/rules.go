@@ -23,6 +23,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/python"
 	"github.com/bruin-data/bruin/pkg/query"
+	"github.com/bruin-data/bruin/pkg/snowflake"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/bruin-data/bruin/pkg/tablename"
 	"github.com/pkg/errors"
@@ -1692,6 +1693,43 @@ func EnsureMaterializationValuesAreValidForSingleAsset(ctx context.Context, p *p
 				Description: "Materialization incremental predicate is not supported for materialized views",
 			})
 		}
+	case pipeline.MaterializationTypeDynamicTable:
+		if asset.Type != pipeline.AssetTypeSnowflakeQuery {
+			issues = append(issues, &Issue{
+				Task: asset,
+				Description: fmt.Sprintf(
+					"Materialization type '%s' is not supported for %s assets, available types are: %v",
+					asset.Materialization.Type,
+					asset.Type,
+					availableMaterializationTypesForAsset(asset.Type),
+				),
+			})
+			return issues, nil
+		}
+		if asset.Materialization.Strategy != pipeline.MaterializationStrategyNone {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization strategy is not supported for dynamic tables",
+			})
+		}
+		if asset.Materialization.IncrementalKey != "" {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization incremental key is not supported for dynamic tables",
+			})
+		}
+		if asset.Materialization.IncrementalPredicate != "" {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization incremental predicate is not supported for dynamic tables",
+			})
+		}
+		if asset.Materialization.PartitionBy != "" {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization partition_by is not supported for dynamic tables",
+			})
+		}
 	case pipeline.MaterializationTypeTable:
 		if asset.Materialization.IncrementalPredicate != "" && !supportsIncrementalPredicate(asset) {
 			issues = append(issues, &Issue{
@@ -1843,6 +1881,12 @@ func availableMaterializationTypesForAsset(assetType pipeline.AssetType) []pipel
 			pipeline.MaterializationTypeTable,
 			pipeline.MaterializationTypeMaterializedView,
 		}
+	case pipeline.AssetTypeSnowflakeQuery:
+		return []pipeline.MaterializationType{
+			pipeline.MaterializationTypeView,
+			pipeline.MaterializationTypeTable,
+			pipeline.MaterializationTypeDynamicTable,
+		}
 	default:
 		return []pipeline.MaterializationType{
 			pipeline.MaterializationTypeView,
@@ -1881,6 +1925,23 @@ func EnsureBigQueryTableOptionsAreValid(ctx context.Context, p *pipeline.Pipelin
 	}
 
 	if err := bigquery.ValidateTableOptions(asset); err != nil {
+		return []*Issue{ //nolint:nilerr
+			{
+				Task:        asset,
+				Description: err.Error(),
+			},
+		}, nil
+	}
+
+	return []*Issue{}, nil
+}
+
+func EnsureSnowflakeTableOptionsAreValid(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
+	if asset.Type != pipeline.AssetTypeSnowflakeQuery {
+		return []*Issue{}, nil
+	}
+
+	if err := snowflake.ValidateTableOptions(asset); err != nil {
 		return []*Issue{ //nolint:nilerr
 			{
 				Task:        asset,
