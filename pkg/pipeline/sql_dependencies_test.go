@@ -121,3 +121,79 @@ func TestInferSQLDependenciesHandlesPreExistingDeclaredCycles(t *testing.T) {
 	require.Equal(t, "raw", view.Upstreams[0].Value)
 	require.True(t, view.Upstreams[0].Implicit)
 }
+
+func TestApplyJSONPatchWithPipelineContext(t *testing.T) {
+	t.Parallel()
+	gate := Upstream{Type: "uri", Value: "other/gate", Mode: UpstreamModeFull}
+	rawOrders := Upstream{Type: "asset", Value: "raw.orders", Mode: UpstreamModeFull}
+	rawCustomers := Upstream{Type: "asset", Value: "raw.customers", Mode: UpstreamModeFull}
+	ctx := JSONPatchContext{
+		DefaultUpstreams:  []Upstream{gate},
+		InferredUpstreams: []Upstream{rawOrders, rawCustomers},
+	}
+
+	tests := []struct {
+		name    string
+		initial []Upstream
+		body    string
+		want    string
+	}{
+		{
+			name: "upstreams-only add skips pipeline default",
+			body: `{"upstreams":[{"type":"uri","value":"other/gate","mode":"full","implicit":true},{"type":"asset","value":"raw.orders","mode":"full","implicit":true},{"type":"asset","value":"raw.items","mode":"full"}]}`,
+			want: "depends: [raw.orders, raw.items]",
+		},
+		{
+			name: "upstreams-only removing non-defaults writes empty depends without default",
+			body: `{"upstreams":[{"type":"uri","value":"other/gate","mode":"full"}]}`,
+			want: "depends: []",
+		},
+		{
+			name: "upstreams-only overriding default mode persists override",
+			body: `{"upstreams":[{"type":"uri","value":"other/gate","mode":"symbolic"}]}`,
+			want: "depends: [{uri: other/gate, mode: symbolic}]",
+		},
+		{
+			name:    "existing explicit declaration matching default is preserved",
+			initial: []Upstream{gate},
+			body:    `{"upstreams":[{"type":"uri","value":"other/gate","mode":"full"}]}`,
+			want:    "depends: [{uri: other/gate}]",
+		},
+		{
+			name: "multi-field round trip with implicit stripped preserves omission",
+			body: `{"description":"edited","upstreams":[{"type":"uri","value":"other/gate","mode":"full","columns":[]},{"type":"asset","value":"raw.customers","mode":"full","columns":[]},{"type":"asset","value":"raw.orders","mode":"full","columns":[]}]}`,
+			want: "description: edited",
+		},
+		{
+			name: "multi-field add with implicit stripped keeps inferred and skips default",
+			body: `{"description":"edited","upstreams":[{"type":"uri","value":"other/gate","mode":"full"},{"type":"asset","value":"raw.orders","mode":"full"},{"type":"asset","value":"raw.items","mode":"full"}]}`,
+			want: "description: edited\ndepends: [raw.orders, raw.items]",
+		},
+		{
+			name: "multi-field add with implicit kept promotes non-default inferred and skips default",
+			body: `{"description":"edited","upstreams":[{"type":"uri","value":"other/gate","mode":"full","implicit":true},{"type":"asset","value":"raw.orders","mode":"full","implicit":true},{"type":"asset","value":"raw.items","mode":"full"}]}`,
+			want: "description: edited\ndepends: [raw.orders, raw.items]",
+		},
+		{
+			name: "multi-field dropping one inferred edge with implicit stripped persists remaining",
+			body: `{"description":"edited","upstreams":[{"type":"uri","value":"other/gate","mode":"full"},{"type":"asset","value":"raw.orders","mode":"full"}]}`,
+			want: "description: edited\ndepends: [raw.orders]",
+		},
+		{
+			name: "explicit_empty_depends still skips pipeline default",
+			body: `{"description":"edited","upstreams":[{"type":"uri","value":"other/gate","mode":"full"}],"explicit_empty_depends":true}`,
+			want: "description: edited\ndepends: []",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a := Asset{Upstreams: slices.Clone(tc.initial)}
+			require.NoError(t, a.ApplyJSONPatch([]byte(tc.body), ctx))
+			data, err := a.FormatContent()
+			require.NoError(t, err)
+			require.YAMLEq(t, tc.want, string(data))
+		})
+	}
+}
