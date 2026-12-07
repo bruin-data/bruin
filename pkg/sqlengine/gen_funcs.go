@@ -705,9 +705,40 @@ func (g *Generator) addArrayaggNullFilter(arrayAggSQL string, arrayAggExpr *Expr
 	return arrayAggSQL
 }
 
+// arrayAggIgnoreNullsSQL writes IGNORE NULLS on ARRAY_AGG for a target whose ARRAY_AGG keeps
+// NULLs and has no IGNORE NULLS: the NULLs are filtered out with FILTER(WHERE x IS NOT NULL),
+// joined to an existing FILTER with AND. IGNORE NULLS either wraps the aggregate (with or without
+// a FILTER) or sits inside its argument, before an ORDER BY. ok is false for any other operand.
+func arrayAggIgnoreNullsSQL(g *Generator, ignoreNulls *Expr) (sql string, ok bool) {
+	this := ignoreNulls.This()
+	agg := this
+	if agg.IsA(KFilter) {
+		agg = agg.This()
+	}
+	if !agg.IsA(KArrayAgg) {
+		agg = ignoreNulls.Parent()
+		if agg.IsA(KOrder) {
+			agg = agg.Parent()
+		}
+		if !agg.IsA(KArrayAgg) {
+			return "", false
+		}
+	}
+	agg.Set("nulls_excluded", true)
+	return g.sql(this), true
+}
+
 func (g *Generator) baseArrayaggSQL(expression *Expr) string {
 	arrayAgg := g.functionFallbackSQL(expression)
-	return g.addArrayaggNullFilter(arrayAgg, expression, expression.This())
+	// The FILTER tests the aggregated value, without its ORDER BY or IGNORE NULLS.
+	columnExpr := expression.This()
+	if columnExpr.IsA(KOrder) {
+		columnExpr = columnExpr.This()
+	}
+	if columnExpr.IsA(KIgnoreNulls) {
+		columnExpr = columnExpr.This()
+	}
+	return g.addArrayaggNullFilter(arrayAgg, expression, columnExpr)
 }
 
 func genEUnitToStr(expression *Expr, def string) *Expr {

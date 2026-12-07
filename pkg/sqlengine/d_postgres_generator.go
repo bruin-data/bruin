@@ -376,6 +376,13 @@ func customizePostgresGenerator(d *Dialect) {
 	T[KPercentileDisc] = transformPreprocess([]func(*Expr) *Expr{transformAddWithinGroupForPercentiles}, nil)
 	T[KPivot] = noPivotSQL
 	T[KRand] = renameFunc("RANDOM")
+	T[KArraySize] = func(g *Generator, e *Expr) string {
+		// ARRAY_LENGTH(arr, 1) is NULL for an empty array, CARDINALITY is 0.
+		if e.Expression() == nil {
+			return g.fn("CARDINALITY", e.This())
+		}
+		return g.arraysizeSQL(e)
+	}
 	T[KRegexpLike] = func(g *Generator, e *Expr) string { return g.binary(e, "~") }
 	T[KRegexpILike] = func(g *Generator, e *Expr) string { return g.binary(e, "~*") }
 	T[KRegexpReplace] = func(g *Generator, e *Expr) string {
@@ -674,6 +681,9 @@ func postgresIsasciiSQL(g *Generator, expression *Expr) string {
 }
 
 func postgresIgnorenullsSQL(g *Generator, expression *Expr) string {
+	if sql, ok := arrayAggIgnoreNullsSQL(g, expression); ok {
+		return sql
+	}
 	// https://www.postgresql.org/docs/current/functions-window.html
 	g.unsupported("PostgreSQL does not support IGNORE NULLS.")
 	return g.sql(expression.Arg("this"))

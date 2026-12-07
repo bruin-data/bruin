@@ -222,6 +222,13 @@ func customizeRedshiftGenerator(d *Dialect) {
 	T[KDateAdd] = redshiftDateDeltaSQL("DATEADD")
 	T[KDateDiff] = redshiftDateDeltaSQL("DATEDIFF")
 	T[KDistKeyProperty] = func(g *Generator, e *Expr) string { return g.fn("DISTKEY", e.Arg("this")) }
+	T[KArraySize] = func(g *Generator, e *Expr) string {
+		// Redshift arrays are SUPER values, sized with GET_ARRAY_LENGTH.
+		if e.Expression() == nil {
+			return g.fn("GET_ARRAY_LENGTH", e.This())
+		}
+		return g.arraysizeSQL(e)
+	}
 	T[KDistStyleProperty] = func(g *Generator, e *Expr) string { return g.nakedProperty(e) }
 	T[KExplode] = func(g *Generator, e *Expr) string { return redshiftExplodeSQL(g, e) }
 	T[KFarmFingerprint] = renameFunc("FARMFINGERPRINT64")

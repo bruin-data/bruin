@@ -680,6 +680,10 @@ func duckdbIgnorenullsSQL(g *Generator, e *Expr) string {
 		return g.baseIgnorenullsSQL(e)
 	}
 
+	if sql, ok := arrayAggIgnoreNullsSQL(g, e); ok {
+		return sql
+	}
+
 	if this.IsA(KFirst) {
 		this = New(KAnyValue, "this", this.This())
 	}

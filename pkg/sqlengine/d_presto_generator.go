@@ -435,6 +435,13 @@ func customizePrestoGenerator(d *Dialect) {
 	T[KSubstring] = renameFunc("SUBSTR")
 
 	G.h.extractSQL = prestoExtractSQL
+	G.h.existsSQL = func(g *Generator, e *Expr) string {
+		// Spark's EXISTS(array, x -> predicate) is ANY_MATCH, with the same NULL handling.
+		if e.Expression() != nil {
+			return g.fn("ANY_MATCH", e.This(), e.Expression())
+		}
+		return g.baseExistsSQL(e)
+	}
 	G.methods[KJSONFormat] = prestoJSONFormatSQL
 	G.methods[KMD5] = prestoMD5SQL
 	G.methods[KSHA2] = prestoSHA2SQL
