@@ -7,7 +7,6 @@ import (
 	"github.com/bruin-data/bruin/pkg/ansisql"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
-	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/pkg/errors"
 )
 
@@ -86,7 +85,7 @@ func viewMaterializer(asset *pipeline.Asset, query string) (string, error) {
 // insertByName matches the query's columns to the table's by name, so reordered columns land in
 // the right place. The subquery renames duplicate names (id, id) to id, id_1 like CREATE TABLE AS.
 func insertByName(table, query string) string {
-	query = strings.TrimSuffix(sqlparser.TrimTrailingSemicolon(query, "duckdb"), "\n")
+	query = strings.TrimSuffix(strings.TrimSpace(query), ";")
 	return fmt.Sprintf("INSERT INTO %s BY NAME\nSELECT * FROM (\n%s\n)", table, query)
 }
 
