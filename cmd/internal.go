@@ -934,6 +934,7 @@ func patchContextForAsset(ctx context.Context, assetPath string, asset *pipeline
 	for i, variant := range variantsToCheck {
 		var variantDefaults []pipeline.Upstream
 		var variantInferred []pipeline.Upstream
+		variantHasInferred := false
 		if needsInference {
 			foundPipeline, loadErr := DefaultPipelineBuilder.CreatePipelineFromPath(ctx, pipelineDefinitionPath, pipeline.WithMutate(), pipeline.WithVariant(variant))
 			if loadErr != nil || foundPipeline == nil {
@@ -943,13 +944,12 @@ func patchContextForAsset(ctx context.Context, assetPath string, asset *pipeline
 			if foundPipeline.DefaultValues != nil {
 				variantDefaults = append(variantDefaults, foundPipeline.DefaultValues.Upstreams...)
 			}
-			graphAsset := foundPipeline.GetAssetByPath(absoluteAssetPath)
-			if graphAsset == nil {
-				return pipeline.JSONPatchContext{}, fmt.Errorf("asset %q not found in variant %q", asset.Name, variant)
-			}
-			for _, u := range graphAsset.Upstreams {
-				if u.Implicit {
-					variantInferred = append(variantInferred, u)
+			if graphAsset := foundPipeline.GetAssetByPath(absoluteAssetPath); graphAsset != nil {
+				variantHasInferred = true
+				for _, u := range graphAsset.Upstreams {
+					if u.Implicit {
+						variantInferred = append(variantInferred, u)
+					}
 				}
 			}
 		} else {
@@ -971,13 +971,14 @@ func patchContextForAsset(ctx context.Context, assetPath string, asset *pipeline
 		current := pipeline.JSONPatchContext{
 			DefaultUpstreams:  variantDefaults,
 			InferredUpstreams: variantInferred,
-			HasInferredSet:    needsInference,
+			HasInferredSet:    variantHasInferred,
 		}
 		if i == 0 {
 			resolved = current
 			continue
 		}
 		if !pipeline.UpstreamsMatchSet(resolved.DefaultUpstreams, current.DefaultUpstreams) ||
+			resolved.HasInferredSet != current.HasInferredSet ||
 			!pipeline.UpstreamsMatchSet(resolved.InferredUpstreams, current.InferredUpstreams) {
 			return pipeline.JSONPatchContext{}, fmt.Errorf("pipeline %q has variant-specific dependencies for asset %q; pass --variant to patch upstreams", rawPipe.Name, asset.Name)
 		}
