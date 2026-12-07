@@ -684,30 +684,35 @@ func (g *Generator) addArrayaggNullFilter(arrayAggSQL string, arrayAggExpr *Expr
 	if !(g.d.S.ARRAY_AGG_INCLUDES_NULLS == TriTrue && arrayAggExpr.ArgB("nulls_excluded")) {
 		return arrayAggSQL
 	}
-
+	// Do not add the filter if the input is not a column (e.g. literal, struct etc), unless
+	// IGNORE NULLS was written: then the input can be NULL, as in CAST(NULL AS INT64).
 	parent := arrayAggExpr.Parent()
+	if !parent.IsA(KFilter) && columnExpr.Find(KColumn) == nil && !hasIgnoreNulls(arrayAggExpr) {
+		return arrayAggSQL
+	}
+	// The FILTER repeats the input, which must then give the same value in both places.
+	if columnExpr.Find(smpNONDETERMINISTIC...) != nil {
+		g.unsupported("ARRAY_AGG of a non-deterministic value cannot exclude NULLs with a FILTER")
+		return arrayAggSQL
+	}
+
+	// DISTINCT is already present in the agg function, do not propagate it to FILTER as well
 	if parent.IsA(KFilter) {
-		// DISTINCT is already present in the agg function, do not propagate it to FILTER as well
 		if columnExpr.IsA(KDistinct) && len(columnExpr.Expressions()) == 1 {
 			columnExpr = columnExpr.Expressions()[0]
 		}
 		parentCond := parent.Expression().This()
 		notNull := genENot(genEBinop(KIs, columnExpr.Copy(), Null()), true)
 		parentCond.Replace(genECombine([]*Expr{parentCond, notNull}, KAnd, true, true))
-	} else if columnExpr.Find(KColumn) != nil || hasIgnoreNulls(arrayAggExpr) {
-		// Do not add the filter if the input is not a column (e.g. literal, struct etc), unless
-		// IGNORE NULLS was written: then the input can be NULL, as in CAST(NULL AS INT64).
-		// DISTINCT is already present in the agg function, do not propagate it to FILTER as well
-		var thisSQL string
-		if columnExpr.IsA(KDistinct) {
-			thisSQL = g.expressions(columnExpr, exprsOpts{})
-		} else {
-			thisSQL = g.sql(columnExpr)
-		}
-		arrayAggSQL = arrayAggSQL + " FILTER(WHERE " + thisSQL + " IS NOT NULL)"
+		return arrayAggSQL
 	}
-
-	return arrayAggSQL
+	var thisSQL string
+	if columnExpr.IsA(KDistinct) {
+		thisSQL = g.expressions(columnExpr, exprsOpts{})
+	} else {
+		thisSQL = g.sql(columnExpr)
+	}
+	return arrayAggSQL + " FILTER(WHERE " + thisSQL + " IS NOT NULL)"
 }
 
 // hasIgnoreNulls reports whether IGNORE NULLS was written on agg: around it (with or without a

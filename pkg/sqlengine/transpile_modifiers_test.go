@@ -75,4 +75,29 @@ func TestTranspileKeepsDroppedModifiers(t *testing.T) {
 			t.Errorf("[databricks -> %s] EXISTS with a lambda: got %v, want it reported", w, err)
 		}
 	}
+
+	// The NULL checks repeat their input, so a non-deterministic input, which could give a
+	// different value each time, is reported instead.
+	for _, c := range []struct{ read, write, sql, msg string }{
+		{"databricks", "postgres", "SELECT EXISTS(IF(RAND() < 0.5, NULL, ARRAY(1)), x -> x > 0)", "turns a NULL array into an empty one"},
+		{"databricks", "bigquery", "SELECT FILTER(IF(RAND() < 0.5, NULL, ARRAY(1)), x -> x > 0)", "turns a NULL array into an empty one"},
+		{"bigquery", "duckdb", "SELECT ARRAY_AGG(IF(RAND() < 0.5, NULL, 1) IGNORE NULLS) FROM t", "ARRAY_AGG of a non-deterministic value"},
+		{"bigquery", "postgres", "SELECT ARRAY_AGG(IF(RAND() < 0.5, NULL, 1) IGNORE NULLS) FROM t", "ARRAY_AGG of a non-deterministic value"},
+	} {
+		e, err := MustDialect(c.read).ParseOne(c.sql, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := MustDialect(c.write).Generate(e, &GenerateOptions{UnsupportedLevel: &raise}); err == nil || !strings.Contains(err.Error(), c.msg) {
+			t.Errorf("[%s -> %s] %s: got %v, want a report containing %q", c.read, c.write, c.sql, err, c.msg)
+		}
+	}
+	// Spark's COLLECT_LIST of a value without a column gets no FILTER, so nothing is repeated.
+	e, err = MustDialect("spark").ParseOne("SELECT COLLECT_LIST(RAND()) FROM t", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := MustDialect("duckdb").Generate(e, &GenerateOptions{UnsupportedLevel: &raise}); err != nil || got != "SELECT ARRAY_AGG(RANDOM()) FROM t" {
+		t.Errorf("[spark -> duckdb] COLLECT_LIST(RAND()): got %s, %v", got, err)
+	}
 }
