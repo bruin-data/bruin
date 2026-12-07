@@ -695,7 +695,14 @@ func (g *Generator) resolveOrderedForNullOrderingSimulation(expression *Expr) *E
 		return nil
 	}
 
-	ancestor := expression.FindAncestor(KSelect, KWindow)
+	// Only a query's own ORDER BY can reference its projection aliases. An ORDER BY inside an
+	// aggregate (ARRAY_AGG(v ORDER BY v) AS v) must not resolve to the projection: that projection
+	// can be the aggregate itself, and generating it here would recurse forever.
+	order := expression.Parent()
+	if !order.IsA(KOrder) {
+		return nil
+	}
+	ancestor := order.Parent()
 	if !ancestor.IsA(KSelect) {
 		return nil
 	}

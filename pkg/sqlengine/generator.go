@@ -78,6 +78,8 @@ type Generator struct {
 
 	unsupportedMessages []string
 
+	depth int // nesting of sqlFull calls, bounded by maxGenerateDepth
+
 	escapedQuoteEnd               string
 	escapedByteQuoteEnd           string
 	escapedIdentifierEnd          string
@@ -176,8 +178,15 @@ func (g *Generator) Generate(e *Expr, copy bool) (out string, err error) {
 			}
 		}
 	}()
+	g.depth = 0
 	return g.generate(e, copy), nil
 }
+
+// maxGenerateDepth bounds generator recursion, so a rewrite that keeps re-entering itself becomes an
+// error instead of a Go stack overflow, which recover cannot catch and which kills the process.
+// Parsed trees stay far below it: the parser stops at maxParseDepth, and the deepest statement it
+// accepts generates at a depth of about 2,000.
+const maxGenerateDepth = 10000
 
 func (g *Generator) generate(e *Expr, copy bool) string { return g.s.h.generate(g, e, copy) }
 
@@ -397,6 +406,10 @@ func (g *Generator) sqlFull(x any, key string, comment bool) string {
 			}
 			return ""
 		}
+		g.depth++
+		if g.depth > maxGenerateDepth {
+			panic(&ValueError{Msg: "maximum recursion depth exceeded"})
+		}
 		var sql string
 		if handler := g.s.dispatch[v.kind]; handler != nil {
 			sql = handler(g, v)
@@ -407,6 +420,7 @@ func (g *Generator) sqlFull(x any, key string, comment bool) string {
 		} else {
 			panic(&ValueError{Msg: "Unsupported expression type " + v.kind.Name()})
 		}
+		g.depth--
 		if g.comments && comment {
 			return g.maybeComment(sql, v)
 		}
