@@ -383,7 +383,7 @@ func customizePostgresGenerator(d *Dialect) {
 			"REGEXP_REPLACE",
 			e.Arg("this"),
 			e.Arg("expression"),
-			e.ArgE("replacement"),
+			regexpReplacement(e),
 			e.ArgE("position"),
 			e.ArgE("occurrence"),
 			regexpReplaceGlobalModifier(e),

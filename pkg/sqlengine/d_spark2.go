@@ -294,11 +294,7 @@ func customizeSpark2Generator(d *Dialect) {
 	T[KPivot] = transformPreprocess([]func(*Expr) *Expr{transformUnqualifyPivotFields}, nil)
 	T[KReduce] = renameFunc("AGGREGATE")
 	T[KRegexpReplace] = func(g *Generator, e *Expr) string {
-		if !e.HasArgKey("replacement") {
-			// A missing replacement argument fails with the key name as the message.
-			panic(&ValueError{Msg: "'replacement'"})
-		}
-		return g.fn("REGEXP_REPLACE", e.Arg("this"), e.Arg("expression"), e.Arg("replacement"), e.Arg("position"))
+		return g.fn("REGEXP_REPLACE", e.Arg("this"), e.Arg("expression"), regexpReplacement(e), e.Arg("position"))
 	}
 	T[KSelect] = transformPreprocess([]func(*Expr) *Expr{
 		transformEliminateQualify,

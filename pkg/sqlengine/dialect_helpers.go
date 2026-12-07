@@ -1035,11 +1035,18 @@ func regexpExtractSQL(g *Generator, e *Expr) string {
 
 func regexpReplaceSQL(g *Generator, e *Expr) string {
 	dhUnsupportedArgs(g, e, "position", "occurrence", "modifiers")
-	if !e.HasArgKey("replacement") {
-		// A missing replacement is an error (the message is the quoted key)
-		panic(&ValueError{Msg: "'replacement'"})
+	return g.fn("REGEXP_REPLACE", e.Arg("this"), e.Arg("expression"), regexpReplacement(e))
+}
+
+// regexpReplacement returns the replacement argument of a RegexpReplace, or an empty string when it
+// is absent: Oracle and Snowflake default it to the empty string (remove the matches), but most
+// targets require it, and a later positional argument such as Postgres' 'g' flag would otherwise
+// take its place.
+func regexpReplacement(e *Expr) *Expr {
+	if r := e.ArgE("replacement"); r != nil {
+		return r
 	}
-	return g.fn("REGEXP_REPLACE", e.Arg("this"), e.Arg("expression"), e.Arg("replacement"))
+	return LiteralString("")
 }
 
 // pivotColumnNames returns the column name suffixes of pivot aggregations: the alias, or the
