@@ -1,10 +1,12 @@
 package pipeline
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -49,32 +51,131 @@ func (a *Asset) declaredUpstreams() []Upstream {
 	return declared
 }
 
+// JSONPatchContext supplies pipeline-derived upstreams so ApplyJSONPatch can
+// avoid persisting inherited defaults or unchanged SQL-inferred dependencies
+// even when the caller omits the `implicit` flag.
+type JSONPatchContext struct {
+	DefaultUpstreams  []Upstream
+	InferredUpstreams []Upstream
+}
+
 // ApplyJSONPatch applies the editor's partial asset payload. Removing the last
 // declaration opts out of inference. A patch targeting just upstreams declares
-// the list it sends, so an empty list opts out. A full metadata round trip of
-// an asset with no declarations preserves omission.
-func (a *Asset) ApplyJSONPatch(body []byte) error {
+// the non-default entries it sends, so an empty result opts out. A full
+// metadata round trip of an asset with no declarations preserves omission even
+// if the caller strips `implicit` from unchanged derived upstreams.
+func (a *Asset) ApplyJSONPatch(body []byte, patchCtx ...JSONPatchContext) error {
 	var patch map[string]json.RawMessage
 	if err := json.Unmarshal(body, &patch); err != nil {
 		return err
 	}
-	hadDeclarations := len(a.declaredUpstreams()) > 0
+	preDeclared := a.declaredUpstreams()
+	hadDeclarations := len(preDeclared) > 0
 	if err := json.Unmarshal(body, a); err != nil {
 		return err
 	}
-	if mode, present := patch["explicit_empty_depends"]; present {
-		return json.Unmarshal(mode, &a.explicitEmptyDepends)
+	var ctx JSONPatchContext
+	if len(patchCtx) > 0 {
+		ctx = patchCtx[0]
 	}
 	upstreams, present := patch["upstreams"]
-	if present && len(patch) == 1 {
+	isInheritedDefault := func(u Upstream) bool {
+		return containsMatchingUpstream(ctx.DefaultUpstreams, u) && !containsMatchingUpstream(preDeclared, u)
+	}
+	if present {
 		for i := range a.Upstreams {
-			a.Upstreams[i].Implicit = false
+			if isInheritedDefault(a.Upstreams[i]) {
+				a.Upstreams[i].Implicit = true
+			}
 		}
 	}
-	if present && (hadDeclarations || len(patch) == 1) {
-		a.explicitEmptyDepends = string(upstreams) != "null" && len(a.declaredUpstreams()) == 0
+	if mode, hasMode := patch["explicit_empty_depends"]; hasMode {
+		return json.Unmarshal(mode, &a.explicitEmptyDepends)
+	}
+	if !present {
+		return nil
+	}
+	if len(patch) == 1 {
+		for i := range a.Upstreams {
+			if !isInheritedDefault(a.Upstreams[i]) {
+				a.Upstreams[i].Implicit = false
+			}
+		}
+	} else if !hadDeclarations {
+		declared := a.declaredUpstreams()
+		if len(declared) > 0 {
+			var expectedInferred []Upstream
+			for _, u := range ctx.InferredUpstreams {
+				if !isInheritedDefault(u) {
+					expectedInferred = append(expectedInferred, u)
+				}
+			}
+			if upstreamsMatchSet(declared, expectedInferred) {
+				for i := range a.Upstreams {
+					a.Upstreams[i].Implicit = true
+				}
+			} else {
+				// Adding a declaration disables SQL inference on reload, so keep
+				// any non-default implicit edges that the payload still lists.
+				for i := range a.Upstreams {
+					if !isInheritedDefault(a.Upstreams[i]) {
+						a.Upstreams[i].Implicit = false
+					}
+				}
+			}
+		}
+	}
+	if hadDeclarations || len(patch) == 1 {
+		a.explicitEmptyDepends = string(bytes.TrimSpace(upstreams)) != "null" && len(a.declaredUpstreams()) == 0
 	}
 	return nil
+}
+
+func upstreamMatches(a, b Upstream) bool {
+	typeA := a.Type
+	if typeA == "" {
+		typeA = selectorAssetDependencyType
+	}
+	typeB := b.Type
+	if typeB == "" {
+		typeB = selectorAssetDependencyType
+	}
+	modeA := a.Mode
+	if !modeA.IsValid() {
+		modeA = UpstreamModeFull
+	}
+	modeB := b.Mode
+	if !modeB.IsValid() {
+		modeB = UpstreamModeFull
+	}
+	return typeA == typeB &&
+		a.Value == b.Value &&
+		modeA == modeB &&
+		slices.Equal(a.Columns, b.Columns) &&
+		maps.Equal(a.Metadata, b.Metadata)
+}
+
+func containsMatchingUpstream(list []Upstream, target Upstream) bool {
+	return slices.ContainsFunc(list, func(u Upstream) bool {
+		return upstreamMatches(u, target)
+	})
+}
+
+func upstreamsMatchSet(candidates, expected []Upstream) bool {
+	if len(expected) == 0 || len(candidates) == 0 {
+		return false
+	}
+	for _, c := range candidates {
+		if !containsMatchingUpstream(expected, c) {
+			return false
+		}
+	}
+	for _, e := range expected {
+		if !containsMatchingUpstream(candidates, e) {
+			return false
+		}
+	}
+	return true
 }
 
 type sqlAssetIndex map[string]*Asset

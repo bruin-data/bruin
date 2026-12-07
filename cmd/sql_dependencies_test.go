@@ -180,6 +180,105 @@ func TestInternalParsePatchKeepsDependencyDeclarations(t *testing.T) { //nolint:
 	}
 }
 
+// Even if an editor strips `implicit` from parse-asset's upstreams, metadata saves
+// must not persist pipeline defaults or unchanged SQL-inferred dependencies, and
+// upstreams-only edits must not persist pipeline defaults either.
+func TestInternalParsePatchStrippedImplicitAndUpstreamsOnly(t *testing.T) { //nolint:paralleltest // Writes to the shared process stdout.
+	dir, builder := sqlDependencyPipeline(t, map[string]string{
+		".git/HEAD":            "ref: refs/heads/main",
+		"pipeline.yml":         "name: deps\ndefault:\n  type: duckdb.sql\n  depends: [{uri: other/gate}]",
+		"assets/raw.sql":       "-- @bruin.name: raw\nSELECT 1 AS id",
+		"assets/extra.sql":     "-- @bruin.name: extra\nSELECT 1 AS id",
+		"assets/report.sql":    "-- @bruin.name: report\nSELECT id FROM raw",
+		"assets/explicit.sql":  "-- @bruin.name: explicit\n-- @bruin.depends: raw\nSELECT id FROM raw",
+		"assets/opted_out.sql": "-- @bruin.name: opted_out\n-- @bruin.depends: []\nSELECT id FROM raw",
+	})
+
+	stripImplicit := func(raw json.RawMessage) json.RawMessage {
+		var items []map[string]any
+		require.NoError(t, json.Unmarshal(raw, &items))
+		for i := range items {
+			delete(items[i], "implicit")
+		}
+		out, err := json.Marshal(items)
+		require.NoError(t, err)
+		return out
+	}
+
+	for _, tc := range []struct { //nolint:paralleltest // Subtests share stdout.
+		name        string
+		wantDepends string
+		wantEdges   int
+	}{
+		{"report", "", 2},
+		{"explicit", "depends:\n  - raw", 2},
+		{"opted_out", "depends: []", 1},
+	} {
+		t.Run("stripped_implicit_"+tc.name, func(t *testing.T) {
+			path := filepath.Join(dir, "assets", tc.name+".sql")
+			out, err := captureStdout(t, func() error {
+				return ParseAsset().Run(t.Context(), []string{"parse-asset", path})
+			})
+			require.NoError(t, err, out)
+			var parsed struct {
+				Asset map[string]json.RawMessage `json:"asset"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(out), &parsed))
+			parsed.Asset["upstreams"] = stripImplicit(parsed.Asset["upstreams"])
+			parsed.Asset["description"] = json.RawMessage(`"Edited without implicit"`)
+			body, err := json.Marshal(parsed.Asset)
+			require.NoError(t, err)
+
+			require.NoError(t, PatchAsset().Run(t.Context(), []string{"patch-asset", "--body", string(body), path}))
+			content, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Contains(t, string(content), "Edited without implicit")
+			require.NotContains(t, string(content), "other/gate")
+			if tc.wantDepends == "" {
+				require.NotContains(t, string(content), "depends:")
+			} else {
+				require.Contains(t, string(content), tc.wantDepends)
+			}
+			pl, err := builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithMutate())
+			require.NoError(t, err)
+			require.Len(t, pl.GetAssetByName(tc.name).Upstreams, tc.wantEdges)
+		})
+	}
+
+	t.Run("upstreams_only_add_skips_pipeline_default", func(t *testing.T) {
+		path := filepath.Join(dir, "assets", "report.sql")
+		body := `{"upstreams":[{"type":"uri","value":"other/gate","mode":"full","implicit":true},{"type":"asset","value":"raw","mode":"full","implicit":true},{"type":"asset","value":"extra","mode":"full"}]}`
+		require.NoError(t, PatchAsset().Run(t.Context(), []string{"patch-asset", "--body", body, path}))
+		content, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.NotContains(t, string(content), "other/gate")
+		require.Contains(t, string(content), "- raw")
+		require.Contains(t, string(content), "- extra")
+
+		pl, err := builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithMutate())
+		require.NoError(t, err)
+		reloaded := pl.GetAssetByName("report").Upstreams
+		require.Len(t, reloaded, 3)
+	})
+
+	t.Run("upstreams_only_clear_leaves_only_default_and_writes_empty_depends", func(t *testing.T) {
+		path := filepath.Join(dir, "assets", "report.sql")
+		body := `{"upstreams":[{"type":"uri","value":"other/gate","mode":"full"}]}`
+		require.NoError(t, PatchAsset().Run(t.Context(), []string{"patch-asset", "--body", body, path}))
+		content, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.NotContains(t, string(content), "other/gate")
+		require.Contains(t, string(content), "depends: []")
+
+		pl, err := builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithMutate())
+		require.NoError(t, err)
+		reloaded := pl.GetAssetByName("report").Upstreams
+		require.Len(t, reloaded, 1)
+		require.Equal(t, "other/gate", reloaded[0].Value)
+		require.True(t, reloaded[0].Implicit)
+	})
+}
+
 func TestFillVariantSQLDependencies(t *testing.T) { //nolint:paralleltest // Writes to the shared process stdout.
 	const query = "-- @bruin.name: {{ var.schema }}.report\nSELECT * FROM {{ var.schema }}.report UNION ALL SELECT * FROM {{ var.schema }}.orders UNION ALL SELECT * FROM {{ variant }}.items"
 	for _, tt := range []string{"file", "pipeline"} { //nolint:paralleltest // Subtests share stdout.

@@ -819,7 +819,9 @@ func PatchAsset() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			err = asset.ApplyJSONPatch([]byte(c.String("body")))
+			body := []byte(c.String("body"))
+			patchCtx := patchContextForAsset(ctx, assetPath, asset, body)
+			err = asset.ApplyJSONPatch(body, patchCtx)
 			if err != nil {
 				printErrorJSON(errors2.Wrap(err, "failed to patch the asset with the given json body"))
 				return cli.Exit("", 1)
@@ -834,6 +836,72 @@ func PatchAsset() *cli.Command {
 			return nil
 		},
 	}
+}
+
+func patchContextForAsset(ctx context.Context, assetPath string, asset *pipeline.Asset, body []byte) pipeline.JSONPatchContext {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return pipeline.JSONPatchContext{}
+	}
+	if _, hasUpstreams := raw["upstreams"]; !hasUpstreams {
+		return pipeline.JSONPatchContext{}
+	}
+
+	var patchCtx pipeline.JSONPatchContext
+	if asset.Type == pipeline.AssetTypeInference && asset.Parameters != nil {
+		if inputAsset, ok := asset.Parameters.GetString("input_asset"); ok && strings.TrimSpace(inputAsset) != "" {
+			patchCtx.DefaultUpstreams = append(patchCtx.DefaultUpstreams, pipeline.Upstream{
+				Type:  "asset",
+				Value: strings.TrimSpace(inputAsset),
+				Mode:  pipeline.UpstreamModeFull,
+			})
+		}
+	}
+
+	absoluteAssetPath, err := filepath.Abs(assetPath)
+	if err != nil {
+		return patchCtx
+	}
+	pipelinePath, err := path.GetPipelineRootFromTask(absoluteAssetPath, PipelineDefinitionFiles)
+	if err != nil {
+		return patchCtx
+	}
+	pipelineDefinitionPath, err := getPipelineDefinitionFullPath(pipelinePath)
+	if err != nil {
+		return patchCtx
+	}
+	rawPipe, err := pipeline.PipelineFromPath(pipelineDefinitionPath, afero.NewOsFs())
+	if err != nil {
+		return patchCtx
+	}
+	if rawPipe.DefaultValues != nil {
+		patchCtx.DefaultUpstreams = append(patchCtx.DefaultUpstreams, rawPipe.DefaultValues.Upstreams...)
+	}
+
+	if !asset.NeedsSQLDependencyInference(rawPipe.DefaultValues) {
+		return patchCtx
+	}
+	loadOpts := []pipeline.CreatePipelineOption{pipeline.WithMutate()}
+	if len(rawPipe.Variants) > 0 {
+		loadOpts = append(loadOpts, pipeline.WithVariant(rawPipe.Variants.Names()[0]))
+	}
+	foundPipeline, err := DefaultPipelineBuilder.CreatePipelineFromPath(ctx, pipelineDefinitionPath, loadOpts...)
+	if err != nil || foundPipeline == nil {
+		return patchCtx
+	}
+	if foundPipeline.DefaultValues != nil && len(foundPipeline.DefaultValues.Upstreams) > 0 {
+		patchCtx.DefaultUpstreams = foundPipeline.DefaultValues.Upstreams
+	}
+	graphAsset := foundPipeline.GetAssetByPath(absoluteAssetPath)
+	if graphAsset == nil {
+		return patchCtx
+	}
+	for _, u := range graphAsset.Upstreams {
+		if u.Implicit {
+			patchCtx.InferredUpstreams = append(patchCtx.InferredUpstreams, u)
+		}
+	}
+	return patchCtx
 }
 
 func PatchPipeline() *cli.Command {
