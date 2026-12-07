@@ -1123,12 +1123,12 @@ func duckdbDatetruncSQL(g *Generator, e *Expr) string {
 	unitArg := e.ArgE("unit")
 	date := e.This()
 
-	weekStart, ok := weekUnitToDow(unitArg)
+	weekStart := duckdbWeekTruncStartDow(unitArg)
 	unit := unitToStr(e, "DAY")
 
 	var result string
-	if ok && weekStart != 0 {
-		result = g.sql(duckdbBuildWeekTruncExpression(date, weekStart, true))
+	if weekStart != 0 {
+		result = g.sql(duckdbBuildWeekTruncExpression(date, weekStart, true, true))
 	} else {
 		result = g.fn("DATE_TRUNC", unit, date)
 	}
@@ -1146,18 +1146,32 @@ func duckdbTimestamptruncSQL(g *Generator, e *Expr) string {
 	unit := unitToStr(e, "DAY")
 	zone := e.ArgE("zone")
 	timestamp := e.This()
+	weekStart := duckdbWeekTruncStartDow(e.ArgE("unit"))
+	if weekStart != 0 {
+		unit = LiteralString("WEEK")
+	}
 	dateUnit := duckdbIsDateUnit(unit)
+
+	trunc := func(this *Expr) *Expr {
+		if weekStart != 0 {
+			return duckdbBuildWeekTruncExpression(this, weekStart, true, false)
+		}
+		return New(KDateTrunc, "unit", unit, "this", this)
+	}
 
 	if dateUnit && zone != nil {
 		// BigQuery's TIMESTAMP_TRUNC with a zone truncates in that zone and returns UTC: the first
 		// AT TIME ZONE truncates in the target zone, the second turns the DATE result back into
 		// TIMESTAMPTZ.
-		timestamp = New(KAtTimeZone, "this", timestamp, "zone", zone)
-		resultSQL := g.fn("DATE_TRUNC", unit, timestamp)
-		return g.sql(New(KAtTimeZone, "this", resultSQL, "zone", zone))
+		truncated := trunc(New(KAtTimeZone, "this", timestamp, "zone", zone))
+		if truncated.IsA(KDateAdd) {
+			// The trailing AT TIME ZONE must apply to the whole shifted expression.
+			truncated = Paren(truncated)
+		}
+		return g.sql(New(KAtTimeZone, "this", truncated, "zone", zone))
 	}
 
-	result := g.fn("DATE_TRUNC", unit, timestamp)
+	result := g.sql(trunc(timestamp))
 	if e.ArgB("input_type_preserved") {
 		if timestamp.Type() != nil && duckdbIsType(timestamp, DT_TIME, DT_TIMETZ) {
 			dummyDate := New(

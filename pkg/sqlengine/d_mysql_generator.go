@@ -18,6 +18,9 @@ func mysqlFormatTimeArg(g *Generator, e *Expr) any {
 func mysqlDateTruncSQL(g *Generator, e *Expr) string {
 	expr := g.sqlKey(e, "this")
 	unit := pyUpper(e.Text("unit"))
+	if u := e.ArgE("unit"); u.IsA(KWeekStart) {
+		unit = g.weekstartName(u)
+	}
 
 	var concat, dateFormat string
 	switch unit {
@@ -536,7 +539,10 @@ func mysqlOldstyleLimitSQL(g *Generator, e *Expr) string {
 // mysqlTimestamptruncSQL renders TIMESTAMP_TRUNC as DATE_ADD(start, INTERVAL
 // TIMESTAMPDIFF(unit, start, x) unit) from an old fixed start date.
 func mysqlTimestamptruncSQL(g *Generator, e *Expr) string {
-	unit := e.Arg("unit")
+	var unit any = e.Arg("unit")
+	if u := e.ArgE("unit"); u.IsA(KWeekStart) {
+		unit = VarExpr(g.weekstartName(u))
+	}
 
 	// Pick an old-enough date to avoid negative timestamp diffs
 	startTS := "'0000-01-01 00:00:00'"

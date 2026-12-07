@@ -429,7 +429,7 @@ func customizeHiveGenerator(d *Dialect) {
 	T[KTimeStrToDate] = renameFunc("TO_DATE")
 	T[KTimeStrToTime] = func(g *Generator, e *Expr) string { return timestrtotimeSQL(g, e, false) }
 	T[KTimeStrToUnix] = renameFunc("UNIX_TIMESTAMP")
-	T[KTimestampTrunc] = func(g *Generator, e *Expr) string { return g.fn("TRUNC", e.Arg("this"), unitToStr(e, "DAY")) }
+	T[KTimestampTrunc] = func(g *Generator, e *Expr) string { return g.fn("TRUNC", e.Arg("this"), g.truncUnitToStr(e, "DAY")) }
 	T[KTimeToUnix] = renameFunc("UNIX_TIMESTAMP")
 	T[KToBase64] = renameFunc("BASE64")
 	T[KTsOrDiToDi] = func(g *Generator, e *Expr) string {

@@ -274,7 +274,9 @@ func customizeDorisGenerator(d *Dialect) {
 	T[KArrayUniqueAgg] = renameFunc("COLLECT_SET")
 	T[KCurrentDate] = func(g *Generator, e *Expr) string { return g.fn("CURRENT_DATE") }
 	T[KCurrentTimestamp] = func(g *Generator, e *Expr) string { return g.fn("NOW") }
-	T[KDateTrunc] = func(g *Generator, e *Expr) string { return g.fn("DATE_TRUNC", e.Arg("this"), unitToStr(e, "DAY")) }
+	T[KDateTrunc] = func(g *Generator, e *Expr) string {
+		return g.fn("DATE_TRUNC", e.Arg("this"), g.truncUnitToStr(e, "DAY"))
+	}
 	T[KEuclideanDistance] = renameFunc("L2_DISTANCE")
 	T[KGroupConcat] = func(g *Generator, e *Expr) string {
 		sep := e.ArgE("separator")
@@ -301,7 +303,7 @@ func customizeDorisGenerator(d *Dialect) {
 	T[KTsOrDsToDate] = func(g *Generator, e *Expr) string { return g.fn("TO_DATE", e.Arg("this")) }
 	T[KTimeToUnix] = renameFunc("UNIX_TIMESTAMP")
 	T[KTimestampTrunc] = func(g *Generator, e *Expr) string {
-		return g.fn("DATE_TRUNC", e.Arg("this"), unitToStr(e, "DAY"))
+		return g.fn("DATE_TRUNC", e.Arg("this"), g.truncUnitToStr(e, "DAY"))
 	}
 	T[KUnixToStr] = func(g *Generator, e *Expr) string {
 		return g.fn("FROM_UNIXTIME", e.Arg("this"), timeFormat("doris")(g, e))

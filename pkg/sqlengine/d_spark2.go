@@ -265,7 +265,7 @@ func customizeSpark2Generator(d *Dialect) {
 		transformMoveSchemaColumnsToPartitionedBy,
 	}, nil)
 	T[KDateFromParts] = renameFunc("MAKE_DATE")
-	T[KDateTrunc] = func(g *Generator, e *Expr) string { return g.fn("TRUNC", e.Arg("this"), unitToStr(e, "DAY")) }
+	T[KDateTrunc] = func(g *Generator, e *Expr) string { return g.fn("TRUNC", e.Arg("this"), g.truncUnitToStr(e, "DAY")) }
 	T[KDayOfMonth] = renameFunc("DAYOFMONTH")
 	T[KDayOfWeek] = renameFunc("DAYOFWEEK")
 	// (DAY_OF_WEEK(datetime) % 7) + 1 is equivalent to DAYOFWEEK_ISO(datetime)
@@ -317,7 +317,9 @@ func customizeSpark2Generator(d *Dialect) {
 	T[KStrToTime] = func(g *Generator, e *Expr) string {
 		return g.fn("TO_TIMESTAMP", e.Arg("this"), hiveNilIfEmpty(g.formatTime(e, nil, nil)))
 	}
-	T[KTimestampTrunc] = func(g *Generator, e *Expr) string { return g.fn("DATE_TRUNC", unitToStr(e, "DAY"), e.Arg("this")) }
+	T[KTimestampTrunc] = func(g *Generator, e *Expr) string {
+		return g.fn("DATE_TRUNC", g.truncUnitToStr(e, "DAY"), e.Arg("this"))
+	}
 	T[KUnixToTime] = spark2UnixToTimeSQL
 	T[KVariancePop] = renameFunc("VAR_POP")
 	T[KWeekOfYear] = renameFunc("WEEKOFYEAR")
