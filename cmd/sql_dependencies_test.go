@@ -277,6 +277,25 @@ func TestInternalParsePatchStrippedImplicitAndUpstreamsOnly(t *testing.T) { //no
 		require.Equal(t, "other/gate", reloaded[0].Value)
 		require.True(t, reloaded[0].Implicit)
 	})
+
+	t.Run("multi_field_clearing_last_inferred_writes_empty_depends", func(t *testing.T) {
+		path := filepath.Join(dir, "assets", "report_clear.sql")
+		require.NoError(t, os.WriteFile(path, []byte("-- @bruin.name: report_clear\nSELECT id FROM raw\n"), 0o644))
+		body := `{"description":"cleared","upstreams":[{"type":"uri","value":"other/gate","mode":"full"}]}`
+		require.NoError(t, PatchAsset().Run(t.Context(), []string{"patch-asset", "--body", body, path}))
+		content, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.Contains(t, string(content), "cleared")
+		require.NotContains(t, string(content), "other/gate")
+		require.Contains(t, string(content), "depends: []")
+
+		pl, err := builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithMutate())
+		require.NoError(t, err)
+		reloaded := pl.GetAssetByName("report_clear").Upstreams
+		require.Len(t, reloaded, 1)
+		require.Equal(t, "other/gate", reloaded[0].Value)
+		require.True(t, reloaded[0].Implicit)
+	})
 }
 
 func TestFillVariantSQLDependencies(t *testing.T) { //nolint:paralleltest // Writes to the shared process stdout.

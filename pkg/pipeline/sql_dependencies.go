@@ -95,38 +95,52 @@ func (a *Asset) ApplyJSONPatch(body []byte, patchCtx ...JSONPatchContext) error 
 	if !present {
 		return nil
 	}
+	isNull := string(bytes.TrimSpace(upstreams)) == "null"
 	if len(patch) == 1 {
 		for i := range a.Upstreams {
 			if !isInheritedDefault(a.Upstreams[i]) {
 				a.Upstreams[i].Implicit = false
 			}
 		}
-	} else if !hadDeclarations {
-		declared := a.declaredUpstreams()
-		if len(declared) > 0 {
-			var expectedInferred []Upstream
-			for _, u := range ctx.InferredUpstreams {
-				if !isInheritedDefault(u) {
-					expectedInferred = append(expectedInferred, u)
+	} else if !hadDeclarations && !isNull {
+		var expectedInferred []Upstream
+		for _, u := range ctx.InferredUpstreams {
+			if !isInheritedDefault(u) {
+				expectedInferred = append(expectedInferred, u)
+			}
+		}
+		var submittedNonDefault []Upstream
+		for _, u := range a.Upstreams {
+			if !isInheritedDefault(u) {
+				submittedNonDefault = append(submittedNonDefault, u)
+			}
+		}
+		switch {
+		case len(expectedInferred) > 0 && upstreamsMatchSet(submittedNonDefault, expectedInferred):
+			for i := range a.Upstreams {
+				a.Upstreams[i].Implicit = true
+			}
+		case len(expectedInferred) > 0:
+			// The submitted non-default list differs from the inferred set
+			// (entries were added, modified, or cleared), so persist the change.
+			for i := range a.Upstreams {
+				if !isInheritedDefault(a.Upstreams[i]) {
+					a.Upstreams[i].Implicit = false
 				}
 			}
-			if upstreamsMatchSet(declared, expectedInferred) {
-				for i := range a.Upstreams {
-					a.Upstreams[i].Implicit = true
-				}
-			} else {
-				// Adding a declaration disables SQL inference on reload, so keep
-				// any non-default implicit edges that the payload still lists.
-				for i := range a.Upstreams {
-					if !isInheritedDefault(a.Upstreams[i]) {
-						a.Upstreams[i].Implicit = false
-					}
+			if len(a.declaredUpstreams()) == 0 {
+				a.explicitEmptyDepends = true
+			}
+		case len(a.declaredUpstreams()) > 0:
+			for i := range a.Upstreams {
+				if !isInheritedDefault(a.Upstreams[i]) {
+					a.Upstreams[i].Implicit = false
 				}
 			}
 		}
 	}
-	if hadDeclarations || len(patch) == 1 {
-		a.explicitEmptyDepends = string(bytes.TrimSpace(upstreams)) != "null" && len(a.declaredUpstreams()) == 0
+	if hadDeclarations || len(patch) == 1 || isNull {
+		a.explicitEmptyDepends = !isNull && len(a.declaredUpstreams()) == 0
 	}
 	return nil
 }

@@ -180,6 +180,16 @@ func TestApplyJSONPatchWithPipelineContext(t *testing.T) {
 			want: "description: edited\ndepends: [raw.orders]",
 		},
 		{
+			name: "multi-field dropping one inferred edge with implicit kept persists remaining",
+			body: `{"description":"edited","upstreams":[{"type":"uri","value":"other/gate","mode":"full","implicit":true},{"type":"asset","value":"raw.orders","mode":"full","implicit":true}]}`,
+			want: "description: edited\ndepends: [raw.orders]",
+		},
+		{
+			name: "multi-field clearing all inferred edges leaves default out and writes empty depends",
+			body: `{"description":"edited","upstreams":[{"type":"uri","value":"other/gate","mode":"full"}]}`,
+			want: "description: edited\ndepends: []",
+		},
+		{
 			name: "explicit_empty_depends still skips pipeline default",
 			body: `{"description":"edited","upstreams":[{"type":"uri","value":"other/gate","mode":"full"}],"explicit_empty_depends":true}`,
 			want: "description: edited\ndepends: []",
