@@ -533,7 +533,8 @@ func unnestJoinToLateralView(sel, join *Expr) bool {
 			if tableName == "" {
 				return columns.Has(t)
 			}
-			return t == tableName || col.Text("db") == tableName
+			// In t.x.id, t is the alias and x the unnested value; in t.b.id, t is a schema.
+			return t == tableName || (col.Text("db") == tableName && columns.Has(t))
 		}
 		return columns.Has(col.Name())
 	}

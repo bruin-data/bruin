@@ -35,6 +35,7 @@ func TestJoinUnnestToLateralViewKeepsJoinSemantics(t *testing.T) {
 		},
 		// A later join may reuse the unnest's names for its own: a table named x, or a column x
 		// of its own nested query.
+		{"trino", "SELECT t.x FROM a CROSS JOIN UNNEST(a.arr) AS t(x) JOIN t.b ON a.id = t.b.id", "SELECT t.x FROM a JOIN t.b ON a.id = t.b.id LATERAL VIEW EXPLODE(a.arr) t AS x"},
 		{"trino", "SELECT t.x FROM a CROSS JOIN UNNEST(a.arr) AS t(x) JOIN x ON a.id = x.id", "SELECT t.x FROM a JOIN x ON a.id = x.id LATERAL VIEW EXPLODE(a.arr) t AS x"},
 		{"trino", "SELECT t.x FROM a CROSS JOIN UNNEST(a.arr) AS t(x) JOIN (SELECT x FROM b) AS s ON a.id = s.x", "SELECT t.x FROM a JOIN (SELECT x FROM b) AS s ON a.id = s.x LATERAL VIEW EXPLODE(a.arr) t AS x"},
 		// Each join keeps its own kind when there are several.
@@ -70,6 +71,7 @@ func TestJoinUnnestWithoutLateralViewFormIsReported(t *testing.T) {
 		// A later join that uses the unnested values would run before they exist.
 		"SELECT b.id FROM a CROSS JOIN UNNEST(a.arr) AS t(x) JOIN b ON b.id = x":                           "used by a later join condition",
 		"SELECT b.id FROM a CROSS JOIN UNNEST(a.arr) AS t(x) JOIN b ON b.id = t.x":                         "used by a later join condition",
+		"SELECT b.id FROM a CROSS JOIN UNNEST(a.arr) AS t(x) JOIN b ON b.id = t.x.id":                      "used by a later join condition",
 		"SELECT s.z FROM a CROSS JOIN UNNEST(a.arr) AS t(x) CROSS JOIN LATERAL (SELECT t.x + 1 AS z) AS s": "used by a later join condition",
 		"SELECT s.z FROM a CROSS JOIN UNNEST(a.arr) AS t(x) CROSS JOIN LATERAL (SELECT x + 1 AS z) AS s":   "used by a later join condition",
 	}
