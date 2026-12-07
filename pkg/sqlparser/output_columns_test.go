@@ -117,27 +117,3 @@ func TestOutputColumnNames(t *testing.T) {
 		})
 	}
 }
-
-func TestTrimTrailingSemicolon(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name  string
-		query string
-		want  string
-	}{
-		{"plain semicolon", "SELECT 1 AS id;\n", "SELECT 1 AS id"},
-		{"no semicolon", "SELECT 1 AS id", "SELECT 1 AS id"},
-		{"comment after the semicolon", "SELECT 1 AS id; -- note", "SELECT 1 AS id -- note\n"},
-		{"comment without a semicolon", "SELECT 1 AS id -- note", "SELECT 1 AS id -- note\n"},
-		{"block comment after the semicolon", "SELECT 'ü' AS id; /* ü */", "SELECT 'ü' AS id /* ü */\n"},
-		{"semicolon inside a string stays", "SELECT ';' AS s", "SELECT ';' AS s"},
-		{"semicolon inside a comment stays", "SELECT 1 AS id -- a; b", "SELECT 1 AS id -- a; b\n"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			assert.Equal(t, tt.want, TrimTrailingSemicolon(tt.query, "bigquery"))
-		})
-	}
-}

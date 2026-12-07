@@ -59,7 +59,7 @@ func BuildIncrementalDelete(table, condition, predicate string) string {
 // BuildInsertByName writes the query's columns into the table's columns of the same name, so a
 // reordered SELECT doesn't swap values and a column left out of the SELECT gets NULL.
 func BuildInsertByName(table, query, dialect string) (string, error) {
-	query = sqlparser.TrimTrailingSemicolon(query, dialect)
+	query = strings.TrimSuffix(strings.TrimSpace(query), ";")
 	columns, err := sqlparser.OutputColumnNames(query, dialect)
 	if err != nil {
 		return "", errors.Wrapf(err, "failed to find the column names to insert into %s", table)

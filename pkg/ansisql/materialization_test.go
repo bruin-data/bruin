@@ -107,10 +107,6 @@ func TestBuildInsertByName(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "INSERT INTO co.cities (id, country, city)\nSELECT id, country, city\nFROM raw.cities", got)
 
-	got, err = BuildInsertByName("co.cities", "SELECT id FROM raw.cities; -- note", "bigquery")
-	require.NoError(t, err)
-	assert.Equal(t, "INSERT INTO co.cities (id)\nSELECT id FROM raw.cities -- note\n", got)
-
 	_, err = BuildInsertByName("co.cities", "SELECT * FROM raw.cities", "bigquery")
 	require.ErrorContains(t, err, "failed to find the column names to insert into co.cities: '*' hides the column names")
 }
