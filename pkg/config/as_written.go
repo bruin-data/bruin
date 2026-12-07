@@ -95,6 +95,14 @@ func keepFileText(current, file *yaml.Node) {
 				keepFileText(current.Content[i+1], fileValue)
 			}
 		}
+		// A reference to an empty variable loads as an empty setting, which is left out, so it is added back.
+		for i := 0; i+1 < len(file.Content); i += 2 {
+			key, text := file.Content[i].Value, file.Content[i+1]
+			if mappingValue(current, key) == nil && text.Kind == yaml.ScalarNode && text.ShortTag() == "!!str" &&
+				configEnvVarRegex.MatchString(text.Value) {
+				current.Content = append(current.Content, yamlKey(key), &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: text.Value})
+			}
+		}
 	case current.Kind == yaml.SequenceNode && file.Kind == yaml.SequenceNode && len(current.Content) == len(file.Content):
 		for i, item := range current.Content {
 			if itemName(item) == itemName(file.Content[i]) {

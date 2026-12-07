@@ -119,3 +119,60 @@ func TestConnectionsAsWrittenWithoutAFileShowsTheLoadedSettings(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []any{map[string]any{"name": "g", "value": "v"}}, written["default"]["generic"])
 }
+
+//nolint:paralleltest // it sets environment variables.
+func TestConnectionsAsWrittenKeepsReferencesToEmptyVariables(t *testing.T) {
+	t.Setenv("PG_PASSWORD", "")
+	fs := afero.NewMemMapFs()
+	require.NoError(t, afero.WriteFile(fs, "/project/.bruin.yml", []byte(`environments:
+  default:
+    connections:
+      postgres:
+        - name: pg
+          host: db.internal
+          password: ${PG_PASSWORD}
+`), 0o600))
+	cfg, err := LoadOrCreate(fs, "/project/.bruin.yml")
+	require.NoError(t, err)
+
+	written, err := cfg.ConnectionsAsWritten()
+	require.NoError(t, err)
+	assert.Equal(t, []any{map[string]any{
+		"name":     "pg",
+		"host":     "db.internal",
+		"password": "${PG_PASSWORD}",
+	}}, written["default"]["postgres"])
+}
+
+func TestConnectionsAsWrittenKeepsAthenaSessionTokens(t *testing.T) {
+	t.Parallel()
+	fs := afero.NewMemMapFs()
+	require.NoError(t, afero.WriteFile(fs, "/project/.bruin.yml", []byte(`environments:
+  default:
+    connections:
+      athena:
+        - name: athena
+          access_key_id: AKIAEXAMPLE
+          secret_access_key: example-secret
+          session_token: example-token
+          query_results_path: s3://acme-results/
+`), 0o600))
+	cfg, err := LoadOrCreate(fs, "/project/.bruin.yml")
+	require.NoError(t, err)
+
+	written, err := cfg.ConnectionsAsWritten()
+	require.NoError(t, err)
+	assert.Equal(t, "example-token", written["default"]["athena"].([]any)[0].(map[string]any)["session_token"])
+
+	require.NoError(t, cfg.DeleteConnection("default", "athena"))
+	require.NoError(t, cfg.AddConnection("default", "athena", "athena", map[string]any{
+		"access_key_id":      "AKIAEXAMPLE",
+		"secret_access_key":  "example-secret",
+		"session_token":      "example-token",
+		"query_results_path": "s3://acme-results/",
+	}))
+	require.NoError(t, cfg.Persist())
+	saved, err := afero.ReadFile(fs, "/project/.bruin.yml")
+	require.NoError(t, err)
+	assert.Contains(t, string(saved), "session_token: example-token", "adding an Athena connection keeps its session token")
+}
