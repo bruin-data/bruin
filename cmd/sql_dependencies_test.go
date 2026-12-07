@@ -245,7 +245,7 @@ func TestInternalParsePatchStrippedImplicitAndUpstreamsOnly(t *testing.T) { //no
 		})
 	}
 
-	t.Run("upstreams_only_add_skips_pipeline_default", func(t *testing.T) {
+	t.Run("upstreams_only_add_skips_pipeline_default", func(t *testing.T) { //nolint:paralleltest // Mutates shared pipeline files sequentially.
 		path := filepath.Join(dir, "assets", "report.sql")
 		body := `{"upstreams":[{"type":"uri","value":"other/gate","mode":"full","implicit":true},{"type":"asset","value":"raw","mode":"full","implicit":true},{"type":"asset","value":"extra","mode":"full"}]}`
 		require.NoError(t, PatchAsset().Run(t.Context(), []string{"patch-asset", "--body", body, path}))
@@ -261,7 +261,7 @@ func TestInternalParsePatchStrippedImplicitAndUpstreamsOnly(t *testing.T) { //no
 		require.Len(t, reloaded, 3)
 	})
 
-	t.Run("upstreams_only_clear_leaves_only_default_and_writes_empty_depends", func(t *testing.T) {
+	t.Run("upstreams_only_clear_leaves_only_default_and_writes_empty_depends", func(t *testing.T) { //nolint:paralleltest // Mutates shared pipeline files sequentially.
 		path := filepath.Join(dir, "assets", "report.sql")
 		body := `{"upstreams":[{"type":"uri","value":"other/gate","mode":"full"}]}`
 		require.NoError(t, PatchAsset().Run(t.Context(), []string{"patch-asset", "--body", body, path}))
@@ -278,7 +278,7 @@ func TestInternalParsePatchStrippedImplicitAndUpstreamsOnly(t *testing.T) { //no
 		require.True(t, reloaded[0].Implicit)
 	})
 
-	t.Run("multi_field_clearing_last_inferred_writes_empty_depends", func(t *testing.T) {
+	t.Run("multi_field_clearing_last_inferred_writes_empty_depends", func(t *testing.T) { //nolint:paralleltest // Mutates shared pipeline files sequentially.
 		path := filepath.Join(dir, "assets", "report_clear.sql")
 		require.NoError(t, os.WriteFile(path, []byte("-- @bruin.name: report_clear\nSELECT id FROM raw\n"), 0o644))
 		body := `{"description":"cleared","upstreams":[{"type":"uri","value":"other/gate","mode":"full"}]}`
