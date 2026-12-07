@@ -71,16 +71,23 @@ func TestJoinUnnestWithoutLateralViewFormIsReported(t *testing.T) {
 		"SELECT b.id FROM a CROSS JOIN UNNEST(a.arr) AS t(x) JOIN b ON b.id = x":                           "used by a later join condition",
 		"SELECT b.id FROM a CROSS JOIN UNNEST(a.arr) AS t(x) JOIN b ON b.id = t.x":                         "used by a later join condition",
 		"SELECT s.z FROM a CROSS JOIN UNNEST(a.arr) AS t(x) CROSS JOIN LATERAL (SELECT t.x + 1 AS z) AS s": "used by a later join condition",
+		"SELECT s.z FROM a CROSS JOIN UNNEST(a.arr) AS t(x) CROSS JOIN LATERAL (SELECT x + 1 AS z) AS s":   "used by a later join condition",
 	}
+	// BigQuery's UNNEST(arr) AS x names the value, so x.id is a field of it.
+	cases["bigquery:SELECT b.id FROM a CROSS JOIN UNNEST(a.arr) AS x JOIN b ON b.id = x.id"] = "used by a later join condition"
 	for sql, msg := range cases {
-		e, err := MustDialect("trino").ParseOne(sql, nil)
+		read := "trino"
+		if r, rest, ok := strings.Cut(sql, ":"); ok && r == "bigquery" {
+			read, sql = r, rest
+		}
+		e, err := MustDialect(read).ParseOne(sql, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, write := range []string{"spark", "spark2", "hive", "databricks"} {
 			_, err := MustDialect(write).Generate(e, &GenerateOptions{UnsupportedLevel: &raise})
 			if err == nil || !strings.Contains(err.Error(), msg) {
-				t.Errorf("[trino -> %s] %s: got %v, want a report containing %q", write, sql, err, msg)
+				t.Errorf("[%s -> %s] %s: got %v, want a report containing %q", read, write, sql, err, msg)
 			}
 		}
 	}

@@ -526,9 +526,14 @@ func unnestJoinToLateralView(sel, join *Expr) bool {
 			columns.Add(tableName)
 		}
 	}
+	// A qualified name reaches the unnest through its alias or, for a column-only alias such as
+	// BigQuery's UNNEST(arr) AS x, through a struct field like x.id.
 	usesUnnest := func(col *Expr) bool {
 		if t := col.TableName(); t != "" {
-			return t == tableName
+			if tableName == "" {
+				return columns.Has(t)
+			}
+			return t == tableName || col.Text("db") == tableName
 		}
 		return columns.Has(col.Name())
 	}
@@ -537,19 +542,22 @@ func unnestJoinToLateralView(sel, join *Expr) bool {
 		if s := pyUpper(joins[i].Text("side")); s == "RIGHT" || s == "FULL" {
 			panic(&UnsupportedError{Msg: "JOIN UNNEST followed by a " + s + " JOIN cannot be transpiled to LATERAL VIEW EXPLODE"})
 		}
-		if this := joins[i].This(); this.IsA(KUnnest) || (this.IsA(KLateral) && this.This().IsA(KUnnest)) {
+		joined := joins[i].This()
+		if joined.IsA(KUnnest) || (joined.IsA(KLateral) && joined.This().IsA(KUnnest)) {
 			continue
 		}
-		// A nested query resolves unqualified names in its own scope, so only a reference
-		// qualified with the unnest's alias can reach it there.
+		// A derived table that is not LATERAL cannot see the unnest. Other nested queries, in a
+		// LATERAL join or in the join condition, may refer to it, also by an unqualified name.
 		used := false
 		for node := range joins[i].DFS(func(n *Expr) bool { return n.IsA(KQuery) }) {
-			if node.IsA(KColumn) {
-				used = used || usesUnnest(node)
-			} else if node.IsA(KQuery) && tableName != "" {
+			switch {
+			case node == joined && node.IsA(KQuery):
+			case node.IsA(KQuery):
 				for col := range node.FindAll(KColumn) {
-					used = used || col.TableName() == tableName
+					used = used || usesUnnest(col)
 				}
+			case node.IsA(KColumn):
+				used = used || usesUnnest(node)
 			}
 		}
 		if used {
