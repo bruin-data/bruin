@@ -6,6 +6,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+const yamlStrTag = "!!str"
+
 // ConnectionsAsWritten returns each environment's connections as saving writes them: text settings keep the config
 // file's own text, such as ${VAR} references and relative paths, and key files are not read in. Settings the file
 // doesn't hold as text, such as numbers, show their loaded values.
@@ -85,7 +87,7 @@ func (c *Config) MarshalJSONAsWritten() ([]byte, error) {
 func keepFileText(current, file *yaml.Node) {
 	switch {
 	case current.Kind == yaml.ScalarNode && file.Kind == yaml.ScalarNode:
-		if current.ShortTag() == "!!str" && file.ShortTag() == "!!str" {
+		if current.ShortTag() == yamlStrTag && file.ShortTag() == yamlStrTag {
 			current.Value = file.Value
 		}
 	case current.Kind == yaml.MappingNode && file.Kind == yaml.MappingNode:
@@ -98,9 +100,9 @@ func keepFileText(current, file *yaml.Node) {
 		// A reference to an empty variable loads as an empty setting, which is left out, so it is added back.
 		for i := 0; i+1 < len(file.Content); i += 2 {
 			key, text := file.Content[i].Value, file.Content[i+1]
-			if mappingValue(current, key) == nil && text.Kind == yaml.ScalarNode && text.ShortTag() == "!!str" &&
+			if mappingValue(current, key) == nil && text.Kind == yaml.ScalarNode && text.ShortTag() == yamlStrTag &&
 				configEnvVarRegex.MatchString(text.Value) {
-				current.Content = append(current.Content, yamlKey(key), &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: text.Value})
+				current.Content = append(current.Content, yamlKey(key), &yaml.Node{Kind: yaml.ScalarNode, Tag: yamlStrTag, Value: text.Value})
 			}
 		}
 	case current.Kind == yaml.SequenceNode && file.Kind == yaml.SequenceNode && len(current.Content) == len(file.Content):
