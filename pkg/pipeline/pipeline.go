@@ -631,9 +631,10 @@ type (
 )
 
 const (
-	MaterializationTypeNone  MaterializationType = ""
-	MaterializationTypeView  MaterializationType = "view"
-	MaterializationTypeTable MaterializationType = "table"
+	MaterializationTypeNone             MaterializationType = ""
+	MaterializationTypeView             MaterializationType = "view"
+	MaterializationTypeTable            MaterializationType = "table"
+	MaterializationTypeMaterializedView MaterializationType = "materialized_view"
 )
 
 type (
@@ -1385,8 +1386,20 @@ type BigQueryConfig struct {
 	PartitionExpirationDays *float64 `json:"partition_expiration_days,omitempty" yaml:"partition_expiration_days,omitempty" mapstructure:"partition_expiration_days"`
 	PartitionKeyImmutable   *bool    `json:"partition_key_immutable,omitempty" yaml:"partition_key_immutable,omitempty" mapstructure:"partition_key_immutable"`
 	// StorageURI and CloudResourceConnection only apply to Iceberg tables.
-	StorageURI              string `json:"storage_uri,omitempty" yaml:"storage_uri,omitempty" mapstructure:"storage_uri"`
-	CloudResourceConnection string `json:"cloud_resource_connection,omitempty" yaml:"cloud_resource_connection,omitempty" mapstructure:"cloud_resource_connection"`
+	StorageURI                    string              `json:"storage_uri,omitempty" yaml:"storage_uri,omitempty" mapstructure:"storage_uri"`
+	CloudResourceConnection       string              `json:"cloud_resource_connection,omitempty" yaml:"cloud_resource_connection,omitempty" mapstructure:"cloud_resource_connection"`
+	HoursToExpiration             *float64            `json:"hours_to_expiration,omitempty" yaml:"hours_to_expiration,omitempty" mapstructure:"hours_to_expiration"`
+	KMSKeyName                    string              `json:"kms_key_name,omitempty" yaml:"kms_key_name,omitempty" mapstructure:"kms_key_name"`
+	Labels                        map[string]string   `json:"labels,omitempty" yaml:"labels,omitempty" mapstructure:"labels"`
+	FriendlyName                  string              `json:"friendly_name,omitempty" yaml:"friendly_name,omitempty" mapstructure:"friendly_name"`
+	EnableRefresh                 *bool               `json:"enable_refresh,omitempty" yaml:"enable_refresh,omitempty" mapstructure:"enable_refresh"`
+	RefreshIntervalMinutes        *float64            `json:"refresh_interval_minutes,omitempty" yaml:"refresh_interval_minutes,omitempty" mapstructure:"refresh_interval_minutes"`
+	MaxStaleness                  string              `json:"max_staleness,omitempty" yaml:"max_staleness,omitempty" mapstructure:"max_staleness"`
+	AllowNonIncrementalDefinition *bool               `json:"allow_non_incremental_definition,omitempty" yaml:"allow_non_incremental_definition,omitempty" mapstructure:"allow_non_incremental_definition"`
+	MaximumBytesBilled            *int64              `json:"maximum_bytes_billed,omitempty" yaml:"maximum_bytes_billed,omitempty" mapstructure:"maximum_bytes_billed"`
+	Priority                      string              `json:"priority,omitempty" yaml:"priority,omitempty" mapstructure:"priority"`
+	JobLabels                     map[string]string   `json:"job_labels,omitempty" yaml:"job_labels,omitempty" mapstructure:"job_labels"`
+	Grants                        map[string][]string `json:"grants,omitempty" yaml:"grants,omitempty" mapstructure:"grants"`
 }
 
 func (b BigQueryConfig) MarshalJSON() ([]byte, error) {
@@ -1400,7 +1413,10 @@ func (b BigQueryConfig) MarshalJSON() ([]byte, error) {
 
 func (b BigQueryConfig) IsZero() bool {
 	return b.RequirePartitionFilter == nil && b.PartitionExpirationDays == nil && b.PartitionKeyImmutable == nil &&
-		b.StorageURI == "" && b.CloudResourceConnection == ""
+		b.StorageURI == "" && b.CloudResourceConnection == "" &&
+		b.HoursToExpiration == nil && b.KMSKeyName == "" && len(b.Labels) == 0 && b.FriendlyName == "" &&
+		b.EnableRefresh == nil && b.RefreshIntervalMinutes == nil && b.MaxStaleness == "" && b.AllowNonIncrementalDefinition == nil &&
+		b.MaximumBytesBilled == nil && b.Priority == "" && len(b.JobLabels) == 0 && len(b.Grants) == 0
 }
 
 type ClickHouseConfig struct {
@@ -2173,6 +2189,37 @@ func (a Asset) Persist(fs afero.Fs, pipeline ...*Pipeline) error {
 		if reflect.DeepEqual(a.BigQuery.PartitionKeyImmutable, defaults.BigQuery.PartitionKeyImmutable) {
 			a.BigQuery.PartitionKeyImmutable = nil
 		}
+		if reflect.DeepEqual(a.BigQuery.HoursToExpiration, defaults.BigQuery.HoursToExpiration) {
+			a.BigQuery.HoursToExpiration = nil
+		}
+		if a.BigQuery.KMSKeyName == defaults.BigQuery.KMSKeyName {
+			a.BigQuery.KMSKeyName = ""
+		}
+		if a.BigQuery.FriendlyName == defaults.BigQuery.FriendlyName {
+			a.BigQuery.FriendlyName = ""
+		}
+		if reflect.DeepEqual(a.BigQuery.EnableRefresh, defaults.BigQuery.EnableRefresh) {
+			a.BigQuery.EnableRefresh = nil
+		}
+		if reflect.DeepEqual(a.BigQuery.RefreshIntervalMinutes, defaults.BigQuery.RefreshIntervalMinutes) {
+			a.BigQuery.RefreshIntervalMinutes = nil
+		}
+		if a.BigQuery.MaxStaleness == defaults.BigQuery.MaxStaleness {
+			a.BigQuery.MaxStaleness = ""
+		}
+		if reflect.DeepEqual(a.BigQuery.AllowNonIncrementalDefinition, defaults.BigQuery.AllowNonIncrementalDefinition) {
+			a.BigQuery.AllowNonIncrementalDefinition = nil
+		}
+		if reflect.DeepEqual(a.BigQuery.MaximumBytesBilled, defaults.BigQuery.MaximumBytesBilled) {
+			a.BigQuery.MaximumBytesBilled = nil
+		}
+		if a.BigQuery.Priority == defaults.BigQuery.Priority {
+			a.BigQuery.Priority = ""
+		}
+		// Map defaults are merged per key, so strip inherited entries per key as well.
+		a.BigQuery.Labels = withoutDefaultEntries(a.BigQuery.Labels, defaults.BigQuery.Labels)
+		a.BigQuery.JobLabels = withoutDefaultEntries(a.BigQuery.JobLabels, defaults.BigQuery.JobLabels)
+		a.BigQuery.Grants = withoutDefaultEntries(a.BigQuery.Grants, defaults.BigQuery.Grants)
 	}
 
 	// Reuse the logic from PersistWithoutWriting
@@ -2189,6 +2236,25 @@ func (a Asset) Persist(fs afero.Fs, pipeline ...*Pipeline) error {
 	// Write the generated content to the file
 	filePath := a.ExecutableFile.Path
 	return afero.WriteFile(fs, filePath, content, 0o644)
+}
+
+// withoutDefaultEntries returns a copy of values without the entries that equal the
+// matching default entry. It returns nil when nothing remains. The input map is not modified.
+func withoutDefaultEntries[V any](values, defaults map[string]V) map[string]V {
+	if len(defaults) == 0 {
+		return values
+	}
+	filtered := make(map[string]V, len(values))
+	for key, value := range values {
+		if defaultValue, ok := defaults[key]; ok && reflect.DeepEqual(defaultValue, value) {
+			continue
+		}
+		filtered[key] = value
+	}
+	if len(filtered) == 0 {
+		return nil
+	}
+	return filtered
 }
 
 func (a *Asset) FormatContent() ([]byte, error) {
@@ -3756,6 +3822,69 @@ func mergeBigQueryDefaults(target *BigQueryConfig, defaults BigQueryConfig) {
 		target.CloudResourceConnection = defaults.CloudResourceConnection
 	}
 	// StorageURI isn't inherited: BigQuery rejects two Iceberg tables on the same folder.
+	if target.HoursToExpiration == nil && defaults.HoursToExpiration != nil {
+		value := *defaults.HoursToExpiration
+		target.HoursToExpiration = &value
+	}
+	if target.KMSKeyName == "" {
+		target.KMSKeyName = defaults.KMSKeyName
+	}
+	if target.FriendlyName == "" {
+		target.FriendlyName = defaults.FriendlyName
+	}
+	if target.EnableRefresh == nil && defaults.EnableRefresh != nil {
+		value := *defaults.EnableRefresh
+		target.EnableRefresh = &value
+	}
+	if target.RefreshIntervalMinutes == nil && defaults.RefreshIntervalMinutes != nil {
+		value := *defaults.RefreshIntervalMinutes
+		target.RefreshIntervalMinutes = &value
+	}
+	if target.MaxStaleness == "" {
+		target.MaxStaleness = defaults.MaxStaleness
+	}
+	if target.AllowNonIncrementalDefinition == nil && defaults.AllowNonIncrementalDefinition != nil {
+		value := *defaults.AllowNonIncrementalDefinition
+		target.AllowNonIncrementalDefinition = &value
+	}
+	if target.MaximumBytesBilled == nil && defaults.MaximumBytesBilled != nil {
+		value := *defaults.MaximumBytesBilled
+		target.MaximumBytesBilled = &value
+	}
+	if target.Priority == "" {
+		target.Priority = defaults.Priority
+	}
+	mergeStringMapDefaults(&target.Labels, defaults.Labels)
+	mergeStringMapDefaults(&target.JobLabels, defaults.JobLabels)
+	mergeStringSliceMapDefaults(&target.Grants, defaults.Grants)
+}
+
+func mergeStringMapDefaults(target *map[string]string, defaults map[string]string) {
+	if len(defaults) == 0 {
+		return
+	}
+	if *target == nil {
+		*target = make(map[string]string, len(defaults))
+	}
+	for key, value := range defaults {
+		if _, exists := (*target)[key]; !exists {
+			(*target)[key] = value
+		}
+	}
+}
+
+func mergeStringSliceMapDefaults(target *map[string][]string, defaults map[string][]string) {
+	if len(defaults) == 0 {
+		return
+	}
+	if *target == nil {
+		*target = make(map[string][]string, len(defaults))
+	}
+	for key, values := range defaults {
+		if _, exists := (*target)[key]; !exists {
+			(*target)[key] = append([]string(nil), values...)
+		}
+	}
 }
 
 func mergeClickHouseDefaults(target *ClickHouseConfig, defaults ClickHouseConfig) {
