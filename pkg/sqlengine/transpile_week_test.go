@@ -1,8 +1,10 @@
 package sqlengine
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestBigQueryWeekStartTranspile covers BigQuery's WEEK unit, which starts on Sunday, where
@@ -29,6 +31,9 @@ func TestBigQueryWeekStartTranspile(t *testing.T) {
 		// Snowflake's WEEK starts on Monday and is unchanged.
 		{"snowflake", "duckdb", "SELECT DATE_TRUNC('week', d) FROM t", "SELECT DATE_TRUNC('WEEK', d) FROM t"},
 		{"snowflake", "duckdb", "SELECT LAST_DAY(d, WEEK) FROM t", "SELECT CAST(d + INTERVAL ((7 - EXTRACT(DAYOFWEEK FROM d)) % 7) DAY AS DATE) FROM t"},
+		// DATE_TRUNC keeps a timestamp input's type: only a DATE result is cast back to DATE.
+		{"bigquery", "duckdb", "SELECT DATE_TRUNC(TIMESTAMP '2024-03-05 12:00:00+00', WEEK)", "SELECT DATE_TRUNC('WEEK', CAST('2024-03-05 12:00:00+00' AS TIMESTAMPTZ) + INTERVAL '1' DAY) + INTERVAL '-1' DAY"},
+		{"bigquery", "duckdb", "SELECT DATE_TRUNC(DATETIME '2024-03-05 12:00:00', WEEK)", "SELECT DATE_TRUNC('WEEK', CAST('2024-03-05 12:00:00' AS TIMESTAMP) + INTERVAL '1' DAY) + INTERVAL '-1' DAY"},
 		// BigQuery round trips keep the bare WEEK.
 		{"bigquery", "bigquery", "SELECT DATE_TRUNC(d, WEEK), TIMESTAMP_TRUNC(ts, WEEK), LAST_DAY(d, WEEK) FROM t", "SELECT DATE_TRUNC(d, WEEK), TIMESTAMP_TRUNC(ts, WEEK), LAST_DAY(d, WEEK) FROM t"},
 		{"bigquery", "bigquery", "SELECT DATE_TRUNC(d, WEEK(MONDAY)) FROM t", "SELECT DATE_TRUNC(d, WEEK(MONDAY)) FROM t"},
@@ -54,6 +59,41 @@ func TestBigQueryWeekStartTranspile(t *testing.T) {
 			if _, err := MustDialect(w).Generate(e, &GenerateOptions{UnsupportedLevel: &raise}); err == nil ||
 				!strings.Contains(err.Error(), "WEEK(SUNDAY) is not supported") {
 				t.Errorf("[bigquery -> %s] %s: got %v, want the Sunday week start reported", w, sql, err)
+			}
+		}
+	}
+}
+
+// TestSimplifyFoldsWeekTruncation covers constant folding of week truncation. A day that starts
+// its own week used to fold to the week before when the week starts on Sunday: with BigQuery's
+// Sunday week, Sunday 2024-03-03 became 2024-02-25. Expected dates are computed with time.
+func TestSimplifyFoldsWeekTruncation(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		dialect, unit string
+		start         time.Weekday
+	}{
+		{"bigquery", "WEEK", time.Sunday},
+		{"bigquery", "WEEK(SUNDAY)", time.Sunday},
+		{"duckdb", "WEEK", time.Monday},
+	} {
+		d := MustDialect(c.dialect)
+		for day := time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC); day.Day() <= 14; day = day.AddDate(0, 0, 1) {
+			sql := fmt.Sprintf("SELECT DATE_TRUNC(DATE '%s', %s)", day.Format(time.DateOnly), c.unit)
+			if c.dialect == "duckdb" {
+				sql = fmt.Sprintf("SELECT DATE_TRUNC('%s', DATE '%s')", c.unit, day.Format(time.DateOnly))
+			}
+			e, err := d.ParseOne(sql, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := d.Generate(Simplify(e, SimplifyOptions{Dialect: d}), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := day.AddDate(0, 0, -int((day.Weekday()-c.start+7)%7)).Format(time.DateOnly)
+			if strings.Contains(got, "DATE_TRUNC") || !strings.Contains(got, want) {
+				t.Errorf("[%s] %s: got %s, want the week starting %s", c.dialect, sql, got, want)
 			}
 		}
 	}

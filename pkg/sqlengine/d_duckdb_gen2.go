@@ -1128,7 +1128,10 @@ func duckdbDatetruncSQL(g *Generator, e *Expr) string {
 
 	var result string
 	if weekStart != 0 {
-		result = g.sql(duckdbBuildWeekTruncExpression(date, weekStart, true, true))
+		// The shifted truncation is a TIMESTAMP: cast it back to DATE unless the input is a
+		// timestamp, whose type DATE_TRUNC keeps.
+		isTimestamp := duckdbIsType(date, DataType_TEMPORAL_TYPES.Items()...) && !duckdbIsType(date, DT_DATE, DT_DATE32)
+		result = g.sql(duckdbBuildWeekTruncExpression(date, weekStart, true, !isTimestamp))
 	} else {
 		result = g.fn("DATE_TRUNC", unit, date)
 	}
