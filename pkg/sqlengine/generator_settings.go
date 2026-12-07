@@ -1,13 +1,17 @@
 package sqlengine
 
 type GeneratorData struct {
-	ALTER_SET_TYPE                               string
-	ALTER_SET_WRAPPED                            bool
-	ALTER_TABLE_INCLUDE_COLUMN_KEYWORD           bool
-	ARRAY_CONCAT_IS_VAR_LEN                      bool
-	ARRAY_SIZE_DIM_REQUIRED                      Tri
-	ARRAY_SIZE_NAME                              string
-	CAN_IMPLEMENT_ARRAY_ANY                      bool
+	ALTER_SET_TYPE                     string
+	ALTER_SET_WRAPPED                  bool
+	ALTER_TABLE_INCLUDE_COLUMN_KEYWORD bool
+	ARRAY_CONCAT_IS_VAR_LEN            bool
+	ARRAY_SIZE_DIM_REQUIRED            Tri
+	ARRAY_SIZE_NAME                    string
+	CAN_IMPLEMENT_ARRAY_ANY            bool
+	// CAST_TO_INT_ROUNDS: CAST(x AS <integer>) rounds x instead of truncating it.
+	CAST_TO_INT_ROUNDS bool
+	// SAFE_INT_DIVISION: native integer division returns NULL instead of failing on a zero divisor.
+	SAFE_INT_DIVISION                            bool
 	CAST_MAPPING                                 map[DType]string
 	CHAR_CAST_MAPPING                            map[DType]string
 	COLLATE_IS_FUNC                              bool
@@ -297,6 +301,7 @@ func generatorSettings_athena() *GeneratorData {
 		ARRAY_SIZE_DIM_REQUIRED:                      TriNone,
 		ARRAY_SIZE_NAME:                              "ARRAY_LENGTH",
 		CAN_IMPLEMENT_ARRAY_ANY:                      false,
+		CAST_TO_INT_ROUNDS:                           true,
 		COLLATE_IS_FUNC:                              false,
 		COMPUTED_COLUMN_WITH_TYPE:                    true,
 		COPY_HAS_INTO_KEYWORD:                        true,
@@ -432,6 +437,7 @@ func generatorSettings_bigquery() *GeneratorData {
 		ARRAY_SIZE_DIM_REQUIRED:                      TriNone,
 		ARRAY_SIZE_NAME:                              "ARRAY_LENGTH",
 		CAN_IMPLEMENT_ARRAY_ANY:                      true,
+		CAST_TO_INT_ROUNDS:                           true,
 		COLLATE_IS_FUNC:                              true,
 		COMPUTED_COLUMN_WITH_TYPE:                    true,
 		COPY_HAS_INTO_KEYWORD:                        true,
@@ -843,6 +849,7 @@ func generatorSettings_doris() *GeneratorData {
 		ARRAY_SIZE_DIM_REQUIRED:                      TriNone,
 		ARRAY_SIZE_NAME:                              "ARRAY_LENGTH",
 		CAN_IMPLEMENT_ARRAY_ANY:                      false,
+		CAST_TO_INT_ROUNDS:                           true,
 		CAST_MAPPING:                                 map[DType]string{},
 		CHAR_CAST_MAPPING:                            map[DType]string{DT_LONGTEXT: "CHAR", DT_LONGBLOB: "CHAR", DT_MEDIUMBLOB: "CHAR", DT_MEDIUMTEXT: "CHAR", DT_TEXT: "CHAR", DT_TINYBLOB: "CHAR", DT_TINYTEXT: "CHAR", DT_VARCHAR: "CHAR"},
 		COLLATE_IS_FUNC:                              false,
@@ -986,6 +993,8 @@ func generatorSettings_duckdb() *GeneratorData {
 		ARRAY_SIZE_DIM_REQUIRED:                      TriFalse,
 		ARRAY_SIZE_NAME:                              "ARRAY_LENGTH",
 		CAN_IMPLEMENT_ARRAY_ANY:                      true,
+		CAST_TO_INT_ROUNDS:                           true,
+		SAFE_INT_DIVISION:                            true,
 		COLLATE_IS_FUNC:                              false,
 		COMPUTED_COLUMN_WITH_TYPE:                    true,
 		COPY_HAS_INTO_KEYWORD:                        false,
@@ -1398,6 +1407,7 @@ func generatorSettings_mysql() *GeneratorData {
 		ARRAY_SIZE_DIM_REQUIRED:                      TriNone,
 		ARRAY_SIZE_NAME:                              "ARRAY_LENGTH",
 		CAN_IMPLEMENT_ARRAY_ANY:                      false,
+		CAST_TO_INT_ROUNDS:                           true,
 		CAST_MAPPING:                                 map[DType]string{DT_LONGTEXT: "CHAR", DT_LONGBLOB: "CHAR", DT_MEDIUMBLOB: "CHAR", DT_MEDIUMTEXT: "CHAR", DT_TEXT: "CHAR", DT_TINYBLOB: "CHAR", DT_TINYTEXT: "CHAR", DT_VARCHAR: "CHAR", DT_BIGINT: "SIGNED", DT_BOOLEAN: "SIGNED", DT_INT: "SIGNED", DT_SMALLINT: "SIGNED", DT_TINYINT: "SIGNED", DT_MEDIUMINT: "SIGNED", DT_UBIGINT: "UNSIGNED"},
 		CHAR_CAST_MAPPING:                            map[DType]string{DT_LONGTEXT: "CHAR", DT_LONGBLOB: "CHAR", DT_MEDIUMBLOB: "CHAR", DT_MEDIUMTEXT: "CHAR", DT_TEXT: "CHAR", DT_TINYBLOB: "CHAR", DT_TINYTEXT: "CHAR", DT_VARCHAR: "CHAR"},
 		COLLATE_IS_FUNC:                              false,
@@ -1541,6 +1551,7 @@ func generatorSettings_oracle() *GeneratorData {
 		ARRAY_SIZE_DIM_REQUIRED:                      TriNone,
 		ARRAY_SIZE_NAME:                              "ARRAY_LENGTH",
 		CAN_IMPLEMENT_ARRAY_ANY:                      false,
+		CAST_TO_INT_ROUNDS:                           true,
 		COLLATE_IS_FUNC:                              false,
 		COMPUTED_COLUMN_WITH_TYPE:                    true,
 		COPY_HAS_INTO_KEYWORD:                        true,
@@ -1811,6 +1822,7 @@ func generatorSettings_presto() *GeneratorData {
 		ARRAY_SIZE_DIM_REQUIRED:                      TriNone,
 		ARRAY_SIZE_NAME:                              "CARDINALITY",
 		CAN_IMPLEMENT_ARRAY_ANY:                      false,
+		CAST_TO_INT_ROUNDS:                           true,
 		COLLATE_IS_FUNC:                              false,
 		COMPUTED_COLUMN_WITH_TYPE:                    true,
 		COPY_HAS_INTO_KEYWORD:                        true,
@@ -1946,6 +1958,7 @@ func generatorSettings_redshift() *GeneratorData {
 		ARRAY_SIZE_DIM_REQUIRED:                      TriTrue,
 		ARRAY_SIZE_NAME:                              "ARRAY_LENGTH",
 		CAN_IMPLEMENT_ARRAY_ANY:                      false,
+		CAST_TO_INT_ROUNDS:                           true,
 		COLLATE_IS_FUNC:                              false,
 		COMPUTED_COLUMN_WITH_TYPE:                    true,
 		COPY_HAS_INTO_KEYWORD:                        false,
@@ -2081,6 +2094,7 @@ func generatorSettings_snowflake() *GeneratorData {
 		ARRAY_SIZE_DIM_REQUIRED:                      TriNone,
 		ARRAY_SIZE_NAME:                              "ARRAY_SIZE",
 		CAN_IMPLEMENT_ARRAY_ANY:                      false,
+		CAST_TO_INT_ROUNDS:                           true,
 		COLLATE_IS_FUNC:                              true,
 		COMPUTED_COLUMN_WITH_TYPE:                    true,
 		COPY_HAS_INTO_KEYWORD:                        true,
@@ -2769,6 +2783,7 @@ func generatorSettings_trino() *GeneratorData {
 		ARRAY_SIZE_DIM_REQUIRED:                      TriNone,
 		ARRAY_SIZE_NAME:                              "CARDINALITY",
 		CAN_IMPLEMENT_ARRAY_ANY:                      false,
+		CAST_TO_INT_ROUNDS:                           true,
 		COLLATE_IS_FUNC:                              false,
 		COMPUTED_COLUMN_WITH_TYPE:                    true,
 		COPY_HAS_INTO_KEYWORD:                        true,

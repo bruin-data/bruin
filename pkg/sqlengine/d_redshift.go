@@ -202,7 +202,7 @@ func customizeRedshiftGenerator(d *Dialect) {
 
 	T := G.TRANSFORMS
 
-	for _, k := range []Kind{KPivot, KParseJSON, KAnyValue, KLastDay, KSHA2, KGetbit, KRound, KTryCast} {
+	for _, k := range []Kind{KPivot, KParseJSON, KAnyValue, KLastDay, KSHA2, KGetbit, KIntDiv, KRound, KTryCast} {
 		delete(T, k)
 	}
 

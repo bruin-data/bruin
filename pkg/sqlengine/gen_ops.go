@@ -423,13 +423,17 @@ func (g *Generator) havingmaxSQL(expression *Expr) string {
 
 // intdivSQL renders integer division as CAST(a / b AS INT).
 func (g *Generator) intdivSQL(expression *Expr) string {
-	return g.sql(
-		New(
-			KCast,
-			"this", New(KDiv, "this", expression.This(), "expression", expression.Expression()),
-			"to", New(KDataType, "this", DT_INT),
-		),
-	)
+	return g.truncatedDivSQL(expression.This(), expression.Expression())
+}
+
+// truncatedDivSQL writes integer division as a cast of the quotient, which is truncated first
+// where the cast would round it: CAST(7 / 2 AS BIGINT) is 4 in Snowflake.
+func (g *Generator) truncatedDivSQL(this, divisor *Expr) string {
+	div := New(KDiv, "this", this, "expression", divisor)
+	if g.s.CAST_TO_INT_ROUNDS {
+		div = New(KTrunc, "this", div)
+	}
+	return g.sql(New(KCast, "this", div, "to", New(KDataType, "this", DT_BIGINT)))
 }
 
 // baseDpipeSQL renders || concatenation, or CONCAT over text casts for safe concatenation in
@@ -459,8 +463,17 @@ func (g *Generator) divSQL(expression *Expr) string {
 			l.Replace(genDCast(l.Copy(), DT_DOUBLE, nil))
 		}
 	} else if !g.d.S.TYPED_DIVISION && expression.ArgB("typed") {
-		if genDIsTypeSet(l, DataType_INTEGER_TYPES) && genDIsTypeSet(r, DataType_INTEGER_TYPES) {
-			return g.sql(genDCast(genDBinop(KDiv, l, r), DT_BIGINT, nil))
+		// An integer literal is an integer too: Postgres's 7 / 2 is 3.
+		isInt := func(e *Expr) bool { return e.IsInt() || genDIsTypeSet(e, DataType_INTEGER_TYPES) }
+		if isInt(l) && isInt(r) {
+			// Native integer division depends on the target's operand types, which may differ
+			// from the source's (FLOOR(int) is DOUBLE in DuckDB), unless the operands are integer
+			// literals or casts.
+			if (l.IsInt() || l.IsA(KCast)) && (r.IsInt() || r.IsA(KCast)) &&
+				(expression.ArgB("safe") || !g.s.SAFE_INT_DIVISION) {
+				return g.sql(New(KIntDiv, "this", l, "expression", r))
+			}
+			return g.truncatedDivSQL(l, r)
 		}
 	}
 
