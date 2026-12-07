@@ -847,12 +847,55 @@ func PatchAsset() *cli.Command {
 	}
 }
 
-func patchContextForAsset(ctx context.Context, assetPath string, asset *pipeline.Asset, body []byte, variantName string) (pipeline.JSONPatchContext, error) {
+func jsonPatchHasUpstreams(body []byte) bool {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(body, &raw); err != nil {
-		return pipeline.JSONPatchContext{}, nil
+		return false
 	}
-	if _, hasUpstreams := raw["upstreams"]; !hasUpstreams {
+	_, hasUpstreams := raw["upstreams"]
+	return hasUpstreams
+}
+
+func findRawPipelineForAsset(assetPath string) (string, string, *pipeline.Pipeline, bool) {
+	absoluteAssetPath, err := filepath.Abs(assetPath)
+	if err != nil {
+		return "", "", nil, false
+	}
+	pipelinePath, err := path.GetPipelineRootFromTask(absoluteAssetPath, PipelineDefinitionFiles)
+	if err != nil {
+		return "", "", nil, false
+	}
+	pipelineDefinitionPath, err := getPipelineDefinitionFullPath(pipelinePath)
+	if err != nil {
+		return "", "", nil, false
+	}
+	rawPipe, err := pipeline.PipelineFromPath(pipelineDefinitionPath, afero.NewOsFs())
+	if err != nil {
+		return "", "", nil, false
+	}
+	return absoluteAssetPath, pipelineDefinitionPath, rawPipe, true
+}
+
+func inferredUpstreamsForNonVariant(ctx context.Context, pipelineDefinitionPath, absoluteAssetPath string) ([]pipeline.Upstream, bool) {
+	foundPipeline, err := DefaultPipelineBuilder.CreatePipelineFromPath(ctx, pipelineDefinitionPath, pipeline.WithMutate())
+	if err != nil || foundPipeline == nil {
+		return nil, false
+	}
+	graphAsset := foundPipeline.GetAssetByPath(absoluteAssetPath)
+	if graphAsset == nil {
+		return nil, false
+	}
+	var inferred []pipeline.Upstream
+	for _, u := range graphAsset.Upstreams {
+		if u.Implicit {
+			inferred = append(inferred, u)
+		}
+	}
+	return inferred, true
+}
+
+func patchContextForAsset(ctx context.Context, assetPath string, asset *pipeline.Asset, body []byte, variantName string) (pipeline.JSONPatchContext, error) {
+	if !jsonPatchHasUpstreams(body) {
 		return pipeline.JSONPatchContext{}, nil
 	}
 
@@ -868,20 +911,8 @@ func patchContextForAsset(ctx context.Context, assetPath string, asset *pipeline
 	}
 
 	fallback := pipeline.JSONPatchContext{DefaultUpstreams: baseDefaults}
-	absoluteAssetPath, err := filepath.Abs(assetPath)
-	if err != nil {
-		return fallback, nil
-	}
-	pipelinePath, err := path.GetPipelineRootFromTask(absoluteAssetPath, PipelineDefinitionFiles)
-	if err != nil {
-		return fallback, nil
-	}
-	pipelineDefinitionPath, err := getPipelineDefinitionFullPath(pipelinePath)
-	if err != nil {
-		return fallback, nil
-	}
-	rawPipe, err := pipeline.PipelineFromPath(pipelineDefinitionPath, afero.NewOsFs())
-	if err != nil {
+	absoluteAssetPath, pipelineDefinitionPath, rawPipe, ok := findRawPipelineForAsset(assetPath)
+	if !ok {
 		return fallback, nil
 	}
 
@@ -898,23 +929,12 @@ func patchContextForAsset(ctx context.Context, assetPath string, asset *pipeline
 			defaults = append(defaults, rawPipe.DefaultValues.Upstreams...)
 		}
 		patchCtx := pipeline.JSONPatchContext{DefaultUpstreams: defaults}
-		if !needsInference {
-			return patchCtx, nil
-		}
-		foundPipeline, loadErr := DefaultPipelineBuilder.CreatePipelineFromPath(ctx, pipelineDefinitionPath, pipeline.WithMutate())
-		if loadErr != nil || foundPipeline == nil {
-			return patchCtx, nil
-		}
-		graphAsset := foundPipeline.GetAssetByPath(absoluteAssetPath)
-		if graphAsset == nil {
-			return patchCtx, nil
-		}
-		for _, u := range graphAsset.Upstreams {
-			if u.Implicit {
-				patchCtx.InferredUpstreams = append(patchCtx.InferredUpstreams, u)
+		if needsInference {
+			if inferred, ok := inferredUpstreamsForNonVariant(ctx, pipelineDefinitionPath, absoluteAssetPath); ok {
+				patchCtx.InferredUpstreams = inferred
+				patchCtx.HasInferredSet = true
 			}
 		}
-		patchCtx.HasInferredSet = true
 		return patchCtx, nil
 	}
 
