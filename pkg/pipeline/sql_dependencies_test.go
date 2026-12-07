@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -94,4 +95,29 @@ func TestUpstreamsOnlyPatchDeclaresSentImplicitEntries(t *testing.T) {
 			require.YAMLEq(t, tc.want, string(data))
 		})
 	}
+}
+
+func TestInferSQLDependenciesHandlesPreExistingDeclaredCycles(t *testing.T) {
+	t.Parallel()
+	raw := &Asset{Name: "raw", Type: AssetTypeEmpty}
+	view := &Asset{
+		Name:           "control_view",
+		Type:           AssetTypeDuckDBQuery,
+		ExecutableFile: ExecutableFile{Path: "control_view.sql", Content: "SELECT * FROM raw JOIN cyc_b ON true"},
+	}
+	cycA := &Asset{
+		Name:      "cyc_a",
+		Type:      AssetTypeEmpty,
+		Upstreams: []Upstream{{Type: selectorAssetDependencyType, Value: "control_view"}, {Type: selectorAssetDependencyType, Value: "cyc_b"}},
+	}
+	cycB := &Asset{
+		Name:      "cyc_b",
+		Type:      AssetTypeEmpty,
+		Upstreams: []Upstream{{Type: selectorAssetDependencyType, Value: "cyc_a"}},
+	}
+	p := &Pipeline{Assets: []*Asset{raw, view, cycA, cycB}}
+	(&Builder{}).inferSQLDependencies(context.Background(), p)
+	require.Len(t, view.Upstreams, 1)
+	require.Equal(t, "raw", view.Upstreams[0].Value)
+	require.True(t, view.Upstreams[0].Implicit)
 }
