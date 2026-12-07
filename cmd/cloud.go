@@ -439,11 +439,12 @@ func cloudTeamsRoles() *cli.Command {
 func cloudTeamsMembers() *cli.Command {
 	return &cli.Command{
 		Name:  "members",
-		Usage: "List the team's members and their roles (read-only; needs a personal API token)",
+		Usage: "List the team's members and their roles (needs a personal API token)",
 		Flags: []cli.Flag{
 			apiKeyFlag(),
 			outputFlag(),
 		},
+		Commands: []*cli.Command{cloudTeamsMembersAdd()},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			defer RecoverFromPanic()
 			output := c.String("output")
@@ -473,6 +474,64 @@ func cloudTeamsMembers() *cli.Command {
 				t.AppendRow(table.Row{m.ID, m.Name, m.Email, derefString(m.RoleName), groupRolesText(m.GroupRoles), m.BruinEmployee, derefString(m.ExpiresAt)})
 			}
 			t.Render()
+			return nil
+		},
+	}
+}
+
+func cloudTeamsMembersAdd() *cli.Command {
+	return &cli.Command{
+		Name:  "add",
+		Usage: "Add people to the team with a role and, optionally, groups (needs a personal API token with team:member:manage)",
+		Flags: []cli.Flag{
+			apiKeyFlag(),
+			outputFlag(),
+			&cli.StringSliceFlag{Name: "email", Usage: "email address to add (repeat for more, up to 50); people without a Bruin account get an email to set their password", Required: true},
+			&cli.StringFlag{Name: "role", Usage: "team role key (see: bruin cloud teams roles)", Required: true},
+			&cli.IntSliceFlag{Name: "group-id", Usage: "group to put them in (see: bruin cloud teams groups list; repeat for more)"},
+			&cli.IntFlag{Name: "expires-in-days", Usage: "remove their access after this many days"},
+		},
+		Action: func(ctx context.Context, c *cli.Command) error {
+			defer RecoverFromPanic()
+			output := c.String("output")
+
+			body := map[string]any{"emails": c.StringSlice("email"), "role": c.String("role")}
+			if c.IsSet("group-id") {
+				body["groups"] = c.IntSlice("group-id")
+			}
+			if c.IsSet("expires-in-days") {
+				body["expires_in_days"] = c.Int("expires-in-days")
+			}
+
+			client, err := newCloudClient(c)
+			if err != nil {
+				printError(err, output, "Failed to create API client")
+				return cli.Exit("", 1)
+			}
+			result, err := client.AddTeamMembers(ctx, body)
+			if err != nil {
+				printError(err, output, "Failed to add members")
+				return cli.Exit("", 1)
+			}
+
+			if output == "json" {
+				data, _ := json.MarshalIndent(result, "", "  ")
+				fmt.Println(string(data))
+			} else {
+				if len(result.Added) > 0 {
+					successPrinter.Printf("Added %s.\n", strings.Join(result.Added, ", "))
+				}
+				for _, f := range result.Failed {
+					errorPrinter.Printf("Not added %s: %s\n", f.Email, f.Message)
+				}
+				for _, f := range result.NotGrouped {
+					warningPrinter.Printf("Added %s but not to the groups: %s\n", f.Email, f.Message)
+				}
+			}
+			// Partial success still exits 1, so scripts notice who was left out.
+			if len(result.Failed) > 0 || len(result.NotGrouped) > 0 {
+				return cli.Exit("", 1)
+			}
 			return nil
 		},
 	}

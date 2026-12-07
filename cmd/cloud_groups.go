@@ -139,6 +139,8 @@ func cloudTeamsGroupsUpdate() *cli.Command {
 			&cli.StringFlag{Name: "name", Usage: "new group name"},
 			groupMemberFlag("email of a team member; replaces the whole member list (repeat for more)"),
 			&cli.BoolFlag{Name: "clear-members", Usage: "take everyone out of the group"},
+			&cli.StringSliceFlag{Name: "add-member", Usage: "email of a team member to add, keeping everyone else (repeat for more)"},
+			&cli.StringSliceFlag{Name: "remove-member", Usage: "email of a member to take out, keeping everyone else (repeat for more)"},
 			&cli.StringFlag{Name: "role", Usage: "new team role key for the group"},
 			&cli.BoolFlag{Name: "no-role", Usage: "take the group's team role away"},
 		},
@@ -153,6 +155,10 @@ func cloudTeamsGroupsUpdate() *cli.Command {
 			}
 			if c.IsSet("member") && c.Bool("clear-members") {
 				printError(errors.New("use either --member or --clear-members"), output, "Invalid flags")
+				return cli.Exit("", 1)
+			}
+			if (c.IsSet("member") || c.Bool("clear-members")) && (c.IsSet("add-member") || c.IsSet("remove-member")) {
+				printError(errors.New("use --add-member/--remove-member or --member/--clear-members, not both"), output, "Invalid flags")
 				return cli.Exit("", 1)
 			}
 			if c.IsSet("role") && c.Bool("no-role") {
@@ -175,6 +181,12 @@ func cloudTeamsGroupsUpdate() *cli.Command {
 			if c.Bool("clear-members") {
 				changes["members"] = []string{}
 			}
+			if c.IsSet("add-member") {
+				changes["add_members"] = c.StringSlice("add-member")
+			}
+			if c.IsSet("remove-member") {
+				changes["remove_members"] = c.StringSlice("remove-member")
+			}
 			if c.IsSet("role") {
 				changes["role"] = c.String("role")
 			}
@@ -182,7 +194,7 @@ func cloudTeamsGroupsUpdate() *cli.Command {
 				changes["role"] = nil
 			}
 			if len(changes) == 0 {
-				printError(errors.New("nothing to change: pass --name, --member, --clear-members, --role or --no-role"), output, "Nothing to change")
+				printError(errors.New("nothing to change: pass --name, --member, --clear-members, --add-member, --remove-member, --role or --no-role"), output, "Nothing to change")
 				return cli.Exit("", 1)
 			}
 			return saveGroup(ctx, c, output, id, changes, "Updated")
