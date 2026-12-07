@@ -66,6 +66,11 @@ func TestADBCDriverMigration(t *testing.T) {
 			require.NoError(t, os.RemoveAll(old))
 			lock := filepath.Join(home, "new home", homeMigrationLock)
 			require.NoError(t, os.Chmod(lock, 0))
+			// Root ignores file modes; only then can the lock still be opened.
+			if os.Geteuid() != 0 {
+				_, err = os.Open(lock)
+				require.ErrorIs(t, err, os.ErrPermission)
+			}
 			_, err = EnsureADBCDriverConfig("duckdb")
 			require.NoError(t, err, "a migrated driver must not need the shared lock")
 			require.NoError(t, os.Chmod(lock, 0o600))
