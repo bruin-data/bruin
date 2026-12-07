@@ -8,8 +8,7 @@ import (
 // TestGeneratorWarnings covers the unsupported-feature messages of a transpile at the default
 // ErrorLevelWarn. They used to be dropped, so a BigQuery PIVOT written for Postgres vanished from
 // the query with no sign anything was lost. They now go to Logger and are returned by Warnings.
-// The test replaces the package Logger, so it does not run in parallel.
-func TestGeneratorWarnings(t *testing.T) {
+func TestGeneratorWarnings(t *testing.T) { //nolint:paralleltest // Replaces the package Logger.
 	var logged []string
 	defer func(prev func(string)) { Logger = prev }(Logger)
 	Logger = func(msg string) { logged = append(logged, msg) }
