@@ -354,3 +354,27 @@ func TestSQLInferenceSkipsCycleWithDeclaredDependencies(t *testing.T) {
 	require.Equal(t, []*pipeline.Asset{pl.GetAssetByName("floor"), raw}, pl.GetAssetByName("mid").GetFullUpstream())
 	require.Equal(t, []*pipeline.Asset{pl.GetAssetByName("mid"), pl.GetAssetByName("floor"), raw}, pl.GetAssetByName("snapshot").GetFullUpstream())
 }
+
+func TestSQLInferenceDoesNotSkipSymbolicDeclaredReverseEdge(t *testing.T) {
+	t.Parallel()
+	dir, builder := sqlDependencyPipeline(t, map[string]string{
+		"pipeline.yml": "name: deps\ndefault:\n  type: duckdb.sql",
+		"assets/a.sql": "-- @bruin.name: a\nSELECT * FROM b",
+		"assets/b.sql": "/* @bruin\nname: b\ndepends:\n  - asset: a\n    mode: symbolic\n@bruin */\nSELECT 1",
+	})
+	pl, err := builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithMutate())
+	require.NoError(t, err)
+
+	a, b := pl.GetAssetByName("a"), pl.GetAssetByName("b")
+	require.Equal(t, []*pipeline.Asset{b}, a.GetUpstream())
+
+	instances := map[string]scheduler.TaskInstance{}
+	for _, i := range scheduler.NewScheduler(nil, pl, "test").GetTaskInstances() {
+		instances[i.GetHumanID()] = i
+	}
+	require.Equal(t, []scheduler.TaskInstance{instances["b"]}, instances["a"].GetUpstream())
+
+	issues, err := lint.EnsurePipelineHasNoCycles(t.Context(), pl)
+	require.NoError(t, err)
+	require.Len(t, issues, 1)
+}
