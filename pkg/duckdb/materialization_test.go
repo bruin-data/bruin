@@ -78,6 +78,18 @@ COMMIT;`,
 			want:  "INSERT INTO my.asset BY NAME\nSELECT \\* FROM \\(\nSELECT 1\n\\)",
 		},
 		{
+			name: "append drops a semicolon followed by a comment",
+			task: &pipeline.Asset{
+				Name: "my.asset",
+				Materialization: pipeline.Materialization{
+					Type:     pipeline.MaterializationTypeTable,
+					Strategy: pipeline.MaterializationStrategyAppend,
+				},
+			},
+			query: "SELECT 1 AS id; -- note",
+			want:  "INSERT INTO my.asset BY NAME\nSELECT \\* FROM \\(\nSELECT 1 AS id -- note\n\\)",
+		},
+		{
 			name: "incremental strategies require the incremental_key to be set",
 			task: &pipeline.Asset{
 				Name: "my.asset",

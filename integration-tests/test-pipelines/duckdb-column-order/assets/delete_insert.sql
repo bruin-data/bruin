@@ -7,6 +7,4 @@ materialization:
   incremental_key: id
 @bruin */
 
-SELECT 1 AS id, 'Paris' AS city, 'France' AS country
-UNION ALL
-SELECT 2 AS id, 'Lyon' AS city, 'France' AS country
+SELECT 3 AS id, 'Oslo' AS city, 'Norway' AS country, 'NO' AS country_code

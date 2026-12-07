@@ -2313,11 +2313,12 @@ func duckDBColumnOrderWorkflow(binary, currentFolder string) e2e.Workflow {
 		steps = append(steps, check("v3", table, "v3_"+table))
 	}
 
-	// A column the table doesn't have fails the run and leaves the tables as they were.
-	steps = append(steps, useAssets("v4_unknown_column"), run("v4_unknown_column", "2024-01-04", 1))
-	steps = append(steps, check("v4", "append", "v3_append"), check("v4", "delete_insert", "v3_delete_insert"))
-
-	steps = append(steps, useAssets("v1_initial"))
+	// A column the table doesn't have fails the run and leaves the tables as they were. The run
+	// date and ids match existing rows, so a delete that wasn't rolled back would show up.
+	steps = append(steps, useAssets("v4_unknown_column"), run("v4_unknown_column", "2024-01-03", 1))
+	for _, table := range positionalTables {
+		steps = append(steps, check("v4", table, "v3_"+table))
+	}
 
 	return e2e.Workflow{Name: "duckdb_column_order", Steps: steps}
 }

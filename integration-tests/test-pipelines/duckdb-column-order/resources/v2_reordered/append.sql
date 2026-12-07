@@ -6,4 +6,4 @@ materialization:
   strategy: append
 @bruin */
 
-SELECT 2 AS id, 'Germany' AS country, 'Berlin' AS city
+SELECT 2 AS id, 'Germany' AS country, 'Berlin' AS city; -- a comment after the semicolon

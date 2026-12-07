@@ -6,4 +6,4 @@ materialization:
   strategy: truncate+insert
 @bruin */
 
-SELECT 1 AS id, 'Paris' AS city, 'France' AS country
+SELECT 4 AS id, 'Oslo' AS city, 'NO' AS country_code

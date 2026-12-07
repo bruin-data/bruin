@@ -7,4 +7,4 @@ materialization:
   incremental_key: id
 @bruin */
 
-SELECT 4 AS id, 'Oslo' AS city, 'Norway' AS country, 'NO' AS country_code
+SELECT 3 AS id, 'Oslo' AS city, 'Norway' AS country, 'NO' AS country_code

@@ -6,4 +6,4 @@ materialization:
   strategy: append
 @bruin */
 
-SELECT 1 AS id, 'Paris' AS city, 'France' AS country
+SELECT 4 AS id, 'Oslo' AS city, 'Norway' AS cntry

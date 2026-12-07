@@ -8,4 +8,4 @@ materialization:
   time_granularity: date
 @bruin */
 
-SELECT DATE '2024-01-01' AS dt, 'Paris' AS city, 'France' AS country
+SELECT DATE '2024-01-03' AS dt, 'Oslo' AS city, 'NO' AS country_code
