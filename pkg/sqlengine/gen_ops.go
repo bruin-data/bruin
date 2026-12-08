@@ -774,8 +774,29 @@ func (g *Generator) baseFormatTime(expression *Expr, inverseTimeMapping map[stri
 		// formatTime builds a trie from the mapping when given nil.
 		tr = nil
 	}
-	s, _ := formatTime(g.sqlKey(expression, "format"), mapping, tr)
+	format := g.sqlKey(expression, "format")
+	for _, token := range fractionTokens {
+		if strings.Contains(format, token) && !mappingHasToken(mapping, token) {
+			// The target has no token for this precision: show microseconds instead.
+			g.unsupported(fmt.Sprintf("%s has no format for %s fractional digits; using microseconds", g.d.ClassName, strings.TrimPrefix(token, "%f_")))
+			format = strings.ReplaceAll(format, token, "%f")
+		}
+	}
+	s, _ := formatTime(format, mapping, tr)
 	return s
+}
+
+// fractionTokens are the internal format tokens for fractional seconds of a set precision; "%f"
+// is microseconds.
+var fractionTokens = []string{"%f_zero", "%f_one", "%f_two", "%f_three", "%f_four", "%f_five", "%f_seven", "%f_eight", "%f_nine"}
+
+func mappingHasToken(mapping map[string]string, token string) bool {
+	for k := range mapping {
+		if strings.Contains(k, token) {
+			return true
+		}
+	}
+	return false
 }
 
 // genDUnsupportedArgs reports each set argument of args as unsupported for the target dialect.
