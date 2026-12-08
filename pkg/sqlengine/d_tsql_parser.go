@@ -958,6 +958,11 @@ func tsqlParseTable(p *Parser, schema bool, joins bool, aliasTokens *TokenSet, p
 func tsqlParseCreate(p *Parser) *Expr {
 	create := p.baseParseCreate()
 
+	// CREATE PROCEDURE p AS BEGIN TRY ...: the body is the TRY block, which writes its own BEGIN.
+	if create.IsA(KCreate) && create.ArgB("begin") && create.Expression().ArgB("try") {
+		create.Set("begin", nil)
+	}
+
 	if create.IsA(KCreate) {
 		var table *Expr
 		if create.This().IsA(KSchema) {
@@ -1032,6 +1037,10 @@ func tsqlParseBlock(p *Parser) *Expr {
 	}
 	if !consumed {
 		p.advance(1)
+	}
+	if p.matchTextSeq("TRY") {
+		// The block writes its own BEGIN TRY; tsqlParseCreate drops the CREATE's BEGIN.
+		return tsqlParseTryCatch(p)
 	}
 	return tsqlParseBlockBody(p, !consumed)
 }

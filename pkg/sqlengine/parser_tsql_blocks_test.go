@@ -43,6 +43,12 @@ func TestTSQLBlocks(t *testing.T) {
 			"CREATE PROCEDURE p AS BEGIN BEGIN TRY BEGIN TRAN; DELETE FROM t; COMMIT END TRY BEGIN CATCH IF @@TRANCOUNT > 0 ROLLBACK; THROW 50001, 'x', 1 END CATCH END",
 			"CREATE PROCEDURE p AS BEGIN BEGIN TRY BEGIN TRANSACTION; DELETE FROM t; COMMIT TRANSACTION; END TRY BEGIN CATCH IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION; THROW 50001, 'x', 1; END CATCH; END",
 		},
+		// A procedure or IF body may be the TRY block itself.
+		{
+			"CREATE PROCEDURE p AS BEGIN TRY INSERT INTO t SELECT * FROM u END TRY BEGIN CATCH INSERT INTO log VALUES (1) END CATCH",
+			"CREATE PROCEDURE p AS BEGIN TRY INSERT INTO t SELECT * FROM u; END TRY BEGIN CATCH INSERT INTO log VALUES (1); END CATCH",
+		},
+		{"IF @x = 1 BEGIN TRY DELETE FROM t END TRY BEGIN CATCH SELECT 2 END CATCH ELSE SELECT 3", "IF @x = 1 BEGIN TRY DELETE FROM t; END TRY BEGIN CATCH SELECT 2; END CATCH ELSE SELECT 3"},
 		// COMMIT and ROLLBACK take no END as their transaction name.
 		{"BEGIN COMMIT END", "BEGIN COMMIT TRANSACTION; END"},
 		{"BEGIN ROLLBACK TRAN t1 END", "BEGIN ROLLBACK TRANSACTION t1; END"},
@@ -164,5 +170,15 @@ func TestTSQLBlocks(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: got %v, want an error containing %q", sql, err, want)
 		}
+	}
+
+	// A dialect without TRY ... CATCH reports that it drops the handler.
+	tryBlock, err := MustDialect("tsql").ParseOne("BEGIN TRY SELECT 1 END TRY BEGIN CATCH SELECT 2 END CATCH", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raise := ErrorLevelRaise
+	if _, err := MustDialect("postgres").Generate(tryBlock, &GenerateOptions{UnsupportedLevel: &raise}); err == nil {
+		t.Error("postgres: TRY ... CATCH generated without an unsupported error")
 	}
 }
