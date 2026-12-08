@@ -73,8 +73,10 @@ func TestGenerateVerify(t *testing.T) {
 		{"snowflake", "tsql", "SELECT COUNT_IF(DISTINCT c) FROM t", "The generated SQL does not parse as TSQL: Required keyword: 'true' missing for If (line 1, column 37)"},
 		// BigQuery has no stages, so the output parses only as an opaque Command.
 		{"snowflake", "bigquery", "CREATE OR REPLACE STAGE s", "The generated SQL parses as BigQuery only as an unparsed command"},
-		// Athena hands the statement to its Hive generator, which verifies with the Hive parser.
-		{"snowflake", "athena", "CREATE OR REPLACE STAGE s", "The generated SQL parses as Hive only as an unparsed command"},
+		// Athena writes the statement with its Hive or Trino generator and verifies it with its own
+		// parser, which reads Athena-only syntax.
+		{"snowflake", "athena", "CREATE OR REPLACE STAGE s", "The generated SQL parses as Athena only as an unparsed command"},
+		{"athena", "athena", "CREATE TABLE t WITH (format='PARQUET') AS USING EXTERNAL FUNCTION f(x VARCHAR) RETURNS VARCHAR LAMBDA 'l' SELECT f('a') AS b", ""},
 		// Valid output reports nothing.
 		{"duckdb", "postgres", "SELECT a, d + INTERVAL 1 DAY FROM t WHERE b > 1", ""},
 		{"bigquery", "snowflake", "SELECT DATE_TRUNC(d, MONTH) FROM t", ""},

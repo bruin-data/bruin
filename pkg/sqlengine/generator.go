@@ -81,6 +81,9 @@ type Generator struct {
 	maxTextWidth       int
 	comments           bool
 	verify             bool
+	// verifyDialect parses the output for verify when it is not the generator's own dialect, as
+	// for Athena, which writes SQL with a Trino or Hive generator.
+	verifyDialect *Dialect
 
 	unsupportedMessages []string
 
@@ -238,14 +241,18 @@ func (g *Generator) baseGenerate(e *Expr, copy bool) string {
 // verifyOutput reports sql when the target dialect cannot parse it, or parses it only as an
 // opaque Command although e is a parsed statement. Either means the SQL is not valid there.
 func (g *Generator) verifyOutput(e *Expr, sql string) {
-	stmts, err := g.d.Parse(sql, nil)
+	d := g.d
+	if g.verifyDialect != nil {
+		d = g.verifyDialect
+	}
+	stmts, err := d.Parse(sql, nil)
 	if err != nil {
 		reason := err.Error()
 		var pe *ParseError
 		if errors.As(err, &pe) && len(pe.Errors) > 0 {
 			reason = fmt.Sprintf("%s (line %d, column %d)", pe.Errors[0].Description, pe.Errors[0].Line, pe.Errors[0].Col)
 		}
-		g.unsupported(fmt.Sprintf("The generated SQL does not parse as %s: %s", g.d.ClassName, reason))
+		g.unsupported(fmt.Sprintf("The generated SQL does not parse as %s: %s", d.ClassName, reason))
 		return
 	}
 	if e.IsA(KCommand) {
@@ -253,7 +260,7 @@ func (g *Generator) verifyOutput(e *Expr, sql string) {
 	}
 	for _, s := range stmts {
 		if s != nil && s.IsA(KCommand) {
-			g.unsupported(fmt.Sprintf("The generated SQL parses as %s only as an unparsed command", g.d.ClassName))
+			g.unsupported(fmt.Sprintf("The generated SQL parses as %s only as an unparsed command", d.ClassName))
 			return
 		}
 	}

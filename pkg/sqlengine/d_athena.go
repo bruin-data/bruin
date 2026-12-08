@@ -239,5 +239,6 @@ func athenaSubGenerator(g *Generator, target *Dialect) *Generator {
 		NoComments:         !g.comments,
 		Verify:             g.verify,
 	})
+	sub.verifyDialect = g.d
 	return sub
 }
