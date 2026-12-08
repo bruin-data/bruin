@@ -199,6 +199,27 @@ With `-o json`, each vault has an `id`, a `name` and the `uri` to use in `bruin_
 [{"id":"q2w3e4","name":"Private","uri":"op://Private"}]
 ```
 
+### Create a vault
+
+To create a vault for your connections' items:
+
+```bash
+bruin connections vaults create --name "Bruin Demo"
+```
+
+```
+Created the vault 'Bruin Demo'. Link connections to its items with op://Bruin Demo/<item>.
+Only you can open it for now; share it with your team in the provider.
+```
+
+With `-o json`, it prints the new vault like `bruin connections vaults -o json` does: `{"id":"...","name":"Bruin Demo","uri":"op://Bruin Demo"}`. Links name the vault, so the name can't contain `/` or start with `-`, and Bruin refuses a name another vault already has. The command runs `op vault create`, so 1Password may ask you to approve access, and on a business account you need permission to create vaults. Who else can open the vault is managed in 1Password.
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--name`, `-n` | str | - | The name of the vault. |
+| `--provider` | str | `op` | The vault provider. `op` (1Password) is the only one so far. |
+| `--output`, `-o` | str | `plain` | Output format: `plain` or `json`. |
+
 ## Move a Connection to a Vault
 
 To move a connection's settings into a new 1Password item and link the connection to it:
