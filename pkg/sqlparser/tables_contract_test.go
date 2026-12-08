@@ -56,6 +56,11 @@ func TestUsedTablesContractPlatformFeatures(t *testing.T) {
 		{"unnest", "bigquery", "SELECT e.id, x.sku FROM `proj.raw.events` e, UNNEST(e.items) x", []string{"proj.raw.events"}},
 		{"wildcard", "bigquery", "SELECT * FROM `proj.raw.events_*` WHERE _TABLE_SUFFIX > '20240101'", []string{"proj.raw.events_*"}},
 		{"snapshot", "bigquery", "SELECT * FROM `proj.raw.events` FOR SYSTEM_TIME AS OF TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 1 DAY)", []string{"proj.raw.events"}},
+		// BigQuery scripts: every branch and every statement after a block counts.
+		{"script if else", "bigquery", "IF x > 1 THEN SELECT * FROM a.t1; ELSEIF x = 0 THEN SELECT * FROM a.t2; ELSE INSERT INTO a.t3 SELECT * FROM a.t4; END IF; SELECT * FROM a.t5", []string{"a.t1", "a.t2", "a.t3", "a.t4", "a.t5"}},
+		{"script loop", "bigquery", "LOOP INSERT INTO a.t SELECT * FROM a.s; IF TRUE THEN BREAK; END IF; END LOOP; SELECT * FROM a.u", []string{"a.s", "a.t", "a.u"}},
+		{"script exception handler", "bigquery", "BEGIN INSERT INTO a.t SELECT * FROM a.s; EXCEPTION WHEN ERROR THEN INSERT INTO a.log SELECT @@error.message; END", []string{"a.log", "a.s", "a.t"}},
+		{"procedure body", "bigquery", "CREATE PROCEDURE a.p() BEGIN DECLARE y INT64; INSERT INTO a.t SELECT * FROM a.s; END; SELECT * FROM a.u", []string{"a.p", "a.s", "a.t", "a.u"}},
 		// Function names (or empty names) are currently reported as tables; the
 		// string containing the remote SQL is not parsed recursively.
 		{"external query function", "bigquery", "SELECT * FROM EXTERNAL_QUERY('proj.us.connection', 'SELECT * FROM remote_table')", []string{"EXTERNAL_QUERY"}},

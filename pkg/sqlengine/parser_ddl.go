@@ -135,7 +135,7 @@ func (p *Parser) baseParseBlock() *Expr {
 	))
 }
 
-func (p *Parser) parseWhileblock() *Expr {
+func (p *Parser) baseParseWhileblock() *Expr {
 	return p.expression(New(KWhileBlock, "this", p.parseCondition(), "body", p.parseBlock()))
 }
 
