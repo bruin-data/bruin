@@ -71,6 +71,8 @@ func TestGenerateVerify(t *testing.T) {
 		{"athena", "redshift", "CREATE TABLE t (name STRING) LOCATION 's3://b/t/' TBLPROPERTIES ('table_type'='iceberg')", "The generated SQL does not parse as Redshift: Expecting ) (line 1, column 68)"},
 		// T-SQL's IIF cannot take DISTINCT.
 		{"snowflake", "tsql", "SELECT COUNT_IF(DISTINCT c) FROM t", "The generated SQL does not parse as TSQL: Required keyword: 'true' missing for If (line 1, column 37)"},
+		// BigQuery has no stages, so the output parses only as an opaque Command.
+		{"snowflake", "bigquery", "CREATE OR REPLACE STAGE s", "The generated SQL parses as BigQuery only as an unparsed command"},
 		// Valid output reports nothing.
 		{"duckdb", "postgres", "SELECT a, d + INTERVAL 1 DAY FROM t WHERE b > 1", ""},
 		{"bigquery", "snowflake", "SELECT DATE_TRUNC(d, MONTH) FROM t", ""},
