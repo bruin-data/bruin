@@ -776,10 +776,10 @@ func (g *Generator) baseFormatTime(expression *Expr, inverseTimeMapping map[stri
 	}
 	format := g.sqlKey(expression, "format")
 	for _, token := range fractionTokens {
-		if strings.Contains(format, token) && !mappingHasToken(mapping, token) {
-			// The target has no token for this precision: show microseconds instead.
+		if translated, ok := fractionTokenFallback(format, token, mapping); !ok {
+			// The target has no format for this precision here: show microseconds instead.
 			g.unsupported(fmt.Sprintf("%s has no format for %s fractional digits; using microseconds", g.d.ClassName, strings.TrimPrefix(token, "%f_")))
-			format = strings.ReplaceAll(format, token, "%f")
+			format = translated
 		}
 	}
 	s, _ := formatTime(format, mapping, tr)
@@ -790,9 +790,39 @@ func (g *Generator) baseFormatTime(expression *Expr, inverseTimeMapping map[stri
 // is microseconds.
 var fractionTokens = []string{"%f_zero", "%f_one", "%f_two", "%f_three", "%f_four", "%f_five", "%f_seven", "%f_eight", "%f_nine"}
 
-func mappingHasToken(mapping map[string]string, token string) bool {
+// fractionTokenFallback replaces each occurrence of token in format that no key of mapping
+// covers with "%f". ok is false when it replaced any.
+func fractionTokenFallback(format, token string, mapping map[string]string) (string, bool) {
+	var b strings.Builder
+	ok := true
+	for rest, pos := format, 0; ; {
+		i := strings.Index(rest, token)
+		if i < 0 {
+			b.WriteString(rest)
+			break
+		}
+		at := pos + i
+		b.WriteString(rest[:i])
+		if fractionTokenCovered(format, at, token, mapping) {
+			b.WriteString(token)
+		} else {
+			b.WriteString("%f")
+			ok = false
+		}
+		rest, pos = rest[i+len(token):], at+len(token)
+	}
+	return b.String(), ok
+}
+
+// fractionTokenCovered reports whether a key of mapping matches format around the token at at.
+func fractionTokenCovered(format string, at int, token string, mapping map[string]string) bool {
 	for k := range mapping {
-		if strings.Contains(k, token) {
+		o := strings.Index(k, token)
+		if o < 0 {
+			continue
+		}
+		start := at - o
+		if start >= 0 && start+len(k) <= len(format) && format[start:start+len(k)] == k {
 			return true
 		}
 	}

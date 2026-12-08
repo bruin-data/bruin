@@ -43,6 +43,7 @@ func TestMillisecondFormatTranspile(t *testing.T) {
 		{"databricks", "bigquery", "SELECT DATE_FORMAT(ts, 'HH:mm:ss.SSS')", "SELECT FORMAT_DATE('%H:%M:%E3S', CAST(ts AS DATETIME))"},
 		{"databricks", "bigquery", "SELECT DATE_FORMAT(ts, 'ss.SSS')", "SELECT FORMAT_DATE('%E3S', CAST(ts AS DATETIME))"},
 		{"postgres", "duckdb", "SELECT TO_CHAR(ts, 'HH24:MI:SS.MS')", "SELECT STRFTIME(ts, '%H:%M:%S.%g')"},
+		{"postgres", "duckdb", "SELECT TO_CHAR(ts, 'HH24:mi:ss.ms')", "SELECT STRFTIME(ts, '%H:%M:%S.%g')"},
 		{"bigquery", "duckdb", "SELECT FORMAT_TIMESTAMP('%H:%M:%E3S', ts)", "SELECT STRFTIME(CAST(ts AS TIMESTAMP), '%H:%M:%S.%g')"},
 		{"tsql", "duckdb", "SELECT FORMAT(ts, 'HH:mm:ss.fff')", "SELECT STRFTIME(ts, '%H:%M:%S.%g')"},
 		{"duckdb", "databricks", "SELECT STRFTIME(ts, '%S.%f')", "SELECT DATE_FORMAT(ts, 'ss.SSSSSS')"},
@@ -75,10 +76,17 @@ func TestMillisecondFormatWithoutTargetToken(t *testing.T) { //nolint:parallelte
 	cases := []struct{ write, want, warning string }{
 		{"mysql", "SELECT DATE_FORMAT(CAST(ts AS DATETIME), '%T.%f')", "MySQL has no format for three fractional digits; using microseconds"},
 		{"trino", "SELECT DATE_FORMAT(CAST(ts AS TIMESTAMP), '%T.%f')", "Trino has no format for three fractional digits; using microseconds"},
+		// BigQuery writes fractions only right after seconds and a dot (%E3S), so a fraction
+		// after a comma is reported instead of leaking the internal token.
+		{"bigquery", "SELECT FORMAT_DATE('%S,%f', CAST(ts AS DATETIME))", "BigQuery has no format for three fractional digits; using microseconds"},
 	}
 	for _, c := range cases {
 		logged = nil
-		if got := transpileOne(t, "databricks", c.write, "SELECT DATE_FORMAT(ts, 'HH:mm:ss.SSS')"); got != c.want {
+		sql := "SELECT DATE_FORMAT(ts, 'HH:mm:ss.SSS')"
+		if c.write == "bigquery" {
+			sql = "SELECT DATE_FORMAT(ts, 'ss,SSS')"
+		}
+		if got := transpileOne(t, "databricks", c.write, sql); got != c.want {
 			t.Errorf("[databricks -> %s] got %s, want %s", c.write, got, c.want)
 		}
 		if !slices.Equal(logged, []string{c.warning}) {
