@@ -436,6 +436,20 @@ func snowflakeIntervalValue(e *Expr) (unit, value *Expr) {
 	return nil, nil
 }
 
+// snowflakeChainHasIntervalValue reports whether a chain of + and - such as
+// d + INTERVAL (n) DAY + INTERVAL '3' DAY adds or subtracts an interval of a non-constant value.
+func snowflakeChainHasIntervalValue(e *Expr) bool {
+	for ; e.IsA(KAdd) || e.IsA(KSub); e = e.This() {
+		if u, _ := snowflakeIntervalValue(e.Expression()); u != nil {
+			return true
+		}
+		if u, _ := snowflakeIntervalValue(e.This()); u != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // snowflakeIntervalArithmeticSQL renders date + or - an interval of a non-constant value as
 // DATEADD, and anything else with base.
 func snowflakeIntervalArithmeticSQL(base GenFunc, subtract bool) GenFunc {
@@ -446,7 +460,18 @@ func snowflakeIntervalArithmeticSQL(base GenFunc, subtract bool) GenFunc {
 			date, interval = interval, date
 			unit, value = snowflakeIntervalValue(interval)
 		}
-		if unit == nil {
+		// An interval in place of the date, as in INTERVAL (n) DAY + INTERVAL '3' DAY, has no
+		// DATEADD form, so it stays unsupported.
+		if unit == nil || date.Unnest().IsA(KInterval) {
+			// base writes a chain of + and - without rendering the operations inside it, so an
+			// inner one that needs DATEADD is rendered here.
+			if left := e.This(); snowflakeChainHasIntervalValue(left) {
+				op := " + "
+				if subtract {
+					op = " - "
+				}
+				return g.sql(left) + op + g.sql(e.Expression())
+			}
 			return base(g, e)
 		}
 		if subtract {
