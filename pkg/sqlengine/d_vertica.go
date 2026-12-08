@@ -33,8 +33,9 @@ func customizeVertica(d *Dialect) {
 
 	// A CREATE TABLE ... AS query that ends with a table name is followed directly by the layout
 	// clauses, which are not the table's alias: SELECT * FROM src SEGMENTED BY HASH(a) ALL NODES.
+	// Quoted names are still aliases.
 	P.h.parseTableAlias = func(p *Parser, aliasTokens *TokenSet) *Expr {
-		if verticaLayoutStart[upperText(p.curr)] {
+		if p.curr.Type == TK_VAR && verticaLayoutStart[upperText(p.curr)] {
 			return nil
 		}
 		return p.baseParseTableAlias(aliasTokens)
