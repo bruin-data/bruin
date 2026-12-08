@@ -60,6 +60,8 @@ func customizeRedshiftParser(d *Dialect) {
 	P := d.P
 
 	delete(P.FUNCTIONS, "GET_BIT")
+	// Redshift does not document how its ROUND breaks ties, so it keeps no rounding mode.
+	P.FUNCTIONS["ROUND"] = fromArgList(KRound)
 	// REGEXP_REPLACE(source, pattern [, replacement [, position [, parameters]]]) replaces every
 	// match, unlike Postgres's, whose 4th argument may be its flags.
 	P.FUNCTIONS["REGEXP_REPLACE"] = func(args []*Expr, _ *Dialect) *Expr {

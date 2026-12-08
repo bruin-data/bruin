@@ -100,6 +100,23 @@ func roundMode(e *Expr) (halfEven, ok bool) {
 	return false, false
 }
 
+// isFloatValue reports whether e is a floating-point number, inferring its type when it has none,
+// as for (CAST(x AS DOUBLE)) or CAST(x AS DOUBLE) * 2. A number literal such as 2.5 counts as
+// exact, as Postgres, DuckDB and Snowflake read it.
+func isFloatValue(e *Expr, d *Dialect) bool {
+	if e.Type() == nil {
+		e = e.Copy()
+		for l := range e.FindAll(KLiteral) {
+			if l.IsNumber() {
+				l.SetTypeD(DT_DECIMAL)
+			}
+		}
+		overwrite := false
+		e = AnnotateTypes(e, AnnotateOptions{Dialect: d, OverwriteTypes: &overwrite})
+	}
+	return dhIsType(e, DT_DOUBLE, DT_FLOAT, DT_UDOUBLE)
+}
+
 // roundSQL renders a Round for a dialect whose ROUND rounds halves away from zero. halfEven
 // renders rounding halves to even, or is nil when the dialect has no way to.
 func roundSQL(halfEven func(g *Generator, this, decimals *Expr) string) GenFunc {
@@ -112,7 +129,7 @@ func roundSQL(halfEven func(g *Generator, this, decimals *Expr) string) GenFunc 
 			if halfEven != nil {
 				return halfEven(g, e.This(), e.ArgE("decimals"))
 			}
-			g.unsupported(fmt.Sprintf("%s has no rounding half to even; rounding half away from zero", g.d.ClassName))
+			g.unsupported(g.d.ClassName + " has no rounding half to even; rounding half away from zero")
 		}
 		return g.fn("ROUND", e.This(), e.ArgE("decimals"))
 	}
@@ -127,9 +144,9 @@ func roundWithModeSQL(evenMode, awayMode string) GenFunc {
 			return g.functionFallbackSQL(e)
 		}
 		this, decimals := e.This(), e.ArgE("decimals")
-		if dhIsType(this, DT_DOUBLE, DT_FLOAT, DT_UDOUBLE) {
+		if isFloatValue(this, g.d) {
 			if even {
-				g.unsupported(fmt.Sprintf("%s rounds a floating-point number half away from zero only", g.d.ClassName))
+				g.unsupported(g.d.ClassName + " rounds a floating-point number half away from zero only")
 			}
 			return g.fn("ROUND", this, decimals)
 		}
