@@ -1140,9 +1140,9 @@ func duckdbDatetruncSQL(g *Generator, e *Expr) string {
 		result = g.fn("DATE_TRUNC", unit, date)
 	}
 
-	if e.ArgB("input_type_preserved") &&
-		duckdbIsType(date, DataType_TEMPORAL_TYPES.Items()...) &&
-		!(duckdbIsDateUnit(unit) && duckdbIsType(date, DT_DATE)) {
+	// DuckDB 2.0 truncates a DATE to a TIMESTAMP, also for date units (1.x kept a DATE), so the
+	// input's type is restored whatever the unit.
+	if e.ArgB("input_type_preserved") && duckdbIsType(date, DataType_TEMPORAL_TYPES.Items()...) {
 		return g.sql(New(KCast, "this", result, "to", date.Type()))
 	}
 
@@ -1200,7 +1200,7 @@ func duckdbTimestamptruncSQL(g *Generator, e *Expr) string {
 			return g.sql(New(KCast, "this", result, "to", timestamp.Type()))
 		}
 
-		if duckdbIsType(timestamp, DataType_TEMPORAL_TYPES.Items()...) && !(dateUnit && duckdbIsType(timestamp, DT_DATE)) {
+		if duckdbIsType(timestamp, DataType_TEMPORAL_TYPES.Items()...) {
 			return g.sql(New(KCast, "this", result, "to", timestamp.Type()))
 		}
 	}
