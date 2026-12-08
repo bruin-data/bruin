@@ -6,7 +6,7 @@ import (
 )
 
 // TestIntervalOfExpressionTranspile checks that computed interval values are preserved in
-// Postgres and Redshift and reported as unsupported in Snowflake.
+// Postgres and Redshift, and become DATEADD in Snowflake.
 func TestIntervalOfExpressionTranspile(t *testing.T) {
 	t.Parallel()
 	cases := []struct{ read, write, sql, want string }{
@@ -20,6 +20,11 @@ func TestIntervalOfExpressionTranspile(t *testing.T) {
 		{"duckdb", "postgres", "SELECT d + INTERVAL 5 DAY, d + INTERVAL '5' DAY, d + INTERVAL '5 days' FROM t", "SELECT d + INTERVAL '5 DAY', d + INTERVAL '5 DAY', d + INTERVAL '5 DAYS' FROM t"},
 		{"duckdb", "snowflake", "SELECT d + INTERVAL 5 DAY FROM t", "SELECT d + INTERVAL '5 DAY' FROM t"},
 		{"postgres", "postgres", "SELECT d + INTERVAL '1 day' * n FROM t", "SELECT d + INTERVAL '1 DAY' * n FROM t"},
+		// Snowflake's interval constants cannot be multiplied, so date arithmetic becomes DATEADD.
+		{"duckdb", "snowflake", "SELECT d + INTERVAL (n % 7) DAY, d - INTERVAL (n) HOUR, INTERVAL (n) DAY + d FROM t", "SELECT DATEADD(DAY, n % 7, d), DATEADD(HOUR, n * -1, d), DATEADD(DAY, n, d) FROM t"},
+		{"duckdb", "snowflake", "SELECT d - INTERVAL (n + 1) WEEK FROM t", "SELECT DATEADD(WEEK, (n + 1) * -1, d) FROM t"},
+		{"postgres", "snowflake", "SELECT d + n * INTERVAL '1 day', ts - INTERVAL '2 hours' * (n + 1), d + INTERVAL '1 day' FROM t", "SELECT DATEADD(DAY, n, d), DATEADD(HOURS, ((n + 1) * 2) * -1, ts), d + INTERVAL '1 DAY' FROM t"},
+		{"snowflake", "snowflake", "SELECT d + INTERVAL '3 DAY', a - b, DATEADD(DAY, n, d) FROM t", "SELECT d + INTERVAL '3 DAY', a - b, DATEADD(DAY, n, d) FROM t"},
 	}
 	for _, c := range cases {
 		if got := transpileOne(t, c.read, c.write, c.sql); got != c.want {
@@ -27,14 +32,14 @@ func TestIntervalOfExpressionTranspile(t *testing.T) {
 		}
 	}
 
-	// Snowflake's interval constants cannot be multiplied, so the value has no form there.
+	// Outside date arithmetic, Snowflake has no form for the value.
 	raise := ErrorLevelRaise
-	e, err := MustDialect("duckdb").ParseOne("SELECT d + INTERVAL (n % 7) DAY FROM t", nil)
+	e, err := MustDialect("duckdb").ParseOne("SELECT INTERVAL (n % 7) DAY FROM t", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := MustDialect("snowflake").Generate(e, &GenerateOptions{UnsupportedLevel: &raise}); err == nil ||
 		!strings.Contains(err.Error(), "INTERVAL of a non-constant value is unsupported in Snowflake") {
-		t.Errorf("[duckdb -> snowflake] INTERVAL (n %% 7) DAY: got %v, want it reported", err)
+		t.Errorf("[duckdb -> snowflake] SELECT INTERVAL (n %% 7) DAY: got %v, want it reported", err)
 	}
 }
