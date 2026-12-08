@@ -33,6 +33,22 @@ func TestTSQLBlocks(t *testing.T) {
 		{"IF (@x = @y) OR (@z = 1) BEGIN SELECT 1 END", "IF (@x = @y) OR (@z = 1) BEGIN SELECT 1; END"},
 		// EXEC of dynamic SQL is the IF's statement, not an alias of its condition.
 		{"IF NOT EXISTS (SELECT * FROM s.t) EXEC('CREATE SCHEMA foo')", "IF NOT EXISTS(SELECT * FROM s.t) EXECUTE ('CREATE SCHEMA foo')"},
+		// TRY ... CATCH was kept as text, or split into commands at each semicolon.
+		{
+			"BEGIN TRY INSERT INTO t SELECT * FROM u END TRY BEGIN CATCH INSERT INTO log SELECT ERROR_MESSAGE(); THROW; END CATCH",
+			"BEGIN TRY INSERT INTO t SELECT * FROM u; END TRY BEGIN CATCH INSERT INTO log SELECT ERROR_MESSAGE(); THROW; END CATCH",
+		},
+		{"BEGIN TRY SELECT 1; END TRY; BEGIN CATCH END CATCH", "BEGIN TRY SELECT 1; END TRY BEGIN CATCH END CATCH"},
+		{
+			"CREATE PROCEDURE p AS BEGIN BEGIN TRY BEGIN TRAN; DELETE FROM t; COMMIT END TRY BEGIN CATCH IF @@TRANCOUNT > 0 ROLLBACK; THROW 50001, 'x', 1 END CATCH END",
+			"CREATE PROCEDURE p AS BEGIN BEGIN TRY BEGIN TRANSACTION; DELETE FROM t; COMMIT TRANSACTION; END TRY BEGIN CATCH IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION; THROW 50001, 'x', 1; END CATCH; END",
+		},
+		// COMMIT and ROLLBACK take no END as their transaction name.
+		{"BEGIN COMMIT END", "BEGIN COMMIT TRANSACTION; END"},
+		{"BEGIN ROLLBACK TRAN t1 END", "BEGIN ROLLBACK TRANSACTION t1; END"},
+		// THROW with arguments failed to parse; it ends before the ELSE.
+		{"THROW 50001, 'bad', 1", "THROW 50001, 'bad', 1"},
+		{"IF @x = 1 THROW 50001, 'x', 1 ELSE SELECT 2", "IF @x = 1 THROW 50001, 'x', 1 ELSE SELECT 2"},
 		// BEGIN TRANSACTION and CASE ... END are unchanged.
 		{"BEGIN TRAN t1", "BEGIN TRANSACTION t1"},
 		{"SELECT CASE WHEN a = 1 THEN 1 END AS e FROM t", "SELECT CASE WHEN a = 1 THEN 1 END AS e FROM t"},
@@ -137,9 +153,12 @@ func TestTSQLBlocks(t *testing.T) {
 	}
 
 	for sql, want := range map[string]string{
-		"BEGIN SELECT 1":    "Expected END to close BEGIN",
-		"IF @x = 1":         "Expected a statement after the IF condition",
-		"IF(true, 1, null)": "Expected a condition after IF",
+		"BEGIN SELECT 1":               "Expected END to close BEGIN",
+		"IF @x = 1":                    "Expected a statement after the IF condition",
+		"IF(true, 1, null)":            "Expected a condition after IF",
+		"BEGIN TRY SELECT 1":           "Expected END TRY",
+		"BEGIN TRY SELECT 1 END TRY":   "Expected BEGIN CATCH after END TRY",
+		"BEGIN TRY SELECT 1 END CATCH": "Expected END TRY",
 	} {
 		_, err := MustDialect("tsql").Parse(sql, nil)
 		if err == nil || !strings.Contains(err.Error(), want) {
