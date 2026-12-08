@@ -98,6 +98,9 @@ type Parser struct {
 
 	// depth counts nested entries into the recursive parse methods (see enter).
 	depth int
+	// blockDepth counts the procedural blocks being parsed. Inside one, END closes the block, so
+	// a statement that would otherwise take it as text stops before it.
+	blockDepth int
 	// maxIndex and stall implement the no-progress guard (see tick).
 	maxIndex int
 	stall    int

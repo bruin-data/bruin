@@ -737,10 +737,11 @@ func tsqlParseTransaction(p *Parser) *Expr {
 
 	if p.curr.ok() {
 		p.retreat(p.index - 1)
-		if !tsqlBlockStartsTransaction(p) {
-			return tsqlParseBlock(p)
-		}
+		startsTransaction := tsqlBlockStartsTransaction(p)
 		p.advance(1)
+		if !startsTransaction {
+			return tsqlParseBlockBody(p, true)
+		}
 	}
 
 	return p.parseAsCommand(p.prev)
@@ -992,8 +993,14 @@ func tsqlParseBlock(p *Parser) *Expr {
 	if !consumed {
 		p.advance(1)
 	}
+	return tsqlParseBlockBody(p, !consumed)
+}
+
+// tsqlParseBlockBody parses the statements of a block after its BEGIN, up to its END. With begin
+// the block writes its own BEGIN; a CREATE PROCEDURE body leaves it to the CREATE.
+func tsqlParseBlockBody(p *Parser, begin bool) *Expr {
 	statements := tsqlParseStatementsUntilEnd(p)
-	return p.expression(New(KBlock, "expressions", statements, "begin", !consumed))
+	return p.expression(New(KBlock, "expressions", statements, "begin", begin))
 }
 
 // tsqlParseCommand keeps a statement the parser does not model (PRINT, THROW, ...) as a command
@@ -1025,12 +1032,22 @@ func tsqlCommand(p *Parser, start *Token) *Expr {
 	text := []rune(p.findSQL(start, p.prev))
 	size := min(len([]rune(start.Text)), len(text))
 	p.warnUnsupported()
-	return New(KCommand, "this", string(text[:size]), "expression", string(text[size:]))
+	command := New(KCommand, "this", string(text[:size]), "expression", string(text[size:]))
+	// The command's text stops at its last token, so keep the comments after its first token,
+	// such as PRINT 'x' -- note.
+	if start != p.prev {
+		for i := p.index - 1; i >= 0 && p.tokens[i] != start; i-- {
+			command.AddComments(p.tokens[i].Comments, true)
+		}
+	}
+	return command
 }
 
 // tsqlParseStatementsUntilEnd parses statements, across semicolon-separated chunks, up to and
 // including END, which is kept as a closing EndStatement.
 func tsqlParseStatementsUntilEnd(p *Parser) []*Expr {
+	p.blockDepth++
+	defer func() { p.blockDepth-- }()
 	statements := []*Expr{}
 	for {
 		if !p.curr.ok() {

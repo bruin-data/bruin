@@ -599,7 +599,7 @@ func (p *Parser) baseParseCreate() *Expr {
 		}
 	}
 
-	if p.curr.ok() && !p.matchAnyNoAdvance(TK_R_PAREN, TK_COMMA) {
+	if p.curr.ok() && !p.matchAnyNoAdvance(TK_R_PAREN, TK_COMMA) && (p.blockDepth == 0 || p.curr.Type != TK_END) {
 		return p.parseAsCommand(start)
 	}
 

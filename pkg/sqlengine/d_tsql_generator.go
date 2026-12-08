@@ -1009,6 +1009,10 @@ func tsqlStoredprocedureSQL(g *Generator, e *Expr) string {
 func tsqlIfblockSQL(g *Generator, e *Expr) string {
 	sql := "IF " + g.sqlKey(e, "this") + " " + g.sqlKey(e, "true")
 	if falseS := g.sqlKey(e, "false"); falseS != "" {
+		// A MERGE must end with a semicolon, also before an ELSE.
+		if branch := e.ArgE("true"); !branch.ArgB("begin") && len(branch.Expressions()) == 1 && branch.Expressions()[0].IsA(KMerge) {
+			sql += ";"
+		}
 		sql += " ELSE " + falseS
 	}
 	return sql

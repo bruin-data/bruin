@@ -37,6 +37,16 @@ func TestTSQLBlocks(t *testing.T) {
 		{"BEGIN TRAN t1", "BEGIN TRANSACTION t1"},
 		{"SELECT CASE WHEN a = 1 THEN 1 END AS e FROM t", "SELECT CASE WHEN a = 1 THEN 1 END AS e FROM t"},
 		{"SELECT 1 AS [END]", "SELECT 1 AS [END]"},
+		// Nested bare blocks recursed without end.
+		{"BEGIN BEGIN SELECT 1 END END", "BEGIN BEGIN SELECT 1; END; END"},
+		{"IF @x = 1 BEGIN BEGIN SELECT 1 END END ELSE SELECT 2", "IF @x = 1 BEGIN BEGIN SELECT 1; END; END ELSE SELECT 2"},
+		// CREATE TABLE stops before the END that closes its block.
+		{"BEGIN CREATE TABLE #t (id VARCHAR(10)) END", "BEGIN CREATE TABLE #t (id VARCHAR(10)); END"},
+		// A MERGE keeps the semicolon it needs before ELSE.
+		{
+			"IF @x = 1 MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE; ELSE SELECT 1",
+			"IF @x = 1 MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE; ELSE SELECT 1",
+		},
 	}
 	for _, dialect := range []string{"tsql", "fabric"} {
 		d := MustDialect(dialect)
@@ -60,6 +70,17 @@ func TestTSQLBlocks(t *testing.T) {
 			} else if out, _ := d.Generate(again, nil); out != got {
 				t.Errorf("[%s] %s: round trip gives %s", dialect, got, out)
 			}
+		}
+	}
+
+	// A command in a block keeps its trailing comment.
+	for _, sql := range []string{"BEGIN PRINT 'x' /* note */ END", "BEGIN PRINT 'x' -- note\nEND"} {
+		e, err := MustDialect("tsql").ParseOne(sql, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := MustDialect("tsql").Generate(e, nil); !strings.Contains(got, "note") || !strings.Contains(got, "PRINT 'x'") {
+			t.Errorf("%s: got %s, want the comment kept", sql, got)
 		}
 	}
 
