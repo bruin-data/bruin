@@ -13,7 +13,7 @@ func customizeSnowflakeScripting(d *Dialect) {
 	// BEGIN alone, BEGIN TRANSACTION, BEGIN WORK and BEGIN NAME n start a transaction; any other
 	// BEGIN starts a block.
 	P.STATEMENT_PARSERS[TK_BEGIN] = func(p *Parser) *Expr {
-		if !p.curr.ok() || p.matchTextSeqNoAdvance("TRANSACTION") || p.matchTextSeqNoAdvance("WORK") || p.matchTextSeqNoAdvance("NAME") {
+		if !p.curr.ok() || snowflakeBeginsTransaction(p) {
 			return p.parseTransaction()
 		}
 		return snowflakeParseBlockBody(p, nil)
@@ -47,6 +47,15 @@ func customizeSnowflakeScripting(d *Dialect) {
 		return intoSQL(g, e)
 	}
 	G.methods[KBlock] = snowflakeBlockSQL
+	// Inside a block a bare BEGIN opens a nested block, so a transaction there is BEGIN TRANSACTION.
+	transactionSQL := G.h.transactionSQL
+	G.h.transactionSQL = func(g *Generator, e *Expr) string {
+		sql := transactionSQL(g, e)
+		if sql == "BEGIN" && e.FindAncestor(KBlock) != nil {
+			return "BEGIN TRANSACTION"
+		}
+		return sql
+	}
 	G.methods[KDeclareItem] = snowflakeDeclareItemSQL
 	G.methods[KIfBlock] = routineIfblockSQL
 	G.methods[KCaseStatement] = routineCasestatementSQL
@@ -68,6 +77,10 @@ func customizeSnowflakeScripting(d *Dialect) {
 func snowflakeParseScriptStatement(p *Parser) *Expr {
 	switch {
 	case p.match(TK_BEGIN):
+		// Inside a block a bare BEGIN opens a nested block, so a transaction names itself.
+		if snowflakeBeginsTransaction(p) {
+			return p.parseTransaction()
+		}
 		return snowflakeParseBlockBody(p, nil)
 	case p.matchTextSeq("DECLARE"):
 		return snowflakeParseDeclareBlock(p)
@@ -85,7 +98,7 @@ func snowflakeParseScriptStatement(p *Parser) *Expr {
 		condition := p.parseDisjunction()
 		snowflakeExpectWord(p, "DO", "LOOP")
 		body := p.expression(New(KBlock, "expressions", parseRoutineStatements(p, "END")))
-		p.matchTexts("WHILE", "LOOP")
+		snowflakeExpectWord(p, "WHILE", "LOOP")
 		return snowflakeEndLabel(p, p.expression(New(KWhileBlock, "this", condition, "body", body)))
 	case p.matchTextSeq("LOOP"):
 		return snowflakeEndLabel(p, parseRoutineLoop(p, nil))
@@ -105,6 +118,12 @@ func snowflakeParseScriptStatement(p *Parser) *Expr {
 		return p.parseAsCommand(p.prev)
 	}
 	return p.parseStatement()
+}
+
+// snowflakeBeginsTransaction reports whether the BEGIN just read starts a transaction: BEGIN
+// TRANSACTION, BEGIN WORK or BEGIN NAME n.
+func snowflakeBeginsTransaction(p *Parser) bool {
+	return p.matchTextSeqNoAdvance("TRANSACTION") || p.matchTextSeqNoAdvance("WORK") || p.matchTextSeqNoAdvance("NAME")
 }
 
 func snowflakeExpectWord(p *Parser, words ...string) {
@@ -262,9 +281,14 @@ func snowflakeParseBlockBody(p *Parser, declare *Expr) *Expr {
 		snowflakeExpectWord(p, "WHEN")
 		for pyUpperEq(p.prev.Text, "WHEN") {
 			condition := p.parseDisjunction()
+			// EXIT (the default) or CONTINUE says where the block resumes after the handler.
+			var resume any
+			if p.matchTexts("EXIT", "CONTINUE") {
+				resume = pyUpper(p.prev.Text)
+			}
 			snowflakeExpectWord(p, "THEN")
 			body := p.expression(New(KBlock, "expressions", parseRoutineStatements(p, "WHEN", "END")))
-			handlers = append(handlers, p.expression(New(KIf, "this", condition, "true", body)))
+			handlers = append(handlers, p.expression(New(KIf, "this", condition, "true", body, "resume", resume)))
 		}
 	}
 	statements = append(statements, New(KEndStatement))
@@ -294,7 +318,11 @@ func snowflakeBlockSQL(g *Generator, e *Expr) string {
 	if len(handlers) > 0 {
 		b.WriteString("EXCEPTION ")
 		for _, handler := range handlers {
-			b.WriteString("WHEN " + g.sqlKey(handler, "this") + " THEN " + g.sqlKey(handler, "true") + "; ")
+			resume := ""
+			if r := handler.Text("resume"); r != "" {
+				resume = " " + r
+			}
+			b.WriteString("WHEN " + g.sqlKey(handler, "this") + resume + " THEN " + g.sqlKey(handler, "true") + "; ")
 		}
 	}
 	b.WriteString("END")

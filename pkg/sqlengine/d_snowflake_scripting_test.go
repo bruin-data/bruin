@@ -59,6 +59,23 @@ func TestSnowflakeScripting(t *testing.T) {
 			[]string{"BEGIN BEGIN SELECT * FROM a.t; END; OPEN c; FETCH c INTO x; CLOSE c; RETURN; END"},
 			[]string{"a.t"},
 		},
+		// A handler may say whether the block exits or continues after it.
+		{
+			"BEGIN SELECT 1; EXCEPTION WHEN OTHER CONTINUE THEN INSERT INTO a.log VALUES (1); WHEN statement_error EXIT THEN RETURN 1; END",
+			[]string{"BEGIN SELECT 1; EXCEPTION WHEN OTHER CONTINUE THEN INSERT INTO a.log VALUES (1); WHEN statement_error EXIT THEN RETURN 1; END"},
+			[]string{"a.log"},
+		},
+		// Inside a block, BEGIN TRANSACTION is a transaction and keeps its keyword.
+		{
+			"BEGIN BEGIN TRANSACTION; INSERT INTO a.t VALUES (1); COMMIT; END",
+			[]string{"BEGIN BEGIN TRANSACTION; INSERT INTO a.t VALUES (1); COMMIT; END"},
+			[]string{"a.t"},
+		},
+		{
+			"BEGIN IF (x) THEN BEGIN WORK; DELETE FROM a.t; COMMIT; END IF; END",
+			[]string{"BEGIN IF (x) THEN BEGIN TRANSACTION; DELETE FROM a.t; COMMIT; END IF; END"},
+			[]string{"a.t"},
+		},
 		// BEGIN alone, or with TRANSACTION, WORK or NAME, starts a transaction.
 		{"BEGIN; SELECT 1; COMMIT", []string{"BEGIN", "SELECT 1", "COMMIT"}, nil},
 		{"BEGIN TRANSACTION; SELECT 1; COMMIT", []string{"BEGIN", "SELECT 1", "COMMIT"}, nil},
@@ -107,7 +124,11 @@ func TestSnowflakeScripting(t *testing.T) {
 	}
 
 	// A block without its END is an error, not a statement with the rest of the script dropped.
-	for _, sql := range []string{"BEGIN SELECT 1; SELECT 2", "DECLARE x INT; SELECT 1", "BEGIN IF (x) THEN SELECT 1; END"} {
+	for _, sql := range []string{
+		"BEGIN SELECT 1; SELECT 2", "DECLARE x INT; SELECT 1", "BEGIN IF (x) THEN SELECT 1; END",
+		// An END without its keyword does not close a loop.
+		"BEGIN WHILE (TRUE) DO SELECT 1; END; END", "BEGIN REPEAT SELECT 1; UNTIL (TRUE) END; END",
+	} {
 		if _, err := d.Parse(sql, nil); err == nil {
 			t.Errorf("%s: parsed without its END", sql)
 		}
