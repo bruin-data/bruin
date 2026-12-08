@@ -40,9 +40,7 @@ func NewBasicOperator(conn config.ConnectionGetter, extractor query.QueryExtract
 			Hoister: hoister,
 		},
 		devEnv: &devenv.DevEnvQueryModifier{
-			// Dremio's SQL is closest to Trino/Presto, so we reuse that dialect
-			// for dev-env rewrites.
-			Dialect: "trino",
+			Dialect: "dremio",
 			Conn:    conn,
 			Parser:  parser,
 		},

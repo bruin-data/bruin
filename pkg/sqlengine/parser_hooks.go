@@ -94,6 +94,7 @@ type parserHooks struct {
 	parseUserDefinedFunctionExpression func(p *Parser) *Expr
 	parseUserDefinedType               func(p *Parser, identifier *Expr) *Expr
 	parseValue                         func(p *Parser, values bool) *Expr
+	parseVersion                       func(p *Parser) *Expr
 	parseWindow                        func(p *Parser, this *Expr, alias bool) *Expr
 	parseWithProperty                  func(p *Parser) any
 	parseWrappedIdVars                 func(p *Parser, optional bool) []*Expr
@@ -192,6 +193,7 @@ func defaultParserHooks() parserHooks {
 		parseUserDefinedFunctionExpression: (*Parser).baseParseUserDefinedFunctionExpression,
 		parseUserDefinedType:               (*Parser).baseParseUserDefinedType,
 		parseValue:                         (*Parser).baseParseValue,
+		parseVersion:                       (*Parser).baseParseVersion,
 		parseWindow:                        (*Parser).baseParseWindow,
 		parseWithProperty:                  (*Parser).baseParseWithProperty,
 		parseWrappedIdVars:                 (*Parser).baseParseWrappedIdVars,
@@ -558,6 +560,10 @@ func (p *Parser) parseUserDefinedType(identifier *Expr) *Expr {
 
 func (p *Parser) parseValue(values bool) *Expr {
 	return p.s.h.parseValue(p, values)
+}
+
+func (p *Parser) parseVersion() *Expr {
+	return p.s.h.parseVersion(p)
 }
 
 func (p *Parser) parseWindow(this *Expr, alias bool) *Expr {
