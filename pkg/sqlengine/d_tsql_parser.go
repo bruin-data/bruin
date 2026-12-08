@@ -503,6 +503,7 @@ func customizeTSQLParser(d *Dialect) {
 		))
 	}
 	P.FUNCTION_PARSERS["DATEPART"] = tsqlParseDatepart
+	P.FUNCTION_PARSERS["OPENROWSET"] = tsqlParseOpenrowset
 
 	// The DCOLON (::) operator serves as a scope resolution (ScopeResolution) operator in T-SQL
 	P.COLUMN_OPERATORS[TK_DCOLON] = func(p *Parser, this, to *Expr) *Expr {
@@ -1231,4 +1232,43 @@ func tsqlReserveEnd(d *Dialect) {
 	// THROW, like PRINT, is a statement kept as a command.
 	d.T.KEYWORDS["THROW"] = TK_COMMAND
 	d.tok = newTokenizerConfig(d.T, d.S)
+}
+
+// tsqlParseOpenrowset parses OPENROWSET(...). The BULK form reads files, such as
+// OPENROWSET(BULK 'path/*.parquet', FORMAT = 'PARQUET') [WITH (column definitions)]; its options
+// name files, formats and data sources, never tables, so they are kept as written, together with
+// the WITH clause that follows. Other forms are ordinary function arguments.
+// https://learn.microsoft.com/en-us/sql/t-sql/functions/openrowset-bulk-transact-sql
+func tsqlParseOpenrowset(p *Parser) *Expr {
+	if !pyUpperEq(p.curr.Text, "BULK") {
+		args := p.parseCSV(p.parseAssignment, TK_COMMA)
+		return p.expression(New(KAnonymous, "this", "OPENROWSET", "expressions", args))
+	}
+	start := p.curr
+	depth := 0
+	for p.curr.ok() {
+		switch p.curr.Type {
+		case TK_L_PAREN:
+			depth++
+		case TK_R_PAREN:
+			if depth > 0 {
+				depth--
+				break
+			}
+			// Keep going through a WITH (...) clause; its closing parenthesis ends the call.
+			if p.next.Type == TK_WITH {
+				p.advance(2)
+				if !p.matchNoAdvance(TK_L_PAREN) {
+					p.raiseError("Expecting (", nil)
+				}
+				p.advance(1)
+				continue
+			}
+			args := []*Expr{chunkAVar(p.findSQL(start, p.prev))}
+			return p.expression(New(KAnonymous, "this", "OPENROWSET", "expressions", args))
+		}
+		p.advance(1)
+	}
+	p.raiseError("Expecting )", nil)
+	return nil
 }

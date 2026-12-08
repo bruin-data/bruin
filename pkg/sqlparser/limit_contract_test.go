@@ -17,6 +17,7 @@ func TestAddLimitContract(t *testing.T) {
 		"postgres": "SELECT id FROM orders LIMIT 7 OFFSET 2", "redshift": "SELECT id FROM orders LIMIT 7 OFFSET 2",
 		"snowflake": "SELECT id FROM orders LIMIT 7 OFFSET 2", "spark": "SELECT id FROM orders LIMIT 7 OFFSET 2",
 		"starrocks": "SELECT id FROM orders LIMIT 7 OFFSET 2", "dremio": "SELECT id FROM orders LIMIT 7 OFFSET 2", "trino": "SELECT id FROM orders OFFSET 2 LIMIT 7",
+		"synapse": "SELECT id FROM orders ORDER BY (SELECT NULL) OFFSET 2 ROWS FETCH FIRST 7 ROWS ONLY",
 		"tsql":    "SELECT id FROM orders ORDER BY (SELECT NULL) OFFSET 2 ROWS FETCH FIRST 7 ROWS ONLY",
 		"vertica": "SELECT id FROM orders LIMIT 7 OFFSET 2",
 	}

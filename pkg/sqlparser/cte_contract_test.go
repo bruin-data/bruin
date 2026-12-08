@@ -72,6 +72,7 @@ func TestPrependCTEsContract(t *testing.T) {
 	want["oracle"] = "WITH seed AS (SELECT CAST(1 AS INT) AS id), e AS (SELECT id FROM seed) SELECT id * 9 AS marker FROM e"
 	want["fabric"] = "WITH seed AS (SELECT CAST(1 AS BIGINT) AS id), e AS (SELECT id AS id FROM seed) SELECT id * 9 AS marker FROM e"
 	want["tsql"] = want["fabric"]
+	want["synapse"] = want["fabric"]
 	for _, dialect := range contractDialects {
 		t.Run("dialect/"+dialect, func(t *testing.T) {
 			got, err := sharedSQLParser.PrependCTEs(query, dialect, []CTE{{Name: "seed", Query: "SELECT CAST(1 AS BIGINT) AS id"}})
