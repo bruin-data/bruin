@@ -837,7 +837,7 @@ func dateAddIntervalSQL(dataType string, kind string) GenFunc {
 
 func timestamptruncSQL(fn string /*="DATE_TRUNC"*/, zone bool /*=false*/) GenFunc {
 	return func(g *Generator, e *Expr) string {
-		args := []any{unitToStr(e, "DAY"), e.This()}
+		args := []any{g.truncUnitToStr(e, "DAY"), e.This()}
 		if zone {
 			args = append(args, e.Arg("zone"))
 		}
@@ -1274,6 +1274,15 @@ func unitToStr(e *Expr, def string /*="DAY"*/) *Expr {
 	}
 
 	return LiteralString(unit.Name())
+}
+
+// truncUnitToStr is unitToStr for truncation units: a WEEK(day) unit, BigQuery-only syntax,
+// becomes 'WEEK', and a start day other than the target's own week start is reported.
+func (g *Generator) truncUnitToStr(e *Expr, def string) *Expr {
+	if unit := e.ArgE("unit"); unit.IsA(KWeekStart) {
+		return LiteralString(g.weekstartName(unit))
+	}
+	return unitToStr(e, def)
 }
 
 // unitToVar returns the unit of e as a Var; Var, placeholder, WEEK(day) and column units are

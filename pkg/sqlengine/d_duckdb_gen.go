@@ -260,7 +260,11 @@ func duckdbCustomizeGenerator(d *Dialect) {
 		return g.fn("STRFTIME", g.fn("TO_TIMESTAMP", e.This()), duckdbOptStr(g.formatTime(e, nil, nil)))
 	}
 	T[KDatetimeTrunc] = func(g *Generator, e *Expr) string {
-		return g.fn("DATE_TRUNC", unitToStr(e, "DAY"), CastExpr(e.This(), DT_DATETIME, true, nil))
+		this := CastExpr(e.This(), DT_DATETIME, true, nil)
+		if weekStart := duckdbWeekTruncStartDow(e.ArgE("unit")); weekStart != 0 {
+			return g.sql(duckdbWeekTruncOperand(e, duckdbBuildWeekTruncExpression(this, weekStart, true, false)))
+		}
+		return g.fn("DATE_TRUNC", unitToStr(e, "DAY"), this)
 	}
 	T[KUnixToTime] = duckdbUnixToTimeSQL
 	T[KUnixToTimeStr] = func(g *Generator, e *Expr) string {

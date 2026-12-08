@@ -18,23 +18,33 @@ func bigqueryBuildDate(args []*Expr, _ *Dialect) *Expr {
 	return FromArgList(exprType, args)
 }
 
+// bigqueryNormalizeBareWeek maps a bare WEEK unit to WEEK(SUNDAY): BigQuery weeks start on
+// Sunday, where most other engines' WEEK starts on Monday.
+func bigqueryNormalizeBareWeek(expr *Expr) *Expr {
+	unit := expr.ArgE("unit")
+	if unit.IsA(KVar, KLiteral) && pyUpper(unit.Name()) == "WEEK" {
+		expr.Set("unit", New(KWeekStart, "this", VarExpr("SUNDAY")))
+	}
+	return expr
+}
+
+// bigqueryWeekUnit builds kind from its arguments with a bare WEEK unit read as WEEK(SUNDAY).
+func bigqueryWeekUnit(kind Kind) FuncBuilder {
+	return func(args []*Expr, _ *Dialect) *Expr {
+		return bigqueryNormalizeBareWeek(FromArgList(kind, args))
+	}
+}
+
 // bigqueryBuildDateDiff maps a WEEK unit to WEEK(SUNDAY), BigQuery's default week start.
 func bigqueryBuildDateDiff(exprType Kind) FuncBuilder {
 	return func(args []*Expr, _ *Dialect) *Expr {
-		expr := New(
+		return bigqueryNormalizeBareWeek(New(
 			exprType,
 			"this", seqGet(args, 0),
 			"expression", seqGet(args, 1),
 			"unit", seqGet(args, 2),
 			"date_part_boundary", true,
-		)
-
-		unit := expr.ArgE("unit")
-		if unit.IsA(KVar) && pyUpper(unit.Name()) == "WEEK" {
-			expr.Set("unit", New(KWeekStart, "this", VarExpr("SUNDAY")))
-		}
-
-		return expr
+		))
 	}
 }
 
@@ -247,13 +257,16 @@ func customizeBigQueryParser(d *Dialect) {
 	P.FUNCTIONS["DATE_DIFF"] = bigqueryBuildDateDiff(KDateDiff)
 	P.FUNCTIONS["DATE_SUB"] = buildDateDeltaWithInterval(KDateSub, "")
 	P.FUNCTIONS["DATE_TRUNC"] = func(args []*Expr, _ *Dialect) *Expr {
-		return New(
+		return bigqueryNormalizeBareWeek(New(
 			KDateTrunc,
 			"unit", seqGet(args, 1),
 			"this", seqGet(args, 0),
 			"zone", seqGet(args, 2),
-		)
+		))
 	}
+	P.FUNCTIONS["DATETIME_TRUNC"] = bigqueryWeekUnit(KDatetimeTrunc)
+	P.FUNCTIONS["TIMESTAMP_TRUNC"] = bigqueryWeekUnit(KTimestampTrunc)
+	P.FUNCTIONS["LAST_DAY"] = bigqueryWeekUnit(KLastDay)
 	P.FUNCTIONS["DATETIME"] = bigqueryBuildDatetime
 	P.FUNCTIONS["DATETIME_ADD"] = buildDateDeltaWithInterval(KDatetimeAdd, "")
 	P.FUNCTIONS["DATETIME_DIFF"] = bigqueryBuildDateDiff(KDatetimeDiff)

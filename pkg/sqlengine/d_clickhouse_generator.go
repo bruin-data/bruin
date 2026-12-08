@@ -942,7 +942,7 @@ func clickhouseValuesSQL(g *Generator, e *Expr, valuesAsTable bool) string {
 // clickhouseTimestamptruncSQL renders dateTrunc(unit, x[, zone]), lowercasing the unit before
 // ClickHouse 23.12.
 func clickhouseTimestamptruncSQL(g *Generator, e *Expr) string {
-	unit := unitToStr(e, "DAY")
+	unit := g.truncUnitToStr(e, "DAY")
 	// https://clickhouse.com/docs/whats-new/changelog/2023#improvement
 	v := g.d.Version
 	if (v[0] < 23 || (v[0] == 23 && v[1] < 12)) && unit != nil && unit.IsString() {
