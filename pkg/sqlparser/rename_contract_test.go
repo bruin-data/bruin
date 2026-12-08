@@ -116,8 +116,6 @@ func TestRenameTablesContractInvalidInputs(t *testing.T) {
 		{"extra separator", "SELECT 1;;", "postgres", "'NoneType' object has no attribute 'find_all'"},
 		{"malformed", "SELECT * FROM", "postgres", contractSelectStarFromError},
 		{"unknown dialect", "SELECT 1", "not-a-dialect", "Unknown dialect 'not-a-dialect'."},
-		// Unlike other operations, RenameTables does not normalize vertica.
-		{"vertica alias unsupported", "SELECT 1", "vertica", "Unknown dialect 'vertica'."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

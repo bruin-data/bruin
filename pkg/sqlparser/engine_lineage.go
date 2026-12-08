@@ -224,8 +224,6 @@ func lineageError(msg string) map[string]any {
 // columns used in WHERE / JOIN / GROUP BY that are not selected. Failures are reported in the
 // response's errors field rather than as an error.
 func getColumnLineage(query string, schema *rawSchema, dialectName string) (out any, err error) {
-	dialectName = normalizeDialect(dialectName)
-
 	d, derr := getDialect(dialectName)
 	if derr != nil {
 		return lineageError("Parse error: " + derr.Error()), nil //nolint:nilerr // reported in the response's errors field

@@ -24,7 +24,7 @@ import (
 var contractDialects = []string{
 	"athena", "bigquery", "clickhouse", "databricks", "doris", "dremio", "duckdb",
 	"fabric", "mysql", "oracle", "postgres", "redshift", "snowflake",
-	"spark", "starrocks", "trino", "tsql",
+	"spark", "starrocks", "trino", "tsql", "vertica",
 }
 
 // The engine's error location and ANSI highlighting are observable in Go errors.

@@ -35,6 +35,8 @@ func init() {
 		{"oracle", "Oracle", "", nil, dialectSettings_oracle, tokenizerSettings_oracle, parserSettings_oracle, generatorSettings_oracle},
 		{"postgres", "Postgres", "", nil, dialectSettings_postgres, tokenizerSettings_postgres, parserSettings_postgres, generatorSettings_postgres},
 		{"redshift", "Redshift", "postgres", []string{"postgres"}, dialectSettings_redshift, tokenizerSettings_redshift, parserSettings_redshift, generatorSettings_redshift},
+		// Vertica has no generated tables of its own: it is Postgres plus the customizer in d_vertica.go.
+		{"vertica", "Vertica", "postgres", []string{"postgres"}, dialectSettings_postgres, tokenizerSettings_postgres, parserSettings_postgres, generatorSettings_postgres},
 		{"presto", "Presto", "", nil, dialectSettings_presto, tokenizerSettings_presto, parserSettings_presto, generatorSettings_presto},
 		{"trino", "Trino", "presto", []string{"presto"}, dialectSettings_trino, tokenizerSettings_trino, parserSettings_trino, generatorSettings_trino},
 		// Dremio has no generated tables of its own: it is Trino plus the customizer in d_dremio.go.

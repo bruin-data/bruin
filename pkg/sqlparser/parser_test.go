@@ -1393,6 +1393,17 @@ func TestDremioRenameKeepsBranch(t *testing.T) {
 	require.Equal(t, "SELECT * FROM nessie.dev_sch.t AT BRANCH main LIMIT 7 OFFSET 2", renamed)
 }
 
+// A Vertica dev rename keeps the CTAS layout clauses and Vertica's DATEDIFF.
+func TestVerticaRenameKeepsLayout(t *testing.T) {
+	t.Parallel()
+
+	dialect, err := AssetTypeToDialect(pipeline.AssetTypeVerticaQuery)
+	require.NoError(t, err)
+	renamed, err := sharedSQLParser.RenameTables("CREATE TABLE s.t AS SELECT a, DATEDIFF('day', b, c) AS d FROM s.src SEGMENTED BY HASH(a) ALL NODES", dialect, map[string]string{"s.src": "dev_s.src"})
+	require.NoError(t, err)
+	require.Equal(t, "CREATE TABLE s.t AS SELECT a, DATEDIFF(DAY, b, c) AS d FROM dev_s.src SEGMENTED BY HASH(a) ALL NODES", renamed)
+}
+
 func TestAssetTypeToDialect(t *testing.T) {
 	t.Parallel()
 
@@ -1419,7 +1430,7 @@ func TestAssetTypeToDialect(t *testing.T) {
 		pipeline.AssetTypeSnowflakeQuery:    "snowflake",
 		pipeline.AssetTypeSynapseQuery:      "tsql",
 		pipeline.AssetTypeTrinoQuery:        "trino",
-		pipeline.AssetTypeVerticaQuery:      "postgres",
+		pipeline.AssetTypeVerticaQuery:      "vertica",
 	}
 	require.Equal(t, tests, assetTypeDialectMap, "every registered asset must have an explicit dialect expectation")
 
@@ -1463,7 +1474,7 @@ func TestConnectionTypeToDialect(t *testing.T) {
 		"snowflake":             "snowflake",
 		"synapse":               "tsql",
 		"trino":                 "trino",
-		"vertica":               "postgres",
+		"vertica":               "vertica",
 	}
 	require.Equal(t, tests, connectionTypeDialectMap, "every registered connection must have an explicit dialect expectation")
 
