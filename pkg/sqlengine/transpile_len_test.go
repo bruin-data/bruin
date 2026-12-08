@@ -36,6 +36,20 @@ func TestTSQLLenTrailingSpaces(t *testing.T) {
 			t.Errorf("[%s round trip] got %s, want %s", c.dialect, got, c.sql)
 		}
 	}
+	// Oracle's rewrite repeats the value, so a non-deterministic one is counted once and reported.
+	e, err := MustDialect("tsql").ParseOne("SELECT LEN(CASE WHEN RAND() < 0.5 THEN NULL ELSE 'abc' END)", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := MustDialect("oracle").NewGenerator(nil)
+	got, err := g.Generate(e, true)
+	if want := "SELECT LENGTH(RTRIM(CAST(CASE WHEN DBMS_RANDOM.VALUE() < 0.5 THEN NULL ELSE 'abc' END AS CLOB), ' '))"; err != nil || got != want {
+		t.Errorf("[tsql -> oracle] LEN of RAND(): got %s, %v; want %s", got, err, want)
+	}
+	if w := g.Warnings(); len(w) != 1 || w[0] != "LEN of a non-deterministic value counts an all-space string as NULL in Oracle" {
+		t.Errorf("[tsql -> oracle] LEN of RAND(): warnings %q", w)
+	}
+
 	// LEN keeps its integer type.
 	for _, dialect := range []string{"tsql", "fabric"} {
 		e, err := MustDialect(dialect).ParseOne("SELECT LEN('ab')", nil)

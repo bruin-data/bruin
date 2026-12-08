@@ -106,6 +106,11 @@ func customizeOracle(d *Dialect) {
 	// Oracle's empty string is NULL, so an all-space string has no LENGTH once trimmed: count 0.
 	T[KRtrimmedLength] = func(g *Generator, e *Expr) string {
 		trimmed := New(KTrim, "this", e.This().Copy(), "expression", LiteralString(" "), "position", "TRAILING")
+		// The check repeats the value, which must then give the same value both times.
+		if e.This().Find(smpNONDETERMINISTIC...) != nil {
+			g.unsupported("LEN of a non-deterministic value counts an all-space string as NULL in Oracle")
+			return g.fn("LENGTH", trimmed)
+		}
 		return g.fn("NVL2", e.This(), g.fn("NVL", g.fn("LENGTH", trimmed), LiteralInt(0)), Null())
 	}
 	T[KPivot] = transformPreprocess([]func(*Expr) *Expr{transformUnqualifyPivotFields}, nil)
