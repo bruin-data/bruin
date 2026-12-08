@@ -423,6 +423,7 @@ func customizeSnowflakeGenerator(d *Dialect) {
 
 	T := G.TRANSFORMS
 	T[KApproxDistinct] = renameFunc("APPROX_COUNT_DISTINCT")
+	T[KRtrimmedLength] = renameFunc("RTRIMMED_LENGTH")
 	T[KArgMax] = renameFunc("MAX_BY")
 	T[KArgMin] = renameFunc("MIN_BY")
 	T[KArray] = transformPreprocess([]func(*Expr) *Expr{transformInheritStructFieldNames}, nil)

@@ -1,0 +1,37 @@
+package sqlengine
+
+import "testing"
+
+// TestTSQLLenTrailingSpaces checks that T-SQL's LEN, which does not count trailing spaces, keeps
+// that meaning in other dialects, and that a length counting them keeps it in T-SQL.
+func TestTSQLLenTrailingSpaces(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ read, write, sql, want string }{
+		{"tsql", "duckdb", "SELECT LEN('ab  ')", "SELECT LENGTH(RTRIM('ab  ', ' '))"},
+		{"tsql", "duckdb", "SELECT LEN(s)", "SELECT LENGTH(RTRIM(CAST(s AS TEXT), ' '))"},
+		{"tsql", "postgres", "SELECT LEN(s)", "SELECT LENGTH(TRIM(TRAILING ' ' FROM CAST(s AS TEXT)))"},
+		{"tsql", "mysql", "SELECT LEN(s)", "SELECT CHAR_LENGTH(TRIM(TRAILING ' ' FROM CAST(s AS CHAR)))"},
+		{"tsql", "bigquery", "SELECT LEN(s)", "SELECT LENGTH(RTRIM(CAST(s AS STRING), ' '))"},
+		{"tsql", "snowflake", "SELECT LEN(s)", "SELECT RTRIMMED_LENGTH(CAST(s AS VARCHAR))"},
+		{"fabric", "duckdb", "SELECT LEN(s)", "SELECT LENGTH(RTRIM(CAST(s AS TEXT), ' '))"},
+		{"snowflake", "postgres", "SELECT RTRIMMED_LENGTH(s)", "SELECT LENGTH(TRIM(TRAILING ' ' FROM s))"},
+		{"snowflake", "tsql", "SELECT RTRIMMED_LENGTH(s)", "SELECT LEN(s)"},
+		// Lengths that count trailing spaces.
+		{"postgres", "tsql", "SELECT LENGTH(s), CHAR_LENGTH(s)", "SELECT LEN(REPLACE(s, ' ', '_')), LEN(REPLACE(s, ' ', '_'))"},
+		{"snowflake", "tsql", "SELECT LENGTH(s)", "SELECT LEN(REPLACE(s, ' ', '_'))"},
+	}
+	for _, c := range cases {
+		if got := transpileOne(t, c.read, c.write, c.sql); got != c.want {
+			t.Errorf("[%s -> %s] %s:\n got %s\nwant %s", c.read, c.write, c.sql, got, c.want)
+		}
+	}
+	for _, c := range []struct{ dialect, sql string }{
+		{"tsql", "SELECT LEN(s), LEN('ab  '), LEN(RTRIM(s))"},
+		{"fabric", "SELECT LEN(s)"},
+		{"snowflake", "SELECT RTRIMMED_LENGTH(s), LENGTH(s)"},
+	} {
+		if got := transpileOne(t, c.dialect, c.dialect, c.sql); got != c.sql {
+			t.Errorf("[%s round trip] got %s, want %s", c.dialect, got, c.sql)
+		}
+	}
+}
