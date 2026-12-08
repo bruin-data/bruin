@@ -1,6 +1,9 @@
 package sqlengine
 
-import "sync"
+import (
+	"strings"
+	"sync"
+)
 
 func init() { registerCustomizer("presto", customizePresto) }
 
@@ -83,6 +86,67 @@ func prestoBuildToChar(args []*Expr, _ *Dialect) *Expr {
 	return New(KTimeToStr, "this", seqGet(args, 0), "format", format)
 }
 
+// prestoJodaTimeMapping maps the Joda fields of FORMAT_DATETIME that other dialects can write
+// the same way. Left out: y (no unpadded year in strftime), d (BigQuery pads it with a space),
+// fractions of a second, and zones.
+// https://www.joda.org/joda-time/apidocs/org/joda/time/format/DateTimeFormat.html
+var prestoJodaTimeMapping = map[string]string{
+	"yyyy": "%Y", "yy": "%y", "MMMM": "%B", "MMM": "%b", "MM": "%m", "M": "%-m", "dd": "%d",
+	"DDD": "%j", "D": "%-j", "EEEE": "%A", "EEE": "%a", "a": "%p", "HH": "%H", "H": "%-H",
+	"hh": "%I", "h": "%-I", "mm": "%M", "m": "%-M", "ss": "%S", "s": "%-S",
+}
+
+var (
+	prestoJodaTimeTrie           = newTrieFromStrings(mapKeys(prestoJodaTimeMapping)...)
+	prestoInverseJodaTimeMapping = invertStringMap(prestoJodaTimeMapping)
+	prestoInverseJodaTimeTrie    = newTrieFromStrings(mapKeys(prestoInverseJodaTimeMapping)...)
+)
+
+func invertStringMap(m map[string]string) map[string]string {
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[v] = k
+	}
+	return out
+}
+
+// prestoJodaFieldsMapped reports whether every field of a Joda format, a run of one letter, has
+// a mapping.
+func prestoJodaFieldsMapped(format string) bool {
+	for i := 0; i < len(format); {
+		c := format[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') {
+			i++
+			continue
+		}
+		j := i
+		for j < len(format) && format[j] == c {
+			j++
+		}
+		if _, ok := prestoJodaTimeMapping[format[i:j]]; !ok {
+			return false
+		}
+		i = j
+	}
+	return true
+}
+
+// prestoBuildFormatDatetime parses FORMAT_DATETIME, whose format uses Joda fields. A format with
+// quoted text, a literal %, or a field with no mapping stays a FORMAT_DATETIME call.
+func prestoBuildFormatDatetime(args []*Expr, _ *Dialect) *Expr {
+	format := seqGet(args, 1)
+	if len(args) != 2 || !format.IsString() || format.ThisS() == "" ||
+		strings.ContainsAny(format.ThisS(), "'%") || !prestoJodaFieldsMapped(format.ThisS()) {
+		return New(KAnonymous, "this", "FORMAT_DATETIME", "expressions", args)
+	}
+	return New(
+		KTimeToStr,
+		"this", args[0],
+		"format", dhFormatTimeLiteral(formatTime(format.ThisS(), prestoJodaTimeMapping, prestoJodaTimeTrie)),
+		"joda", true,
+	)
+}
+
 func customizePrestoParser(d *Dialect) {
 	P := d.P
 
@@ -105,6 +169,7 @@ func customizePrestoParser(d *Dialect) {
 		return New(KDateDiff, "this", seqGet(args, 2), "expression", seqGet(args, 1), "unit", seqGet(args, 0))
 	}
 	F["DATE_FORMAT"] = buildFormattedTime(KTimeToStr, "", nil)
+	F["FORMAT_DATETIME"] = prestoBuildFormatDatetime
 	F["DATE_PARSE"] = buildFormattedTime(KStrToTime, "", nil)
 	F["DATE_TRUNC"] = dateTruncToTime
 	F["DAY_OF_WEEK"] = fromArgList(KDayOfWeekIso)
