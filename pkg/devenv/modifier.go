@@ -241,7 +241,7 @@ func RenameSelfReference(renamer TableRenamer, dialect, assetName, schemaPrefix,
 	if err != nil {
 		return "", err
 	}
-	// Renaming regenerates the SQL, so skip it when there is nothing to rename.
+	// Skip parsing the query again when there is nothing to rename.
 	if !slices.ContainsFunc(usedTables, func(table string) bool { _, ok := mapping[table]; return ok }) {
 		return sql, nil
 	}

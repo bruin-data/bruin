@@ -2,6 +2,7 @@ package sqlparser
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/sqlengine"
@@ -43,6 +44,12 @@ func splitTablePath(name string) tablePath {
 // replaceTableReferences renames the tables in query according to a mapping of old to new
 // (dotted) table names, and drops the db / catalog from column references to mapped tables. A
 // renamed table without an alias keeps its old name as the alias.
+//
+// The renames are written back as edits to the query's own text, so everything outside a renamed
+// table name, an added alias or a dropped column qualifier is kept byte for byte: formatting,
+// comments, hints and platform syntax the generator can't write back. The edited query must
+// parse to the renamed tree; when it doesn't, or a renamed name has no source position, the
+// renamed tree is generated instead.
 func replaceTableReferences(query, dialectName string, mappingAny any) (any, error) {
 	d, err := getDialect(dialectName)
 	if err != nil {
@@ -75,6 +82,7 @@ func replaceTableReferences(query, dialectName string, mappingAny any) (any, err
 	// Apply the mapping in sorted key order, so overlapping entries resolve deterministically.
 	sortStrings(keys)
 
+	edits := &sourceEdits{query: query, dialect: d}
 	for _, pq := range parsed {
 		if pq == nil {
 			return nil, &pyError{"'NoneType' object has no attribute 'find_all'"}
@@ -83,6 +91,9 @@ func replaceTableReferences(query, dialectName string, mappingAny any) (any, err
 			if mappingIsNil {
 				return nil, &pyError{"'NoneType' object has no attribute 'items'"}
 			}
+			nameStart, nameEnd, hasName := span(tableNode.Arg("catalog"), tableNode.Arg("db"), tableNode.Arg("this"))
+			hadAlias := tableNode.Alias() != ""
+			renamed := false
 			for _, tableName := range keys {
 				newTableName := mapping[tableName]
 				src := splitTablePath(tableName)
@@ -116,6 +127,24 @@ func replaceTableReferences(query, dialectName string, mappingAny any) (any, err
 				if tableNode.Alias() == "" && *src.table != *dst.table {
 					tableNode.Set("alias", *src.table)
 				}
+				renamed = true
+			}
+			if !renamed {
+				continue
+			}
+			if !hasName {
+				edits.failed = true
+				continue
+			}
+			name := sqlengine.New(sqlengine.KTable, "this", argCopy(tableNode.Arg("this")))
+			for _, k := range []string{"db", "catalog"} {
+				if v := tableNode.Arg(k); v != nil {
+					name.Set(k, argCopy(v))
+				}
+			}
+			edits.replace(nameStart, nameEnd+1, name)
+			if !hadAlias && tableNode.Alias() != "" {
+				edits.addAlias(tableNode, nameStart, nameEnd)
 			}
 		}
 
@@ -143,26 +172,204 @@ func replaceTableReferences(query, dialectName string, mappingAny any) (any, err
 				if src.catalog != nil && colCatalog != "" && colCatalog != *src.catalog {
 					continue
 				}
+				// Drop the text from the first qualifier up to the table qualifier.
+				qualStart, _, hasQual := span(columnNode.Arg("catalog"), columnNode.Arg("db"))
+				tableStart, _, hasTable := span(columnNode.Arg("table"))
+				if hasQual && hasTable && qualStart < tableStart {
+					edits.add(qualStart, tableStart, "")
+				} else {
+					edits.failed = true
+				}
 				columnNode.Set("db", nil)
 				columnNode.Set("catalog", nil)
 				break
 			}
 		}
-
-		if dialectName == "tsql" {
-			preserveTSQLInferredAliasCase(pq)
-		}
 	}
 
-	outs := make([]string, 0, len(parsed))
-	for _, pq := range parsed {
-		s, err := d.GenerateOwned(pq, nil)
+	if !edits.failed && len(edits.list) == 0 {
+		return map[string]any{"query": query, "error": nil}, nil
+	}
+	regenerated, err := generateRenamed(d, dialectName, parsed)
+	if err != nil {
+		return nil, err
+	}
+	if edited, ok := edits.apply(); ok {
+		if reparsed, err := d.Parse(edited, nil); err == nil && !slices.Contains(reparsed, nil) {
+			if check, err := generateRenamed(d, dialectName, reparsed); err == nil && check == regenerated {
+				return map[string]any{"query": edited, "error": nil}, nil
+			}
+		}
+	}
+	return map[string]any{"query": regenerated, "error": nil}, nil
+}
+
+// generateRenamed generates the statements of a renamed query, joined with "; ".
+func generateRenamed(d *sqlengine.Dialect, dialectName string, stmts []*sqlengine.Expr) (string, error) {
+	outs := make([]string, 0, len(stmts))
+	for _, stmt := range stmts {
+		if dialectName == "tsql" {
+			preserveTSQLInferredAliasCase(stmt)
+		}
+		s, err := d.GenerateOwned(stmt, nil)
 		if err != nil {
-			return nil, err
+			return "", err
 		}
 		outs = append(outs, s)
 	}
-	return map[string]any{"query": strings.Join(outs, "; "), "error": nil}, nil
+	return strings.Join(outs, "; "), nil
+}
+
+// sourceEdits collects replacements of rune ranges [start, end) of query.
+type sourceEdits struct {
+	query   string
+	dialect *sqlengine.Dialect
+	tokens  []*sqlengine.Token
+	list    []sourceEdit
+	// failed is set when an edit can't be made, so the query has to be regenerated.
+	failed bool
+}
+
+type sourceEdit struct {
+	start, end int
+	text       string
+}
+
+func (s *sourceEdits) add(start, end int, text string) {
+	s.list = append(s.list, sourceEdit{start, end, text})
+}
+
+// replace replaces [start, end) with e generated in the dialect.
+func (s *sourceEdits) replace(start, end int, e *sqlengine.Expr) {
+	text, err := s.dialect.GenerateOwned(e, nil)
+	if err != nil {
+		s.failed = true
+		return
+	}
+	s.add(start, end, text)
+}
+
+// addAlias inserts the alias the rename gave table. The alias is generated on a placeholder
+// table put in the table's place, since whether it takes AS can depend on the statement (Doris
+// omits it in DELETE and UPDATE).
+func (s *sourceEdits) addAlias(table *sqlengine.Expr, nameStart, nameEnd int) {
+	at := s.aliasPosition(table, nameStart, nameEnd)
+	const name = "x"
+	placeholder := sqlengine.New(sqlengine.KTable, "this", sqlengine.New(sqlengine.KIdentifier, "this", name), "alias", argCopy(table.Arg("alias")))
+	table.Replace(placeholder)
+	text, err := s.dialect.NewGenerator(nil).Generate(placeholder, false)
+	placeholder.Replace(table)
+	if err != nil || !strings.HasPrefix(text, name) {
+		s.failed = true
+		return
+	}
+	s.add(at, at, strings.TrimPrefix(text, name))
+}
+
+// aliasPosition returns the rune offset where an alias goes after a table: past its name and
+// the clauses the dialect parses before the alias (time travel, partition selection, ...),
+// including the closing parentheses of those clauses.
+func (s *sourceEdits) aliasPosition(table *sqlengine.Expr, nameStart, nameEnd int) int {
+	end := nameEnd
+	keys := []string{"partition", "changes", "when"}
+	if s.dialect.S.ALIAS_POST_VERSION {
+		keys = append(keys, "version")
+	}
+	if s.dialect.S.ALIAS_POST_TABLESAMPLE {
+		keys = append(keys, "sample")
+	}
+	for _, k := range keys {
+		clause, ok := table.Arg(k).(*sqlengine.Expr)
+		if !ok || clause == nil {
+			continue
+		}
+		for n := range clause.DFS(nil) {
+			if e, ok := n.MetaGet("end").(int); ok && e > end {
+				end = e
+			}
+		}
+	}
+	if end == nameEnd {
+		return end + 1
+	}
+	if s.tokens == nil {
+		toks, err := s.dialect.Tokenize(s.query)
+		if err != nil {
+			s.failed = true
+			return end + 1
+		}
+		s.tokens = toks
+	}
+	depth := 0
+	for _, tok := range s.tokens {
+		if int(tok.Start) < nameStart {
+			continue
+		}
+		if int(tok.Start) > end && depth <= 0 {
+			break
+		}
+		switch tok.Type {
+		case sqlengine.TK_L_PAREN:
+			depth++
+		case sqlengine.TK_R_PAREN:
+			depth--
+		}
+		if int(tok.End) > end {
+			end = int(tok.End)
+		}
+	}
+	return end + 1
+}
+
+// apply returns the query with the edits made, or false when two edits overlap.
+func (s *sourceEdits) apply() (string, bool) {
+	if s.failed {
+		return "", false
+	}
+	list := slices.Clone(s.list)
+	slices.SortFunc(list, func(a, b sourceEdit) int { return b.start - a.start })
+	runes := []rune(s.query)
+	for i, e := range list {
+		if e.start > e.end || e.end > len(runes) || (i > 0 && e.end > list[i-1].start) {
+			return "", false
+		}
+		runes = slices.Concat(runes[:e.start], []rune(e.text), runes[e.end:])
+	}
+	return string(runes), true
+}
+
+// span returns the rune range (inclusive end) covered by the source positions of the given
+// expression arguments that are set. ok is false when one of them has no position or none is set.
+func span(args ...any) (start, end int, ok bool) {
+	start, end = -1, -1
+	for _, a := range args {
+		e, isExpr := a.(*sqlengine.Expr)
+		if a == nil || (isExpr && e == nil) {
+			continue
+		}
+		if !isExpr {
+			return 0, 0, false
+		}
+		s, okS := e.MetaGet("start").(int)
+		en, okE := e.MetaGet("end").(int)
+		if !okS || !okE {
+			return 0, 0, false
+		}
+		if start < 0 || s < start {
+			start = s
+		}
+		if en > end {
+			end = en
+		}
+	}
+	return start, end, start >= 0
+}
+
+func argCopy(v any) any {
+	if e, ok := v.(*sqlengine.Expr); ok {
+		return e.Copy()
+	}
+	return v
 }
 
 func sortStrings(s []string) {

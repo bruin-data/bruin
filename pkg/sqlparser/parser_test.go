@@ -872,7 +872,7 @@ func TestSqlParser_RenameTables(t *testing.T) {
 				"raw.items": "t1",
 				"orders":    "raw_dev.t2",
 			},
-			want: "SELECT * FROM t1 AS items JOIN raw_dev.t2 AS orders ON items.item_id = orders.item_id",
+			want: "SELECT * FROM t1 AS items join raw_dev.t2 AS orders on items.item_id = orders.item_id",
 		},
 		{
 			name:  "multiple queries",
@@ -881,7 +881,7 @@ func TestSqlParser_RenameTables(t *testing.T) {
 				"raw.items": "t1",
 				"orders":    "raw_dev.t2",
 			},
-			want: "DELETE FROM t1 AS items WHERE item_id = 1; SELECT * FROM t1 AS items JOIN raw_dev.t2 AS orders ON items.item_id = orders.item_id",
+			want: "DELETE FROM t1 AS items WHERE item_id = 1; SELECT * FROM t1 AS items join raw_dev.t2 AS orders on items.item_id = orders.item_id",
 		},
 		{
 			name: "table name in select",
@@ -901,7 +901,18 @@ func TestSqlParser_RenameTables(t *testing.T) {
 				"raw.items":  "t1",
 				"raw.orders": "raw_dev.orders",
 			},
-			want: "SELECT items.item_id AS item_id, CASE WHEN price > 1000 AND t2.somecol < 250 THEN 'high' WHEN price > 100 THEN 'medium' ELSE 'low' END AS price_category FROM t1 AS items JOIN raw_dev.orders AS t2 ON items.item_id = t2.item_id WHERE in_stock = TRUE",
+			want: `
+             SELECT
+                 items.item_id as item_id,
+                 CASE
+                     WHEN price > 1000 AND t2.somecol < 250 THEN 'high'
+                     WHEN price > 100 THEN 'medium'
+                     ELSE 'low'
+                 END as price_category
+             FROM t1 AS items
+             JOIN raw_dev.orders as t2 on items.item_id = t2.item_id
+             WHERE in_stock = true
+         `,
 		},
 		{
 			name: "subquery",
@@ -915,7 +926,12 @@ func TestSqlParser_RenameTables(t *testing.T) {
 				"raw.salaries":  "raw_dev.salaries",
 				"raw.employees": "raw_dev.employees",
 			},
-			want: "SELECT emp_id, (SELECT AVG(salary) FROM raw_dev.salaries WHERE salaries.emp_id = employees.emp_id) AS avg_salary FROM raw_dev.employees",
+			want: `
+             SELECT
+                 emp_id,
+                 (SELECT AVG(salary) FROM raw_dev.salaries WHERE salaries.emp_id = employees.emp_id) as avg_salary
+             FROM raw_dev.employees
+         `,
 		},
 		{
 			name: "complex ctes",
@@ -951,7 +967,36 @@ GROUP BY 1`,
 				"fact.some_daily_metrics": "fact_dev.some_daily_metrics",
 				"fact.some_other_table":   "fact_dev.some_other_table",
 			},
-			want: "WITH ufd AS (SELECT user_id, MIN(date_utc) AS my_date_col FROM fact_dev.some_other_table GROUP BY 1), user_retention AS (SELECT d.user_id, MAX(CASE WHEN DATE_DIFF(day, f.my_date_col, d.date_utc) = 1 THEN 1 ELSE 0 END) AS some_day1_metric FROM fact_dev.some_daily_metrics AS d INNER JOIN ufd AS f ON d.user_id = f.user_id GROUP BY 1) SELECT d.user_id, DATE_DIFF(day, MAX(d.date_utc)) AS recency, COUNT(DISTINCT d.date_utc) AS active_days, MIN_BY(d.first_device_type, d.first_activity_timestamp) AS first_device_type, AVG(NULLIF(d.estimated_session_duration, 0)) AS avg_session_duration, SUM(d.event_start) AS total_event_start, MAX(r.some_day1_metric) AS some_day1_metric, CASE WHEN sum(d.event_start) > 0 THEN 'Player' ELSE 'Visitor' END AS user_type FROM fact_dev.some_daily_metrics AS d LEFT JOIN user_retention AS r ON d.user_id = r.user_id GROUP BY 1",
+			// The whole query is kept as written, including DATEDIFF's third argument, which
+			// regenerating the query used to drop.
+			want: `
+WITH ufd AS (
+    SELECT
+        user_id,
+        MIN(date_utc) as my_date_col
+    FROM fact_dev.some_other_table
+    GROUP BY 1
+),
+user_retention AS (
+    SELECT
+        d.user_id,
+        MAX(CASE WHEN DATEDIFF(day, f.my_date_col, d.date_utc) = 1 THEN 1 ELSE 0 END) as some_day1_metric,
+    FROM fact_dev.some_daily_metrics d
+    INNER JOIN ufd f ON d.user_id = f.user_id
+    GROUP BY 1
+)
+SELECT
+    d.user_id,
+    DATEDIFF(day, MAX(d.date_utc), CURRENT_DATE()) as recency,
+    COUNT(DISTINCT d.date_utc) as active_days,
+    MIN_BY(d.first_device_type, d.first_activity_timestamp) as first_device_type,
+    AVG(NULLIF(d.estimated_session_duration, 0)) as avg_session_duration,
+    SUM(d.event_start) as total_event_start,
+    MAX(r.some_day1_metric) as some_day1_metric,
+    case when sum(d.event_start) > 0 then 'Player' else 'Visitor' end as user_type,
+FROM fact_dev.some_daily_metrics d
+LEFT JOIN user_retention r ON d.user_id = r.user_id
+GROUP BY 1`,
 		},
 		{
 			name: "cte with similar names",
@@ -980,7 +1025,28 @@ join t2
 			tableMappings: map[string]string{
 				"raw.table1": "raw_dev.table1",
 			},
-			want: "WITH t1 AS (SELECT t1.col1, col2 FROM raw_dev.table1 AS t1), t2 AS (SELECT t2.col1, col3 FROM raw_dev.table1 AS t2), t3 AS (SELECT table1.col1, col3 FROM raw_dev.table1) SELECT * FROM t1 JOIN t2 USING (col1)",
+			want: `
+with
+t1 as
+(
+	select t1.col1, col2
+	from raw_dev.table1 as t1
+),
+t2 as
+(
+	select t2.col1, col3
+	from raw_dev.table1 t2
+),
+t3 as
+(
+	select table1.col1, col3
+	from raw_dev.table1
+)
+select *
+from t1
+join t2
+	using(col1)
+        `,
 		},
 		{
 			name:  `SELECT from unnest`,
@@ -1032,7 +1098,7 @@ func TestSqlParser_RenameTables_TSQL_ThreePartNames(t *testing.T) {
 				"db1.schema1.table1": "db1.dev_schema1.table1",
 				"db1.schema2.table2": "db1.dev_schema2.table2",
 			},
-			want: "SELECT * FROM db1.dev_schema1.table1 AS t1 JOIN db1.dev_schema2.table2 AS t2 ON t1.id = t2.id",
+			want: "SELECT * FROM db1.dev_schema1.table1 t1 JOIN db1.dev_schema2.table2 t2 ON t1.id = t2.id",
 		},
 		{
 			name:  "3-part name partial rewrite only rewrites mapped tables",
@@ -1040,7 +1106,7 @@ func TestSqlParser_RenameTables_TSQL_ThreePartNames(t *testing.T) {
 			tableMappings: map[string]string{
 				"db1.schema1.table1": "db1.dev_schema1.table1",
 			},
-			want: "SELECT * FROM db1.dev_schema1.table1 AS t1 JOIN db2.schema2.table2 AS t2 ON t1.id = t2.id",
+			want: "SELECT * FROM db1.dev_schema1.table1 t1 JOIN db2.schema2.table2 t2 ON t1.id = t2.id",
 		},
 		{
 			name:  "mix of 2-part and 3-part name rewrites",
@@ -1049,7 +1115,7 @@ func TestSqlParser_RenameTables_TSQL_ThreePartNames(t *testing.T) {
 				"mydb.myschema.mytable":  "mydb.dev_myschema.mytable",
 				"otherschema.othertable": "dev_otherschema.othertable",
 			},
-			want: "SELECT * FROM mydb.dev_myschema.mytable AS t1 JOIN dev_otherschema.othertable AS t2 ON t1.id = t2.id",
+			want: "SELECT * FROM mydb.dev_myschema.mytable t1 JOIN dev_otherschema.othertable t2 ON t1.id = t2.id",
 		},
 		{
 			name:  "2-part mapping does not strip catalog from 3-part SQL reference",
