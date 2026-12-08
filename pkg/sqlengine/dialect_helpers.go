@@ -77,6 +77,73 @@ func dhUnsupportedArgs(g *Generator, e *Expr, args ...string) {
 	}
 }
 
+// roundHalfEven builds a Round that rounds halves to even, such as DuckDB's ROUND_EVEN, Spark's
+// BROUND and ClickHouse's roundBankers.
+func roundHalfEven(args []*Expr, _ *Dialect) *Expr {
+	return New(KRound, "this", seqGet(args, 0), "decimals", seqGet(args, 1), "truncate", LiteralString("HALF_TO_EVEN"))
+}
+
+// roundMode reads the rounding mode of a Round: Snowflake's HALF_TO_EVEN or BigQuery's
+// ROUND_HALF_EVEN, or their half-away-from-zero names. ok is false when there is no mode, such
+// as for T-SQL, whose third argument is a truncate flag.
+func roundMode(e *Expr) (halfEven, ok bool) {
+	mode := e.ArgE("truncate")
+	if !mode.IsString() {
+		return false, false
+	}
+	switch pyUpper(mode.ThisS()) {
+	case "HALF_TO_EVEN", "ROUND_HALF_EVEN":
+		return true, true
+	case "HALF_AWAY_FROM_ZERO", "ROUND_HALF_AWAY_FROM_ZERO":
+		return false, true
+	}
+	return false, false
+}
+
+// roundSQL renders a Round for a dialect whose ROUND rounds halves away from zero. halfEven
+// renders rounding halves to even, or is nil when the dialect has no way to.
+func roundSQL(halfEven func(g *Generator, this, decimals *Expr) string) GenFunc {
+	return func(g *Generator, e *Expr) string {
+		even, ok := roundMode(e)
+		if !ok {
+			return g.functionFallbackSQL(e)
+		}
+		if even {
+			if halfEven != nil {
+				return halfEven(g, e.This(), e.ArgE("decimals"))
+			}
+			g.unsupported(fmt.Sprintf("%s has no rounding half to even; rounding half away from zero", g.d.ClassName))
+		}
+		return g.fn("ROUND", e.This(), e.ArgE("decimals"))
+	}
+}
+
+// roundWithModeSQL renders a Round with a rounding mode argument named evenMode or awayMode, as
+// Snowflake and BigQuery write it. They accept a mode for fixed-point numbers only.
+func roundWithModeSQL(evenMode, awayMode string) GenFunc {
+	return func(g *Generator, e *Expr) string {
+		even, ok := roundMode(e)
+		if !ok {
+			return g.functionFallbackSQL(e)
+		}
+		this, decimals := e.This(), e.ArgE("decimals")
+		if dhIsType(this, DT_DOUBLE, DT_FLOAT, DT_UDOUBLE) {
+			if even {
+				g.unsupported(fmt.Sprintf("%s rounds a floating-point number half away from zero only", g.d.ClassName))
+			}
+			return g.fn("ROUND", this, decimals)
+		}
+		if decimals == nil {
+			decimals = LiteralInt(0)
+		}
+		mode := awayMode
+		if even {
+			mode = evenMode
+		}
+		return g.fn("ROUND", this, decimals, LiteralString(mode))
+	}
+}
+
 func renameFunc(name string) GenFunc {
 	return func(g *Generator, e *Expr) string {
 		return g.fn(name, dhFlattenArgs(e)...)

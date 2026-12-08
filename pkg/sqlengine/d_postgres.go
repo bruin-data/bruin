@@ -155,6 +155,16 @@ func postgresBuildLevenshteinLessEqual(args []*Expr, d *Dialect) *Expr {
 	), args)
 }
 
+// postgresBuildRound builds ROUND. ROUND of a double precision or real rounds halves to even,
+// unlike ROUND of a numeric.
+func postgresBuildRound(args []*Expr, _ *Dialect) *Expr {
+	round := FromArgList(KRound, args)
+	if len(args) == 1 && dhIsType(args[0], DT_DOUBLE, DT_FLOAT) {
+		round.Set("truncate", LiteralString("HALF_TO_EVEN"))
+	}
+	return round
+}
+
 func customizePostgresParser(d *Dialect) {
 	P := d.P
 
@@ -171,6 +181,7 @@ func customizePostgresParser(d *Dialect) {
 	}
 	P.PLACEHOLDER_PARSERS[TK_MOD] = func(p *Parser) *Expr { return postgresParseQueryParameter(p) }
 
+	P.FUNCTIONS["ROUND"] = postgresBuildRound
 	P.FUNCTIONS["ARRAY_PREPEND"] = func(args []*Expr, _ *Dialect) *Expr {
 		return New(KArrayPrepend, "this", seqGet(args, 1), "expression", seqGet(args, 0))
 	}

@@ -326,6 +326,7 @@ func customizeBigQueryGenerator(d *Dialect) {
 	T := G.TRANSFORMS
 
 	T[KAIEmbed] = renameFunc("EMBED")
+	T[KRound] = roundWithModeSQL("ROUND_HALF_EVEN", "ROUND_HALF_AWAY_FROM_ZERO")
 	T[KAIGenerate] = renameFunc("GENERATE")
 	T[KAISimilarity] = renameFunc("SIMILARITY")
 	T[KApproxTopK] = renameFunc("APPROX_TOP_COUNT")

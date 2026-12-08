@@ -58,6 +58,7 @@ func customizeHiveParser(d *Dialect) {
 
 	F := P.FUNCTIONS
 	F["BASE64"] = fromArgList(KToBase64)
+	F["BROUND"] = roundHalfEven
 	F["COLLECT_LIST"] = func(args []*Expr, d *Dialect) *Expr {
 		return New(KArrayAgg, "this", seqGet(args, 0), "nulls_excluded", true)
 	}

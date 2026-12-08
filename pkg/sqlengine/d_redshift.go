@@ -214,10 +214,11 @@ func customizeRedshiftGenerator(d *Dialect) {
 
 	T := G.TRANSFORMS
 
-	for _, k := range []Kind{KPivot, KParseJSON, KAnyValue, KLastDay, KSHA2, KGetbit, KIntDiv, KRound, KTryCast} {
+	for _, k := range []Kind{KPivot, KParseJSON, KAnyValue, KLastDay, KSHA2, KGetbit, KIntDiv, KTryCast} {
 		delete(T, k)
 	}
 
+	T[KRound] = roundSQL(nil)
 	T[KArrayConcat] = arrayConcatSQL("ARRAY_CONCAT")
 	T[KConcat] = concatToDpipeSQL
 	T[KConcatWs] = concatWsToDpipeSQL

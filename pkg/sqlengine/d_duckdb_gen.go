@@ -93,6 +93,7 @@ func duckdbCustomizeGenerator(d *Dialect) {
 		return "LOCALTIME"
 	}
 	T[KDayOfMonth] = renameFunc("DAYOFMONTH")
+	T[KRound] = duckdbRoundSQL
 	T[KDayOfWeek] = renameFunc("DAYOFWEEK")
 	T[KDayOfWeekIso] = renameFunc("ISODOW")
 	T[KDayOfYear] = renameFunc("DAYOFYEAR")
@@ -445,7 +446,6 @@ func duckdbCustomizeGenerator(d *Dialect) {
 	M[KFormat] = duckdbFormatSQL
 	M[KDateTrunc] = duckdbDatetruncSQL
 	M[KTimestampTrunc] = duckdbTimestamptruncSQL
-	M[KRound] = duckdbRoundSQL
 	M[KStrtok] = duckdbStrtokSQL
 	M[KStrtokToArray] = duckdbStrtoktoarraySQL
 	M[KApproxQuantile] = duckdbApproxquantileSQL

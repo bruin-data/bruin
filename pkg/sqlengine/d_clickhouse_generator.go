@@ -512,6 +512,7 @@ func customizeClickHouseGenerator(d *Dialect) {
 	} {
 		s.TRANSFORMS[k] = f
 	}
+	s.TRANSFORMS[KRound] = roundSQL(func(g *Generator, this, decimals *Expr) string { return g.fn("roundBankers", this, decimals) })
 
 	// Renderers for kinds that only this dialect defines a method for
 	s.methods[KGroupConcat] = clickhouseGroupconcatSQL
