@@ -47,7 +47,7 @@ func parseRoutineBlock(p *Parser) *Expr {
 func parseRoutineIf(p *Parser) *Expr {
 	parseBranch := func() *Expr {
 		condition := p.parseDisjunction()
-		p.matchTextSeq("THEN")
+		routineExpect(p, "THEN")
 		trueBlock := p.expression(New(KBlock, "expressions", parseRoutineStatements(p, "ELSEIF", "ELSE", "END")))
 		return p.expression(New(KIfBlock, "this", condition, "true", trueBlock))
 	}
@@ -68,7 +68,7 @@ func parseRoutineIf(p *Parser) *Expr {
 		tail.Set("false", p.expression(New(KBlock, "expressions", parseRoutineStatements(p, "END"))))
 	}
 
-	p.matchTextSeq("IF")
+	routineExpect(p, "IF")
 	return this
 }
 
@@ -77,13 +77,13 @@ func parseRoutineCase(p *Parser) *Expr {
 
 	parseBranch := func() *Expr {
 		condition := p.parseDisjunction()
-		p.matchTextSeq("THEN")
+		routineExpect(p, "THEN")
 		trueBlock := p.expression(New(KBlock, "expressions", parseRoutineStatements(p, "WHEN", "ELSE", "END")))
 		return p.expression(New(KIf, "this", condition, "true", trueBlock))
 	}
 
 	ifs := []*Expr{}
-	p.matchTextSeq("WHEN")
+	routineExpect(p, "WHEN")
 	for pyUpperEq(p.prev.Text, "WHEN") {
 		chunk, index := p.chunkIndex, p.index
 		ifs = append(ifs, parseBranch())
@@ -97,29 +97,37 @@ func parseRoutineCase(p *Parser) *Expr {
 		defaultBlock = p.expression(New(KBlock, "expressions", parseRoutineStatements(p, "END")))
 	}
 
-	p.matchTextSeq("CASE")
+	routineExpect(p, "CASE")
 	return p.expression(New(KCaseStatement, "this", this, "ifs", ifs, "default", defaultBlock))
 }
 
 func parseRoutineWhile(p *Parser, label *Expr) *Expr {
 	condition := p.parseDisjunction()
-	p.matchTextSeq("DO")
+	routineExpect(p, "DO")
 	body := p.expression(New(KBlock, "expressions", parseRoutineStatements(p, "END")))
-	p.matchTextSeq("WHILE")
+	routineExpect(p, "WHILE")
 	return p.expression(New(KWhileBlock, "this", condition, "body", body, "label", label))
 }
 
 func parseRoutineLoop(p *Parser, label *Expr) *Expr {
 	body := p.expression(New(KBlock, "expressions", parseRoutineStatements(p, "END")))
-	p.matchTextSeq("LOOP")
+	routineExpect(p, "LOOP")
 	return p.expression(New(KLoopBlock, "body", body, "label", label))
 }
 
 func parseRoutineRepeat(p *Parser, label *Expr) *Expr {
 	body := p.expression(New(KBlock, "expressions", parseRoutineStatements(p, "UNTIL")))
 	until := p.parseDisjunction()
-	p.matchTextSeq("END", "REPEAT")
+	routineExpect(p, "END", "REPEAT")
 	return p.expression(New(KRepeatBlock, "body", body, "until", until, "label", label))
+}
+
+// routineExpect consumes the words of a required keyword, such as the IF of END IF, or reports
+// that they are missing.
+func routineExpect(p *Parser, words ...string) {
+	if !p.matchTextSeq(words...) {
+		p.raiseError("Expected "+strings.Join(words, " "), nil)
+	}
 }
 
 func (p *Parser) baseParseRoutineStatement() *Expr {

@@ -41,14 +41,7 @@ func customizeBigQueryScripting(d *Dialect) {
 
 	G := d.G
 	// CREATE PROCEDURE p(...) BEGIN ... END takes no AS before its body.
-	createSQL := G.h.createSQL
-	G.h.createSQL = func(g *Generator, e *Expr) string {
-		sql := createSQL(g, e)
-		if e.ArgB("begin") && e.KindText() == "PROCEDURE" {
-			sql = strings.Replace(sql, " AS BEGIN", " BEGIN", 1)
-		}
-		return sql
-	}
+	G.PROCEDURE_BEGIN_WITHOUT_AS = true
 	G.methods[KIfBlock] = routineIfblockSQL
 	G.methods[KCaseStatement] = routineCasestatementSQL
 	G.methods[KWhileBlock] = routineWhileblockSQL
@@ -131,9 +124,9 @@ func bigqueryParseScriptStatement(p *Parser) *Expr {
 		statement = parseRoutineRepeat(p, label)
 	case p.match(TK_FOR):
 		this := p.parseRange(nil, false)
-		p.matchTextSeq("DO")
+		routineExpect(p, "DO")
 		body := p.expression(New(KBlock, "expressions", parseRoutineStatements(p, "END")))
-		p.matchTextSeq("FOR")
+		routineExpect(p, "FOR")
 		statement = p.expression(New(KForIn, "this", this, "expression", body, "label", label))
 	case p.matchTexts("BREAK", "LEAVE"):
 		return p.expression(New(KLeave, "this", bigqueryParseOptionalLabel(p)))

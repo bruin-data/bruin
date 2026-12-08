@@ -65,6 +65,12 @@ func TestBigQueryScripting(t *testing.T) {
 			[]string{"CREATE OR REPLACE PROCEDURE a.p(x INT64) BEGIN DECLARE y INT64; INSERT INTO a.t SELECT * FROM a.s WHERE id = x; END", "SELECT * FROM a.u"},
 			[]string{"a.p", "a.s", "a.t", "a.u"},
 		},
+		// The procedure's options keep their text: only the body drops AS.
+		{
+			"CREATE PROCEDURE a.p() OPTIONS (description=' AS BEGIN') BEGIN SELECT 1; END",
+			[]string{"CREATE PROCEDURE a.p() OPTIONS (description=' AS BEGIN') BEGIN SELECT 1; END"},
+			[]string{"a.p"},
+		},
 		{"DECLARE x INT64; IF x = 1 THEN RETURN; END IF", []string{"DECLARE x INT64", "IF x = 1 THEN RETURN; END IF"}, nil},
 		// IF and CASE expressions are not statements.
 		{"SELECT IF(a > 1, 'x', 'y') AS v FROM a.t", []string{"SELECT IF(a > 1, 'x', 'y') AS v FROM a.t"}, []string{"a.t"}},
@@ -116,6 +122,23 @@ func TestBigQueryScripting(t *testing.T) {
 	for _, sql := range []string{"IF x THEN SELECT 1", "LOOP SELECT 1", "BEGIN SELECT 1; SELECT 2"} {
 		if _, err := d.Parse(sql, nil); err == nil {
 			t.Errorf("%s: parsed without its END", sql)
+		}
+	}
+
+	// A block whose END lacks its keyword, or that misses THEN or DO, is an error too, so the
+	// output never adds a keyword the input did not have.
+	for _, sql := range []string{
+		"IF TRUE THEN SELECT 1; END",
+		"REPEAT SELECT 1; UNTIL TRUE",
+		"REPEAT SELECT 1; UNTIL TRUE END",
+		"WHILE TRUE DO SELECT 1; END",
+		"WHILE TRUE SELECT 1; END WHILE",
+		"LOOP SELECT 1; END",
+		"CASE WHEN TRUE THEN SELECT 1; END",
+		"FOR r IN (SELECT 1 AS x) DO SELECT r.x; END",
+	} {
+		if _, err := d.Parse(sql, nil); err == nil {
+			t.Errorf("%s: parsed without its closing keyword", sql)
 		}
 	}
 }

@@ -27,6 +27,9 @@ type GeneratorSettings struct {
 	AFTER_HAVING_MODIFIER_TRANSFORMS      map[string]GenFunc
 	AFTER_HAVING_MODIFIER_TRANSFORMS_KEYS []string
 	UNICODE_SUBSTITUTE                    func(g *Generator, match string) string
+	// PROCEDURE_BEGIN_WITHOUT_AS writes CREATE PROCEDURE p() BEGIN ... END without AS before
+	// the body, as BigQuery requires.
+	PROCEDURE_BEGIN_WITHOUT_AS bool
 
 	h generatorHooks
 }
