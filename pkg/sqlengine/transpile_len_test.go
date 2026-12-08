@@ -16,6 +16,8 @@ func TestTSQLLenTrailingSpaces(t *testing.T) {
 		{"fabric", "duckdb", "SELECT LEN(s)", "SELECT LENGTH(RTRIM(CAST(s AS TEXT), ' '))"},
 		{"snowflake", "postgres", "SELECT RTRIMMED_LENGTH(s)", "SELECT LENGTH(TRIM(TRAILING ' ' FROM s))"},
 		{"snowflake", "tsql", "SELECT RTRIMMED_LENGTH(s)", "SELECT LEN(s)"},
+		// Oracle's trimmed all-space string is NULL, so it counts 0 explicitly.
+		{"tsql", "oracle", "SELECT LEN(s)", "SELECT NVL2(CAST(s AS CLOB), NVL(LENGTH(RTRIM(CAST(s AS CLOB), ' ')), 0), NULL)"},
 		// Lengths that count trailing spaces.
 		{"postgres", "tsql", "SELECT LENGTH(s), CHAR_LENGTH(s)", "SELECT LEN(REPLACE(s, ' ', '_')), LEN(REPLACE(s, ' ', '_'))"},
 		{"snowflake", "tsql", "SELECT LENGTH(s)", "SELECT LEN(REPLACE(s, ' ', '_'))"},
@@ -32,6 +34,16 @@ func TestTSQLLenTrailingSpaces(t *testing.T) {
 	} {
 		if got := transpileOne(t, c.dialect, c.dialect, c.sql); got != c.sql {
 			t.Errorf("[%s round trip] got %s, want %s", c.dialect, got, c.sql)
+		}
+	}
+	// LEN keeps its integer type.
+	for _, dialect := range []string{"tsql", "fabric"} {
+		e, err := MustDialect(dialect).ParseOne("SELECT LEN('ab')", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if typ := AnnotateTypes(e, AnnotateOptions{Dialect: MustDialect(dialect)}).Expressions()[0].Type(); !DataTypeIsType(typ, []any{DT_INT}, false) {
+			t.Errorf("[%s] LEN('ab') type %v, want INT", dialect, typ)
 		}
 	}
 }

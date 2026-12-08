@@ -76,6 +76,7 @@ func typingDuckDBMetadata() ExprMetadataType {
 		KExtract,
 		KHour,
 		KLength,
+		KRtrimmedLength,
 		KMinute,
 		KMonth,
 		KQuarter,
