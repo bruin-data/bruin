@@ -237,6 +237,7 @@ func athenaSubGenerator(g *Generator, target *Dialect) *Generator {
 		LeadingComma:       g.leadingComma,
 		MaxTextWidth:       g.maxTextWidth,
 		NoComments:         !g.comments,
+		Verify:             g.verify,
 	})
 	return sub
 }
