@@ -1,0 +1,89 @@
+package sqlengine
+
+import (
+	"strings"
+	"testing"
+)
+
+// TestTSQLBlocks checks T-SQL IF, WHILE and BEGIN ... END: END closes a block (it is never an
+// alias), statements in a block need no semicolons, and the SQL written back keeps every END.
+func TestTSQLBlocks(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ sql, want string }{
+		// END was read as an alias of the last table or column.
+		{"IF @x = 1 BEGIN INSERT INTO t SELECT * FROM u END", "IF @x = 1 BEGIN INSERT INTO t SELECT * FROM u; END"},
+		{"IF EXISTS (SELECT 1 FROM t) BEGIN SELECT 1 END ELSE BEGIN SELECT 2 END", "IF EXISTS(SELECT 1 FROM t) BEGIN SELECT 1; END ELSE BEGIN SELECT 2; END"},
+		{"WHILE @i < 10 BEGIN SET @i = @i + 1; INSERT INTO t SELECT * FROM u END", "WHILE @i < 10 BEGIN SET @i = @i + 1; INSERT INTO t SELECT * FROM u; END"},
+		{"CREATE PROCEDURE p AS BEGIN SELECT * FROM t END", "CREATE PROCEDURE p AS BEGIN SELECT * FROM t; END"},
+		// An IF without BEGIN runs one statement: no BEGIN is added and no END is lost.
+		{"IF @x = 1 INSERT INTO t SELECT * FROM u; ELSE DELETE FROM t", "IF @x = 1 INSERT INTO t SELECT * FROM u ELSE DELETE FROM t"},
+		{"IF @a = 1 IF @b = 1 SELECT 1 ELSE SELECT 2", "IF @a = 1 IF @b = 1 SELECT 1 ELSE SELECT 2"},
+		{"WHILE @i < 10 SET @i = @i + 1", "WHILE @i < 10 SET @i = @i + 1"},
+		// The ELSE after the END of a block may follow a semicolon or start the next chunk.
+		{"IF @x = 1 BEGIN SELECT 1; END ELSE SELECT 2", "IF @x = 1 BEGIN SELECT 1; END ELSE SELECT 2"},
+		{"IF @x = 1 BEGIN SELECT 1 END; ELSE BEGIN SELECT 2 END", "IF @x = 1 BEGIN SELECT 1; END ELSE BEGIN SELECT 2; END"},
+		// A bare BEGIN ... END groups statements, with or without semicolons.
+		{"BEGIN SELECT a FROM t SELECT b FROM u END", "BEGIN SELECT a FROM t; SELECT b FROM u; END"},
+		{"BEGIN DECLARE @n BIGINT = 1; SET @n = 2; END", "BEGIN DECLARE @n BIGINT = 1; SET @n = 2; END"},
+		// Statements kept as commands end before the END or ELSE that closes their body.
+		{"BEGIN PRINT 'x' END", "BEGIN PRINT 'x'; END"},
+		{"IF @x = 1 PRINT 'a' ELSE PRINT 'b'", "IF @x = 1 PRINT 'a' ELSE PRINT 'b'"},
+		{"BEGIN EXEC dbo.p END", "BEGIN EXECUTE dbo.p; END"},
+		// A condition may start with a parenthesized part.
+		{"IF (@x = @y) OR (@z = 1) BEGIN SELECT 1 END", "IF (@x = @y) OR (@z = 1) BEGIN SELECT 1; END"},
+		// EXEC of dynamic SQL is the IF's statement, not an alias of its condition.
+		{"IF NOT EXISTS (SELECT * FROM s.t) EXEC('CREATE SCHEMA foo')", "IF NOT EXISTS(SELECT * FROM s.t) EXECUTE ('CREATE SCHEMA foo')"},
+		// BEGIN TRANSACTION and CASE ... END are unchanged.
+		{"BEGIN TRAN t1", "BEGIN TRANSACTION t1"},
+		{"SELECT CASE WHEN a = 1 THEN 1 END AS e FROM t", "SELECT CASE WHEN a = 1 THEN 1 END AS e FROM t"},
+		{"SELECT 1 AS [END]", "SELECT 1 AS [END]"},
+	}
+	for _, dialect := range []string{"tsql", "fabric"} {
+		d := MustDialect(dialect)
+		for _, c := range cases {
+			stmts, err := d.Parse(c.sql, nil)
+			if err != nil {
+				t.Errorf("[%s] %s: %v", dialect, c.sql, err)
+				continue
+			}
+			if len(stmts) != 1 {
+				t.Errorf("[%s] %s: got %d statements, want 1", dialect, c.sql, len(stmts))
+				continue
+			}
+			got, err := d.Generate(stmts[0], nil)
+			if err != nil || got != c.want {
+				t.Errorf("[%s] %s:\n got %s (%v)\nwant %s", dialect, c.sql, got, err, c.want)
+			}
+			// The regenerated SQL parses back to itself.
+			if again, err := d.ParseOne(got, nil); err != nil {
+				t.Errorf("[%s] %s: output does not parse: %v", dialect, got, err)
+			} else if out, _ := d.Generate(again, nil); out != got {
+				t.Errorf("[%s] %s: round trip gives %s", dialect, got, out)
+			}
+		}
+	}
+
+	// A table aliased END is gone, and the tables in both branches are found.
+	e, err := MustDialect("tsql").ParseOne("IF @x = 1 BEGIN INSERT INTO a SELECT * FROM b END ELSE BEGIN DELETE FROM c END", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tables []string
+	for tb := range e.FindAll(KTable) {
+		tables = append(tables, exprSQL(tb))
+	}
+	if got := strings.Join(tables, ","); got != "a,c,b" {
+		t.Errorf("tables: got %s, want a,c,b", got)
+	}
+
+	for sql, want := range map[string]string{
+		"BEGIN SELECT 1":    "Expected END to close BEGIN",
+		"IF @x = 1":         "Expected a statement after the IF condition",
+		"IF(true, 1, null)": "Expected a condition after IF",
+	} {
+		_, err := MustDialect("tsql").Parse(sql, nil)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: got %v, want an error containing %q", sql, err, want)
+		}
+	}
+}

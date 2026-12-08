@@ -1004,30 +1004,18 @@ func tsqlStoredprocedureSQL(g *Generator, e *Expr) string {
 	return this
 }
 
+// tsqlIfblockSQL writes IF <condition> <statement> [ELSE <statement>], where a statement may be a
+// BEGIN ... END block. No semicolon precedes ELSE.
 func tsqlIfblockSQL(g *Generator, e *Expr) string {
-	this := g.sqlKey(e, "this")
-	trueS := g.sqlKey(e, "true")
-	if trueS != "" {
-		trueS = " " + trueS
-	} else {
-		trueS = " "
+	sql := "IF " + g.sqlKey(e, "this") + " " + g.sqlKey(e, "true")
+	if falseS := g.sqlKey(e, "false"); falseS != "" {
+		sql += " ELSE " + falseS
 	}
-	falseS := g.sqlKey(e, "false")
-	if falseS != "" {
-		falseS = "; ELSE BEGIN " + falseS
-	}
-	return "IF " + this + " BEGIN" + trueS + falseS
+	return sql
 }
 
 func tsqlWhileblockSQL(g *Generator, e *Expr) string {
-	this := g.sqlKey(e, "this")
-	body := g.sqlKey(e, "body")
-	if body != "" {
-		body = " " + body
-	} else {
-		body = " "
-	}
-	return "WHILE " + this + " BEGIN" + body
+	return "WHILE " + g.sqlKey(e, "this") + " " + g.sqlKey(e, "body")
 }
 
 func tsqlExecuteSQL(g *Generator, e *Expr) string {

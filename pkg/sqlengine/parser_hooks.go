@@ -48,6 +48,7 @@ type parserHooks struct {
 	parseGeneratedAsIdentity           func(p *Parser) *Expr
 	parseGroupConcat                   func(p *Parser) *Expr
 	parseHintFunctionCall              func(p *Parser) *Expr
+	parseBlock                         func(p *Parser) *Expr
 	parseIdVar                         func(p *Parser, anyToken bool, tokens *TokenSet) *Expr
 	parseIf                            func(p *Parser) *Expr
 	parseInsertTable                   func(p *Parser) *Expr
@@ -146,6 +147,7 @@ func defaultParserHooks() parserHooks {
 		parseGeneratedAsIdentity:           (*Parser).baseParseGeneratedAsIdentity,
 		parseGroupConcat:                   (*Parser).baseParseGroupConcat,
 		parseHintFunctionCall:              (*Parser).baseParseHintFunctionCall,
+		parseBlock:                         (*Parser).baseParseBlock,
 		parseIdVar:                         (*Parser).baseParseIdVar,
 		parseIf:                            (*Parser).baseParseIf,
 		parseInsertTable:                   (*Parser).baseParseInsertTable,
@@ -368,6 +370,10 @@ func (p *Parser) parseGroupConcat() *Expr {
 
 func (p *Parser) parseHintFunctionCall() *Expr {
 	return p.s.h.parseHintFunctionCall(p)
+}
+
+func (p *Parser) parseBlock() *Expr {
+	return p.s.h.parseBlock(p)
 }
 
 func (p *Parser) parseIdVar(anyToken bool, tokens *TokenSet) *Expr {
