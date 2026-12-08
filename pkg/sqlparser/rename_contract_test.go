@@ -59,7 +59,7 @@ func TestRenameTablesContractPlatformFeatures(t *testing.T) {
 		{"quoted three part path quirk", "bigquery", "SELECT * FROM `proj.raw.orders`", map[string]string{"proj.raw.orders": "dev.backup"}, "SELECT * FROM `proj.backup` AS orders"},
 		{"quoted spaces", "postgres", `SELECT * FROM "raw"."Order Details" o`, map[string]string{"raw.Order Details": "dev.Order Copy"}, `SELECT * FROM dev."Order Copy" o`},
 		{"generated alias is not quoted", "tsql", "SELECT * FROM [db].[dbo].[Order Details] WITH (NOLOCK)", map[string]string{"db.dbo.Order Details": "fixture"}, "SELECT * FROM [fixture] AS Order Details WITH (NOLOCK)"},
-		{"write targets", "postgres", "INSERT INTO output SELECT * FROM input; DELETE FROM output WHERE id=1", map[string]string{"output": "new_output", "input": "fixture"}, "INSERT INTO new_output AS output SELECT * FROM fixture AS input; DELETE FROM new_output AS output WHERE id=1"},
+		{"write targets", "postgres", "INSERT INTO output SELECT * FROM input; DELETE FROM output WHERE id=1", map[string]string{"output": "new_output", "input": "fixture"}, "INSERT INTO new_output SELECT * FROM fixture AS input; DELETE FROM new_output WHERE id=1"},
 		{"literals and comments untouched", "postgres", "SELECT 'orders' AS s /* orders */ FROM orders", map[string]string{"orders": "fixture"}, "SELECT 'orders' AS s /* orders */ FROM fixture AS orders"},
 		// Mapping keys are sorted; mappings are then applied sequentially,
 		// so a -> b -> c is a cascade, not a simultaneous replacement.
@@ -128,7 +128,7 @@ func TestRenameTablesKeepsPlatformSyntax(t *testing.T) {
 		// An added alias goes after the clauses the dialect reads before an alias.
 		{"alias after version", "databricks", "SELECT * FROM catalog.raw.events VERSION AS OF 7", map[string]string{"catalog.raw.events": "fixture"}, "SELECT * FROM fixture VERSION AS OF 7 AS events"},
 		{"alias after time travel", "snowflake", "SELECT * FROM raw.events AT(OFFSET => -60) WHERE x = 1", map[string]string{"raw.events": "fixture"}, "SELECT * FROM fixture AT(OFFSET => -60) AS events WHERE x = 1"},
-		{"alias in delete", "doris", "DELETE FROM db.t WHERE t.id = 1", map[string]string{"db.t": "fixture"}, "DELETE FROM fixture t WHERE t.id = 1"},
+		{"alias in delete", "doris", "DELETE FROM db.t USING db.s WHERE t.id = s.id", map[string]string{"db.s": "fixture"}, "DELETE FROM db.t USING fixture s WHERE t.id = s.id"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.dialect+"/"+tc.name, func(t *testing.T) {
@@ -138,6 +138,38 @@ func TestRenameTablesKeepsPlatformSyntax(t *testing.T) {
 			require.Equal(t, tc.want, got)
 		})
 	}
+}
+
+// A renamed write target gets no alias, which several dialects reject there; columns that
+// name the target are renamed with it. MERGE and DELETE used to fail in some dialects.
+func TestRenameTablesWriteTargets(t *testing.T) {
+	t.Parallel()
+	mapping := map[string]string{"s.tgt": "tgt_fixture", "s.src": "src_fixture"}
+	cases := []struct{ name, query, want string }{
+		{"merge", "MERGE INTO s.tgt USING s.src x ON tgt.id = x.id WHEN MATCHED THEN UPDATE SET v = x.v", "MERGE INTO tgt_fixture USING src_fixture x ON tgt_fixture.id = x.id WHEN MATCHED THEN UPDATE SET v = x.v"},
+		{"delete", "DELETE FROM s.tgt WHERE s.tgt.id IN (SELECT id FROM s.src x)", "DELETE FROM tgt_fixture WHERE tgt_fixture.id IN (SELECT id FROM src_fixture x)"},
+		{"update", "UPDATE s.tgt SET v = 1 WHERE tgt.id = 2", "UPDATE tgt_fixture SET v = 1 WHERE tgt_fixture.id = 2"},
+		{"insert", "INSERT INTO s.tgt SELECT * FROM s.src x", "INSERT INTO tgt_fixture SELECT * FROM src_fixture x"},
+		{"create", "CREATE TABLE s.tgt AS SELECT * FROM s.src x", "CREATE TABLE tgt_fixture AS SELECT * FROM src_fixture x"},
+	}
+	for _, dialect := range contractDialects {
+		t.Run(dialect, func(t *testing.T) {
+			t.Parallel()
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					got, err := sharedSQLParser.RenameTables(tc.query, dialect, mapping)
+					require.NoError(t, err)
+					require.Equal(t, tc.want, got)
+				})
+			}
+		})
+	}
+	t.Run("qualifier naming another table is kept", func(t *testing.T) {
+		t.Parallel()
+		got, err := sharedSQLParser.RenameTables("DELETE FROM s.tgt WHERE id IN (SELECT tgt.id FROM s.other tgt)", "postgres", mapping)
+		require.NoError(t, err)
+		require.Equal(t, "DELETE FROM tgt_fixture WHERE id IN (SELECT tgt.id FROM s.other tgt)", got)
+	})
 }
 
 func TestRenameTablesContractInvalidInputs(t *testing.T) {
