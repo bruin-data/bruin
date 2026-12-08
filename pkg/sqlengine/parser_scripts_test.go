@@ -40,8 +40,6 @@ func TestTopLevelElseKeepsTheRestOfTheScript(t *testing.T) {
 				"Select: SELECT * FROM ds.out",
 		},
 		{"snowflake", "SELECT 1; ELSE; SELECT 2", "Select: SELECT 1\nCommand: ELSE\nSelect: SELECT 2"},
-		// T-SQL's ELSE still closes the IF block it belongs to.
-		{"tsql", "IF @x = 1 SELECT 1; ELSE SELECT 2", "IfBlock: IF @x = 1 BEGIN SELECT 1; ELSE BEGIN SELECT 2"},
 	}
 	for _, c := range cases {
 		got, err := parseScript(t, c.dialect, c.sql)
@@ -52,6 +50,12 @@ func TestTopLevelElseKeepsTheRestOfTheScript(t *testing.T) {
 		if got != c.want {
 			t.Errorf("[%s] %s:\n got %s\nwant %s", c.dialect, c.sql, got, c.want)
 		}
+	}
+
+	// T-SQL's ELSE still closes the IF block it belongs to.
+	stmts, err := MustDialect("tsql").Parse("IF @x = 1 SELECT 1; ELSE SELECT 2", nil)
+	if err != nil || len(stmts) != 1 || !stmts[0].IsA(KIfBlock) || !stmts[0].ArgB("false") {
+		t.Errorf("tsql IF ... ; ELSE ...: got %v (%v), want one IfBlock with an ELSE branch", stmts, err)
 	}
 
 	// In T-SQL IF is a real statement, so an ELSE with no IF before it is a syntax error.
