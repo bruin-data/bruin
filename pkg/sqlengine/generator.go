@@ -2,6 +2,7 @@ package sqlengine
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -190,6 +191,14 @@ const maxGenerateDepth = 10000
 
 func (g *Generator) generate(e *Expr, copy bool) string { return g.s.h.generate(g, e, copy) }
 
+// Warnings returns the unsupported-feature messages of the last Generate: what the target
+// dialect could not express, so the SQL it returned is approximated or incomplete. Under
+// ErrorLevelWarn, the default, they are also sent to Logger; ErrorLevelRaise returns them as the
+// error instead, and ErrorLevelImmediate fails on the first one.
+func (g *Generator) Warnings() []string {
+	return slices.Clone(g.unsupportedMessages)
+}
+
 func (g *Generator) baseGenerate(e *Expr, copy bool) string {
 	if copy {
 		e = e.Copy()
@@ -205,7 +214,7 @@ func (g *Generator) baseGenerate(e *Expr, copy bool) string {
 	}
 	if g.unsupportedLevel == ErrorLevelWarn {
 		for _, m := range g.unsupportedMessages {
-			_ = m // Warnings are not logged; the messages are dropped.
+			Logger(m)
 		}
 	} else if g.unsupportedLevel == ErrorLevelRaise && len(g.unsupportedMessages) > 0 {
 		errs := make([]error, len(g.unsupportedMessages))
