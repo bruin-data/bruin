@@ -43,6 +43,7 @@ func TestVertica(t *testing.T) {
 		},
 		{"SELECT * FROM s.t LIMIT 2 OVER (PARTITION BY a ORDER BY b DESC)", "SELECT * FROM s.t LIMIT 2 OVER (PARTITION BY a ORDER BY b DESC)"},
 		{"SELECT timeseries FROM s.t", "SELECT timeseries FROM s.t"},
+		{`SELECT "timeseries".a, "segmented".b FROM s.t "timeseries" JOIN s.u "segmented" ON TRUE`, `SELECT "timeseries".a, "segmented".b FROM s.t AS "timeseries" JOIN s.u AS "segmented" ON TRUE`},
 		// An event series join failed to parse.
 		{
 			"SELECT * FROM s.a LEFT OUTER JOIN s.b ON a.k = b.k AND a.ts INTERPOLATE PREVIOUS VALUE b.ts",
