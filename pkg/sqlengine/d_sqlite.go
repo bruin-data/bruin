@@ -91,6 +91,7 @@ func customizeSQLite(d *Dialect) {
 	G.AFTER_HAVING_MODIFIER_TRANSFORMS_KEYS = keys
 
 	T := G.TRANSFORMS
+	T[KTriggerProperties] = triggerPropertiesSQL(triggerSupport{when: true, insteadOf: true})
 	T[KAnyValue] = anyValueToMaxSQL
 	T[KChr] = renameFunc("CHAR")
 	T[KCountIf] = countIfToSum

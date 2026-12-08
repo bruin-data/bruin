@@ -2522,3 +2522,45 @@ var dhTIMEZONES = newStrSet(
 	"us/hawaii", "us/indiana-starke", "us/michigan", "us/mountain", "us/pacific", "us/samoa", "utc", "w-su",
 	"wet", "zulu",
 )
+
+// triggerSupport lists the CREATE TRIGGER clauses a dialect accepts beyond a single event and a
+// SQL statement body.
+type triggerSupport struct {
+	when, statementLevel, referencing, insteadOf bool
+}
+
+// triggerPropertiesSQL writes a trigger's properties in full and reports each clause the target
+// cannot run, instead of dropping the clause (or the whole trigger) without a word.
+func triggerPropertiesSQL(support triggerSupport) func(*Generator, *Expr) string {
+	return func(g *Generator, e *Expr) string {
+		name := g.d.ClassName
+		if e.ArgE("execute").IsA(KTriggerExecute) {
+			g.unsupported("EXECUTE FUNCTION in a trigger is not supported by " + name + "; the trigger body must be a SQL statement")
+		}
+		events := e.ArgL("events")
+		if len(events) > 1 {
+			g.unsupported("Triggers on several events (OR) are not supported by " + name)
+		}
+		for _, ev := range events {
+			if pyUpper(ev.Text("this")) == "TRUNCATE" {
+				g.unsupported("TRUNCATE triggers are not supported by " + name)
+			}
+		}
+		if !support.insteadOf && pyUpper(chunkAPyStr(e.Arg("timing"))) == "INSTEAD OF" {
+			g.unsupported("INSTEAD OF triggers are not supported by " + name)
+		}
+		if !support.when && truthy(e.Arg("when")) {
+			g.unsupported("Trigger WHEN conditions are not supported by " + name)
+		}
+		if !support.statementLevel && pyUpper(chunkAPyStr(e.Arg("for_each"))) == "STATEMENT" {
+			g.unsupported("FOR EACH STATEMENT triggers are not supported by " + name)
+		}
+		if !support.referencing && truthy(e.Arg("referencing")) {
+			g.unsupported("Trigger REFERENCING clauses are not supported by " + name)
+		}
+		if e.ArgB("constraint") || truthy(e.Arg("referenced_table")) || truthy(e.Arg("deferrable")) || truthy(e.Arg("initially")) {
+			g.unsupported("Constraint triggers are not supported by " + name)
+		}
+		return g.triggerpropertiesSQL(e)
+	}
+}
