@@ -112,6 +112,12 @@ func TestUsedTablesContractPlatformFeatures(t *testing.T) {
 		// Vertica's table layout clauses made CREATE TABLE unparsed text under Postgres.
 		{"vertica ctas segmented", "vertica", "CREATE TABLE s.t AS SELECT * FROM s.src SEGMENTED BY HASH(a) ALL NODES KSAFE 1", []string{"s.src", "s.t"}},
 		{"vertica ctas ordered", "vertica", "CREATE TABLE s.t AS SELECT a FROM s.src JOIN s.u ON src.a = u.a ORDER BY a UNSEGMENTED ALL NODES", []string{"s.src", "s.t", "s.u"}},
+		// Vertica's projections, gap filling, event series joins and historical queries were
+		// unparsed text or parse errors.
+		{"vertica projection", "vertica", "CREATE PROJECTION s.t_p AS SELECT * FROM s.t ORDER BY a SEGMENTED BY HASH(a) ALL NODES", []string{"s.t", "s.t_p"}},
+		{"vertica timeseries", "vertica", "SELECT slice_time, TS_FIRST_VALUE(bid) FROM s.ticks TIMESERIES slice_time AS '3 seconds' OVER (PARTITION BY symbol ORDER BY ts)", []string{"s.ticks"}},
+		{"vertica event series join", "vertica", "SELECT * FROM s.a JOIN s.b ON a.ts INTERPOLATE PREVIOUS VALUE b.ts", []string{"s.a", "s.b"}},
+		{"vertica historical query", "vertica", "AT EPOCH LATEST SELECT * FROM s.t LIMIT 1 OVER (PARTITION BY a ORDER BY b)", []string{"s.t"}},
 		{"generic dialect", "", "SELECT * FROM raw.orders", []string{"raw.orders"}},
 		// A statement starting with ELSE used to end the script, dropping every statement after it.
 		{"statements after a script else", "bigquery", `IF TRUE THEN SELECT 1; ELSE SELECT 2; END IF; SELECT * FROM ds.out`, []string{"ds.out"}},
