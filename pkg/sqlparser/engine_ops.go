@@ -87,12 +87,17 @@ func replaceTableReferences(query, dialectName string, mappingAny any) (any, err
 		if pq == nil {
 			return nil, &pyError{"'NoneType' object has no attribute 'find_all'"}
 		}
+		// retargets maps the old name of a renamed write target to the target, for the column
+		// qualifiers that use it.
+		retargets := map[string]*sqlengine.Expr{}
 		for tableNode := range pq.FindAll(sqlengine.KTable) {
 			if mappingIsNil {
 				return nil, &pyError{"'NoneType' object has no attribute 'items'"}
 			}
 			nameStart, nameEnd, hasName := span(tableNode.Arg("catalog"), tableNode.Arg("db"), tableNode.Arg("this"))
 			hadAlias := tableNode.Alias() != ""
+			oldName := tableNode.Name()
+			target := isWriteTarget(tableNode)
 			renamed := false
 			for _, tableName := range keys {
 				newTableName := mapping[tableName]
@@ -124,13 +129,18 @@ func replaceTableReferences(query, dialectName string, mappingAny any) (any, err
 				} else if dst.schema == nil {
 					tableNode.Set("catalog", nil)
 				}
-				if tableNode.Alias() == "" && *src.table != *dst.table {
+				// A write target gets no alias: several dialects reject one there (INSERT INTO t AS
+				// x, CREATE TABLE t AS x AS ...), and the columns that name it are renamed instead.
+				if !target && tableNode.Alias() == "" && *src.table != *dst.table {
 					tableNode.Set("alias", *src.table)
 				}
 				renamed = true
 			}
 			if !renamed {
 				continue
+			}
+			if target && !hadAlias && tableNode.Name() != oldName {
+				retargets[oldName] = tableNode
 			}
 			if !hasName {
 				edits.failed = true
@@ -185,6 +195,27 @@ func replaceTableReferences(query, dialectName string, mappingAny any) (any, err
 				break
 			}
 		}
+
+		for oldName, target := range retargets {
+			if nameUsedElsewhere(pq, oldName, target) {
+				// The qualifier may name another table, so it is left alone.
+				continue
+			}
+			for columnNode := range pq.FindAll(sqlengine.KColumn) {
+				if columnNode.Text("table") != oldName {
+					continue
+				}
+				start, end, ok := span(columnNode.Arg("table"))
+				if !ok {
+					edits.failed = true
+				}
+				ident := target.This().Copy()
+				columnNode.Set("table", ident)
+				if ok {
+					edits.replace(start, end+1, ident.Copy())
+				}
+			}
+		}
 	}
 
 	if !edits.failed && len(edits.list) == 0 {
@@ -202,6 +233,28 @@ func replaceTableReferences(query, dialectName string, mappingAny any) (any, err
 		}
 	}
 	return map[string]any{"query": regenerated, "error": nil}, nil
+}
+
+// isWriteTarget reports whether table is the table a statement creates or writes to.
+func isWriteTarget(table *sqlengine.Expr) bool {
+	node := table
+	if p := node.Parent(); p.IsA(sqlengine.KSchema) && node.ArgKey() == "this" {
+		node = p
+	}
+	return node.ArgKey() == "this" && node.Parent().IsA(sqlengine.KInsert, sqlengine.KCreate, sqlengine.KMerge, sqlengine.KUpdate, sqlengine.KDelete, sqlengine.KInto)
+}
+
+// nameUsedElsewhere reports whether a table of stmt other than target is named or aliased name.
+func nameUsedElsewhere(stmt *sqlengine.Expr, name string, target *sqlengine.Expr) bool {
+	for t := range stmt.FindAll(sqlengine.KTable) {
+		if t == target {
+			continue
+		}
+		if t.Alias() == name || (t.Alias() == "" && t.Name() == name) {
+			return true
+		}
+	}
+	return false
 }
 
 // generateRenamed generates the statements of a renamed query, joined with "; ".

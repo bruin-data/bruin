@@ -881,7 +881,7 @@ func TestSqlParser_RenameTables(t *testing.T) {
 				"raw.items": "t1",
 				"orders":    "raw_dev.t2",
 			},
-			want: "DELETE FROM t1 AS items WHERE item_id = 1; SELECT * FROM t1 AS items join raw_dev.t2 AS orders on items.item_id = orders.item_id",
+			want: "DELETE FROM t1 WHERE item_id = 1; SELECT * FROM t1 AS items join raw_dev.t2 AS orders on items.item_id = orders.item_id",
 		},
 		{
 			name: "table name in select",
