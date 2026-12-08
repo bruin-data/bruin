@@ -62,8 +62,13 @@ func (g *Generator) whenSQL(expression *Expr) string {
 		matched = "MATCHED"
 	}
 	source := ""
-	if g.s.MATCHED_BY_SOURCE && expression.ArgB("source") {
-		source = " BY SOURCE"
+	if expression.ArgB("source") {
+		if g.s.MATCHED_BY_SOURCE {
+			source = " BY SOURCE"
+		} else {
+			// Without BY SOURCE the clause acts on source rows with no target match instead.
+			g.unsupported("WHEN NOT MATCHED BY SOURCE is unsupported")
+		}
 	}
 	condition := g.sqlKey(expression, "condition")
 	if condition != "" {
