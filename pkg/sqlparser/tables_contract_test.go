@@ -67,6 +67,9 @@ func TestUsedTablesContractPlatformFeatures(t *testing.T) {
 		{"flatten", "snowflake", "SELECT f.value FROM raw.events e, LATERAL FLATTEN(input => e.payload) f", []string{"raw.events"}},
 		{"time travel", "snowflake", "SELECT * FROM raw.events AT (TIMESTAMP => '2024-01-01'::TIMESTAMP)", []string{"raw.events"}},
 		{"stage", "snowflake", "SELECT $1 FROM @raw.stage/path (FILE_FORMAT => 'csv')", []string{"@raw.stage/path"}},
+		// Snowflake Scripting blocks failed to parse, and SELECT INTO :var made the variable a table.
+		{"scripting block", "snowflake", "DECLARE n INT; BEGIN SELECT COUNT(*) INTO :n FROM a.s; IF (n > 0) THEN INSERT INTO a.t SELECT * FROM a.s; END IF; END; SELECT * FROM a.u", []string{"a.s", "a.t", "a.u"}},
+		{"scripting exception handler", "snowflake", "BEGIN INSERT INTO a.t SELECT * FROM a.s; EXCEPTION WHEN OTHER THEN INSERT INTO a.log VALUES (:sqlerrm); END", []string{"a.log", "a.s", "a.t"}},
 		{"pivot", "snowflake", "SELECT * FROM sales PIVOT(SUM(amount) FOR quarter IN ('Q1','Q2'))", []string{"sales"}},
 		{"json lateral", "postgres", "SELECT j.value FROM raw.events e CROSS JOIN LATERAL jsonb_array_elements(e.payload) j(value)", []string{"raw.events"}},
 		{"generate series empty name", "postgres", "SELECT * FROM generate_series(1, 7) AS n", []string{""}},
