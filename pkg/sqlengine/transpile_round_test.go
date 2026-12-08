@@ -16,6 +16,9 @@ func TestRoundHalfEven(t *testing.T) {
 		// The type is inferred through parentheses and arithmetic.
 		{"postgres", "duckdb", "SELECT ROUND((x::float8)), ROUND(x::float8 * 2)", "SELECT ROUND_EVEN((CAST(x AS DOUBLE)), 0), ROUND_EVEN(CAST(x AS DOUBLE) * 2, 0)"},
 		{"postgres", "postgres", "SELECT ROUND((2.5::float8))", "SELECT ROUND((CAST(2.5 AS DOUBLE PRECISION)))"},
+		// Postgres has exact forms of SQRT, POWER and AVG, so a function's result is not assumed
+		// to be floating-point.
+		{"postgres", "duckdb", "SELECT ROUND(SQRT(6.25::numeric)), ROUND(AVG(x))", "SELECT ROUND(SQRT(CAST(6.25 AS DECIMAL))), ROUND(AVG(x))"},
 		// Redshift does not document its ties, so its ROUND keeps none.
 		{"redshift", "duckdb", "SELECT ROUND(CAST(x AS DOUBLE PRECISION))", "SELECT ROUND(CAST(x AS DOUBLE))"},
 		{"postgres", "clickhouse", "SELECT ROUND(CAST(x AS DOUBLE PRECISION))", "SELECT roundBankers(CAST(x AS Nullable(Float64)))"},

@@ -100,21 +100,24 @@ func roundMode(e *Expr) (halfEven, ok bool) {
 	return false, false
 }
 
-// isFloatValue reports whether e is a floating-point number, inferring its type when it has none,
-// as for (CAST(x AS DOUBLE)) or CAST(x AS DOUBLE) * 2. A number literal such as 2.5 counts as
-// exact, as Postgres, DuckDB and Snowflake read it.
-func isFloatValue(e *Expr, d *Dialect) bool {
-	if e.Type() == nil {
-		e = e.Copy()
-		for l := range e.FindAll(KLiteral) {
-			if l.IsNumber() {
-				l.SetTypeD(DT_DECIMAL)
-			}
-		}
-		overwrite := false
-		e = AnnotateTypes(e, AnnotateOptions{Dialect: d, OverwriteTypes: &overwrite})
+// isFloatValue reports whether e is a floating-point number: a value typed or cast as one, seen
+// through parentheses, negation and arithmetic, as in (CAST(x AS DOUBLE)) or CAST(x AS DOUBLE) * 2.
+// Functions are not inferred, since some dialects have exact forms of SQRT, POWER or AVG.
+func isFloatValue(e *Expr) bool {
+	floatTypes := []DType{DT_DOUBLE, DT_FLOAT, DT_UDOUBLE}
+	switch {
+	case e == nil:
+		return false
+	case e.Type() != nil && !e.IsTypeOf(DT_UNKNOWN):
+		return dhIsType(e, floatTypes...)
+	case e.IsA(KParen), e.IsA(KNeg):
+		return isFloatValue(e.This())
+	case e.IsA(KAdd), e.IsA(KSub), e.IsA(KMul), e.IsA(KDiv):
+		return isFloatValue(e.This()) || isFloatValue(e.Expression())
+	case e.IsA(KCast), e.IsA(KTryCast):
+		return dhIsType(e, floatTypes...)
 	}
-	return dhIsType(e, DT_DOUBLE, DT_FLOAT, DT_UDOUBLE)
+	return false
 }
 
 // roundSQL renders a Round for a dialect whose ROUND rounds halves away from zero. halfEven
@@ -144,7 +147,7 @@ func roundWithModeSQL(evenMode, awayMode string) GenFunc {
 			return g.functionFallbackSQL(e)
 		}
 		this, decimals := e.This(), e.ArgE("decimals")
-		if isFloatValue(this, g.d) {
+		if isFloatValue(this) {
 			if even {
 				g.unsupported(g.d.ClassName + " rounds a floating-point number half away from zero only")
 			}

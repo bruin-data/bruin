@@ -157,9 +157,9 @@ func postgresBuildLevenshteinLessEqual(args []*Expr, d *Dialect) *Expr {
 
 // postgresBuildRound builds ROUND. ROUND of a double precision or real rounds halves to even,
 // unlike ROUND of a numeric.
-func postgresBuildRound(args []*Expr, d *Dialect) *Expr {
+func postgresBuildRound(args []*Expr, _ *Dialect) *Expr {
 	round := FromArgList(KRound, args)
-	if len(args) == 1 && isFloatValue(args[0], d) {
+	if len(args) == 1 && isFloatValue(args[0]) {
 		round.Set("truncate", LiteralString("HALF_TO_EVEN"))
 	}
 	return round
