@@ -8,6 +8,7 @@ import (
 	"io"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -111,6 +112,22 @@ func (c *Config) PlanVaultMove(environment, name, vault string) (*VaultMovePlan,
 		return nil, fmt.Errorf("%s: none of its settings can be moved", link.where())
 	}
 	return plan, nil
+}
+
+// UnlinkedConnections are the names of the environment's connections that don't use bruin_external_vault yet.
+func (c *Config) UnlinkedConnections(environment string) ([]string, error) {
+	env, ok := c.Environments[environment]
+	if !ok || env.Connections == nil {
+		return nil, fmt.Errorf("environment '%s' not found in the configuration file", environment)
+	}
+	names := []string{}
+	for _, conn := range env.Connections.all() {
+		if name := nameOf(conn); name != "" && externalVaultOf(conn) == "" && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names, nil
 }
 
 // checkNewExternalVaultLink checks a link Bruin is about to write with the same rules its provider uses to read it.

@@ -23,7 +23,7 @@ import (
 func MoveConnectionToVault() *cli.Command {
 	return &cli.Command{
 		Name:  "move-to-vault",
-		Usage: "move a connection's settings into a new vault item and link the connection to it",
+		Usage: "move connections' settings into new vault items and link the connections to them",
 		Flags: []cli.Flag{
 			&cli.StringFlag{
 				Name:     "environment",
@@ -31,11 +31,14 @@ func MoveConnectionToVault() *cli.Command {
 				Usage:    "the environment of the connection",
 				Required: true,
 			},
-			&cli.StringFlag{
-				Name:     "name",
-				Aliases:  []string{"n"},
-				Usage:    "the name of the connection to move",
-				Required: true,
+			&cli.StringSliceFlag{
+				Name:    "name",
+				Aliases: []string{"n"},
+				Usage:   "the name of a connection to move; repeat it to move several in one run",
+			},
+			&cli.BoolFlag{
+				Name:  "all",
+				Usage: "move every connection of the environment that isn't linked yet",
 			},
 			&cli.StringFlag{
 				Name:     "vault",
@@ -77,13 +80,23 @@ func MoveConnectionToVault() *cli.Command {
 				configFilePath = path2.Join(repoRoot.Path, ".bruin.yml")
 			}
 
+			names := c.StringSlice("name")
+			if c.Bool("all") == (len(names) > 0) {
+				printErrorForOutput(output, errors.New("name the connections to move with --name, or move all of the environment's unlinked connections with --all"))
+				return cli.Exit("", 1)
+			}
+
 			cm, err := config.LoadFromFileOrEnv(afero.NewOsFs(), configFilePath)
 			if err != nil {
 				printErrorForOutput(output, errors2.Wrap(err, "failed to load the config file"))
 				return cli.Exit("", 1)
 			}
 
-			plan, err := cm.PlanVaultMove(c.String("environment"), c.String("name"), c.String("vault"))
+			if c.Bool("all") || len(names) > 1 {
+				return moveSeveralToVault(ctx, c, cm, configFilePath, names)
+			}
+
+			plan, err := cm.PlanVaultMove(c.String("environment"), names[0], c.String("vault"))
 			if err != nil {
 				printErrorForOutput(output, err)
 				return cli.Exit("", 1)
@@ -141,6 +154,166 @@ func MoveConnectionToVault() *cli.Command {
 	}
 }
 
+// vaultMoveResult is one connection's outcome when several are moved in one run.
+type vaultMoveResult struct {
+	Name     string   `json:"name"`
+	Status   string   `json:"status"`
+	Link     string   `json:"bruin_external_vault,omitempty"`
+	Attached []string `json:"attached,omitempty"`
+	Warnings []string `json:"warnings,omitempty"`
+	Error    string   `json:"error,omitempty"`
+}
+
+// moveSeveralToVault plans every connection first and asks once, then moves them one after another in this process,
+// so 1Password approves access once for the whole run. Each move reloads the config file, which the one before
+// changed, and a failure doesn't stop the others.
+func moveSeveralToVault(ctx context.Context, c *cli.Command, cm *config.Config, configFilePath string, names []string) error {
+	output := c.String("output")
+	environment, vault := c.String("environment"), c.String("vault")
+	if c.Bool("all") {
+		unlinked, err := cm.UnlinkedConnections(environment)
+		if err != nil {
+			printErrorForOutput(output, err)
+			return cli.Exit("", 1)
+		}
+		names = unlinked
+	}
+
+	plans := []*config.VaultMovePlan{}
+	skipped := []vaultMoveResult{}
+	for _, name := range names {
+		plan, err := cm.PlanVaultMove(environment, name, vault)
+		if err != nil {
+			skipped = append(skipped, vaultMoveResult{Name: name, Status: "skipped", Error: err.Error()})
+			continue
+		}
+		plans = append(plans, plan)
+	}
+	// Connections named on purpose that can't move are failures; with --all they are only reported.
+	exitCode := 0
+	if len(skipped) > 0 && !c.Bool("all") {
+		exitCode = 1
+	}
+
+	if c.Bool("dry-run") {
+		if output == "json" {
+			return printJSONWithExit(map[string]any{"plans": plans, "skipped": skipped}, exitCode)
+		}
+		for i, plan := range plans {
+			if i > 0 {
+				fmt.Println()
+			}
+			printVaultMovePlan(os.Stdout, plan)
+		}
+		printSkippedMoves(skipped)
+		return exitWith(exitCode)
+	}
+
+	if len(plans) == 0 {
+		if output == "json" {
+			return printJSONWithExit(map[string]any{"moved": []vaultMoveResult{}, "failed": []vaultMoveResult{}, "skipped": skipped}, 1)
+		}
+		printSkippedMoves(skipped)
+		printErrorForOutput(output, errors.New("none of the connections can be moved"))
+		return cli.Exit("", 1)
+	}
+
+	if !c.Bool("yes") {
+		if output == "json" || !term.IsTerminal(int(os.Stdin.Fd())) { //nolint:gosec // G115: safe uintptr->int for terminal check
+			printErrorForOutput(output, errors.New("moving creates 1Password items and edits the config file, so it needs a confirmation: check the plans with --dry-run, then add --yes"))
+			return cli.Exit("", 1)
+		}
+		for _, plan := range plans {
+			printVaultMovePlan(os.Stdout, plan)
+			fmt.Println()
+		}
+		printSkippedMoves(skipped)
+		fmt.Printf("\nCreate %d items and link the connections to them? [y/N] ", len(plans))
+		if !confirmed(os.Stdin) {
+			fmt.Println("Nothing was moved.")
+			return nil
+		}
+	}
+
+	moved, failed := []vaultMoveResult{}, []vaultMoveResult{}
+	for _, previewed := range plans {
+		result, err := moveOneOfSeveral(ctx, configFilePath, previewed, vault)
+		if err != nil {
+			failed = append(failed, vaultMoveResult{Name: previewed.Name, Status: "error", Error: err.Error()})
+			exitCode = 1
+			continue
+		}
+		moved = append(moved, result)
+	}
+
+	if output == "json" {
+		return printJSONWithExit(map[string]any{"moved": moved, "failed": failed, "skipped": skipped}, exitCode)
+	}
+	for _, result := range moved {
+		fmt.Printf("Moved '%s' to %s\n", result.Name, result.Link)
+		for _, file := range result.Attached {
+			fmt.Printf("  %s is now attached to the item and this connection no longer reads it; delete it only if nothing else uses it.\n", file)
+		}
+		for _, warning := range result.Warnings {
+			fmt.Printf("  Warning: %s\n", warning)
+		}
+	}
+	for _, result := range failed {
+		errorPrinter.Printf("Could not move '%s': %s\n", result.Name, result.Error)
+	}
+	printSkippedMoves(skipped)
+	fmt.Printf("Moved %d of %d connections; %s is updated.\n", len(moved), len(plans)+len(skipped), configFilePath)
+	return exitWith(exitCode)
+}
+
+// moveOneOfSeveral reloads the config file, which earlier moves changed, and moves the connection with a fresh plan.
+func moveOneOfSeveral(ctx context.Context, configFilePath string, previewed *config.VaultMovePlan, vault string) (vaultMoveResult, error) {
+	cm, err := config.LoadFromFileOrEnv(afero.NewOsFs(), configFilePath)
+	if err != nil {
+		return vaultMoveResult{}, errors2.Wrap(err, "failed to load the config file")
+	}
+	plan, err := cm.PlanVaultMove(previewed.Environment, previewed.Name, vault)
+	if err != nil {
+		return vaultMoveResult{}, err
+	}
+	if err := cm.MoveToVault(ctx, plan); err != nil {
+		return vaultMoveResult{}, err
+	}
+	return vaultMoveResult{Name: plan.Name, Status: "success", Link: plan.Link, Attached: attachedFiles(plan), Warnings: plan.Warnings}, nil
+}
+
+func printSkippedMoves(skipped []vaultMoveResult) {
+	if len(skipped) > 0 {
+		fmt.Println()
+	}
+	for _, result := range skipped {
+		fmt.Printf("Skipped '%s': %s\n", result.Name, result.Error)
+	}
+}
+
+func printJSONWithExit(value any, exitCode int) error {
+	js, err := json.Marshal(value)
+	if err != nil {
+		printErrorJSON(err)
+		return cli.Exit("", 1)
+	}
+	fmt.Println(string(js))
+	return exitWith(exitCode)
+}
+
+func exitWith(code int) error {
+	if code == 0 {
+		return nil
+	}
+	return cli.Exit("", code)
+}
+
+func confirmed(in io.Reader) bool {
+	answer, _ := bufio.NewReader(in).ReadString('\n')
+	answer = strings.ToLower(strings.TrimSpace(answer))
+	return answer == "y" || answer == "yes"
+}
+
 // attachedFiles are the key files the move attaches to the item, as written in the config file.
 func attachedFiles(plan *config.VaultMovePlan) []string {
 	files := []string{}
@@ -154,9 +327,7 @@ func attachedFiles(plan *config.VaultMovePlan) []string {
 
 func confirmVaultMove(in io.Reader, out io.Writer) bool {
 	fmt.Fprint(out, "\nCreate the item and link the connection to it? [y/N] ")
-	answer, _ := bufio.NewReader(in).ReadString('\n')
-	answer = strings.ToLower(strings.TrimSpace(answer))
-	return answer == "y" || answer == "yes"
+	return confirmed(in)
 }
 
 func printVaultMovePlan(out io.Writer, plan *config.VaultMovePlan) {
