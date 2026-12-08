@@ -765,8 +765,16 @@ func tsqlParseTransaction(p *Parser) *Expr {
 // https://learn.microsoft.com/en-us/sql/t-sql/language-elements/try-catch-transact-sql
 func tsqlParseTryCatch(p *Parser) *Expr {
 	statements := tsqlParseStatementsUntil(p, "TRY")
-	for !p.curr.ok() && p.chunkIndex < len(p.chunks) {
-		p.advanceChunk()
+	// A semicolon may separate END TRY from BEGIN CATCH; a comment after it stays on the block.
+	var comments []string
+	for {
+		if !p.curr.ok() && p.chunkIndex < len(p.chunks) {
+			p.advanceChunk()
+		} else if p.match(TK_SEMICOLON) {
+			comments = append(comments, p.prev.Comments...)
+		} else {
+			break
+		}
 	}
 	if !p.match(TK_BEGIN) || !p.matchTextSeq("CATCH") {
 		p.raiseError("Expected BEGIN CATCH after END TRY", nil)
@@ -776,7 +784,9 @@ func tsqlParseTryCatch(p *Parser) *Expr {
 	if handler := tsqlParseStatementsUntil(p, "CATCH"); len(handler) > 0 {
 		catch = p.expression(New(KBlock, "expressions", handler))
 	}
-	return p.expression(New(KBlock, "expressions", statements, "try", true, "catch", catch))
+	block := p.expression(New(KBlock, "expressions", statements, "try", true, "catch", catch))
+	block.AddComments(comments, true)
+	return block
 }
 
 // tsqlParseReturns parses RETURNS, including the @table variable of table-valued functions.

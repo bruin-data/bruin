@@ -100,6 +100,18 @@ func TestTSQLBlocks(t *testing.T) {
 		}
 	}
 
+	// A comment after END TRY; does not stop the CATCH block, and is kept.
+	for _, sql := range []string{"BEGIN TRY SELECT 1 END TRY; -- note\nBEGIN CATCH SELECT 2 END CATCH", "BEGIN TRY SELECT 1 END TRY; /* note */ BEGIN CATCH SELECT 2 END CATCH"} {
+		e, err := MustDialect("tsql").ParseOne(sql, nil)
+		if err != nil {
+			t.Errorf("%s: %v", sql, err)
+			continue
+		}
+		if got, _ := MustDialect("tsql").Generate(e, nil); got != "BEGIN TRY SELECT 1; END TRY BEGIN CATCH SELECT 2; END CATCH /* note */" {
+			t.Errorf("%s: got %s", sql, got)
+		}
+	}
+
 	// A procedure whose body opens with a transaction runs to the end of the batch.
 	proc, err := MustDialect("tsql").Parse("CREATE PROCEDURE p AS BEGIN TRANSACTION; INSERT INTO dbo.t SELECT * FROM dbo.s; COMMIT TRANSACTION;", nil)
 	if err != nil || len(proc) != 1 {
