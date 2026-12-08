@@ -771,7 +771,11 @@ func duckdbTonumberSQL(g *Generator, e *Expr) string {
 	scale := e.ArgE("scale")
 
 	if format == nil && precision != nil && scale != nil {
-		return g.sql(CastExpr(e.This(), "DECIMAL("+precision.Name()+", "+scale.Name()+")", true, MustDialect("duckdb")))
+		to := "DECIMAL(" + precision.Name() + ", " + scale.Name() + ")"
+		if e.ArgB("safe") {
+			return g.sql(New(KTryCast, "this", e.This(), "to", DataTypeBuild(to, MustDialect("duckdb"), false, false)))
+		}
+		return g.sql(CastExpr(e.This(), to, true, MustDialect("duckdb")))
 	}
 
 	return g.baseTonumberSQL(e)

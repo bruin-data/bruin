@@ -684,30 +684,85 @@ func (g *Generator) addArrayaggNullFilter(arrayAggSQL string, arrayAggExpr *Expr
 	if !(g.d.S.ARRAY_AGG_INCLUDES_NULLS == TriTrue && arrayAggExpr.ArgB("nulls_excluded")) {
 		return arrayAggSQL
 	}
-
+	// Do not add the filter if the input is not a column (e.g. literal, struct etc), unless
+	// IGNORE NULLS was written: then the input can be NULL, as in CAST(NULL AS INT64).
 	parent := arrayAggExpr.Parent()
-	if parent.IsA(KFilter) {
-		parentCond := parent.Expression().This()
-		notNull := genENot(genEBinop(KIs, columnExpr, Null()), true)
-		parentCond.Replace(genECombine([]*Expr{parentCond, notNull}, KAnd, true, true))
-	} else if columnExpr.Find(KColumn) != nil {
-		// Do not add the filter if the input is not a column (e.g. literal, struct etc)
-		// DISTINCT is already present in the agg function, do not propagate it to FILTER as well
-		var thisSQL string
-		if columnExpr.IsA(KDistinct) {
-			thisSQL = g.expressions(columnExpr, exprsOpts{})
-		} else {
-			thisSQL = g.sql(columnExpr)
-		}
-		arrayAggSQL = arrayAggSQL + " FILTER(WHERE " + thisSQL + " IS NOT NULL)"
+	if !parent.IsA(KFilter) && columnExpr.Find(KColumn) == nil && !hasIgnoreNulls(arrayAggExpr) {
+		return arrayAggSQL
+	}
+	// The FILTER repeats the input, which must then give the same value in both places.
+	if columnExpr.Find(smpNONDETERMINISTIC...) != nil {
+		g.unsupported("ARRAY_AGG of a non-deterministic value cannot exclude NULLs with a FILTER")
+		return arrayAggSQL
 	}
 
-	return arrayAggSQL
+	// DISTINCT is already present in the agg function, do not propagate it to FILTER as well
+	if parent.IsA(KFilter) {
+		if columnExpr.IsA(KDistinct) && len(columnExpr.Expressions()) == 1 {
+			columnExpr = columnExpr.Expressions()[0]
+		}
+		parentCond := parent.Expression().This()
+		notNull := genENot(genEBinop(KIs, columnExpr.Copy(), Null()), true)
+		parentCond.Replace(genECombine([]*Expr{parentCond, notNull}, KAnd, true, true))
+		return arrayAggSQL
+	}
+	var thisSQL string
+	if columnExpr.IsA(KDistinct) {
+		thisSQL = g.expressions(columnExpr, exprsOpts{})
+	} else {
+		thisSQL = g.sql(columnExpr)
+	}
+	return arrayAggSQL + " FILTER(WHERE " + thisSQL + " IS NOT NULL)"
+}
+
+// hasIgnoreNulls reports whether IGNORE NULLS was written on agg: around it (with or without a
+// FILTER), or inside its argument, before an ORDER BY.
+func hasIgnoreNulls(agg *Expr) bool {
+	parent := agg.Parent()
+	if parent.IsA(KFilter) {
+		parent = parent.Parent()
+	}
+	this := agg.This()
+	if this.IsA(KOrder) {
+		this = this.This()
+	}
+	return parent.IsA(KIgnoreNulls) || this.IsA(KIgnoreNulls)
+}
+
+// arrayAggIgnoreNullsSQL writes IGNORE NULLS on ARRAY_AGG for a target whose ARRAY_AGG keeps
+// NULLs and has no IGNORE NULLS: the NULLs are filtered out with FILTER(WHERE x IS NOT NULL),
+// joined to an existing FILTER with AND. IGNORE NULLS either wraps the aggregate (with or without
+// a FILTER) or sits inside its argument, before an ORDER BY. ok is false for any other operand.
+func arrayAggIgnoreNullsSQL(g *Generator, ignoreNulls *Expr) (sql string, ok bool) {
+	this := ignoreNulls.This()
+	agg := this
+	if agg.IsA(KFilter) {
+		agg = agg.This()
+	}
+	if !agg.IsA(KArrayAgg) {
+		agg = ignoreNulls.Parent()
+		if agg.IsA(KOrder) {
+			agg = agg.Parent()
+		}
+		if !agg.IsA(KArrayAgg) {
+			return "", false
+		}
+	}
+	agg.Set("nulls_excluded", true)
+	return g.sql(this), true
 }
 
 func (g *Generator) baseArrayaggSQL(expression *Expr) string {
 	arrayAgg := g.functionFallbackSQL(expression)
-	return g.addArrayaggNullFilter(arrayAgg, expression, expression.This())
+	// The FILTER tests the aggregated value, without its ORDER BY or IGNORE NULLS.
+	columnExpr := expression.This()
+	if columnExpr.IsA(KOrder) {
+		columnExpr = columnExpr.This()
+	}
+	if columnExpr.IsA(KIgnoreNulls) {
+		columnExpr = columnExpr.This()
+	}
+	return g.addArrayaggNullFilter(arrayAgg, expression, columnExpr)
 }
 
 func genEUnitToStr(expression *Expr, def string) *Expr {
