@@ -146,6 +146,7 @@ func duckdbCustomizeParser(d *Dialect) {
 	P.EXTRACT_FUNCTIONS["DOW"] = buildDayOfWeekZeroBased
 	P.EXTRACT_FUNCTIONS["WEEKDAY"] = buildDayOfWeekZeroBased
 	P.EXTRACT_FUNCTIONS["ISODOW"] = fromArgList(KDayOfWeekIso)
+	P.FUNCTION_PARSERS["DATE_PART"] = parseDatePartFunction
 	F["WEEKDAY"] = buildDayOfWeekZeroBased
 	F["DATETRUNC"] = dateTruncToTime
 	F["DECODE"] = func(args []*Expr, _ *Dialect) *Expr {

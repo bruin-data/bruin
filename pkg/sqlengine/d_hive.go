@@ -62,6 +62,7 @@ func customizeHiveParser(d *Dialect) {
 	P.EXTRACT_FUNCTIONS["DOW"] = fromArgList(KDayOfWeek)
 	P.EXTRACT_FUNCTIONS["DAYOFWEEK_ISO"] = fromArgList(KDayOfWeekIso)
 	P.EXTRACT_FUNCTIONS["DOW_ISO"] = fromArgList(KDayOfWeekIso)
+	P.FUNCTION_PARSERS["DATE_PART"] = parseDatePartFunction
 	F["BASE64"] = fromArgList(KToBase64)
 	F["COLLECT_LIST"] = func(args []*Expr, d *Dialect) *Expr {
 		return New(KArrayAgg, "this", seqGet(args, 0), "nulls_excluded", true)

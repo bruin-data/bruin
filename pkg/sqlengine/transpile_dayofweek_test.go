@@ -75,6 +75,10 @@ func TestDayOfWeekExtract(t *testing.T) {
 		{"snowflake", "postgres", "SELECT DATE_PART(DAYOFWEEK, d)", "SELECT EXTRACT(DOW FROM d)"},
 		{"snowflake", "mysql", "SELECT DATE_PART(DAYOFWEEK, d)", "SELECT (DAYOFWEEK(d) - 1)"},
 		{"redshift", "spark", "SELECT EXTRACT(DOW FROM d)", "SELECT (DAYOFWEEK(d) - 1)"},
+		// DuckDB's and Spark's DATE_PART read a weekday part as EXTRACT does; other parts stay.
+		{"duckdb", "spark", "SELECT DATE_PART('dow', d), DATE_PART('isodow', d), DATE_PART('year', d)", "SELECT (DAYOFWEEK(d) - 1), ((DAYOFWEEK(d) + 5) % 7 + 1), DATE_PART('year', d)"},
+		{"spark", "duckdb", "SELECT DATE_PART('dow', d), DATE_PART('DAYOFWEEK_ISO', d), DATE_PART('YEAR', d)", "SELECT (DAYOFWEEK(d) + 1), ISODOW(d), DATE_PART('YEAR', d)"},
+		{"databricks", "postgres", "SELECT DATE_PART('dow', d)", "SELECT (EXTRACT(DOW FROM d) + 1)"},
 		// The ISO day.
 		{"trino", "postgres", "SELECT EXTRACT(DOW FROM d)", "SELECT EXTRACT(ISODOW FROM d)"},
 		{"trino", "duckdb", "SELECT EXTRACT(DOW FROM d)", "SELECT ISODOW(d)"},
