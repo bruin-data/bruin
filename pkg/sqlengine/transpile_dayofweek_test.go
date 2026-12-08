@@ -21,6 +21,7 @@ func TestDayOfWeekNumbering(t *testing.T) {
 		{"snowflake", "mysql", "SELECT DAYOFWEEK(d)", "SELECT (DAYOFWEEK(d) - 1)"},
 		{"snowflake", "duckdb", "SELECT DAYOFWEEK(d)", "SELECT DAYOFWEEK(d)"},
 		{"snowflake", "postgres", "SELECT DAYOFWEEK(d)", "SELECT EXTRACT(DOW FROM d)"},
+		{"snowflake", "postgres", "SELECT DAYOFWEEK('2024-03-03'), DAYOFWEEK(CAST(s AS VARCHAR))", "SELECT EXTRACT(DOW FROM CAST('2024-03-03' AS DATE)), EXTRACT(DOW FROM CAST(CAST(s AS VARCHAR) AS DATE))"},
 		{"snowflake", "bigquery", "SELECT DAYOFWEEK(d)", "SELECT (EXTRACT(DAYOFWEEK FROM d) - 1)"},
 		{"snowflake", "trino", "SELECT DAYOFWEEK(d)", "SELECT (DAY_OF_WEEK(d) % 7)"},
 		{"duckdb", "spark", "SELECT DAYOFWEEK(d), WEEKDAY(d)", "SELECT (DAYOFWEEK(d) - 1), (DAYOFWEEK(d) - 1)"},
