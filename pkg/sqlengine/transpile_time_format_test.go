@@ -29,14 +29,16 @@ func TestTrinoFormatDatetimeTranspile(t *testing.T) {
 	t.Parallel()
 	cases := []struct{ read, write, sql, want string }{
 		{"trino", "duckdb", "SELECT FORMAT_DATETIME(ts, 'yyyy-MM-dd HH:mm:ss')", "SELECT STRFTIME(ts, '%Y-%m-%d %H:%M:%S')"},
-		{"trino", "duckdb", "SELECT FORMAT_DATETIME(ts, 'EEE, dd MMM yy h:mm a')", "SELECT STRFTIME(ts, '%a, %d %b %y %-I:%M %p')"},
-		{"trino", "duckdb", "SELECT FORMAT_DATETIME(ts, 'EEEE MMMM D M H m s')", "SELECT STRFTIME(ts, '%A %B %-j %-m %-H %-M %-S')"},
+		{"trino", "duckdb", "SELECT FORMAT_DATETIME(ts, 'EEE, dd MMM yy hh:mm a')", "SELECT STRFTIME(ts, '%a, %d %b %y %I:%M %p')"},
+		{"trino", "duckdb", "SELECT FORMAT_DATETIME(ts, 'EEEE MMMM DDD')", "SELECT STRFTIME(ts, '%A %B %j')"},
+		{"trino", "bigquery", "SELECT FORMAT_DATETIME(ts, 'yyyy-MM-dd hh:mm a')", "SELECT FORMAT_DATE('%F %I:%M %p', ts)"},
 		{"presto", "duckdb", "SELECT FORMAT_DATETIME(ts, 'yyyy-MM-dd')", "SELECT STRFTIME(ts, '%Y-%m-%d')"},
 		{"trino", "postgres", "SELECT FORMAT_DATETIME(ts, 'yyyy-MM-dd HH:mm')", "SELECT TO_CHAR(ts, 'YYYY-MM-DD HH24:MI')"},
 		{"trino", "snowflake", "SELECT FORMAT_DATETIME(ts, 'yyyy-MM-dd')", "SELECT TO_CHAR(ts, 'yyyy-mm-DD')"},
 		// Quoted text, a field with no mapping, a format that is not a literal, and a third argument.
 		{"trino", "duckdb", "SELECT FORMAT_DATETIME(ts, 'yyyy-MM-dd''T''HH')", "SELECT FORMAT_DATETIME(ts, 'yyyy-MM-dd''T''HH')"},
 		{"trino", "duckdb", "SELECT FORMAT_DATETIME(ts, 'yyyy ZZ'), FORMAT_DATETIME(ts, 'MMMM d'), FORMAT_DATETIME(ts, 'y')", "SELECT FORMAT_DATETIME(ts, 'yyyy ZZ'), FORMAT_DATETIME(ts, 'MMMM d'), FORMAT_DATETIME(ts, 'y')"},
+		{"trino", "bigquery", "SELECT FORMAT_DATETIME(ts, 'h:mm a'), FORMAT_DATETIME(ts, 'M/dd')", "SELECT FORMAT_DATETIME(ts, 'h:mm a'), FORMAT_DATETIME(ts, 'M/dd')"},
 		{"trino", "duckdb", "SELECT FORMAT_DATETIME(ts, 'HH:mm:ss.SSS'), FORMAT_DATETIME(ts, f)", "SELECT FORMAT_DATETIME(ts, 'HH:mm:ss.SSS'), FORMAT_DATETIME(ts, f)"},
 		// Trino keeps FORMAT_DATETIME and its Joda fields; DATE_FORMAT stays DATE_FORMAT.
 		{"trino", "trino", "SELECT FORMAT_DATETIME(ts, 'yyyy-MM-dd h:mm a'), DATE_FORMAT(ts, '%Y-%m-%d')", "SELECT FORMAT_DATETIME(ts, 'yyyy-MM-dd h:mm a'), DATE_FORMAT(ts, '%Y-%m-%d')"},

@@ -87,13 +87,12 @@ func prestoBuildToChar(args []*Expr, _ *Dialect) *Expr {
 }
 
 // prestoJodaTimeMapping maps the Joda fields of FORMAT_DATETIME that other dialects can write
-// the same way. Left out: y (no unpadded year in strftime), d (BigQuery pads it with a space),
-// fractions of a second, and zones.
+// the same way. Left out: unpadded fields such as y, d and h (BigQuery and Snowflake have no
+// unpadded codes), fractions of a second, and zones.
 // https://www.joda.org/joda-time/apidocs/org/joda/time/format/DateTimeFormat.html
 var prestoJodaTimeMapping = map[string]string{
-	"yyyy": "%Y", "yy": "%y", "MMMM": "%B", "MMM": "%b", "MM": "%m", "M": "%-m", "dd": "%d",
-	"DDD": "%j", "D": "%-j", "EEEE": "%A", "EEE": "%a", "a": "%p", "HH": "%H", "H": "%-H",
-	"hh": "%I", "h": "%-I", "mm": "%M", "m": "%-M", "ss": "%S", "s": "%-S",
+	"yyyy": "%Y", "yy": "%y", "MMMM": "%B", "MMM": "%b", "MM": "%m", "dd": "%d", "DDD": "%j",
+	"EEEE": "%A", "EEE": "%a", "a": "%p", "HH": "%H", "hh": "%I", "mm": "%M", "ss": "%S",
 }
 
 var (
