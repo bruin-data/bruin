@@ -67,9 +67,8 @@ func TestUsedTablesContractPlatformFeatures(t *testing.T) {
 		{"generate series empty name", "postgres", "SELECT * FROM generate_series(1, 7) AS n", []string{""}},
 		{"only parent", "postgres", "SELECT * FROM ONLY public.parent", []string{"public.parent"}},
 		{"recursive self reference excluded", "postgres", "WITH RECURSIVE walk AS (SELECT id FROM nodes UNION ALL SELECT n.id FROM nodes n JOIN walk w ON n.parent=w.id) SELECT * FROM walk", []string{"nodes"}},
-		// CTE exclusion is currently global to the statement, not scope-aware:
-		// the real outer table named shadow disappears as well.
-		{"nested cte shadows real outer table", "postgres", "SELECT * FROM shadow WHERE EXISTS (WITH shadow AS (SELECT * FROM real_source) SELECT * FROM shadow)", []string{"real_source"}},
+		// A CTE is local to the query that defines it, so the outer shadow is a real table.
+		{"nested cte does not hide real outer table", "postgres", "SELECT * FROM shadow WHERE EXISTS (WITH shadow AS (SELECT * FROM real_source) SELECT * FROM shadow)", []string{"real_source", "shadow"}},
 		{"json table empty name", "mysql", "SELECT jt.id FROM events e, JSON_TABLE(e.payload, '$[*]' COLUMNS(id INT PATH '$.id')) jt", []string{"", "events"}},
 		{"partition and index hint", "mysql", "SELECT * FROM orders PARTITION (p2024) USE INDEX (ix_id)", []string{"orders"}},
 		{"dual retained", "mysql", "SELECT 1 FROM DUAL", []string{"DUAL"}},
@@ -148,6 +147,8 @@ func TestUsedTablesContractPlatformFeatures(t *testing.T) {
 		{"output as table name", "tsql", "SELECT * FROM output", []string{"output"}},
 		{"table variables and temp script", "tsql", "DECLARE @r TABLE(id INT); SELECT * FROM @r; CREATE TABLE #x(id INT); SELECT * FROM #x", []string{"r", "x"}},
 		{"temporary object script", "postgres", "CREATE TEMP TABLE x AS SELECT * FROM src; SELECT * FROM x", []string{"src", "x"}},
+		{"cte local to its subquery", "snowflake", "SELECT * FROM t WHERE id IN (WITH t AS (SELECT id FROM src) SELECT id FROM t)", []string{"src", "t"}},
+		{"ctas target named like its cte", "postgres", "CREATE TABLE t AS WITH t AS (SELECT * FROM src) SELECT * FROM t", []string{"src", "t"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.dialect+"/"+tc.name, func(t *testing.T) {

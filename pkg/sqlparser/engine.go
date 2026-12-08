@@ -299,21 +299,9 @@ func extractTables(parsed *sqlengine.Expr) []*sqlengine.Expr {
 	if parsed == nil {
 		return nil
 	}
-	cteNames := map[string]bool{}
-	if parsed.IsA(sqlengine.KCreate) {
-		if ex := parsed.Expression(); ex != nil {
-			for cte := range ex.FindAll(sqlengine.KCTE) {
-				cteNames[cte.AliasOrName()] = true
-			}
-		}
-	} else {
-		for cte := range parsed.FindAll(sqlengine.KCTE) {
-			cteNames[cte.AliasOrName()] = true
-		}
-	}
 	var refs []*sqlengine.Expr
 	for table := range parsed.FindAll(sqlengine.KTable) {
-		if cteNames[table.Name()] && table.DbName() == "" && table.CatalogName() == "" {
+		if isCTEReference(table) {
 			continue
 		}
 		if isInlineFunctionName(table) {
@@ -322,6 +310,24 @@ func extractTables(parsed *sqlengine.Expr) []*sqlengine.Expr {
 		refs = append(refs, table)
 	}
 	return refs
+}
+
+// isCTEReference reports whether table is an unqualified name of a CTE defined by a query that
+// contains it. A CTE is local to its query, so the same name elsewhere, such as in another
+// statement of a script block or outside a subquery, is a real table.
+func isCTEReference(table *sqlengine.Expr) bool {
+	if table.DbName() != "" || table.CatalogName() != "" {
+		return false
+	}
+	name := table.Name()
+	for node := table.Parent(); node != nil; node = node.Parent() {
+		for _, cte := range node.ArgE("with_").Expressions() {
+			if cte.AliasOrName() == name {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // isInlineFunctionName reports whether table is the name of a function defined by a WITH clause
