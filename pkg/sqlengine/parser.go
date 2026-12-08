@@ -35,7 +35,11 @@ type propKwargs struct {
 type ParserSettings struct {
 	*ParserData
 
-	FUNCTIONS                     map[string]FuncBuilder
+	FUNCTIONS map[string]FuncBuilder
+	// EXTRACT_FUNCTIONS builds the function a date part of EXTRACT reads as, keyed by the part's
+	// name as written or as mapped by DATE_PART_MAPPING, such as a day of the week, whose
+	// numbering differs between dialects.
+	EXTRACT_FUNCTIONS             map[string]FuncBuilder
 	LAMBDAS                       map[TokenType]lambdaParseFn
 	COLUMN_OPERATORS              map[TokenType]columnOperatorFn
 	JSON_OPERATORS                map[TokenType]columnOperatorFn

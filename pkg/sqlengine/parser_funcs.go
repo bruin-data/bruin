@@ -181,14 +181,29 @@ func (p *Parser) baseParseExtract() *Expr {
 	}
 
 	if p.match(TK_FROM) {
-		return p.expression(New(KExtract, "this", this, "expression", p.parseBitwise()))
+		return p.buildExtract(this, p.parseBitwise())
 	}
 
 	if !p.match(TK_COMMA) {
 		p.raiseError("Expected FROM or comma after EXTRACT", p.prev)
 	}
 
-	return p.expression(New(KExtract, "this", this, "expression", p.parseBitwise()))
+	return p.buildExtract(this, p.parseBitwise())
+}
+
+// buildExtract builds EXTRACT(part FROM value), or the function of EXTRACT_FUNCTIONS for part.
+func (p *Parser) buildExtract(part *Expr, value any) *Expr {
+	if v, ok := value.(*Expr); ok && v != nil && part != nil {
+		for _, name := range []string{pyUpper(part.Name()), pyUpper(mapDatePart(part, p.d).Name())} {
+			if build := p.s.EXTRACT_FUNCTIONS[name]; build != nil {
+				// The part is kept so a dialect that reads it the same way can write it back as is.
+				e := build([]*Expr{v}, p.d)
+				e.Meta()["extract_part"] = part
+				return p.expression(e)
+			}
+		}
+	}
+	return p.expression(New(KExtract, "this", part, "expression", value))
 }
 
 func (p *Parser) parseGapFill() *Expr {

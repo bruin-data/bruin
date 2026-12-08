@@ -150,6 +150,9 @@ func customizePrestoParser(d *Dialect) {
 	P := d.P
 
 	F := P.FUNCTIONS
+	// DOW and DAY_OF_WEEK are ISO days of the week.
+	P.EXTRACT_FUNCTIONS["DAY_OF_WEEK"] = fromArgList(KDayOfWeekIso)
+	P.EXTRACT_FUNCTIONS["DOW"] = fromArgList(KDayOfWeekIso)
 	F["ARBITRARY"] = fromArgList(KAnyValue)
 	F["APPROX_DISTINCT"] = fromArgList(KApproxDistinct)
 	F["APPROX_PERCENTILE"] = prestoBuildApproxPercentile
