@@ -19,6 +19,8 @@ func TestRoundHalfEven(t *testing.T) {
 		// Postgres has exact forms of SQRT, POWER and AVG, so a function's result is not assumed
 		// to be floating-point.
 		{"postgres", "duckdb", "SELECT ROUND(SQRT(6.25::numeric)), ROUND(AVG(x))", "SELECT ROUND(SQRT(CAST(6.25 AS DECIMAL))), ROUND(AVG(x))"},
+		// A conditional is floating-point when one of its branches is.
+		{"postgres", "duckdb", "SELECT ROUND(COALESCE(2.5::float8, x)), ROUND(CASE WHEN b THEN x ELSE y::float8 END), ROUND(NULLIF(x::real, 0))", "SELECT ROUND_EVEN(COALESCE(CAST(2.5 AS DOUBLE), x), 0), ROUND_EVEN(CASE WHEN b THEN x ELSE CAST(y AS DOUBLE) END, 0), ROUND_EVEN(NULLIF(CAST(x AS REAL), 0), 0)"},
 		// Redshift does not document its ties, so its ROUND keeps none.
 		{"redshift", "duckdb", "SELECT ROUND(CAST(x AS DOUBLE PRECISION))", "SELECT ROUND(CAST(x AS DOUBLE))"},
 		{"postgres", "clickhouse", "SELECT ROUND(CAST(x AS DOUBLE PRECISION))", "SELECT roundBankers(CAST(x AS Nullable(Float64)))"},
@@ -40,6 +42,7 @@ func TestRoundHalfEven(t *testing.T) {
 	}
 	for _, c := range []struct{ dialect, sql string }{
 		{"postgres", "SELECT ROUND(CAST(x AS DOUBLE PRECISION)), ROUND(x), ROUND(x, 2)"},
+		{"postgres", "SELECT ROUND(COALESCE(CAST(2.5 AS DOUBLE PRECISION), x)), ROUND(SQRT(2.5)), ROUND(2.5)"},
 		{"redshift", "SELECT ROUND(CAST(x AS DOUBLE PRECISION)), ROUND(x, 2)"},
 		{"duckdb", "SELECT ROUND_EVEN(x, 1), ROUND(x)"},
 		{"spark", "SELECT BROUND(x, 2), ROUND(x)"},

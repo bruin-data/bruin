@@ -302,11 +302,12 @@ func postgresRoundSQL(g *Generator, expression *Expr) string {
 	this := g.sqlKey(expression, "this")
 	decimals := g.sqlKey(expression, "decimals")
 	halfEven, _ := roundMode(expression)
+	// The parser decides the same way whether ROUND of one argument rounds halves to even.
+	isDouble := isFloatValue(expression.This())
 
 	if expression.Type() == nil {
 		expression = annotateTypes(expression, g.d)
 	}
-	isDouble := dhIsType(expression.This(), DT_DOUBLE, DT_FLOAT)
 
 	if decimals == "" {
 		// ROUND of a double rounds halves to even; of a numeric, away from zero.

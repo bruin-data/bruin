@@ -5,6 +5,7 @@ package sqlengine
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -101,8 +102,9 @@ func roundMode(e *Expr) (halfEven, ok bool) {
 }
 
 // isFloatValue reports whether e is a floating-point number: a value typed or cast as one, seen
-// through parentheses, negation and arithmetic, as in (CAST(x AS DOUBLE)) or CAST(x AS DOUBLE) * 2.
-// Functions are not inferred, since some dialects have exact forms of SQRT, POWER or AVG.
+// through parentheses, negation, arithmetic and the branches of COALESCE, NULLIF, CASE and IF, as
+// in (CAST(x AS DOUBLE)) or COALESCE(CAST(x AS DOUBLE), 0). Other functions are not inferred,
+// since some dialects have exact forms of SQRT, POWER or AVG.
 func isFloatValue(e *Expr) bool {
 	floatTypes := []DType{DT_DOUBLE, DT_FLOAT, DT_UDOUBLE}
 	switch {
@@ -110,8 +112,19 @@ func isFloatValue(e *Expr) bool {
 		return false
 	case e.Type() != nil && !e.IsTypeOf(DT_UNKNOWN):
 		return dhIsType(e, floatTypes...)
-	case e.IsA(KParen), e.IsA(KNeg):
+	case e.IsA(KParen), e.IsA(KNeg), e.IsA(KNullif):
 		return isFloatValue(e.This())
+	case e.IsA(KCoalesce):
+		return isFloatValue(e.This()) || slices.ContainsFunc(e.Expressions(), isFloatValue)
+	case e.IsA(KIf):
+		return isFloatValue(e.ArgE("true")) || isFloatValue(e.ArgE("false"))
+	case e.IsA(KCase):
+		for _, branch := range e.ArgL("ifs") {
+			if isFloatValue(branch.ArgE("true")) {
+				return true
+			}
+		}
+		return isFloatValue(e.ArgE("default"))
 	case e.IsA(KAdd), e.IsA(KSub), e.IsA(KMul), e.IsA(KDiv):
 		return isFloatValue(e.This()) || isFloatValue(e.Expression())
 	case e.IsA(KCast), e.IsA(KTryCast):
