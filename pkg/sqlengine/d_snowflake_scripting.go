@@ -170,7 +170,7 @@ func snowflakeParseFor(p *Parser) *Expr {
 	}
 	snowflakeExpectWord(p, "DO", "LOOP")
 	body := p.expression(New(KBlock, "expressions", parseRoutineStatements(p, "END")))
-	p.matchTexts("FOR", "LOOP")
+	snowflakeExpectWord(p, "FOR", "LOOP")
 	return p.expression(New(KForIn, "this", variable, "expression", body, "start", start, "end", end, "reverse", reverse))
 }
 

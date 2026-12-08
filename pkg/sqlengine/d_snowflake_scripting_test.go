@@ -128,6 +128,7 @@ func TestSnowflakeScripting(t *testing.T) {
 		"BEGIN SELECT 1; SELECT 2", "DECLARE x INT; SELECT 1", "BEGIN IF (x) THEN SELECT 1; END",
 		// An END without its keyword does not close a loop.
 		"BEGIN WHILE (TRUE) DO SELECT 1; END; END", "BEGIN REPEAT SELECT 1; UNTIL (TRUE) END; END",
+		"BEGIN FOR i IN 1 TO 3 DO SELECT 1; END; END",
 	} {
 		if _, err := d.Parse(sql, nil); err == nil {
 			t.Errorf("%s: parsed without its END", sql)
