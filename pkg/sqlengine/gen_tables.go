@@ -51,6 +51,7 @@ func baseGeneratorTransforms() map[Kind]GenFunc {
 			return "ALLOWED_VALUES " + g.expressions(e, exprsOpts{flat: true})
 		},
 		KAnalyzeColumns: func(g *Generator, e *Expr) string { return this(g, e) },
+		KDayOfWeek:      dayOfWeekSQL(false, dayOfWeekFunc("DAY_OF_WEEK")),
 		KAnalyzeWith: func(g *Generator, e *Expr) string {
 			return g.expressions(e, exprsOpts{prefix: "WITH ", sep: strp2(" ")})
 		},

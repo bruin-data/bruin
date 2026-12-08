@@ -341,6 +341,9 @@ func customizePostgresGenerator(d *Dialect) {
 	delete(T, KCommentColumnConstraint)
 
 	T[KAnyValue] = postgresVersionedAnyvalueSQL
+	T[KDayOfWeek] = dayOfWeekSQL(true, func(g *Generator, this *Expr) string {
+		return g.sql(New(KExtract, "this", VarExpr("DOW"), "expression", this))
+	})
 	T[KArrayConcat] = arrayConcatSQL("ARRAY_CAT")
 	T[KArrayFilter] = filterArrayUsingUnnest
 	T[KArrayAppend] = arrayAppendSQL("ARRAY_APPEND", false)
