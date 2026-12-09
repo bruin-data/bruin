@@ -177,6 +177,32 @@ func roundWithModeSQL(evenMode, awayMode string) GenFunc {
 	}
 }
 
+// dayOfWeekSQL renders DayOfWeek, which counts Sunday as 1, or as 0 when zero_based is set. A
+// target whose native function counts the other way gets the day number shifted by one.
+func dayOfWeekSQL(zeroBased bool, native func(g *Generator, this *Expr) string) GenFunc {
+	return func(g *Generator, e *Expr) string {
+		if e.ArgB("zero_based") == zeroBased {
+			return native(g, e.This())
+		}
+		op := KSub
+		if zeroBased {
+			op = KAdd
+		}
+		inner := New(KDayOfWeek, "this", e.This(), "zero_based", zeroBased)
+		return g.sql(Paren(New(op, "this", inner, "expression", LiteralInt(1))))
+	}
+}
+
+// buildDayOfWeekZeroBased parses a DAYOFWEEK that counts Sunday as 0.
+func buildDayOfWeekZeroBased(args []*Expr, _ *Dialect) *Expr {
+	return New(KDayOfWeek, "this", seqGet(args, 0), "zero_based", true)
+}
+
+// dayOfWeekFunc renders a native day-of-week function called name.
+func dayOfWeekFunc(name string) func(g *Generator, this *Expr) string {
+	return func(g *Generator, this *Expr) string { return g.fn(name, this) }
+}
+
 func renameFunc(name string) GenFunc {
 	return func(g *Generator, e *Expr) string {
 		return g.fn(name, dhFlattenArgs(e)...)

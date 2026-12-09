@@ -26,3 +26,31 @@ func TestSnowflakeDateTruncKeepsInputType(t *testing.T) {
 		t.Errorf("[snowflake -> snowflake] got %s, want %s", got, sql)
 	}
 }
+
+// TestBigQueryDateTruncKeepsInputType checks that BigQuery's DATE_TRUNC keeps a DATE a DATE in
+// DuckDB, and that a Sunday week truncation is cast once.
+func TestBigQueryDateTruncKeepsInputType(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ sql, want string }{
+		{"SELECT DATE_TRUNC(DATE '2024-03-05', MONTH)", "SELECT CAST(DATE_TRUNC('MONTH', CAST('2024-03-05' AS DATE)) AS DATE)"},
+		{"SELECT DATE_TRUNC(CAST(d AS DATE), DAY)", "SELECT CAST(DATE_TRUNC('DAY', CAST(d AS DATE)) AS DATE)"},
+		{"SELECT DATE_TRUNC(DATE '2024-03-05', WEEK)", "SELECT CAST(DATE_TRUNC('WEEK', CAST('2024-03-05' AS DATE) + INTERVAL '1' DAY) + INTERVAL '-1' DAY AS DATE)"},
+		{"SELECT DATE_TRUNC(DATE '2024-03-05', ISOWEEK)", "SELECT CAST(DATE_TRUNC('WEEK', CAST('2024-03-05' AS DATE)) AS DATE)"},
+		{"SELECT DATE_TRUNC(DATETIME '2024-03-05 10:00:00', MONTH)", "SELECT CAST(DATE_TRUNC('MONTH', CAST('2024-03-05 10:00:00' AS TIMESTAMP)) AS TIMESTAMP)"},
+		// A nested truncation keeps the innermost input's type.
+		{"SELECT DATE_TRUNC(DATE_TRUNC(DATE '2024-03-05', MONTH), YEAR)", "SELECT CAST(DATE_TRUNC('YEAR', CAST(DATE_TRUNC('MONTH', CAST('2024-03-05' AS DATE)) AS DATE)) AS DATE)"},
+		{"SELECT DATE_TRUNC(DATE_TRUNC(DATE '2024-03-05', MONTH), WEEK)", "SELECT CAST(DATE_TRUNC('WEEK', CAST(DATE_TRUNC('MONTH', CAST('2024-03-05' AS DATE)) AS DATE) + INTERVAL '1' DAY) + INTERVAL '-1' DAY AS DATE)"},
+		// Without a known type there is nothing to restore.
+		{"SELECT DATE_TRUNC(d, MONTH)", "SELECT DATE_TRUNC('MONTH', d)"},
+	}
+	for _, c := range cases {
+		if got := transpileOne(t, "bigquery", "duckdb", c.sql); got != c.want {
+			t.Errorf("[bigquery -> duckdb] %s:\n got %s\nwant %s", c.sql, got, c.want)
+		}
+	}
+	// BigQuery round trips are unchanged.
+	const sql = "SELECT DATE_TRUNC(CAST(d AS DATE), MONTH)"
+	if got := transpileOne(t, "bigquery", "bigquery", sql); got != sql {
+		t.Errorf("[bigquery -> bigquery] got %s, want %s", got, sql)
+	}
+}

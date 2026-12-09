@@ -52,6 +52,7 @@ func baseGeneratorTransforms() map[Kind]GenFunc {
 		},
 		KAnalyzeColumns: func(g *Generator, e *Expr) string { return this(g, e) },
 		KRound:          roundSQL(nil),
+		KDayOfWeek:      dayOfWeekSQL(false, dayOfWeekFunc("DAY_OF_WEEK")),
 		KAnalyzeWith: func(g *Generator, e *Expr) string {
 			return g.expressions(e, exprsOpts{prefix: "WITH ", sep: strp2(" ")})
 		},

@@ -1130,20 +1130,29 @@ func duckdbDatetruncSQL(g *Generator, e *Expr) string {
 	weekStart := duckdbWeekTruncStartDow(unitArg)
 	unit := unitToStr(e, "DAY")
 
+	// A nested truncation that keeps its input's type has that input's type.
+	typed := date
+	for typed.IsA(KDateTrunc) && typed.ArgB("input_type_preserved") {
+		typed = typed.This()
+	}
+
 	var result string
+	restored := false
 	if weekStart != 0 {
 		// The shifted truncation is a TIMESTAMP: cast it back to DATE unless the input is a
 		// timestamp, whose type DATE_TRUNC keeps.
-		isTimestamp := duckdbIsType(date, DataType_TEMPORAL_TYPES.Items()...) && !duckdbIsType(date, DT_DATE, DT_DATE32)
-		result = g.sql(duckdbWeekTruncOperand(e, duckdbBuildWeekTruncExpression(date, weekStart, true, !isTimestamp)))
+		isTimestamp := duckdbIsType(typed, DataType_TEMPORAL_TYPES.Items()...) && !duckdbIsType(typed, DT_DATE, DT_DATE32)
+		trunc := duckdbBuildWeekTruncExpression(date, weekStart, true, !isTimestamp)
+		restored = !trunc.IsA(KDateTrunc)
+		result = g.sql(duckdbWeekTruncOperand(e, trunc))
 	} else {
 		result = g.fn("DATE_TRUNC", unit, date)
 	}
 
 	// DuckDB 2.0 truncates a DATE to a TIMESTAMP, also for date units (1.x kept a DATE), so the
-	// input's type is restored whatever the unit.
-	if e.ArgB("input_type_preserved") && duckdbIsType(date, DataType_TEMPORAL_TYPES.Items()...) {
-		return g.sql(New(KCast, "this", result, "to", date.Type()))
+	// input's type is restored whatever the unit. A shifted week truncation already has it.
+	if !restored && e.ArgB("input_type_preserved") && duckdbIsType(typed, DataType_TEMPORAL_TYPES.Items()...) {
+		return g.sql(New(KCast, "this", result, "to", typed.Type()))
 	}
 
 	return result

@@ -355,6 +355,13 @@ func customizePostgresGenerator(d *Dialect) {
 	delete(T, KCommentColumnConstraint)
 
 	T[KAnyValue] = postgresVersionedAnyvalueSQL
+	T[KDayOfWeek] = dayOfWeekSQL(true, func(g *Generator, this *Expr) string {
+		// EXTRACT takes no text, which Snowflake's DAYOFWEEK accepts.
+		if this.IsString() || dhIsType(this, DataType_TEXT_TYPES.Items()...) {
+			this = CastExpr(this, DT_DATE, false, nil)
+		}
+		return g.sql(New(KExtract, "this", VarExpr("DOW"), "expression", this))
+	})
 	T[KArrayConcat] = arrayConcatSQL("ARRAY_CAT")
 	T[KArrayFilter] = filterArrayUsingUnnest
 	T[KArrayAppend] = arrayAppendSQL("ARRAY_APPEND", false)

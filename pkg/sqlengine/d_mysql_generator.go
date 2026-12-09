@@ -148,7 +148,7 @@ func customizeMySQLGenerator(d *Dialect) {
 	T[KDateTrunc] = mysqlDateTruncSQL
 	T[KDay] = mysqlRemoveTsOrDsToDate(nil)
 	T[KDayOfMonth] = mysqlRemoveTsOrDsToDate(renameFunc("DAYOFMONTH"))
-	T[KDayOfWeek] = mysqlRemoveTsOrDsToDate(renameFunc("DAYOFWEEK"))
+	T[KDayOfWeek] = mysqlRemoveTsOrDsToDate(dayOfWeekSQL(false, dayOfWeekFunc("DAYOFWEEK")))
 	T[KDayOfYear] = mysqlRemoveTsOrDsToDate(renameFunc("DAYOFYEAR"))
 	T[KGroupConcat] = func(g *Generator, e *Expr) string {
 		sep := g.sqlKey(e, "separator")

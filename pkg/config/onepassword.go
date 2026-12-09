@@ -66,6 +66,19 @@ func (onePasswordCLI) ListVaults(ctx context.Context) ([]vaultInfo, error) {
 	return vaults, nil
 }
 
+func (onePasswordCLI) CreateVault(ctx context.Context, name string) (vaultInfo, error) {
+	stdout, err := runOnePassword(ctx, "vault", "create", name, "--format", "json")
+	if err != nil {
+		return vaultInfo{}, err
+	}
+
+	var vault vaultInfo
+	if err := json.Unmarshal(stdout, &vault); err != nil || vault.ID == "" {
+		return vaultInfo{}, errors.New("could not parse the output of op vault create")
+	}
+	return vault, nil
+}
+
 func (onePasswordCLI) FetchItem(ctx context.Context, path string) (map[string]string, error) {
 	vault, item, err := parseOnePasswordPath(path)
 	if err != nil {

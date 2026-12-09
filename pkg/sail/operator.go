@@ -40,9 +40,8 @@ func NewBasicOperator(conn config.ConnectionGetter, extractor query.QueryExtract
 			Hoister: hoister,
 		},
 		devEnv: &devenv.DevEnvQueryModifier{
-			// Sail speaks Spark SQL; the SQL parser has no Spark dialect, so we
-			// reuse Trino (closest available) for dev-env rewrites.
-			Dialect: "trino",
+			// Sail speaks Spark SQL.
+			Dialect: "spark",
 			Conn:    conn,
 			Parser:  parser,
 		},

@@ -142,6 +142,8 @@ func duckdbCustomizeParser(d *Dialect) {
 	F["DATE_TRUNC"] = dateTruncToTime
 	F["ROUND_EVEN"] = roundHalfEven
 	F["ROUNDBANKERS"] = roundHalfEven
+	F["DAYOFWEEK"] = buildDayOfWeekZeroBased
+	F["WEEKDAY"] = buildDayOfWeekZeroBased
 	F["DATETRUNC"] = dateTruncToTime
 	F["DECODE"] = func(args []*Expr, _ *Dialect) *Expr {
 		return New(KDecode, "this", seqGet(args, 0), "charset", LiteralString("utf-8"))
