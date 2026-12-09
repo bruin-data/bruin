@@ -287,7 +287,7 @@ var assetTypeDialectMap = map[pipeline.AssetType]string{
 	pipeline.AssetTypeOracleQuery:       "oracle",
 	pipeline.AssetTypeFabricQuery:       "fabric",
 	pipeline.AssetTypeFabricQueryLegacy: "fabric",
-	pipeline.AssetTypeVerticaQuery:      "postgres",
+	pipeline.AssetTypeVerticaQuery:      "vertica",
 }
 
 func AssetTypeToDialect(assetType pipeline.AssetType) (string, error) {
@@ -325,7 +325,7 @@ var connectionTypeDialectMap = map[string]string{
 	"motherduck":            "duckdb",
 	"oracle":                "oracle",
 	"fabric":                "fabric",
-	"vertica":               "postgres",
+	"vertica":               "vertica",
 }
 
 // ConnectionTypeToDialect maps a connection type identifier (e.g. "clickhouse")

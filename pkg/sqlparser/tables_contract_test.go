@@ -108,6 +108,9 @@ func TestUsedTablesContractPlatformFeatures(t *testing.T) {
 		{"explode split", "doris", "SELECT x FROM events LATERAL VIEW EXPLODE_SPLIT(tags, ',') e AS x", []string{"events"}},
 		{"unnest", "starrocks", "SELECT * FROM events, UNNEST(items) AS x", []string{"events"}},
 		{"vertica alias", "vertica", "SELECT * FROM ONLY public.parent", []string{"public.parent"}},
+		// Vertica's table layout clauses made CREATE TABLE unparsed text under Postgres.
+		{"vertica ctas segmented", "vertica", "CREATE TABLE s.t AS SELECT * FROM s.src SEGMENTED BY HASH(a) ALL NODES KSAFE 1", []string{"s.src", "s.t"}},
+		{"vertica ctas ordered", "vertica", "CREATE TABLE s.t AS SELECT a FROM s.src JOIN s.u ON src.a = u.a ORDER BY a UNSEGMENTED ALL NODES", []string{"s.src", "s.t", "s.u"}},
 		{"generic dialect", "", "SELECT * FROM raw.orders", []string{"raw.orders"}},
 		// A statement starting with ELSE used to end the script, dropping every statement after it.
 		{"statements after a script else", "bigquery", `IF TRUE THEN SELECT 1; ELSE SELECT 2; END IF; SELECT * FROM ds.out`, []string{"ds.out"}},

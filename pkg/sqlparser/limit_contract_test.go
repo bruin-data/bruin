@@ -17,7 +17,8 @@ func TestAddLimitContract(t *testing.T) {
 		"postgres": "SELECT id FROM orders LIMIT 7 OFFSET 2", "redshift": "SELECT id FROM orders LIMIT 7 OFFSET 2",
 		"snowflake": "SELECT id FROM orders LIMIT 7 OFFSET 2", "spark": "SELECT id FROM orders LIMIT 7 OFFSET 2",
 		"starrocks": "SELECT id FROM orders LIMIT 7 OFFSET 2", "dremio": "SELECT id FROM orders LIMIT 7 OFFSET 2", "trino": "SELECT id FROM orders OFFSET 2 LIMIT 7",
-		"tsql": "SELECT id FROM orders ORDER BY (SELECT NULL) OFFSET 2 ROWS FETCH FIRST 7 ROWS ONLY",
+		"tsql":    "SELECT id FROM orders ORDER BY (SELECT NULL) OFFSET 2 ROWS FETCH FIRST 7 ROWS ONLY",
+		"vertica": "SELECT id FROM orders LIMIT 7 OFFSET 2",
 	}
 	for _, dialect := range contractDialects {
 		t.Run("dialect/"+dialect, func(t *testing.T) {

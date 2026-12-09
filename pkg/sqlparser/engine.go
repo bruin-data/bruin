@@ -22,15 +22,6 @@ func (e *pyError) Error() string { return e.msg }
 
 const dialectSnowflake = "snowflake"
 
-// normalizeDialect maps a dialect name to the engine dialect that parses it (Vertica as
-// Postgres).
-func normalizeDialect(dialect string) string {
-	if dialect == "vertica" {
-		return "postgres"
-	}
-	return dialect
-}
-
 func getDialect(name string) (*sqlengine.Dialect, error) {
 	return sqlengine.GetDialect(name)
 }
@@ -229,7 +220,6 @@ func hoistDeclares(query, dialect string) map[string]any {
 	if pyStrip(query) == "" {
 		return map[string]any{"query": query, "error": ""}
 	}
-	dialect = normalizeDialect(dialect)
 	d, err := getDialect(dialect)
 	if err != nil {
 		return map[string]any{"query": query, "error": err.Error()}
@@ -271,7 +261,6 @@ func hoistDeclares(query, dialect string) map[string]any {
 
 // hoistDeclaresList is hoistDeclares for a script that is already split into statements.
 func hoistDeclaresList(queries []string, dialect string) map[string]any {
-	dialect = normalizeDialect(dialect)
 	var declares, rest []string
 	sawNonDeclare, needsReorder := false, false
 	for _, q := range queries {
@@ -447,7 +436,6 @@ func getTablesTSQL(query string) map[string]any {
 // getTables returns the sorted, deduplicated names of the tables a query references. For T-SQL,
 // names are resolved against the database selected by USE statements.
 func getTables(query, dialect string) map[string]any {
-	dialect = normalizeDialect(dialect)
 	if dialect == "tsql" {
 		return getTablesTSQL(query)
 	}
