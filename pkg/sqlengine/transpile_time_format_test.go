@@ -1,6 +1,9 @@
 package sqlengine
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 // TestClickHouseTimeFormatTranspile checks ClickHouse's own format codes: %i is the minute, %M the
 // month name and %W the weekday name, where strftime uses %M, %B and %A.
@@ -19,6 +22,75 @@ func TestClickHouseTimeFormatTranspile(t *testing.T) {
 	for _, c := range cases {
 		if got := transpileOne(t, c.read, c.write, c.sql); got != c.want {
 			t.Errorf("[%s -> %s] %s:\n got %s\nwant %s", c.read, c.write, c.sql, got, c.want)
+		}
+	}
+}
+
+// TestMillisecondFormatTranspile checks three-digit fractional seconds across format strings:
+// Spark's SSS, Postgres's MS, Oracle's FF3, T-SQL's fff, BigQuery's %E3S and DuckDB's %g.
+func TestMillisecondFormatTranspile(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ read, write, sql, want string }{
+		{"databricks", "duckdb", "SELECT DATE_FORMAT(ts, 'yyyy-MM-dd HH:mm:ss.SSS')", "SELECT STRFTIME(CAST(ts AS TIMESTAMP), '%Y-%m-%d %H:%M:%S.%g')"},
+		{"databricks", "duckdb", "SELECT TO_TIMESTAMP(s, 'HH:mm:ss.SSS')", "SELECT STRPTIME(s, '%H:%M:%S.%g')"},
+		{"spark", "duckdb", "SELECT DATE_FORMAT(ts, 'HH:mm:ss.SSSSSS')", "SELECT STRFTIME(CAST(ts AS TIMESTAMP), '%H:%M:%S.%f')"},
+		{"hive", "duckdb", "SELECT DATE_FORMAT(ts, 'ss.SSS')", "SELECT STRFTIME(CAST(ts AS TIMESTAMP), '%S.%g')"},
+		{"databricks", "postgres", "SELECT DATE_FORMAT(ts, 'HH:mm:ss.SSS')", "SELECT TO_CHAR(CAST(ts AS TIMESTAMP), 'HH24:MI:SS.MS')"},
+		{"databricks", "redshift", "SELECT DATE_FORMAT(ts, 'HH:mm:ss.SSS')", "SELECT TO_CHAR(CAST(ts AS TIMESTAMP), 'HH24:MI:SS.MS')"},
+		{"databricks", "oracle", "SELECT TO_TIMESTAMP(s, 'HH:mm:ss.SSS')", "SELECT TO_TIMESTAMP(s, 'HH24:MI:SS.FF3')"},
+		{"databricks", "snowflake", "SELECT DATE_FORMAT(ts, 'HH:mm:ss.SSS')", "SELECT TO_CHAR(CAST(ts AS TIMESTAMP), 'hh24:mi:ss.ff3')"},
+		{"databricks", "tsql", "SELECT DATE_FORMAT(ts, 'HH:mm:ss.SSS')", "SELECT FORMAT(CAST(ts AS DATETIME2), 'HH:mm:ss.fff')"},
+		{"databricks", "bigquery", "SELECT DATE_FORMAT(ts, 'HH:mm:ss.SSS')", "SELECT FORMAT_DATE('%H:%M:%E3S', CAST(ts AS DATETIME))"},
+		{"databricks", "bigquery", "SELECT DATE_FORMAT(ts, 'ss.SSS')", "SELECT FORMAT_DATE('%E3S', CAST(ts AS DATETIME))"},
+		{"postgres", "duckdb", "SELECT TO_CHAR(ts, 'HH24:MI:SS.MS')", "SELECT STRFTIME(ts, '%H:%M:%S.%g')"},
+		{"postgres", "duckdb", "SELECT TO_CHAR(ts, 'HH24:mi:ss.ms')", "SELECT STRFTIME(ts, '%H:%M:%S.%g')"},
+		{"bigquery", "duckdb", "SELECT FORMAT_TIMESTAMP('%H:%M:%E3S', ts)", "SELECT STRFTIME(CAST(ts AS TIMESTAMP), '%H:%M:%S.%g')"},
+		{"tsql", "duckdb", "SELECT FORMAT(ts, 'HH:mm:ss.fff')", "SELECT STRFTIME(ts, '%H:%M:%S.%g')"},
+		{"duckdb", "databricks", "SELECT STRFTIME(ts, '%S.%f')", "SELECT DATE_FORMAT(ts, 'ss.SSSSSS')"},
+	}
+	for _, c := range cases {
+		if got := transpileOne(t, c.read, c.write, c.sql); got != c.want {
+			t.Errorf("[%s -> %s] %s:\n got %s\nwant %s", c.read, c.write, c.sql, got, c.want)
+		}
+	}
+	for _, c := range []struct{ dialect, sql string }{
+		{"databricks", "SELECT DATE_FORMAT(ts, 'HH:mm:ss.SSS')"},
+		{"postgres", "SELECT TO_CHAR(ts, 'HH24:MI:SS.MS')"},
+		{"oracle", "SELECT TO_CHAR(ts, 'HH24:MI:SS.FF3')"},
+		{"tsql", "SELECT FORMAT(ts, 'HH:mm:ss.fff')"},
+		{"bigquery", "SELECT FORMAT_TIMESTAMP('%H:%M:%E3S', ts)"},
+	} {
+		if got := transpileOne(t, c.dialect, c.dialect, c.sql); got != c.sql {
+			t.Errorf("[%s round trip] got %s, want %s", c.dialect, got, c.sql)
+		}
+	}
+}
+
+// TestMillisecondFormatWithoutTargetToken checks that a target with no millisecond token gets
+// microseconds and a warning, instead of the internal token leaking into the output.
+func TestMillisecondFormatWithoutTargetToken(t *testing.T) { //nolint:paralleltest // Replaces the package Logger.
+	var logged []string
+	defer func(prev func(string)) { Logger = prev }(Logger)
+	Logger = func(msg string) { logged = append(logged, msg) }
+
+	cases := []struct{ write, want, warning string }{
+		{"mysql", "SELECT DATE_FORMAT(CAST(ts AS DATETIME), '%T.%f')", "MySQL has no format for three fractional digits; using microseconds"},
+		{"trino", "SELECT DATE_FORMAT(CAST(ts AS TIMESTAMP), '%T.%f')", "Trino has no format for three fractional digits; using microseconds"},
+		// BigQuery writes fractions only right after seconds and a dot (%E3S), so a fraction
+		// after a comma is reported instead of leaking the internal token.
+		{"bigquery", "SELECT FORMAT_DATE('%S,%f', CAST(ts AS DATETIME))", "BigQuery has no format for three fractional digits; using microseconds"},
+	}
+	for _, c := range cases {
+		logged = nil
+		sql := "SELECT DATE_FORMAT(ts, 'HH:mm:ss.SSS')"
+		if c.write == "bigquery" {
+			sql = "SELECT DATE_FORMAT(ts, 'ss,SSS')"
+		}
+		if got := transpileOne(t, "databricks", c.write, sql); got != c.want {
+			t.Errorf("[databricks -> %s] got %s, want %s", c.write, got, c.want)
+		}
+		if !slices.Equal(logged, []string{c.warning}) {
+			t.Errorf("[databricks -> %s] warnings %q, want %q", c.write, logged, c.warning)
 		}
 	}
 }
