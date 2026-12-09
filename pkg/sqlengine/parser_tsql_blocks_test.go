@@ -78,6 +78,19 @@ func TestTSQLBlocks(t *testing.T) {
 		}
 	}
 
+	// A procedure whose body opens with a transaction runs to the end of the batch.
+	proc, err := MustDialect("tsql").Parse("CREATE PROCEDURE p AS BEGIN TRANSACTION; INSERT INTO dbo.t SELECT * FROM dbo.s; COMMIT TRANSACTION;", nil)
+	if err != nil || len(proc) != 1 {
+		t.Fatalf("transaction-first procedure: %d statements, %v", len(proc), err)
+	}
+	var procTables []string
+	for tb := range proc[0].FindAll(KTable) {
+		procTables = append(procTables, exprSQL(tb))
+	}
+	if got := strings.Join(procTables, ","); got != "p,dbo.t,dbo.s" {
+		t.Errorf("transaction-first procedure tables: got %s", got)
+	}
+
 	// A statement may follow a block without a semicolon.
 	for sql, want := range map[string][]string{
 		"BEGIN SELECT 1; END SELECT * FROM dbo.t":                  {"BEGIN SELECT 1; END", "SELECT * FROM dbo.t"},

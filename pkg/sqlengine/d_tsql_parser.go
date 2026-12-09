@@ -992,6 +992,14 @@ func tsqlBlockStartsTransaction(p *Parser) bool {
 func tsqlParseBlock(p *Parser) *Expr {
 	// CREATE PROCEDURE ... AS BEGIN has already consumed the BEGIN and records it itself.
 	consumed := p.prev.Type == TK_BEGIN && p.prev != sentinelNone
+	// CREATE PROCEDURE p AS BEGIN TRANSACTION ...: the BEGIN opens a transaction, not a block, and
+	// the body runs to the end of the batch.
+	if consumed {
+		switch pyUpper(p.curr.Text) {
+		case "TRAN", "TRANSACTION", "DISTRIBUTED":
+			return p.baseParseBlock()
+		}
+	}
 	if !consumed && !(p.matchNoAdvance(TK_BEGIN) && !tsqlBlockStartsTransaction(p)) {
 		return p.expression(New(KBlock, "expressions", []*Expr{p.parseStatement()}))
 	}
