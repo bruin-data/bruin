@@ -116,6 +116,11 @@ func snowflakeParseScriptStatement(p *Parser) *Expr {
 	case p.matchTexts("OPEN", "CLOSE", "RAISE") || p.match(TK_FETCH):
 		// Cursor and exception statements name cursors and exceptions, not tables.
 		return p.parseAsCommand(p.prev)
+	case p.match(TK_EXECUTE) || p.match(TK_COMMAND):
+		// The tokenizer gathers a command's text only at the start of the script or after a
+		// semicolon, so after THEN or DO the command takes its tokens to the end of the
+		// statement: EXECUTE IMMEDIATE 'SELECT 1', CALL a.p(1).
+		return p.parseAsCommand(p.prev)
 	}
 	return p.parseStatement()
 }

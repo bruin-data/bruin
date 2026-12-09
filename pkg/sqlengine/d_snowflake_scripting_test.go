@@ -27,6 +27,12 @@ func TestSnowflakeScripting(t *testing.T) {
 			[]string{"BEGIN LET c INT := (SELECT COUNT(*) FROM a.s); IF (c > 0) THEN INSERT INTO a.t SELECT * FROM a.s; ELSEIF (c = 0) THEN DELETE FROM a.u; ELSE RETURN 'x'; END IF; END"},
 			[]string{"a.s", "a.t", "a.u"},
 		},
+		// A command in a branch keeps its whole text, as it does at the start of the script.
+		{
+			"BEGIN IF (x = 1) THEN EXECUTE IMMEDIATE 'SELECT 1'; ELSE CALL a.p(1); END IF; WHILE (i < 3) DO EXECUTE IMMEDIATE 'SELECT 2'; END WHILE; END",
+			[]string{"BEGIN IF (x = 1) THEN EXECUTE IMMEDIATE 'SELECT 1'; ELSE CALL a.p(1); END IF; WHILE (i < 3) DO EXECUTE IMMEDIATE 'SELECT 2'; END WHILE; END"},
+			nil,
+		},
 		// Cursors, result sets and exceptions are declared, not tables.
 		{
 			"DECLARE c CURSOR FOR SELECT id FROM a.s; res RESULTSET DEFAULT (SELECT * FROM a.u); e EXCEPTION (-20001, 'bad'); BEGIN FOR r IN c DO INSERT INTO a.t VALUES (r.id); END FOR; RETURN TABLE(res); END",
