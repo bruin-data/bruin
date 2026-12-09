@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"iter"
 	"os"
@@ -88,6 +89,11 @@ type vaultLister interface {
 	ListVaults(ctx context.Context) ([]vaultInfo, error)
 }
 
+// vaultCreator is the optional part of a vaultProvider that creates vaults.
+type vaultCreator interface {
+	CreateVault(ctx context.Context, name string) (vaultInfo, error)
+}
+
 type Vault struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
@@ -133,6 +139,51 @@ func (p vaultProviders) listVaults(ctx context.Context, scheme string) ([]Vault,
 		return vaults[i].ID < vaults[j].ID
 	})
 	return vaults, nil
+}
+
+// CreateVault creates a vault called name with one provider, such as "op", and returns it with its link prefix. Only
+// the user who creates it can open it until it is shared in the provider.
+func CreateVault(ctx context.Context, scheme, name string) (Vault, error) {
+	return defaultVaultProviders.createVault(ctx, scheme, name)
+}
+
+func (p vaultProviders) createVault(ctx context.Context, scheme, name string) (Vault, error) {
+	name = strings.TrimSpace(name)
+	switch {
+	case name == "":
+		return Vault{}, errors.New("give the vault a name")
+	case strings.Contains(name, "/"), strings.HasPrefix(name, "-"):
+		// Links name the vault, and such a name can't be part of one.
+		return Vault{}, fmt.Errorf("'%s' can't be used in a link: a vault name can't contain '/' or start with '-'", name)
+	}
+	provider, err := p.provider(scheme)
+	if err != nil {
+		return Vault{}, err
+	}
+	creator, ok := provider.(vaultCreator)
+	if !ok {
+		return Vault{}, fmt.Errorf("vaults can't be created for %s:// yet", scheme)
+	}
+
+	// Links name the vault, so a second vault with the same name would make them ambiguous.
+	existing, err := p.listVaults(ctx, scheme)
+	if err != nil {
+		return Vault{}, err
+	}
+	for _, vault := range existing {
+		if strings.EqualFold(vault.Name, name) {
+			return Vault{}, fmt.Errorf("a vault called '%s' already exists; link connections to it with %s", vault.Name, vault.URI)
+		}
+	}
+
+	created, err := creator.CreateVault(ctx, name)
+	if err != nil {
+		return Vault{}, err
+	}
+	if created.Name == "" {
+		created.Name = name
+	}
+	return Vault{ID: created.ID, Name: created.Name, URI: scheme + "://" + created.Name}, nil
 }
 
 // cachingFetcher fetches each item once per process; failures are not cached so a later load can retry.
