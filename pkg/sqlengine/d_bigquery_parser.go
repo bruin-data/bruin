@@ -257,11 +257,13 @@ func customizeBigQueryParser(d *Dialect) {
 	P.FUNCTIONS["DATE_DIFF"] = bigqueryBuildDateDiff(KDateDiff)
 	P.FUNCTIONS["DATE_SUB"] = buildDateDeltaWithInterval(KDateSub, "")
 	P.FUNCTIONS["DATE_TRUNC"] = func(args []*Expr, _ *Dialect) *Expr {
+		// BigQuery's DATE_TRUNC returns its input's type: a DATE stays a DATE.
 		return bigqueryNormalizeBareWeek(New(
 			KDateTrunc,
 			"unit", seqGet(args, 1),
 			"this", seqGet(args, 0),
 			"zone", seqGet(args, 2),
+			"input_type_preserved", true,
 		))
 	}
 	P.FUNCTIONS["DATETIME_TRUNC"] = bigqueryWeekUnit(KDatetimeTrunc)
