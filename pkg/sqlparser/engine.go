@@ -320,7 +320,13 @@ func isCTEReference(table *sqlengine.Expr) bool {
 		return false
 	}
 	name := table.Name()
-	for node := table.Parent(); node != nil; node = node.Parent() {
+	for child, node := table, table.Parent(); node != nil; child, node = node, node.Parent() {
+		// A CREATE target is a new table even when a CTE of the statement has its name:
+		// WITH t AS (...) CREATE TABLE t AS SELECT * FROM t. (UPDATE and DELETE may target a
+		// CTE, as T-SQL's updatable CTEs do.)
+		if child.ArgKey() == "this" && node.IsA(sqlengine.KCreate) {
+			return false
+		}
 		for _, cte := range node.ArgE("with_").Expressions() {
 			if cte.AliasOrName() == name {
 				return true

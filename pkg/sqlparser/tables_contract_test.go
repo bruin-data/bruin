@@ -149,6 +149,7 @@ func TestUsedTablesContractPlatformFeatures(t *testing.T) {
 		{"temporary object script", "postgres", "CREATE TEMP TABLE x AS SELECT * FROM src; SELECT * FROM x", []string{"src", "x"}},
 		{"cte local to its subquery", "snowflake", "SELECT * FROM t WHERE id IN (WITH t AS (SELECT id FROM src) SELECT id FROM t)", []string{"src", "t"}},
 		{"ctas target named like its cte", "postgres", "CREATE TABLE t AS WITH t AS (SELECT * FROM src) SELECT * FROM t", []string{"src", "t"}},
+		{"leading cte named like the ctas target", "postgres", "WITH t AS (SELECT * FROM src) CREATE TABLE t AS SELECT * FROM t", []string{"src", "t"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.dialect+"/"+tc.name, func(t *testing.T) {
