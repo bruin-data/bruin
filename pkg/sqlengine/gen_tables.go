@@ -55,6 +55,7 @@ func baseGeneratorTransforms() map[Kind]GenFunc {
 		KRtrimmedLength: func(g *Generator, e *Expr) string {
 			return g.sql(New(KLength, "this", New(KTrim, "this", e.This(), "expression", LiteralString(" "), "position", "TRAILING")))
 		},
+		KDayOfWeek: dayOfWeekSQL(false, dayOfWeekFunc("DAY_OF_WEEK")),
 		KAnalyzeWith: func(g *Generator, e *Expr) string {
 			return g.expressions(e, exprsOpts{prefix: "WITH ", sep: strp2(" ")})
 		},

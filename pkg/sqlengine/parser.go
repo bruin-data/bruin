@@ -563,7 +563,18 @@ func (p *Parser) parseBatchStatements(parseMethod func(p *Parser) *Expr, sepFirs
 	for p.chunkIndex < chunksLength {
 		p.advanceChunk()
 		if p.matchNoAdvance(TK_ELSE) {
-			return expressions
+			// Inside a block (T-SQL IF ... ELSE), ELSE ends the block. At the top level it is
+			// a statement of its own: keep it, and every statement after it.
+			if sepFirstStatement {
+				return expressions
+			}
+			// Where IF ... THEN statements are commands, so is the ELSE that continues one.
+			if !p.s.NO_PAREN_IF_COMMANDS {
+				p.raiseError("ELSE without a matching IF", p.curr)
+			}
+			expressions = append(expressions, p.parseAsCommand(p.curr))
+			p.checkErrors()
+			continue
 		}
 		if len(expressions) > 0 && !p.next.ok() && p.match(TK_END) {
 			expressions = append(expressions, New(KEndStatement))

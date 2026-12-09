@@ -93,7 +93,7 @@ func duckdbCustomizeGenerator(d *Dialect) {
 		return "LOCALTIME"
 	}
 	T[KDayOfMonth] = renameFunc("DAYOFMONTH")
-	T[KDayOfWeek] = renameFunc("DAYOFWEEK")
+	T[KDayOfWeek] = dayOfWeekSQL(true, dayOfWeekFunc("DAYOFWEEK"))
 	T[KDayOfWeekIso] = renameFunc("ISODOW")
 	T[KDayOfYear] = renameFunc("DAYOFYEAR")
 	T[KDayname] = func(g *Generator, e *Expr) string {
