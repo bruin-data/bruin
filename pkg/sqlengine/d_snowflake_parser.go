@@ -736,6 +736,7 @@ func customizeSnowflakeParser(d *Dialect) {
 	}
 	F["WEEKISO"] = fromArgList(KWeekOfYear)
 	F["WEEKOFYEAR"] = fromArgList(KWeek)
+	F["DAYOFWEEK"] = buildDayOfWeekZeroBased
 	delete(F, "PREDICT")
 
 	FP := P.FUNCTION_PARSERS

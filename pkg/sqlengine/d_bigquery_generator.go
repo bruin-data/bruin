@@ -364,7 +364,9 @@ func customizeBigQueryGenerator(d *Dialect) {
 	T[KDateFromUnixDate] = renameFunc("DATE_FROM_UNIX_DATE")
 	T[KDay] = bigqueryExtractPart("DAY")
 	T[KDayOfMonth] = bigqueryExtractPart("DAY")
-	T[KDayOfWeek] = bigqueryExtractPart("DAYOFWEEK")
+	T[KDayOfWeek] = dayOfWeekSQL(false, func(g *Generator, this *Expr) string {
+		return g.sql(New(KExtract, "this", VarExpr("DAYOFWEEK"), "expression", this))
+	})
 	T[KDayOfYear] = bigqueryExtractPart("DAYOFYEAR")
 	T[KHour] = bigqueryExtractPart("HOUR")
 	T[KMonth] = bigqueryExtractPart("MONTH")

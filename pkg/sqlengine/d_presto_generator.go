@@ -330,9 +330,10 @@ func customizePrestoGenerator(d *Dialect) {
 		return "CAST(DATE_FORMAT(" + g.sqlKey(e, "this") + ", " + g.d.S.DATEINT_FORMAT + ") AS INT)"
 	}
 	T[KDateSub] = prestoDateDeltaSQL("DATE_ADD", true)
-	T[KDayOfWeek] = func(g *Generator, e *Expr) string {
-		return "((" + g.fn("DAY_OF_WEEK", e.Arg("this")) + " % 7) + 1)"
-	}
+	// DAY_OF_WEEK is ISO, with Sunday 7, so modulo 7 makes Sunday 0.
+	T[KDayOfWeek] = dayOfWeekSQL(true, func(g *Generator, this *Expr) string {
+		return "(" + g.fn("DAY_OF_WEEK", this) + " % 7)"
+	})
 	T[KDayOfWeekIso] = renameFunc("DAY_OF_WEEK")
 	T[KDecode] = func(g *Generator, e *Expr) string { return encodeDecodeSQL(g, e, "FROM_UTF8", true) }
 	T[KDiToDate] = func(g *Generator, e *Expr) string {
