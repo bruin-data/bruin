@@ -737,6 +737,14 @@ func customizeSnowflakeParser(d *Dialect) {
 	F["WEEKISO"] = fromArgList(KWeekOfYear)
 	F["WEEKOFYEAR"] = fromArgList(KWeek)
 	F["DAYOFWEEK"] = buildDayOfWeekZeroBased
+	P.EXTRACT_FUNCTIONS["DAYOFWEEK"] = buildDayOfWeekZeroBased
+	P.EXTRACT_FUNCTIONS["WEEKDAY"] = buildDayOfWeekZeroBased
+	P.EXTRACT_FUNCTIONS["DOW"] = buildDayOfWeekZeroBased
+	P.EXTRACT_FUNCTIONS["DW"] = buildDayOfWeekZeroBased
+	P.EXTRACT_FUNCTIONS["DAYOFWEEKISO"] = fromArgList(KDayOfWeekIso)
+	P.EXTRACT_FUNCTIONS["WEEKDAY_ISO"] = fromArgList(KDayOfWeekIso)
+	P.EXTRACT_FUNCTIONS["DOW_ISO"] = fromArgList(KDayOfWeekIso)
+	P.EXTRACT_FUNCTIONS["DW_ISO"] = fromArgList(KDayOfWeekIso)
 	delete(F, "PREDICT")
 
 	FP := P.FUNCTION_PARSERS
@@ -1180,7 +1188,7 @@ func snowflakeParseDatePart(p *Parser) *Expr {
 	if p.matchAny(TK_FROM, TK_COMMA) {
 		expression = p.parseBitwise()
 	}
-	return p.expression(New(KExtract, "this", mapDatePart(this, p.d), "expression", expression))
+	return p.buildExtract(mapDatePart(this, p.d), expression)
 }
 
 func snowflakeParseBracketKeyValue(p *Parser, isMap bool) *Expr {

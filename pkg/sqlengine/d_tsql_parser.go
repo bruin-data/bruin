@@ -419,6 +419,10 @@ func tsqlBuildDatetrunc(args []*Expr, _ *Dialect) *Expr {
 
 func customizeTSQLParser(d *Dialect) {
 	P := d.P
+	// WEEKDAY and DW count Sunday as 1 with the default DATEFIRST of 7.
+	P.EXTRACT_FUNCTIONS["WEEKDAY"] = fromArgList(KDayOfWeek)
+	P.EXTRACT_FUNCTIONS["DW"] = fromArgList(KDayOfWeek)
+	P.EXTRACT_FUNCTIONS["DAYOFWEEK"] = fromArgList(KDayOfWeek)
 
 	P.QUERY_MODIFIER_PARSERS[TK_OPTION] = func(p *Parser) (string, any) { return "options", tsqlParseOptions(p) }
 	P.QUERY_MODIFIER_PARSERS[TK_FOR] = func(p *Parser) (string, any) {
@@ -585,7 +589,7 @@ func tsqlParseDatepart(p *Parser) *Expr {
 	}
 	name := mapDatePart(this, p.d)
 
-	return p.expression(New(KExtract, "this", name, "expression", expression))
+	return p.buildExtract(name, expression)
 }
 
 func tsqlParseAlterTableSet(p *Parser) *Expr {

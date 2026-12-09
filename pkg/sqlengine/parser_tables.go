@@ -462,8 +462,9 @@ func parserKeysTrie[V any](parsers map[string]V) *trie {
 
 func newBaseParserSettings() *ParserSettings {
 	s := &ParserSettings{
-		ParserData: parserSettings_base(),
-		h:          defaultParserHooks(),
+		ParserData:        parserSettings_base(),
+		EXTRACT_FUNCTIONS: map[string]FuncBuilder{},
+		h:                 defaultParserHooks(),
 	}
 
 	functions := make(map[string]FuncBuilder, len(FUNCTION_BY_NAME)+64)
@@ -1330,6 +1331,7 @@ func cloneParserSettings(s *ParserSettings) *ParserSettings {
 		c.ParserData = &data
 	}
 	c.FUNCTIONS = maps.Clone(s.FUNCTIONS)
+	c.EXTRACT_FUNCTIONS = maps.Clone(s.EXTRACT_FUNCTIONS)
 	c.LAMBDAS = maps.Clone(s.LAMBDAS)
 	c.COLUMN_OPERATORS = maps.Clone(s.COLUMN_OPERATORS)
 	c.JSON_OPERATORS = maps.Clone(s.JSON_OPERATORS)
