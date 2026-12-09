@@ -36,6 +36,9 @@ var SourceTablesRegistry = map[string][]*SourceTable{
 	// Azure Data Lake Storage Gen2 (user-defined paths)
 	"adls": {},
 
+	// Azure Blob Storage (user-defined paths)
+	"azure_blob": {},
+
 	// Adapty - Subscription monetization platform
 	"adapty": {
 		{Name: "analytics?chart_id=<chart_id>", IncKey: "date", IncStrategy: "delete+insert"},
@@ -835,6 +838,9 @@ var SourceTablesRegistry = map[string][]*SourceTable{
 		{Name: "resolutions", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
 		{Name: "project_versions", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
 		{Name: "project_components", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "worklogs", PrimaryKey: "id", IncKey: "updated", IncStrategy: "merge"},
+		{Name: "boards", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "sprints", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
 	},
 
 	// Kalshi - Prediction market exchange
@@ -1065,6 +1071,206 @@ var SourceTablesRegistry = map[string][]*SourceTable{
 		{Name: "activities", PrimaryKey: "id", IncKey: "write_date", IncStrategy: "merge"},
 		{Name: "messages", PrimaryKey: "id", IncKey: "write_date", IncStrategy: "merge"},
 		{Name: "<model_name>", PrimaryKey: "id", IncKey: "write_date", IncStrategy: "merge"},
+	},
+
+	// Breezy HR - Recruiting platform. Only position_stream is incremental; the other tables are replaced in full.
+	"breezyhr": {
+		{Name: "departments", PrimaryKey: "company_id,id", IncKey: "", IncStrategy: "replace"},
+		{Name: "pipelines", PrimaryKey: "company_id,_id", IncKey: "", IncStrategy: "replace"},
+		{Name: "questionnaires", PrimaryKey: "company_id,_id", IncKey: "", IncStrategy: "replace"},
+		{Name: "custom_fields", PrimaryKey: "company_id,type,_id", IncKey: "", IncStrategy: "replace"},
+		{Name: "positions", PrimaryKey: "_id", IncKey: "", IncStrategy: "replace"},
+		{Name: "position_team_members", PrimaryKey: "position_id,_id", IncKey: "", IncStrategy: "replace"},
+		{Name: "position_stream", PrimaryKey: "_id", IncKey: "timestamp", IncStrategy: "delete+insert"},
+		{Name: "position_custom_fields", PrimaryKey: "position_id,_id", IncKey: "", IncStrategy: "replace"},
+		{Name: "candidates", PrimaryKey: "_id", IncKey: "", IncStrategy: "replace"},
+		{Name: "candidate_stream", PrimaryKey: "candidate_id,_id", IncKey: "", IncStrategy: "replace"},
+		{Name: "candidate_scorecards", PrimaryKey: "candidate_id,_id", IncKey: "", IncStrategy: "replace"},
+		{Name: "candidate_questionnaires", PrimaryKey: "candidate_id,_id", IncKey: "", IncStrategy: "replace"},
+		{Name: "candidate_custom_fields", PrimaryKey: "candidate_id,_id", IncKey: "", IncStrategy: "replace"},
+	},
+
+	// Privatus - Privacy-focused web analytics. Daily tables rewrite whole days;
+	// breakdown:<dimension> accepts any API dimension, such as country or prop:plan.
+	"privatus": {
+		{Name: "workspaces", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "sites", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "goals", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "daily_stats", PrimaryKey: "site_id,date", IncKey: "date", IncStrategy: "delete+insert"},
+		{Name: "pages", PrimaryKey: "site_id,date,value", IncKey: "date", IncStrategy: "delete+insert"},
+		{Name: "referrers", PrimaryKey: "site_id,date,value", IncKey: "date", IncStrategy: "delete+insert"},
+		{Name: "events", PrimaryKey: "site_id,date,value", IncKey: "date", IncStrategy: "delete+insert"},
+		{Name: "goal_conversions", PrimaryKey: "site_id,date,goal_id", IncKey: "date", IncStrategy: "delete+insert"},
+		{Name: "breakdown:<dimension>", PrimaryKey: "site_id,date,value", IncKey: "date", IncStrategy: "delete+insert"},
+	},
+
+	// Brevo - Email, SMS, and WhatsApp marketing platform with CRM and ecommerce objects. Event and
+	// report tables have no primary key and replace whole days by their date column.
+	"brevo": {
+		{Name: "contacts", PrimaryKey: "id", IncKey: "modifiedAt", IncStrategy: "merge"},
+		{Name: "lists", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "segments", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "folders", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "contact_attributes", PrimaryKey: "category,name", IncKey: "", IncStrategy: "replace"},
+		{Name: "email_campaigns", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "sms_campaigns", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "email_templates", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "transactional_email_events", PrimaryKey: "", IncKey: "event_date", IncStrategy: "delete+insert"},
+		{Name: "transactional_email_reports", PrimaryKey: "", IncKey: "date", IncStrategy: "delete+insert"},
+		{Name: "blocked_contacts", PrimaryKey: "email", IncKey: "", IncStrategy: "replace"},
+		{Name: "companies", PrimaryKey: "id", IncKey: "modifiedAt", IncStrategy: "merge"},
+		{Name: "deals", PrimaryKey: "id", IncKey: "modifiedAt", IncStrategy: "merge"},
+		{Name: "crm_tasks", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "crm_notes", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "orders", PrimaryKey: "id", IncKey: "updatedAt", IncStrategy: "merge"},
+		{Name: "products", PrimaryKey: "id", IncKey: "modifiedAt", IncStrategy: "merge"},
+		{Name: "categories", PrimaryKey: "id", IncKey: "modifiedAt", IncStrategy: "merge"},
+		{Name: "sms_events", PrimaryKey: "", IncKey: "event_date", IncStrategy: "delete+insert"},
+		{Name: "whatsapp_events", PrimaryKey: "", IncKey: "event_date", IncStrategy: "delete+insert"},
+		{Name: "whatsapp_campaigns", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "custom_events", PrimaryKey: "", IncKey: "event_date", IncStrategy: "delete+insert"},
+	},
+
+	// Vitally - Customer success platform. Built against the open ingestr PR #1487.
+	"vitally": {
+		{Name: "accounts", PrimaryKey: "id", IncKey: "updatedAt", IncStrategy: "merge"},
+		{Name: "organizations", PrimaryKey: "id", IncKey: "updatedAt", IncStrategy: "merge"},
+		{Name: "users", PrimaryKey: "id", IncKey: "updatedAt", IncStrategy: "merge"},
+		{Name: "conversations", PrimaryKey: "id", IncKey: "updatedAt", IncStrategy: "merge"},
+		{Name: "notes", PrimaryKey: "id", IncKey: "updatedAt", IncStrategy: "merge"},
+		{Name: "tasks", PrimaryKey: "id", IncKey: "updatedAt", IncStrategy: "merge"},
+		{Name: "projects", PrimaryKey: "id", IncKey: "updatedAt", IncStrategy: "merge"},
+		{Name: "meetings", PrimaryKey: "id", IncKey: "updatedAt", IncStrategy: "merge"},
+		{Name: "nps_responses", PrimaryKey: "id", IncKey: "updatedAt", IncStrategy: "merge"},
+		{Name: "custom_object_instances", PrimaryKey: "id", IncKey: "updatedAt", IncStrategy: "merge"},
+		{Name: "custom_objects", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "admins", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "note_categories", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "custom_fields", PrimaryKey: "", IncKey: "", IncStrategy: "replace"},
+	},
+
+	// Gong - Revenue intelligence: calls, transcripts, users, and activity stats.
+	"gong": {
+		{Name: "users", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "workspaces", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "scorecards", PrimaryKey: "scorecardId", IncKey: "", IncStrategy: "replace"},
+		{Name: "calls", PrimaryKey: "id", IncKey: "started", IncStrategy: "merge"},
+		{Name: "call_transcripts", PrimaryKey: "callId", IncKey: "started", IncStrategy: "merge"},
+		{Name: "stats_activity_day_by_day", PrimaryKey: "userId,date", IncKey: "date", IncStrategy: "delete+insert"},
+		{Name: "stats_interaction", PrimaryKey: "userId,date", IncKey: "date", IncStrategy: "delete+insert"},
+	},
+
+	// Outreach - Sales engagement platform. S2S credentials cannot read stages,
+	// sequence_steps, or opportunity_stages.
+	"outreach": {
+		{Name: "prospects", PrimaryKey: "id", IncKey: "updatedAt", IncStrategy: "merge"},
+		{Name: "accounts", PrimaryKey: "id", IncKey: "updatedAt", IncStrategy: "merge"},
+		{Name: "opportunities", PrimaryKey: "id", IncKey: "updatedAt", IncStrategy: "merge"},
+		{Name: "opportunity_stages", PrimaryKey: "id", IncKey: "updatedAt", IncStrategy: "merge"},
+		{Name: "sequences", PrimaryKey: "id", IncKey: "updatedAt", IncStrategy: "merge"},
+		{Name: "sequence_states", PrimaryKey: "id", IncKey: "updatedAt", IncStrategy: "merge"},
+		{Name: "sequence_steps", PrimaryKey: "id", IncKey: "updatedAt", IncStrategy: "merge"},
+		{Name: "mailings", PrimaryKey: "id", IncKey: "updatedAt", IncStrategy: "merge"},
+		{Name: "calls", PrimaryKey: "id", IncKey: "updatedAt", IncStrategy: "merge"},
+		{Name: "tasks", PrimaryKey: "id", IncKey: "updatedAt", IncStrategy: "merge"},
+		{Name: "users", PrimaryKey: "id", IncKey: "updatedAt", IncStrategy: "merge"},
+		{Name: "stages", PrimaryKey: "id", IncKey: "updatedAt", IncStrategy: "merge"},
+	},
+
+	// Confluence Cloud - Pages, blog posts, comments, and spaces.
+	"confluence": {
+		{Name: "spaces", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "pages", PrimaryKey: "id", IncKey: "lastModifiedAt", IncStrategy: "merge"},
+		{Name: "blogposts", PrimaryKey: "id", IncKey: "lastModifiedAt", IncStrategy: "merge"},
+		{Name: "page_versions", PrimaryKey: "page_id,number", IncKey: "createdAt", IncStrategy: "merge"},
+		{Name: "footer_comments", PrimaryKey: "id", IncKey: "lastModifiedAt", IncStrategy: "merge"},
+		{Name: "labels", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "users", PrimaryKey: "accountId", IncKey: "", IncStrategy: "replace"},
+	},
+
+	// Sage Intacct - Cloud accounting (REST API). gl_account_activity sums posted GL lines per
+	// day, account, side, currency, and dimension, so it has no primary key.
+	"sageintacct": {
+		{Name: "gl_accounts", PrimaryKey: "key", IncKey: "whenModified", IncStrategy: "merge"},
+		{Name: "gl_journal_entries", PrimaryKey: "key", IncKey: "whenModified", IncStrategy: "merge"},
+		{Name: "gl_journal_entry_lines", PrimaryKey: "key", IncKey: "whenModified", IncStrategy: "merge"},
+		{Name: "gl_account_activity", PrimaryKey: "", IncKey: "entryDate", IncStrategy: "delete+insert"},
+		{Name: "gl_reporting_periods", PrimaryKey: "key", IncKey: "whenModified", IncStrategy: "merge"},
+		{Name: "customers", PrimaryKey: "key", IncKey: "whenModified", IncStrategy: "merge"},
+		{Name: "vendors", PrimaryKey: "key", IncKey: "whenModified", IncStrategy: "merge"},
+		{Name: "ar_invoices", PrimaryKey: "key", IncKey: "whenModified", IncStrategy: "merge"},
+		{Name: "ar_invoice_lines", PrimaryKey: "key", IncKey: "whenModified", IncStrategy: "merge"},
+		{Name: "ar_payments", PrimaryKey: "key", IncKey: "whenModified", IncStrategy: "merge"},
+		{Name: "ap_bills", PrimaryKey: "key", IncKey: "whenModified", IncStrategy: "merge"},
+		{Name: "ap_bill_lines", PrimaryKey: "key", IncKey: "whenModified", IncStrategy: "merge"},
+		{Name: "contracts", PrimaryKey: "key", IncKey: "whenModified", IncStrategy: "merge"},
+		{Name: "contract_lines", PrimaryKey: "key", IncKey: "whenModified", IncStrategy: "merge"},
+		{Name: "contract_revenue_schedules", PrimaryKey: "key", IncKey: "whenModified", IncStrategy: "merge"},
+		{Name: "contract_revenue_schedule_lines", PrimaryKey: "key", IncKey: "whenModified", IncStrategy: "merge"},
+		{Name: "departments", PrimaryKey: "key", IncKey: "whenModified", IncStrategy: "merge"},
+		{Name: "locations", PrimaryKey: "key", IncKey: "whenModified", IncStrategy: "merge"},
+		{Name: "classes", PrimaryKey: "key", IncKey: "whenModified", IncStrategy: "merge"},
+		{Name: "projects", PrimaryKey: "key", IncKey: "whenModified", IncStrategy: "merge"},
+		{Name: "entities", PrimaryKey: "key", IncKey: "whenModified", IncStrategy: "merge"},
+	},
+
+	// Avalara AvaTax - Transactional tax calculation and records.
+	"avalara": {
+		{Name: "companies", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "transactions", PrimaryKey: "id", IncKey: "modifiedDate", IncStrategy: "merge"},
+		{Name: "nexus", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "tax_codes", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "items", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+	},
+
+	// 11x - AI agents for phone calls and website chats. credit_usage has no primary key
+	// because agentId is null for unattributed spend.
+	"11x": {
+		{Name: "agents", PrimaryKey: "agentId", IncKey: "", IncStrategy: "replace"},
+		{Name: "outcomes", PrimaryKey: "agentId,outcomeDefinitionId", IncKey: "", IncStrategy: "replace"},
+		{Name: "input_variables", PrimaryKey: "agentId,slug", IncKey: "", IncStrategy: "replace"},
+		{Name: "extracted_variables", PrimaryKey: "agentId,slug", IncKey: "", IncStrategy: "replace"},
+		{Name: "credit_usage", PrimaryKey: "", IncKey: "date", IncStrategy: "delete+insert"},
+		{Name: "conversations", PrimaryKey: "callId", IncKey: "updatedAt", IncStrategy: "merge"},
+	},
+
+	// PitchAPI - Football data API. The _bulk tables read the Data plan's export API.
+	"pitchapi": {
+		{Name: "leagues", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "teams", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "players", PrimaryKey: "id", IncKey: "", IncStrategy: "merge"},
+		{Name: "matches", PrimaryKey: "id", IncKey: "date", IncStrategy: "merge"},
+		{Name: "shots", PrimaryKey: "match_id,id", IncKey: "date", IncStrategy: "delete+insert"},
+		{Name: "events", PrimaryKey: "match_id,event_type,minute,minute_added,team_id,player_id", IncKey: "date", IncStrategy: "delete+insert"},
+		{Name: "lineups", PrimaryKey: "match_id,team_id", IncKey: "", IncStrategy: "merge"},
+		{Name: "player_stats", PrimaryKey: "match_id,player_id", IncKey: "", IncStrategy: "merge"},
+		{Name: "match_stats", PrimaryKey: "match_id,period,group_name,key", IncKey: "date", IncStrategy: "delete+insert"},
+		{Name: "matches_bulk", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "shots_bulk", PrimaryKey: "match_id,id", IncKey: "", IncStrategy: "replace"},
+		{Name: "events_bulk", PrimaryKey: "match_id,event_type,minute,minute_added,team_id,player_id", IncKey: "", IncStrategy: "replace"},
+		{Name: "lineups_bulk", PrimaryKey: "match_id,team_id", IncKey: "", IncStrategy: "replace"},
+		{Name: "player_stats_bulk", PrimaryKey: "match_id,player_id", IncKey: "", IncStrategy: "replace"},
+		{Name: "match_stats_bulk", PrimaryKey: "match_id,period,key", IncKey: "", IncStrategy: "replace"},
+		{Name: "teams_bulk", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "players_bulk", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+	},
+
+	// PeeringDB - Public database of networks, exchanges, and facilities. Every table merges on id
+	// by its update time and keeps deleted objects with status "deleted".
+	"peeringdb": {
+		{Name: "organizations", PrimaryKey: "id", IncKey: "updated", IncStrategy: "merge"},
+		{Name: "campuses", PrimaryKey: "id", IncKey: "updated", IncStrategy: "merge"},
+		{Name: "facilities", PrimaryKey: "id", IncKey: "updated", IncStrategy: "merge"},
+		{Name: "carriers", PrimaryKey: "id", IncKey: "updated", IncStrategy: "merge"},
+		{Name: "carrier_facilities", PrimaryKey: "id", IncKey: "updated", IncStrategy: "merge"},
+		{Name: "exchanges", PrimaryKey: "id", IncKey: "updated", IncStrategy: "merge"},
+		{Name: "exchange_facilities", PrimaryKey: "id", IncKey: "updated", IncStrategy: "merge"},
+		{Name: "exchange_lans", PrimaryKey: "id", IncKey: "updated", IncStrategy: "merge"},
+		{Name: "exchange_prefixes", PrimaryKey: "id", IncKey: "updated", IncStrategy: "merge"},
+		{Name: "networks", PrimaryKey: "id", IncKey: "updated", IncStrategy: "merge"},
+		{Name: "network_facilities", PrimaryKey: "id", IncKey: "updated", IncStrategy: "merge"},
+		{Name: "network_exchange_lans", PrimaryKey: "id", IncKey: "updated", IncStrategy: "merge"},
+		{Name: "network_contacts", PrimaryKey: "id", IncKey: "updated", IncStrategy: "merge"},
 	},
 
 	// Okta - Identity and access management platform

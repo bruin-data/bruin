@@ -11,12 +11,14 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/bruincloud"
 	"github.com/bruin-data/bruin/pkg/config"
 	"github.com/fatih/color"
+	"github.com/google/shlex"
 	"github.com/spf13/afero"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -276,6 +278,14 @@ environments:
 // whether the header was present at all).
 func runCloudProjectsListCapturingTeam(t *testing.T, bruinYML string, args ...string) (string, bool) {
 	t.Helper()
+	return runCloudProjectsListCapturingTeamWithKey(t, "test-key", bruinYML, args...)
+}
+
+// runCloudProjectsListCapturingTeamWithKey is runCloudProjectsListCapturingTeam
+// with BRUIN_CLOUD_API_KEY set to apiKey; pass "" to authenticate with the
+// repository's bruin connection instead.
+func runCloudProjectsListCapturingTeamWithKey(t *testing.T, apiKey, bruinYML string, args ...string) (string, bool) {
+	t.Helper()
 
 	var gotTeam string
 	var present bool
@@ -288,7 +298,7 @@ func runCloudProjectsListCapturingTeam(t *testing.T, bruinYML string, args ...st
 	t.Cleanup(server.Close)
 
 	t.Setenv("BRUIN_CLOUD_BASE_URL", server.URL)
-	t.Setenv("BRUIN_CLOUD_API_KEY", "test-key")
+	t.Setenv("BRUIN_CLOUD_API_KEY", apiKey)
 	t.Setenv("BRUIN_CLOUD_TEAM", "")
 
 	dir := writeTempConfigRepo(t, bruinYML)
@@ -317,6 +327,45 @@ func TestCloudCommand_NoTeamHeaderWhenUnset(t *testing.T) { //nolint:paralleltes
 	assert.False(t, present, "no X-Bruin-Team header should be sent when neither --team nor a default is set")
 }
 
+const configWithConnectionTeamYML = `default_environment: default
+cloud:
+    default_team: acme-corp
+environments:
+    default:
+        connections:
+            bruin:
+                - name: cloud
+                  api_token: repo-token
+                  team: conn-team
+`
+
+func TestCloudCommand_ConnectionTeamBeatsDefaultTeam(t *testing.T) { //nolint:paralleltest // uses t.Chdir/t.Setenv
+	gotTeam, present := runCloudProjectsListCapturingTeamWithKey(t, "", configWithConnectionTeamYML)
+	assert.True(t, present)
+	assert.Equal(t, "conn-team", gotTeam)
+}
+
+func TestCloudCommand_FlagBeatsConnectionTeam(t *testing.T) { //nolint:paralleltest // uses t.Chdir/t.Setenv
+	gotTeam, present := runCloudProjectsListCapturingTeamWithKey(t, "", configWithConnectionTeamYML, "--team", "override-team")
+	assert.True(t, present)
+	assert.Equal(t, "override-team", gotTeam)
+}
+
+func TestCloudCommand_ConnectionWithoutTeamFallsBackToDefaultTeam(t *testing.T) { //nolint:paralleltest // uses t.Chdir/t.Setenv
+	yml := strings.Replace(configWithConnectionTeamYML, "                  team: conn-team\n", "", 1)
+	require.NotContains(t, yml, "conn-team")
+	gotTeam, present := runCloudProjectsListCapturingTeamWithKey(t, "", yml)
+	assert.True(t, present)
+	assert.Equal(t, "acme-corp", gotTeam)
+}
+
+func TestCloudCommand_ConnectionTeamIgnoredForExplicitAPIKey(t *testing.T) { //nolint:paralleltest // uses t.Chdir/t.Setenv
+	// The connection's team belongs to its token; an --api-key/BRUIN_CLOUD_API_KEY token skips it.
+	gotTeam, present := runCloudProjectsListCapturingTeam(t, configWithConnectionTeamYML)
+	assert.True(t, present)
+	assert.Equal(t, "acme-corp", gotTeam)
+}
+
 func TestAPIErrorHint(t *testing.T) {
 	t.Parallel()
 
@@ -334,7 +383,7 @@ func TestCloudCommand_Help(t *testing.T) {
 	cmd := Cloud(&isDebug)
 	require.NotNil(t, cmd)
 	assert.Equal(t, "cloud", cmd.Name)
-	assert.Len(t, cmd.Commands, 24)
+	assert.Len(t, cmd.Commands, 26)
 
 	subNames := make([]string, len(cmd.Commands))
 	for i, sub := range cmd.Commands {
@@ -346,6 +395,7 @@ func TestCloudCommand_Help(t *testing.T) {
 	assert.Contains(t, subNames, "act-as")
 	assert.Contains(t, subNames, "teams")
 	assert.Contains(t, subNames, "cost")
+	assert.Contains(t, subNames, "queries")
 	assert.Contains(t, subNames, "data-apps")
 	assert.Contains(t, subNames, "projects")
 	assert.Contains(t, subNames, "pipelines")
@@ -364,6 +414,18 @@ func TestCloudCommand_Help(t *testing.T) {
 	assert.Contains(t, subNames, "skills")
 	assert.Contains(t, subNames, "audit-logs")
 	assert.Contains(t, subNames, "config")
+}
+
+func TestCloudTeamsCommand_Subcommands(t *testing.T) {
+	t.Parallel()
+	cmd := CloudTeams()
+	require.NotNil(t, cmd)
+
+	subNames := make([]string, len(cmd.Commands))
+	for i, sub := range cmd.Commands {
+		subNames[i] = sub.Name
+	}
+	assert.Equal(t, []string{"list", "roles", "members", "groups"}, subNames)
 }
 
 func TestCloudSkillsCommand_Help(t *testing.T) {
@@ -581,7 +643,7 @@ func TestCloudPipelinesCommand_Help(t *testing.T) {
 	cmd := CloudPipelines()
 	require.NotNil(t, cmd)
 	assert.Equal(t, "pipelines", cmd.Name)
-	require.Len(t, cmd.Commands, 6)
+	require.Len(t, cmd.Commands, 8)
 }
 
 func TestCloudRunsCommand_Help(t *testing.T) {
@@ -589,7 +651,7 @@ func TestCloudRunsCommand_Help(t *testing.T) {
 	cmd := CloudRuns()
 	require.NotNil(t, cmd)
 	assert.Equal(t, "runs", cmd.Name)
-	require.Len(t, cmd.Commands, 6)
+	require.Len(t, cmd.Commands, 11)
 
 	subNames := make([]string, len(cmd.Commands))
 	for i, sub := range cmd.Commands {
@@ -689,7 +751,7 @@ func TestCloudAssetsCommand_Help(t *testing.T) {
 	cmd := CloudAssets()
 	require.NotNil(t, cmd)
 	assert.Equal(t, "assets", cmd.Name)
-	require.Len(t, cmd.Commands, 2)
+	require.Len(t, cmd.Commands, 9)
 }
 
 func TestCloudInstancesCommand_Help(t *testing.T) {
@@ -697,7 +759,7 @@ func TestCloudInstancesCommand_Help(t *testing.T) {
 	cmd := CloudInstances()
 	require.NotNil(t, cmd)
 	assert.Equal(t, "instances", cmd.Name)
-	require.Len(t, cmd.Commands, 4)
+	require.Len(t, cmd.Commands, 6)
 }
 
 func TestCloudGlossaryCommand_Help(t *testing.T) {
@@ -1142,7 +1204,7 @@ func TestCloudDashboardsCommand_Help(t *testing.T) {
 	cmd := CloudDashboards()
 	require.NotNil(t, cmd)
 	assert.Equal(t, "dashboards", cmd.Name)
-	require.Len(t, cmd.Commands, 11)
+	require.Len(t, cmd.Commands, 12)
 
 	subNames := make([]string, len(cmd.Commands))
 	for i, sub := range cmd.Commands {
@@ -2143,4 +2205,317 @@ func TestCloudConnectionSetsCostLimit_PrintsOnlyChangedLimits(t *testing.T) { //
 	var got map[string]any
 	require.NoError(t, json.Unmarshal(output, &got))
 	assert.Equal(t, map[string]any{"id": 7.0, "connection": "", "max_query_cost": 1.0}, got)
+}
+
+func TestConnectionsToRetain(t *testing.T) {
+	t.Parallel()
+
+	kept := bruincloud.ConnectionSetRetain{Type: "clickhouse", Name: "events_db"}
+	existing := []bruincloud.Connection{
+		{Type: "postgres", Name: "my_pg"},
+		{Type: kept.Type, Name: kept.Name},
+	}
+	inputs := []bruincloud.ConnectionSetInput{
+		{Type: "postgres", Name: "my_pg", Config: map[string]any{"password": "new"}},
+		{Type: "snowflake", Name: "sf", Config: map[string]any{"account": "acme"}},
+	}
+
+	assert.Equal(t, []bruincloud.ConnectionSetRetain{kept}, connectionsToRetain(existing, inputs))
+}
+
+func TestCloudConnectionSetsUpdateCommand(t *testing.T) { //nolint:paralleltest // sets process environment
+	configFile := filepath.Join(t.TempDir(), ".bruin.yml")
+	require.NoError(t, os.WriteFile(configFile, []byte(`default_environment: default
+environments:
+  default:
+    connections:
+      postgres:
+        - name: app_db
+          host: localhost
+          port: 5432
+          username: u
+          password: secret
+          database: d
+`), 0o600))
+
+	tests := []struct {
+		name     string
+		replace  bool
+		wantRead bool
+		wantSent []string
+	}{
+		{name: "keeps the set's other connections", wantRead: true, wantSent: []string{"app_db", "lake"}},
+		{name: "replace sends only the named ones", replace: true, wantSent: []string{"app_db"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			read := false
+			var body struct {
+				Connections []map[string]any `json:"connections"`
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/connection-sets/7/connections":
+					read = true
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(`{"connections":[{"type":"postgres","name":"app_db"},{"type":"snowflake","name":"lake"}]}`))
+				case r.Method == http.MethodPut && r.URL.Path == "/connection-sets/7":
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(`{"success":true}`))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(server.Close)
+			t.Setenv("BRUIN_CLOUD_BASE_URL", server.URL)
+
+			args := []string{"update", "--api-key", "test-key", "--set-id", "7", "--connection", "app_db", "--config-file", configFile, "--skip-validation"}
+			if tt.replace {
+				args = append(args, "--replace")
+			}
+			require.NoError(t, cloudConnectionSetsUpdate().Run(t.Context(), args))
+
+			assert.Equal(t, tt.wantRead, read)
+			sent := make([]string, 0, len(body.Connections))
+			for _, connection := range body.Connections {
+				name, _ := connection["name"].(string)
+				sent = append(sent, name)
+				_, hasConfig := connection["config"]
+				assert.Equal(t, name == "app_db", hasConfig)
+			}
+			assert.Equal(t, tt.wantSent, sent)
+		})
+	}
+}
+
+func TestCloudOperationalCommands(t *testing.T) {
+	scope := []string{"-p", "p", "--pipeline", "daily"}
+	for _, tc := range []struct {
+		name         string
+		args         []string
+		method, path string
+		query        map[string]string
+		body         map[string]any
+	}{
+		{"history", append([]string{"assets", "runs", "--asset", "orders", "--offset", "2"}, scope...), "GET", "/asset-runs", map[string]string{"asset": "orders", "limit": "10", "offset": "2"}, nil},
+		{"lineage", append([]string{"assets", "lineage", "--asset", "orders", "--direction", "both"}, scope...), "GET", "/asset-lineage", map[string]string{"direction": "both", "depth": "1"}, nil},
+		{"metrics", append([]string{"instances", "metrics", "--run-id", "r", "--step-id", "step"}, scope...), "GET", "/asset-instance-metrics", map[string]string{"try_number": "1"}, nil},
+		{"health", append([]string{"assets", "health-create", "--asset", "orders", "--start", "2026-01-01", "--end", "2026-01-02", "--status", "failed", "--yes"}, scope...), "POST", "/asset-health/manual-entries", nil, map[string]any{"confirm": true, "status": "failed", "asset": "orders"}},
+		{"rerun", append([]string{"assets", "rerun", "--asset", "orders", "--run-id", "r", "--step-id", "query", "--downstream=false", "--yes"}, scope...), "POST", "/rerun-asset", nil, map[string]any{"confirm": true, "downstream": false, "step_ids": []any{"query"}}},
+		{"delete run", append([]string{"runs", "delete", "--run-id", "r", "--reason", "test", "--yes"}, scope...), "DELETE", "/pipeline-run", nil, map[string]any{"confirm": true, "run_id": "r", "reason": "test"}},
+		{"edit note", append([]string{"runs", "set-note", "--run-id", "r", "--note", "", "--yes"}, scope...), "PATCH", "/pipeline-run", nil, map[string]any{"note": ""}},
+		{"delete backfill", []string{"backfills", "delete", "--id", "group", "--yes"}, "DELETE", "/backfills/group", nil, map[string]any{"confirm": true}},
+		{"mark backfill", []string{"backfills", "mark", "--id", "group", "--status", "failed", "--yes"}, "POST", "/backfills/group/mark", nil, map[string]any{"status": "failed"}},
+		{"skip assets", []string{"backfills", "skip-assets", "--id", "group", "--asset", "orders", "--yes"}, "POST", "/backfills/group/skip-assets", nil, map[string]any{"assets": []any{"orders"}}},
+		{"types", []string{"connections", "types"}, "GET", "/connection-types", nil, nil},
+		{"guide", []string{"dashboards", "guide"}, "GET", "/dashboards/guide", nil, nil},
+		{"models", []string{"semantic-models", "list"}, "GET", "/semantic-models", nil, nil},
+		{"model", []string{"semantic-models", "get", "--name", "orders"}, "GET", "/semantic-models/orders", nil, nil},
+		{"pipeline filters", []string{"pipelines", "search", "--name", "daily", "--has-schedule=false", "--limit", "2"}, "GET", "/pipelines", map[string]string{"has_schedule": "0", "include_assets": "0", "limit": "2"}, nil},
+		{"asset filters", []string{"assets", "search", "--pipeline", "daily", "--name", "orders"}, "GET", "/pipeline-assets", map[string]string{"name": "daily", "asset_name": "orders"}, nil},
+		{"instance filters", append([]string{"instances", "search", "--run-id", "r", "--status", "failed", "--limit", "3"}, scope...), "POST", "/asset-instances-for-run", nil, map[string]any{"status": "failed", "limit": float64(3)}},
+		{"run filters", []string{"runs", "list", "--pipelines", "daily", "--pipelines", "weekly", "--tag", "urgent", "--status", "failed", "--limit", "3"}, "GET", "/pipeline-runs", map[string]string{"pipelines[]": "daily", "tags[]": "urgent", "limit": "3"}, nil},
+		{"intersecting list filters", []string{"runs", "list", "--pipeline", "daily", "--pipelines", "weekly"}, "GET", "/pipeline-runs", map[string]string{"name": "daily", "pipelines[]": "weekly"}, nil},
+		{"intersecting search filters", []string{"runs", "search", "--pipeline", "daily", "--pipelines", "weekly"}, "GET", "/pipeline-runs", map[string]string{"name": "daily", "pipelines[]": "weekly"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				called = true
+				assert.Equal(t, tc.method, r.Method)
+				assert.Equal(t, tc.path, r.URL.Path)
+				for key, value := range tc.query {
+					assert.Equal(t, value, r.URL.Query().Get(key), key)
+				}
+				if tc.body != nil {
+					var body map[string]any
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+					for key, value := range tc.body {
+						assert.Equal(t, value, body[key], key)
+					}
+				}
+				_, _ = w.Write([]byte(`{"success":true}`))
+			}))
+			defer server.Close()
+			t.Setenv("BRUIN_CLOUD_BASE_URL", server.URL)
+			t.Setenv("BRUIN_CLOUD_API_KEY", "test-key")
+			t.Chdir(t.TempDir())
+			_, err := runCloudCLI(t, tc.args...)
+			require.NoError(t, err)
+			require.True(t, called)
+		})
+	}
+}
+
+func TestCloudMutationNeedsConfirmation(t *testing.T) {
+	t.Setenv("BRUIN_CLOUD_API_KEY", "test-key")
+	t.Chdir(t.TempDir())
+	_, err := runCloudCLI(t, "runs", "delete", "-p", "p", "--pipeline", "daily", "--run-id", "r")
+	require.ErrorContains(t, err, "--yes")
+}
+
+func TestCloudSemanticQueryUsesGovernedEndpoint(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/connection-sets/7/query", r.URL.Path)
+		var body map[string]any
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		query, ok := body["semantic_query"].(map[string]any)
+		if assert.True(t, ok) {
+			assert.Equal(t, "orders", query["model"])
+			assert.Equal(t, []any{"revenue"}, query["metrics"])
+			assert.Equal(t, []any{map[string]any{"name": "created_at", "granularity": "month"}}, query["dimensions"])
+			assert.InDelta(t, 3, query["limit"], 0)
+		}
+		assert.NotContains(t, body, "query")
+		_, _ = w.Write([]byte(`{"rows":[{"order_id":9007199254740993}]}`))
+	}))
+	defer server.Close()
+	t.Setenv("BRUIN_CLOUD_BASE_URL", server.URL)
+	t.Setenv("BRUIN_CLOUD_API_KEY", "test-key")
+	t.Chdir(t.TempDir())
+	output, err := runCloudCLI(t, "semantic-models", "query", "--connection-set-id", "7", "--model", "orders", "--metric", "revenue", "--dimension", "created_at:month", "--limit", "3")
+	require.NoError(t, err)
+	require.Contains(t, output, "9007199254740993")
+}
+
+func TestCloudLogPaginationAndLatestAttempt(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/asset-instance-logs", r.URL.Path)
+		var body map[string]any
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		assert.Equal(t, true, body["latest_attempt"])
+		assert.NotContains(t, body, "try_number")
+		assert.InDelta(t, 3, body["page"], 0)
+		assert.InDelta(t, 40, body["page_size"], 0)
+		assert.Equal(t, "asc", body["order"])
+		_, _ = w.Write([]byte(`{"order":"asc","try_number":4,"logs":{"sections":[{"rows":[{"level":"info","message":"SELECT"},{"level":"info","message":"FROM"}]}]}}`))
+	}))
+	defer server.Close()
+	t.Setenv("BRUIN_CLOUD_BASE_URL", server.URL)
+	t.Setenv("BRUIN_CLOUD_API_KEY", "test-key")
+	t.Chdir(t.TempDir())
+	out, err := runCloudCLI(t, "instances", "logs", "-p", "p", "--pipeline", "daily", "--run-id", "r", "--step-id", "step", "--latest-attempt", "--page", "3", "--page-size", "40", "--order", "asc")
+	require.NoError(t, err)
+	require.Contains(t, out, "[info] SELECT\n  [info] FROM")
+}
+
+func TestCloudFailedLogsPaginationHintCanBeRun(t *testing.T) {
+	logCalls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "acme", r.Header.Get("X-Bruin-Team"))
+		switch r.URL.Path {
+		case "/asset-instances-for-run":
+			_, _ = w.Write([]byte(`{"asset_instances":{"orders":{"asset":"orders","steps":{"main":[{"name":"query","stepId":"orders.query","tryNumber":4,"status":"failed"}]}}}}`))
+		case "/asset-instance-logs":
+			logCalls++
+			var body map[string]any
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			assert.Equal(t, "r'1", body["run_id"])
+			assert.Equal(t, "orders.query", body["step_id"])
+			assert.InDelta(t, 4, body["try_number"], 0)
+			if logCalls == 1 {
+				_, _ = w.Write([]byte(`{"project":"p","pipeline":"daily","run_id":"r'1","step_id":"orders.query","order":"asc","try_number":4,"logs":{"pagination":{"page":1,"pageSize":20,"hasMorePages":true},"sections":[]}}`))
+			} else {
+				assert.InDelta(t, 2, body["page"], 0)
+				assert.InDelta(t, 20, body["page_size"], 0)
+				assert.Equal(t, "asc", body["order"])
+				_, _ = w.Write([]byte(`{"logs":{"sections":[]}}`))
+			}
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("BRUIN_CLOUD_BASE_URL", server.URL)
+	t.Setenv("BRUIN_CLOUD_API_KEY", "test-key")
+	t.Chdir(t.TempDir())
+	out, err := runCloudCLI(t, "instances", "failed-logs", "-p", "p", "--pipeline", "daily", "--run-id", "r'1", "--team", "acme", "--environment", "staging")
+	require.NoError(t, err)
+	require.Contains(t, out, "--team 'acme' --environment 'staging'")
+	_, hint, found := strings.Cut(out, "More logs: ")
+	require.True(t, found)
+	args, err := shlex.Split(strings.TrimSpace(hint))
+	require.NoError(t, err)
+	require.Equal(t, []string{"bruin", "cloud", "instances", "logs"}, args[:4])
+	_, err = runCloudCLI(t, args[2:]...)
+	require.NoError(t, err)
+	require.Equal(t, 2, logCalls)
+}
+
+func TestCloudExternalDependencyReusesInstanceEndpoints(t *testing.T) {
+	requests := []string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.URL.Path)
+		if r.URL.Path == "/asset-instance-details" {
+			_, _ = w.Write([]byte(`{"asset_instance":{"steps":{"prerequisites":[{"name":"upstream","instance":{"taskId":"orders.prerequisite.upstream"}}]}}}`))
+			return
+		}
+		assert.Equal(t, "/mark-asset-instances", r.URL.Path)
+		var body map[string]any
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		assert.Equal(t, []any{"orders.prerequisite.upstream"}, body["asset_instance_ids"])
+		assert.Equal(t, "success", body["status"])
+		_, _ = w.Write([]byte(`{"success":true}`))
+	}))
+	defer server.Close()
+	t.Setenv("BRUIN_CLOUD_BASE_URL", server.URL)
+	t.Setenv("BRUIN_CLOUD_API_KEY", "test-key")
+	t.Chdir(t.TempDir())
+	_, err := runCloudCLI(t, "runs", "mark-dependency", "-p", "p", "--pipeline", "daily", "--run-id", "r", "--asset", "orders", "--dependency", "upstream", "--status", "success", "--yes")
+	require.NoError(t, err)
+	require.Equal(t, []string{"/asset-instance-details", "/mark-asset-instances"}, requests)
+}
+
+func TestCloudTriggerForwardsPriorityAndOverrides(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/trigger-pipeline-run", r.URL.Path)
+		var body map[string]any
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		assert.InDelta(t, 0, body["priority"], 0)
+		assert.Equal(t, "custom", body["run_id"])
+		assert.Equal(t, map[string]any{"orders": map[string]any{"FULL_REFRESH": float64(1)}}, body["asset_overrides"])
+		_, _ = w.Write([]byte(`{"run_id":"custom"}`))
+	}))
+	defer server.Close()
+	t.Setenv("BRUIN_CLOUD_BASE_URL", server.URL)
+	t.Setenv("BRUIN_CLOUD_API_KEY", "test-key")
+	t.Chdir(t.TempDir())
+	_, err := runCloudCLI(t, "runs", "trigger", "-p", "p", "--pipeline", "daily", "--start-date", "2026-01-01", "--end-date", "2026-01-02", "--priority", "0", "--run-id", "custom", "--asset-overrides", `{"orders":{"FULL_REFRESH":1}}`)
+	require.NoError(t, err)
+}
+
+func TestCloudDiagnoseBoundsFailuresAndIgnoresRecoveredAttempts(t *testing.T) {
+	logCalls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/pipeline-run":
+			_, _ = w.Write([]byte(`{"data":{"run_id":"r","status":"failed"}}`))
+		case "/asset-instances-for-run":
+			_, _ = w.Write([]byte(`{"asset_instances":{"orders":{"asset":"orders","status":"degraded","steps":{"main":[{"name":"query","stepId":"orders.query","tryNumber":1,"status":"failed"},{"name":"query","stepId":"orders.query","tryNumber":2,"status":"success"}],"checks":{"custom":[{"name":"quality","instance":{"stepId":"orders.check","tryNumber":3,"status":"failed"}}]}}},"other":{"asset":"other","status":"failed","steps":{"main":[{"stepId":"other.query","status":"failed","tryNumber":1}]}},"blocked":{"asset":"blocked","status":"upstream_failed"}}}`))
+		case "/asset-instance-logs":
+			logCalls++
+			var body map[string]any
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			assert.Equal(t, "orders.check", body["step_id"])
+			assert.InDelta(t, 3, body["try_number"], 0)
+			_, _ = w.Write([]byte(`{"logs":{"sections":[{"rows":[{"level":"error","message":"ERROR: broken check"}]}]}}`))
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("BRUIN_CLOUD_BASE_URL", server.URL)
+	t.Setenv("BRUIN_CLOUD_API_KEY", "test-key")
+	t.Chdir(t.TempDir())
+	output, err := runCloudCLI(t, "runs", "diagnose", "-p", "p", "--pipeline", "daily", "--run-id", "r", "--max-failed-steps", "1", "-o", "json")
+	require.NoError(t, err)
+	var report map[string]any
+	require.NoError(t, json.Unmarshal([]byte(output), &report))
+	require.InDelta(t, 2, report["total_failed_steps"], 0)
+	require.Equal(t, true, report["failed_steps_truncated"])
+	require.Equal(t, []any{"blocked"}, report["upstream_blocked_assets"])
+	require.Equal(t, 1, logCalls)
 }

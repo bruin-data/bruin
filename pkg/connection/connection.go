@@ -5,8 +5,6 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"os"
-	"reflect"
-	"regexp"
 	"strings"
 	"sync"
 
@@ -27,10 +25,14 @@ import (
 	"github.com/bruin-data/bruin/pkg/asana"
 	"github.com/bruin-data/bruin/pkg/athena"
 	"github.com/bruin-data/bruin/pkg/attio"
+	"github.com/bruin-data/bruin/pkg/avalara"
+	"github.com/bruin-data/bruin/pkg/azureblob"
 	"github.com/bruin-data/bruin/pkg/balldontlie"
 	"github.com/bruin-data/bruin/pkg/bamboohr"
 	"github.com/bruin-data/bruin/pkg/bigquery"
 	"github.com/bruin-data/bruin/pkg/braze"
+	"github.com/bruin-data/bruin/pkg/breezyhr"
+	"github.com/bruin-data/bruin/pkg/brevo"
 	"github.com/bruin-data/bruin/pkg/bruincloud"
 	"github.com/bruin-data/bruin/pkg/cassandra"
 	"github.com/bruin-data/bruin/pkg/chargebee"
@@ -40,6 +42,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/clickup"
 	"github.com/bruin-data/bruin/pkg/cloudflareradar"
 	"github.com/bruin-data/bruin/pkg/config"
+	"github.com/bruin-data/bruin/pkg/confluence"
 	"github.com/bruin-data/bruin/pkg/couchbase"
 	"github.com/bruin-data/bruin/pkg/couchdb"
 	"github.com/bruin-data/bruin/pkg/cratedb"
@@ -57,6 +60,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/dune"
 	"github.com/bruin-data/bruin/pkg/dynamodb"
 	"github.com/bruin-data/bruin/pkg/elasticsearch"
+	"github.com/bruin-data/bruin/pkg/elevenx"
 	"github.com/bruin-data/bruin/pkg/emr_serverless"
 	"github.com/bruin-data/bruin/pkg/espn"
 	"github.com/bruin-data/bruin/pkg/exchangeratesapi"
@@ -74,6 +78,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/gcs"
 	"github.com/bruin-data/bruin/pkg/github"
 	"github.com/bruin-data/bruin/pkg/gitlab"
+	"github.com/bruin-data/bruin/pkg/gong"
 	"github.com/bruin-data/bruin/pkg/googleads"
 	"github.com/bruin-data/bruin/pkg/googleanalytics"
 	"github.com/bruin-data/bruin/pkg/gorgias"
@@ -111,18 +116,22 @@ import (
 	"github.com/bruin-data/bruin/pkg/okta"
 	"github.com/bruin-data/bruin/pkg/onelake"
 	"github.com/bruin-data/bruin/pkg/oracle"
+	"github.com/bruin-data/bruin/pkg/outreach"
 	"github.com/bruin-data/bruin/pkg/paddle"
 	"github.com/bruin-data/bruin/pkg/payrails"
+	"github.com/bruin-data/bruin/pkg/peeringdb"
 	"github.com/bruin-data/bruin/pkg/personio"
 	"github.com/bruin-data/bruin/pkg/phantombuster"
 	"github.com/bruin-data/bruin/pkg/pinterest"
 	"github.com/bruin-data/bruin/pkg/pipedrive"
+	"github.com/bruin-data/bruin/pkg/pitchapi"
 	"github.com/bruin-data/bruin/pkg/planetscale"
 	"github.com/bruin-data/bruin/pkg/plusvibeai"
 	"github.com/bruin-data/bruin/pkg/polymarket"
 	"github.com/bruin-data/bruin/pkg/postgres"
 	"github.com/bruin-data/bruin/pkg/posthog"
 	"github.com/bruin-data/bruin/pkg/primer"
+	"github.com/bruin-data/bruin/pkg/privatus"
 	"github.com/bruin-data/bruin/pkg/quickbooks"
 	"github.com/bruin-data/bruin/pkg/quicksight"
 	"github.com/bruin-data/bruin/pkg/rabbitmq"
@@ -130,6 +139,7 @@ import (
 	redditads "github.com/bruin-data/bruin/pkg/redditads"
 	"github.com/bruin-data/bruin/pkg/revenuecat"
 	"github.com/bruin-data/bruin/pkg/s3"
+	"github.com/bruin-data/bruin/pkg/sageintacct"
 	"github.com/bruin-data/bruin/pkg/sail"
 	"github.com/bruin-data/bruin/pkg/salesforce"
 	"github.com/bruin-data/bruin/pkg/satismeter"
@@ -162,6 +172,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/twocheckout"
 	"github.com/bruin-data/bruin/pkg/typeform"
 	"github.com/bruin-data/bruin/pkg/vertica"
+	"github.com/bruin-data/bruin/pkg/vitally"
 	"github.com/bruin-data/bruin/pkg/vitess"
 	"github.com/bruin-data/bruin/pkg/wise"
 	"github.com/bruin-data/bruin/pkg/wistia"
@@ -180,6 +191,7 @@ type Manager struct {
 	MsSQL                map[string]*mssql.DB
 	Databricks           map[string]*databricks.DB
 	ADLS                 map[string]*adls.Client
+	AzureBlob            map[string]*azureblob.Client
 	Fabric               map[string]*fabric.DB
 	OneLake              map[string]*onelake.Client
 	Mongo                map[string]*mongo.DB
@@ -321,6 +333,18 @@ type Manager struct {
 	Spark                map[string]*spark.Client
 	Dune                 map[string]*dune.Client
 	Odoo                 map[string]*odoo.Client
+	Privatus             map[string]*privatus.Client
+	PeeringDB            map[string]*peeringdb.Client
+	BreezyHR             map[string]*breezyhr.Client
+	Brevo                map[string]*brevo.Client
+	Vitally              map[string]*vitally.Client
+	Gong                 map[string]*gong.Client
+	Outreach             map[string]*outreach.Client
+	Confluence           map[string]*confluence.Client
+	SageIntacct          map[string]*sageintacct.Client
+	Avalara              map[string]*avalara.Client
+	ElevenX              map[string]*elevenx.Client
+	PitchAPI             map[string]*pitchapi.Client
 	Vertica              map[string]*vertica.DB
 	CustomerIo           map[string]*customerio.Client
 	CleverTap            map[string]*clevertap.Client
@@ -656,6 +680,38 @@ func (m *Manager) AddADLSConnectionFromConfig(connection *config.ADLSConnection)
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
 	m.ADLS[connection.Name] = client
+	m.availableConnections[connection.Name] = client
+	m.AllConnectionDetails[connection.Name] = connection
+
+	return nil
+}
+
+func (m *Manager) AddAzureBlobConnectionFromConfig(connection *config.AzureBlobConnection) error {
+	m.mutex.Lock()
+	if m.AzureBlob == nil {
+		m.AzureBlob = make(map[string]*azureblob.Client)
+	}
+	m.mutex.Unlock()
+
+	client, err := azureblob.NewClient(azureblob.Config{
+		AccountName:      connection.AccountName,
+		ConnectionString: connection.ConnectionString,
+		AccountKey:       connection.AccountKey,
+		SASToken:         connection.SASToken,
+		TenantID:         connection.TenantID,
+		ClientID:         connection.ClientID,
+		ClientSecret:     connection.ClientSecret,
+		ContainerName:    connection.ContainerName,
+		PathToFile:       connection.PathToFile,
+		Layout:           connection.Layout,
+	})
+	if err != nil {
+		return err
+	}
+
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	m.AzureBlob[connection.Name] = client
 	m.availableConnections[connection.Name] = client
 	m.AllConnectionDetails[connection.Name] = connection
 
@@ -3922,6 +3978,7 @@ func (m *Manager) AddJiraConnectionFromConfig(connection *config.JiraConnection)
 		Email:    connection.Email,
 		APIToken: connection.APIToken,
 		CloudID:  connection.CloudID,
+		BaseURL:  connection.BaseURL,
 	})
 	if err != nil {
 		return err
@@ -4263,6 +4320,7 @@ func (m *Manager) AddOdooConnectionFromConfig(connection *config.OdooConnection)
 
 	client, err := odoo.NewClient(&odoo.Config{
 		Host:     connection.Host,
+		Port:     connection.Port,
 		APIKey:   connection.APIKey,
 		Database: connection.Database,
 		Username: connection.Username,
@@ -4277,6 +4335,311 @@ func (m *Manager) AddOdooConnectionFromConfig(connection *config.OdooConnection)
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
 	m.Odoo[connection.Name] = client
+	m.availableConnections[connection.Name] = client
+	m.AllConnectionDetails[connection.Name] = connection
+
+	return nil
+}
+
+func (m *Manager) AddBreezyHRConnectionFromConfig(connection *config.BreezyHRConnection) error {
+	m.mutex.Lock()
+	if m.BreezyHR == nil {
+		m.BreezyHR = make(map[string]*breezyhr.Client)
+	}
+	m.mutex.Unlock()
+
+	client, err := breezyhr.NewClient(&breezyhr.Config{
+		APIKey:    connection.APIKey,
+		CompanyID: connection.CompanyID,
+	})
+	if err != nil {
+		return err
+	}
+
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	m.BreezyHR[connection.Name] = client
+	m.availableConnections[connection.Name] = client
+	m.AllConnectionDetails[connection.Name] = connection
+
+	return nil
+}
+
+func (m *Manager) AddPeeringDBConnectionFromConfig(connection *config.PeeringDBConnection) error {
+	m.mutex.Lock()
+	if m.PeeringDB == nil {
+		m.PeeringDB = make(map[string]*peeringdb.Client)
+	}
+	m.mutex.Unlock()
+
+	client, err := peeringdb.NewClient(&peeringdb.Config{
+		APIKey: connection.APIKey,
+	})
+	if err != nil {
+		return err
+	}
+
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	m.PeeringDB[connection.Name] = client
+	m.availableConnections[connection.Name] = client
+	m.AllConnectionDetails[connection.Name] = connection
+
+	return nil
+}
+
+func (m *Manager) AddBrevoConnectionFromConfig(connection *config.BrevoConnection) error {
+	m.mutex.Lock()
+	if m.Brevo == nil {
+		m.Brevo = make(map[string]*brevo.Client)
+	}
+	m.mutex.Unlock()
+
+	client, err := brevo.NewClient(&brevo.Config{
+		APIKey: connection.APIKey,
+	})
+	if err != nil {
+		return err
+	}
+
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	m.Brevo[connection.Name] = client
+	m.availableConnections[connection.Name] = client
+	m.AllConnectionDetails[connection.Name] = connection
+
+	return nil
+}
+
+func (m *Manager) AddVitallyConnectionFromConfig(connection *config.VitallyConnection) error {
+	m.mutex.Lock()
+	if m.Vitally == nil {
+		m.Vitally = make(map[string]*vitally.Client)
+	}
+	m.mutex.Unlock()
+
+	client, err := vitally.NewClient(vitally.Config{
+		APIKey:    connection.APIKey,
+		Subdomain: connection.Subdomain,
+		Region:    connection.Region,
+	})
+	if err != nil {
+		return err
+	}
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	m.Vitally[connection.Name] = client
+	m.availableConnections[connection.Name] = client
+	m.AllConnectionDetails[connection.Name] = connection
+
+	return nil
+}
+
+func (m *Manager) AddGongConnectionFromConfig(connection *config.GongConnection) error {
+	m.mutex.Lock()
+	if m.Gong == nil {
+		m.Gong = make(map[string]*gong.Client)
+	}
+	m.mutex.Unlock()
+
+	client, err := gong.NewClient(gong.Config{
+		AccessKey:       connection.AccessKey,
+		AccessKeySecret: connection.AccessKeySecret,
+		AccessToken:     connection.AccessToken,
+		BaseURL:         connection.BaseURL,
+	})
+	if err != nil {
+		return err
+	}
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	m.Gong[connection.Name] = client
+	m.availableConnections[connection.Name] = client
+	m.AllConnectionDetails[connection.Name] = connection
+
+	return nil
+}
+
+func (m *Manager) AddOutreachConnectionFromConfig(connection *config.OutreachConnection) error {
+	m.mutex.Lock()
+	if m.Outreach == nil {
+		m.Outreach = make(map[string]*outreach.Client)
+	}
+	m.mutex.Unlock()
+
+	client, err := outreach.NewClient(outreach.Config{
+		S2SAppID:     connection.S2SAppID,
+		InstallID:    connection.InstallID,
+		PrivateKey:   connection.PrivateKey,
+		ClientID:     connection.ClientID,
+		ClientSecret: connection.ClientSecret,
+		RefreshToken: connection.RefreshToken,
+		AccessToken:  connection.AccessToken,
+		BaseURL:      connection.BaseURL,
+		TokenURL:     connection.TokenURL,
+	})
+	if err != nil {
+		return err
+	}
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	m.Outreach[connection.Name] = client
+	m.availableConnections[connection.Name] = client
+	m.AllConnectionDetails[connection.Name] = connection
+
+	return nil
+}
+
+func (m *Manager) AddConfluenceConnectionFromConfig(connection *config.ConfluenceConnection) error {
+	m.mutex.Lock()
+	if m.Confluence == nil {
+		m.Confluence = make(map[string]*confluence.Client)
+	}
+	m.mutex.Unlock()
+
+	client, err := confluence.NewClient(confluence.Config{
+		Domain:     connection.Domain,
+		Email:      connection.Email,
+		APIToken:   connection.APIToken,
+		BodyFormat: connection.BodyFormat,
+		CloudID:    connection.CloudID,
+		BaseURL:    connection.BaseURL,
+	})
+	if err != nil {
+		return err
+	}
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	m.Confluence[connection.Name] = client
+	m.availableConnections[connection.Name] = client
+	m.AllConnectionDetails[connection.Name] = connection
+
+	return nil
+}
+
+func (m *Manager) AddSageIntacctConnectionFromConfig(connection *config.SageIntacctConnection) error {
+	m.mutex.Lock()
+	if m.SageIntacct == nil {
+		m.SageIntacct = make(map[string]*sageintacct.Client)
+	}
+	m.mutex.Unlock()
+
+	client, err := sageintacct.NewClient(sageintacct.Config{
+		ClientID:     connection.ClientID,
+		ClientSecret: connection.ClientSecret,
+		Username:     connection.Username,
+		RefreshToken: connection.RefreshToken,
+		AccessToken:  connection.AccessToken,
+		Entity:       connection.Entity,
+		BaseURL:      connection.BaseURL,
+		TokenURL:     connection.TokenURL,
+	})
+	if err != nil {
+		return err
+	}
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	m.SageIntacct[connection.Name] = client
+	m.availableConnections[connection.Name] = client
+	m.AllConnectionDetails[connection.Name] = connection
+
+	return nil
+}
+
+func (m *Manager) AddAvalaraConnectionFromConfig(connection *config.AvalaraConnection) error {
+	m.mutex.Lock()
+	if m.Avalara == nil {
+		m.Avalara = make(map[string]*avalara.Client)
+	}
+	m.mutex.Unlock()
+
+	client, err := avalara.NewClient(avalara.Config{
+		AccountID:    connection.AccountID,
+		LicenseKey:   connection.LicenseKey,
+		Environment:  connection.Environment,
+		HistoryStart: connection.HistoryStart,
+		BaseURL:      connection.BaseURL,
+	})
+	if err != nil {
+		return err
+	}
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	m.Avalara[connection.Name] = client
+	m.availableConnections[connection.Name] = client
+	m.AllConnectionDetails[connection.Name] = connection
+
+	return nil
+}
+
+func (m *Manager) AddElevenXConnectionFromConfig(connection *config.ElevenXConnection) error {
+	m.mutex.Lock()
+	if m.ElevenX == nil {
+		m.ElevenX = make(map[string]*elevenx.Client)
+	}
+	m.mutex.Unlock()
+
+	client, err := elevenx.NewClient(elevenx.Config{
+		APIKey:  connection.APIKey,
+		OrgID:   connection.OrgID,
+		BaseURL: connection.BaseURL,
+	})
+	if err != nil {
+		return err
+	}
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	m.ElevenX[connection.Name] = client
+	m.availableConnections[connection.Name] = client
+	m.AllConnectionDetails[connection.Name] = connection
+
+	return nil
+}
+
+func (m *Manager) AddPitchAPIConnectionFromConfig(connection *config.PitchAPIConnection) error {
+	m.mutex.Lock()
+	if m.PitchAPI == nil {
+		m.PitchAPI = make(map[string]*pitchapi.Client)
+	}
+	m.mutex.Unlock()
+
+	client, err := pitchapi.NewClient(pitchapi.Config{
+		APIKey:  connection.APIKey,
+		Days:    connection.Days,
+		League:  connection.League,
+		Season:  connection.Season,
+		BaseURL: connection.BaseURL,
+	})
+	if err != nil {
+		return err
+	}
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	m.PitchAPI[connection.Name] = client
+	m.availableConnections[connection.Name] = client
+	m.AllConnectionDetails[connection.Name] = connection
+
+	return nil
+}
+
+func (m *Manager) AddPrivatusConnectionFromConfig(connection *config.PrivatusConnection) error {
+	m.mutex.Lock()
+	if m.Privatus == nil {
+		m.Privatus = make(map[string]*privatus.Client)
+	}
+	m.mutex.Unlock()
+
+	client, err := privatus.NewClient(&privatus.Config{
+		APIKey:  connection.APIKey,
+		SiteIDs: connection.SiteIDs,
+	})
+	if err != nil {
+		return err
+	}
+
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	m.Privatus[connection.Name] = client
 	m.availableConnections[connection.Name] = client
 	m.AllConnectionDetails[connection.Name] = connection
 
@@ -4588,8 +4951,6 @@ func (m *Manager) AddVerticaConnectionFromConfig(connection *config.VerticaConne
 	return nil
 }
 
-var envVarRegex = regexp.MustCompile(`\${([^}]+)}`)
-
 func processConnections[T config.Named](connections []T, adder func(*T) error, wg *conc.WaitGroup, errList *[]error, mu *sync.Mutex) {
 	if connections == nil {
 		return
@@ -4597,30 +4958,6 @@ func processConnections[T config.Named](connections []T, adder func(*T) error, w
 	for i := range connections {
 		conn := &connections[i]
 		wg.Go(func() {
-			// Check for environment variable placeholders in connection fields
-			v := reflect.ValueOf(conn).Elem()
-			for i := range v.NumField() {
-				field := v.Field(i)
-
-				// Only process string fields
-				if field.Kind() != reflect.String {
-					continue
-				}
-				if !field.CanSet() {
-					continue
-				}
-				strValue := strings.TrimSpace(field.String())
-				matches := envVarRegex.FindStringSubmatch(strValue)
-				for len(matches) > 0 {
-					envVarName := matches[1]
-					envValue := os.Getenv(envVarName)
-					strValue = strings.Replace(strValue, matches[0], envValue, 1)
-					field.SetString(strValue)
-					// Look for more matches after replacement
-					matches = envVarRegex.FindStringSubmatch(strValue)
-				}
-			}
-
 			err := adder(conn)
 			if err != nil {
 				mu.Lock()
@@ -4640,6 +4977,16 @@ func NewManagerFromConfig(cm *config.Config) (config.ConnectionAndDetailsGetter,
 // NewManagerFromConfigWithContext creates a connection Manager using the provided context
 // for any connection initializations that support context (e.g., Postgres/Redshift).
 func NewManagerFromConfigWithContext(ctx context.Context, cm *config.Config) (config.ConnectionAndDetailsGetter, []error) {
+	if cm.HasExternalVaultConnections() {
+		return newExternalVaultManager(ctx, cm)
+	}
+
+	cm.SelectedEnvironment.Connections.ExpandEnvVarPlaceholders()
+	return buildManager(ctx, cm)
+}
+
+// buildManager builds the selected environment's connections with their settings used as they are.
+func buildManager(ctx context.Context, cm *config.Config) (config.ConnectionAndDetailsGetter, []error) {
 	connectionManager := &Manager{}
 	connectionManager.availableConnections = make(map[string]any)
 	connectionManager.AllConnectionDetails = make(map[string]any)
@@ -4661,6 +5008,7 @@ func NewManagerFromConfigWithContext(ctx context.Context, cm *config.Config) (co
 	}, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.MsSQL, connectionManager.AddMsSQLConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.ADLS, connectionManager.AddADLSConnectionFromConfig, &wg, &errList, &mu)
+	processConnections(cm.SelectedEnvironment.Connections.AzureBlob, connectionManager.AddAzureBlobConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.Synapse, connectionManager.AddSynapseSQLConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.Fabric, connectionManager.AddFabricConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.OneLake, connectionManager.AddOneLakeConnectionFromConfig, &wg, &errList, &mu)
@@ -4821,6 +5169,18 @@ func NewManagerFromConfigWithContext(ctx context.Context, cm *config.Config) (co
 	processConnections(cm.SelectedEnvironment.Connections.BallDontLie, connectionManager.AddBallDontLieConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.Dune, connectionManager.AddDuneConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.Odoo, connectionManager.AddOdooConnectionFromConfig, &wg, &errList, &mu)
+	processConnections(cm.SelectedEnvironment.Connections.Privatus, connectionManager.AddPrivatusConnectionFromConfig, &wg, &errList, &mu)
+	processConnections(cm.SelectedEnvironment.Connections.PeeringDB, connectionManager.AddPeeringDBConnectionFromConfig, &wg, &errList, &mu)
+	processConnections(cm.SelectedEnvironment.Connections.BreezyHR, connectionManager.AddBreezyHRConnectionFromConfig, &wg, &errList, &mu)
+	processConnections(cm.SelectedEnvironment.Connections.Brevo, connectionManager.AddBrevoConnectionFromConfig, &wg, &errList, &mu)
+	processConnections(cm.SelectedEnvironment.Connections.Vitally, connectionManager.AddVitallyConnectionFromConfig, &wg, &errList, &mu)
+	processConnections(cm.SelectedEnvironment.Connections.Gong, connectionManager.AddGongConnectionFromConfig, &wg, &errList, &mu)
+	processConnections(cm.SelectedEnvironment.Connections.Outreach, connectionManager.AddOutreachConnectionFromConfig, &wg, &errList, &mu)
+	processConnections(cm.SelectedEnvironment.Connections.Confluence, connectionManager.AddConfluenceConnectionFromConfig, &wg, &errList, &mu)
+	processConnections(cm.SelectedEnvironment.Connections.SageIntacct, connectionManager.AddSageIntacctConnectionFromConfig, &wg, &errList, &mu)
+	processConnections(cm.SelectedEnvironment.Connections.Avalara, connectionManager.AddAvalaraConnectionFromConfig, &wg, &errList, &mu)
+	processConnections(cm.SelectedEnvironment.Connections.ElevenX, connectionManager.AddElevenXConnectionFromConfig, &wg, &errList, &mu)
+	processConnections(cm.SelectedEnvironment.Connections.PitchAPI, connectionManager.AddPitchAPIConnectionFromConfig, &wg, &errList, &mu)
 	wg.Wait()
 	return connectionManager, errList
 }

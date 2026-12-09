@@ -29,6 +29,8 @@ func Connections() *cli.Command {
 			AddConnection(),
 			DeleteConnection(),
 			PingConnection(),
+			ListVaults(),
+			MoveConnectionToVault(),
 		},
 	}
 }
@@ -54,6 +56,10 @@ func ListConnections() *cli.Command {
 				Sources: cli.EnvVars("BRUIN_CONFIG_FILE"),
 				Usage:   "the path to the .bruin.yml file",
 			},
+			&cli.BoolFlag{
+				Name:  "as-written",
+				Usage: "show text settings as the config file writes them, keeping ${VAR} references and relative paths, instead of the values they turn into",
+			},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			r := ConnectionsCommand{}
@@ -76,7 +82,7 @@ func ListConnections() *cli.Command {
 				configFilePath = path2.Join(repoRoot.Path, ".bruin.yml")
 			}
 
-			return r.ListConnections(ctx, path, c.String("output"), c.String("environment"), configFilePath, c.String("config-file") != "")
+			return r.ListConnections(ctx, path, c.String("output"), c.String("environment"), configFilePath, c.String("config-file") != "", c.Bool("as-written"))
 		},
 	}
 }
@@ -297,7 +303,7 @@ func DeleteConnection() *cli.Command {
 
 type ConnectionsCommand struct{}
 
-func (r *ConnectionsCommand) ListConnections(ctx context.Context, pathToProject, output, environment, configFilePath string, requireExistingConfig bool) error {
+func (r *ConnectionsCommand) ListConnections(ctx context.Context, pathToProject, output, environment, configFilePath string, requireExistingConfig, asWritten bool) error {
 	defer RecoverFromPanic()
 
 	var cm *config.Config
@@ -326,10 +332,20 @@ func (r *ConnectionsCommand) ListConnections(ctx context.Context, pathToProject,
 				return cli.Exit("", 1)
 			}
 
+			var connections any = env.Connections
+			if asWritten {
+				written, err := cm.ConnectionsAsWritten()
+				if err != nil {
+					printErrorJSON(err)
+					return cli.Exit("", 1)
+				}
+				connections = written[environment]
+			}
+
 			// Construct the output structure to include the environment name
 			envOutput := map[string]interface{}{
 				environment: map[string]interface{}{
-					"connections": env.Connections,
+					"connections": connections,
 				},
 			}
 
@@ -345,7 +361,11 @@ func (r *ConnectionsCommand) ListConnections(ctx context.Context, pathToProject,
 		}
 
 		// Marshal the entire configuration if no specific environment is specified
-		js, err := json.Marshal(cm)
+		marshal := func() ([]byte, error) { return json.Marshal(cm) }
+		if asWritten {
+			marshal = cm.MarshalJSONAsWritten
+		}
+		js, err := marshal()
 		if err != nil {
 			printErrorJSON(err)
 			return cli.Exit("", 1)
@@ -537,6 +557,91 @@ func PingConnection() *cli.Command {
 				infoPrinter.Printf("Successfully tested connection '%s' in environment: %s\n", name, environment)
 			}
 
+			return nil
+		},
+	}
+}
+
+// CreateVault inherits --provider and --output from the vaults command.
+func CreateVault() *cli.Command {
+	return &cli.Command{
+		Name:  "create",
+		Usage: "create a vault to link connections to; only you can open it until you share it in the provider",
+		Flags: []cli.Flag{
+			&cli.StringFlag{
+				Name:     "name",
+				Aliases:  []string{"n"},
+				Required: true,
+				Usage:    "the name of the vault",
+			},
+		},
+		Action: func(ctx context.Context, c *cli.Command) error {
+			defer RecoverFromPanic()
+			output := c.String("output")
+
+			vault, err := config.CreateVault(ctx, c.String("provider"), c.String("name"))
+			if err != nil {
+				printErrorForOutput(output, err)
+				return cli.Exit("", 1)
+			}
+
+			if output == "json" {
+				js, err := json.Marshal(vault)
+				if err != nil {
+					printErrorJSON(err)
+					return cli.Exit("", 1)
+				}
+				fmt.Println(string(js))
+				return nil
+			}
+			fmt.Printf("Created the vault '%s'. Link connections to its items with %s/<item>.\n", vault.Name, vault.URI)
+			fmt.Println("Only you can open it for now; share it with your team in the provider.")
+			return nil
+		},
+	}
+}
+
+func ListVaults() *cli.Command {
+	return &cli.Command{
+		Name:     "vaults",
+		Usage:    "list the vaults you can link connections to with bruin_external_vault",
+		Commands: []*cli.Command{CreateVault()},
+		Flags: []cli.Flag{
+			&cli.StringFlag{
+				Name:  "provider",
+				Value: "op",
+				Usage: "the vault provider: op for 1Password",
+			},
+			&cli.StringFlag{
+				Name:        "output",
+				Aliases:     []string{"o"},
+				DefaultText: "plain",
+				Usage:       "the output type, possible values are: plain, json",
+			},
+		},
+		Action: func(ctx context.Context, c *cli.Command) error {
+			defer RecoverFromPanic()
+			output := c.String("output")
+
+			vaults, err := config.ListVaults(ctx, c.String("provider"))
+			if err != nil {
+				printErrorForOutput(output, err)
+				return cli.Exit("", 1)
+			}
+
+			if output == "json" {
+				js, err := json.Marshal(vaults)
+				if err != nil {
+					printErrorJSON(err)
+					return cli.Exit("", 1)
+				}
+				fmt.Println(string(js))
+				return nil
+			}
+
+			for _, vault := range vaults {
+				fmt.Printf("%s\t%s\n", vault.URI, vault.Name)
+			}
 			return nil
 		},
 	}

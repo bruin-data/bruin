@@ -6,6 +6,9 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +18,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/query"
 	"github.com/jmoiron/sqlx"
+	"github.com/snowflakedb/gosnowflake/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -945,7 +949,7 @@ func TestDB_RecreateTableOnMaterializationTypeMismatch(t *testing.T) {
 			name: "materialization type mismatch, table dropped and recreated",
 			mockSetup: func(mock sqlmock.Sqlmock) {
 				// Mock the SELECT query to check the table type
-				mock.ExpectQuery(`SELECT TABLE_TYPE, IS_ICEBERG FROM MYDB.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'TEST_SCHEMA' AND TABLE_NAME = 'TEST_TABLE'`).
+				mock.ExpectQuery(`SELECT TABLE_TYPE, IS_ICEBERG, IS_DYNAMIC FROM MYDB.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'TEST_SCHEMA' AND TABLE_NAME = 'TEST_TABLE'`).
 					WillReturnRows(sqlmock.NewRows([]string{"TABLE_TYPE"}).AddRow("VIEW"))
 
 				mock.ExpectQuery(`DROP VIEW IF EXISTS MYDB.TEST_SCHEMA.TEST_TABLE`).
@@ -962,7 +966,7 @@ func TestDB_RecreateTableOnMaterializationTypeMismatch(t *testing.T) {
 			name: "three-part name looks up and drops in the named database",
 			mockSetup: func(mock sqlmock.Sqlmock) {
 				// Must use OTHER_DB (from the asset name), not MYDB (the config default).
-				mock.ExpectQuery(`SELECT TABLE_TYPE, IS_ICEBERG FROM OTHER_DB.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'TEST_SCHEMA' AND TABLE_NAME = 'TEST_TABLE'`).
+				mock.ExpectQuery(`SELECT TABLE_TYPE, IS_ICEBERG, IS_DYNAMIC FROM OTHER_DB.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'TEST_SCHEMA' AND TABLE_NAME = 'TEST_TABLE'`).
 					WillReturnRows(sqlmock.NewRows([]string{"TABLE_TYPE"}).AddRow("VIEW"))
 
 				mock.ExpectQuery(`DROP VIEW IF EXISTS OTHER_DB.TEST_SCHEMA.TEST_TABLE`).
@@ -979,7 +983,7 @@ func TestDB_RecreateTableOnMaterializationTypeMismatch(t *testing.T) {
 			name: "table or view does not exist",
 			mockSetup: func(mock sqlmock.Sqlmock) {
 				// Mock the SELECT query to return no rows
-				mock.ExpectQuery(`SELECT TABLE_TYPE, IS_ICEBERG FROM MYDB.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'TEST_SCHEMA' AND TABLE_NAME = 'TEST_TABLE'`).
+				mock.ExpectQuery(`SELECT TABLE_TYPE, IS_ICEBERG, IS_DYNAMIC FROM MYDB.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'TEST_SCHEMA' AND TABLE_NAME = 'TEST_TABLE'`).
 					WillReturnRows(sqlmock.NewRows([]string{"TABLE_TYPE"}))
 			},
 			asset: &pipeline.Asset{
@@ -993,7 +997,7 @@ func TestDB_RecreateTableOnMaterializationTypeMismatch(t *testing.T) {
 			name: "error during table type retrieval",
 			mockSetup: func(mock sqlmock.Sqlmock) {
 				// Mock the SELECT query to return an error
-				mock.ExpectQuery(`SELECT TABLE_TYPE, IS_ICEBERG FROM MYDB.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'TEST_SCHEMA' AND TABLE_NAME = 'TEST_TABLE'`).
+				mock.ExpectQuery(`SELECT TABLE_TYPE, IS_ICEBERG, IS_DYNAMIC FROM MYDB.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'TEST_SCHEMA' AND TABLE_NAME = 'TEST_TABLE'`).
 					WillReturnError(errors.New("query error"))
 			},
 			asset: &pipeline.Asset{
@@ -1017,7 +1021,7 @@ func TestDB_RecreateTableOnMaterializationTypeMismatch(t *testing.T) {
 			name: "materialization type matches, no action taken",
 			mockSetup: func(mock sqlmock.Sqlmock) {
 				// Mock the SELECT query to return the same type
-				mock.ExpectQuery(`SELECT TABLE_TYPE, IS_ICEBERG FROM MYDB.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'TEST_SCHEMA' AND TABLE_NAME = 'TEST_TABLE'`).
+				mock.ExpectQuery(`SELECT TABLE_TYPE, IS_ICEBERG, IS_DYNAMIC FROM MYDB.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'TEST_SCHEMA' AND TABLE_NAME = 'TEST_TABLE'`).
 					WillReturnRows(sqlmock.NewRows([]string{"TABLE_TYPE"}).AddRow("BASE TABLE"))
 			},
 			asset: &pipeline.Asset{
@@ -1030,7 +1034,7 @@ func TestDB_RecreateTableOnMaterializationTypeMismatch(t *testing.T) {
 		{
 			name: "regular table is dropped when the asset is an Iceberg table",
 			mockSetup: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(`SELECT TABLE_TYPE, IS_ICEBERG FROM MYDB.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'TEST_SCHEMA' AND TABLE_NAME = 'TEST_TABLE'`).
+				mock.ExpectQuery(`SELECT TABLE_TYPE, IS_ICEBERG, IS_DYNAMIC FROM MYDB.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'TEST_SCHEMA' AND TABLE_NAME = 'TEST_TABLE'`).
 					WillReturnRows(sqlmock.NewRows([]string{"TABLE_TYPE", "IS_ICEBERG"}).AddRow("BASE TABLE", "NO"))
 
 				mock.ExpectQuery(`DROP TABLE IF EXISTS MYDB.TEST_SCHEMA.TEST_TABLE`).
@@ -1045,9 +1049,54 @@ func TestDB_RecreateTableOnMaterializationTypeMismatch(t *testing.T) {
 			},
 		},
 		{
+			name: "dynamic table matches a dynamic_table asset, no action taken",
+			mockSetup: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(`SELECT TABLE_TYPE, IS_ICEBERG, IS_DYNAMIC FROM MYDB.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'TEST_SCHEMA' AND TABLE_NAME = 'TEST_TABLE'`).
+					WillReturnRows(sqlmock.NewRows([]string{"TABLE_TYPE", "IS_ICEBERG", "IS_DYNAMIC"}).AddRow("BASE TABLE", "NO", "YES"))
+			},
+			asset: &pipeline.Asset{
+				Name: "test_schema.test_table",
+				Materialization: pipeline.Materialization{
+					Type: pipeline.MaterializationTypeDynamicTable,
+				},
+			},
+		},
+		{
+			name: "dynamic table is dropped with DROP DYNAMIC TABLE when the asset is a table",
+			mockSetup: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(`SELECT TABLE_TYPE, IS_ICEBERG, IS_DYNAMIC FROM MYDB.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'TEST_SCHEMA' AND TABLE_NAME = 'TEST_TABLE'`).
+					WillReturnRows(sqlmock.NewRows([]string{"TABLE_TYPE", "IS_ICEBERG", "IS_DYNAMIC"}).AddRow("BASE TABLE", "NO", "YES"))
+
+				mock.ExpectQuery(`DROP DYNAMIC TABLE IF EXISTS MYDB.TEST_SCHEMA.TEST_TABLE`).
+					WillReturnRows(sqlmock.NewRows(nil))
+			},
+			asset: &pipeline.Asset{
+				Name: "test_schema.test_table",
+				Materialization: pipeline.Materialization{
+					Type: pipeline.MaterializationTypeTable,
+				},
+			},
+		},
+		{
+			name: "regular table is dropped when the asset is a dynamic_table",
+			mockSetup: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(`SELECT TABLE_TYPE, IS_ICEBERG, IS_DYNAMIC FROM MYDB.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'TEST_SCHEMA' AND TABLE_NAME = 'TEST_TABLE'`).
+					WillReturnRows(sqlmock.NewRows([]string{"TABLE_TYPE", "IS_ICEBERG", "IS_DYNAMIC"}).AddRow("BASE TABLE", "NO", "NO"))
+
+				mock.ExpectQuery(`DROP TABLE IF EXISTS MYDB.TEST_SCHEMA.TEST_TABLE`).
+					WillReturnRows(sqlmock.NewRows(nil))
+			},
+			asset: &pipeline.Asset{
+				Name: "test_schema.test_table",
+				Materialization: pipeline.Materialization{
+					Type: pipeline.MaterializationTypeDynamicTable,
+				},
+			},
+		},
+		{
 			name: "Iceberg table matches an Iceberg asset, no action taken",
 			mockSetup: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(`SELECT TABLE_TYPE, IS_ICEBERG FROM MYDB.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'TEST_SCHEMA' AND TABLE_NAME = 'TEST_TABLE'`).
+				mock.ExpectQuery(`SELECT TABLE_TYPE, IS_ICEBERG, IS_DYNAMIC FROM MYDB.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'TEST_SCHEMA' AND TABLE_NAME = 'TEST_TABLE'`).
 					WillReturnRows(sqlmock.NewRows([]string{"TABLE_TYPE", "IS_ICEBERG"}).AddRow("BASE TABLE", "YES"))
 			},
 			asset: &pipeline.Asset{
@@ -1061,7 +1110,7 @@ func TestDB_RecreateTableOnMaterializationTypeMismatch(t *testing.T) {
 		{
 			name: "Iceberg table is dropped when the asset is a regular table",
 			mockSetup: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(`SELECT TABLE_TYPE, IS_ICEBERG FROM MYDB.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'TEST_SCHEMA' AND TABLE_NAME = 'TEST_TABLE'`).
+				mock.ExpectQuery(`SELECT TABLE_TYPE, IS_ICEBERG, IS_DYNAMIC FROM MYDB.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'TEST_SCHEMA' AND TABLE_NAME = 'TEST_TABLE'`).
 					WillReturnRows(sqlmock.NewRows([]string{"TABLE_TYPE", "IS_ICEBERG"}).AddRow("BASE TABLE", "YES"))
 
 				mock.ExpectQuery(`DROP TABLE IF EXISTS MYDB.TEST_SCHEMA.TEST_TABLE`).
@@ -1077,7 +1126,7 @@ func TestDB_RecreateTableOnMaterializationTypeMismatch(t *testing.T) {
 		{
 			name: "Iceberg table is dropped when the asset is a view",
 			mockSetup: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(`SELECT TABLE_TYPE, IS_ICEBERG FROM MYDB.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'TEST_SCHEMA' AND TABLE_NAME = 'TEST_TABLE'`).
+				mock.ExpectQuery(`SELECT TABLE_TYPE, IS_ICEBERG, IS_DYNAMIC FROM MYDB.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'TEST_SCHEMA' AND TABLE_NAME = 'TEST_TABLE'`).
 					WillReturnRows(sqlmock.NewRows([]string{"TABLE_TYPE", "IS_ICEBERG"}).AddRow("BASE TABLE", "YES"))
 
 				mock.ExpectQuery(`DROP TABLE IF EXISTS MYDB.TEST_SCHEMA.TEST_TABLE`).
@@ -1093,7 +1142,7 @@ func TestDB_RecreateTableOnMaterializationTypeMismatch(t *testing.T) {
 		{
 			name: "Iceberg table is dropped for a regular DDL asset",
 			mockSetup: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(`SELECT TABLE_TYPE, IS_ICEBERG FROM MYDB.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'TEST_SCHEMA' AND TABLE_NAME = 'TEST_TABLE'`).
+				mock.ExpectQuery(`SELECT TABLE_TYPE, IS_ICEBERG, IS_DYNAMIC FROM MYDB.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'TEST_SCHEMA' AND TABLE_NAME = 'TEST_TABLE'`).
 					WillReturnRows(sqlmock.NewRows([]string{"TABLE_TYPE", "IS_ICEBERG"}).AddRow("BASE TABLE", "YES"))
 
 				mock.ExpectQuery(`DROP TABLE IF EXISTS MYDB.TEST_SCHEMA.TEST_TABLE`).
@@ -1110,7 +1159,7 @@ func TestDB_RecreateTableOnMaterializationTypeMismatch(t *testing.T) {
 		{
 			name: "regular table is dropped for an Iceberg DDL asset",
 			mockSetup: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(`SELECT TABLE_TYPE, IS_ICEBERG FROM MYDB.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'TEST_SCHEMA' AND TABLE_NAME = 'TEST_TABLE'`).
+				mock.ExpectQuery(`SELECT TABLE_TYPE, IS_ICEBERG, IS_DYNAMIC FROM MYDB.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'TEST_SCHEMA' AND TABLE_NAME = 'TEST_TABLE'`).
 					WillReturnRows(sqlmock.NewRows([]string{"TABLE_TYPE", "IS_ICEBERG"}).AddRow("BASE TABLE", "NO"))
 
 				mock.ExpectQuery(`DROP TABLE IF EXISTS MYDB.TEST_SCHEMA.TEST_TABLE`).
@@ -1232,7 +1281,7 @@ func TestDB_EnsureIcebergTable(t *testing.T) {
 			defer mockDB.Close()
 
 			db := &DB{conn: sqlx.NewDb(mockDB, "sqlmock"), config: &Config{Database: "MYDB"}}
-			mock.ExpectQuery(`SELECT TABLE_TYPE, IS_ICEBERG FROM MYDB.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'TEST_SCHEMA' AND TABLE_NAME = 'TEST_TABLE'`).WillReturnRows(tt.rows)
+			mock.ExpectQuery(`SELECT TABLE_TYPE, IS_ICEBERG, IS_DYNAMIC FROM MYDB.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'TEST_SCHEMA' AND TABLE_NAME = 'TEST_TABLE'`).WillReturnRows(tt.rows)
 
 			err = db.EnsureIcebergTable(t.Context(), &pipeline.Asset{
 				Name:              "test_schema.test_table",
@@ -1798,5 +1847,31 @@ func TestDB_BuildTableExistsQuery(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantQuery, gotQuery)
 		})
+	}
+}
+
+func TestNewDB_SilencesDriverLogging(t *testing.T) {
+	t.Parallel()
+
+	// The driver binds its log handler to the stderr it saw at package init, so the
+	// check runs in a subprocess and inspects what actually reached its stderr.
+	const canary = "bruin-snowflake-driver-log-canary"
+	if mode := os.Getenv("BRUIN_SNOWFLAKE_LOG_TEST"); mode != "" {
+		// The driver raises its level to fatal when GITHUB_ACTIONS is set, so pin it.
+		require.NoError(t, gosnowflake.GetLogger().SetLogLevel("error"))
+		if mode == "silenced" {
+			_, err := NewDB(&Config{Account: "my-account", Username: "my-user", Password: "test-password", Region: "eu-west-1"})
+			require.NoError(t, err)
+		}
+		gosnowflake.GetLogger().Error(canary)
+		return
+	}
+
+	for mode, wantLogged := range map[string]bool{"default": true, "silenced": false} {
+		command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestNewDB_SilencesDriverLogging$")
+		command.Env = append(os.Environ(), "BRUIN_SNOWFLAKE_LOG_TEST="+mode)
+		output, err := command.CombinedOutput()
+		require.NoError(t, err, "%s", output)
+		assert.Equal(t, wantLogged, strings.Contains(string(output), canary), "mode %s: %s", mode, output)
 	}
 }

@@ -1,6 +1,7 @@
 package semantic
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -12,6 +13,8 @@ import (
 
 var refPattern = regexp.MustCompile(`\{([^}]+)\}`)
 
+var plainColumnPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$`)
+
 var aggregateFuncPattern = regexp.MustCompile(`(?i)\b(sum|count|avg|min|max|stddev|stddev_samp|stddev_pop|variance|var_samp|var_pop|median|percentile_cont|percentile_disc|array_agg|string_agg|listagg|approx_count_distinct|approx_quantile)\s*\(`)
 
 func maskTemplateDelimiters(expr string) string {
@@ -20,11 +23,87 @@ func maskTemplateDelimiters(expr string) string {
 }
 
 // containsAggregateOutsideRefs reports whether expr contains an aggregate
-// function call that is not inside a {ref} placeholder.
-func containsAggregateOutsideRefs(expr string) bool {
-	stripped := refPattern.ReplaceAllString(maskTemplateDelimiters(expr), "")
+// function call that is not inside a {ref} placeholder or quoted text.
+func (e *Engine) containsAggregateOutsideRefs(expr string) bool {
+	stripped := refPattern.ReplaceAllString(e.maskSQL(expr), "")
 	return aggregateFuncPattern.MatchString(stripped)
 }
+
+var dollarQuoteTag = regexp.MustCompile(`^\$([A-Za-z_][A-Za-z0-9_]*)?\$`)
+
+// maskSQL blanks quoted text, comments, and {{ }} template delimiters in expr,
+// keeping byte offsets, so parentheses and {refs} found in it are SQL.
+// backslashEscapes says whether a backslash escapes a quote in '...' strings.
+func maskSQL(expr string, backslashEscapes bool) string {
+	s := maskTemplateDelimiters(expr)
+	b := []byte(s)
+	for i := 0; i < len(s); {
+		var end int
+		switch {
+		case s[i] == '\'' || s[i] == '"' || s[i] == '`':
+			end = scanQuoted(s, i, s[i], backslashEscapes)
+		case strings.HasPrefix(s[i:], "--"):
+			end = spanEnd(s, i+2, "\n")
+		case strings.HasPrefix(s[i:], "/*"):
+			end = spanEnd(s, i+2, "*/")
+		case s[i] == '$' && (i == 0 || !isIdentifierPart(s[i-1]) && s[i-1] != '$') && dollarQuoteTag.MatchString(s[i:]):
+			tag := dollarQuoteTag.FindString(s[i:])
+			end = spanEnd(s, i+len(tag), tag)
+		default:
+			i++
+			continue
+		}
+		for k := i; k < end; k++ {
+			b[k] = ' '
+		}
+		i = end
+	}
+	return string(b)
+}
+
+// spanEnd returns the index after the first closer at or after from, or len(s).
+func spanEnd(s string, from int, closer string) int {
+	if j := strings.Index(s[from:], closer); j >= 0 {
+		return from + j + len(closer)
+	}
+	return len(s)
+}
+
+// maskSQLAnyDialect blanks text that either backslash reading treats as quoted.
+// One reading is the dialect's, so text a viewer typed is always blanked.
+func maskSQLAnyDialect(expr string) string {
+	a, b := []byte(maskSQL(expr, true)), maskSQL(expr, false)
+	for i := range a {
+		if b[i] == ' ' {
+			a[i] = ' '
+		}
+	}
+	return string(a)
+}
+
+// maskSQL masks expr for finding {refs} and aggregates. Without a dialect, as
+// when a model loads, text either reading quotes is blanked, so a viewer value
+// can never add a ref; with one, the dialect's own reading is used.
+func (e *Engine) maskSQL(expr string) string {
+	if e.Dialect == "" {
+		return maskSQLAnyDialect(expr)
+	}
+	return maskSQL(expr, backslashEscapes(e.Dialect))
+}
+
+func derivedFilterError(name string) error {
+	return fmt.Errorf("metric %q: filter is not supported on derived metrics; put it on the base metrics it references", name)
+}
+
+// standardStringDialects read a backslash in '...' as an ordinary character.
+var standardStringDialects = map[string]bool{
+	"postgres": true, "duckdb": true, "redshift": true, "sqlite": true, "mssql": true,
+	"tsql": true, "fabric": true, "oracle": true, "trino": true, "athena": true,
+}
+
+// backslashEscapes is false only for dialects known to treat a backslash as
+// text; elsewhere it is true, which keeps DAC's \' escaped values in quotes.
+func backslashEscapes(dialect string) bool { return !standardStringDialects[dialect] }
 
 // Engine generates SQL from a Model and a Query.
 type Engine struct {
@@ -126,6 +205,17 @@ func (e *Engine) validate() error {
 			return fmt.Errorf("duplicate name: %s", m.Name)
 		}
 		names[m.Name] = true
+		if m.Filter != "" && e.isDerived(&m) {
+			return derivedFilterError(m.Name)
+		}
+		// The dialect is not known yet, so accept either reading of backslashes;
+		// SQL generation checks again with the dialect's rules.
+		if m.Filter != "" {
+			_, errEsc := applyMetricFilter(m.Expression, "true", true)
+			if _, err := applyMetricFilter(m.Expression, "true", false); err != nil && errEsc != nil {
+				return fmt.Errorf("metric %q: %w", m.Name, err)
+			}
+		}
 	}
 	for _, s := range e.model.Segments {
 		if s.Name == "" {
@@ -175,7 +265,7 @@ func (e *Engine) validate() error {
 	}
 
 	for _, m := range e.model.Metrics {
-		if isDerived(&m) && !isWindow(&m) {
+		if e.isDerived(&m) && !isWindow(&m) {
 			if err := e.validateRefs(m.Name, map[string]bool{}); err != nil {
 				return fmt.Errorf("metric %q: %w", m.Name, err)
 			}
@@ -233,8 +323,8 @@ func (e *Engine) ValidateNote(id string) error {
 // isMixedExpression reports whether a metric expression contains both {refs}
 // and a raw aggregation function call. Such metrics work in simple queries but
 // cannot be hoisted into the inner subquery of a window-wrapped query.
-func isMixedExpression(m *Metric) bool {
-	return isDerived(m) && containsAggregateOutsideRefs(m.Expression)
+func (e *Engine) isMixedExpression(m *Metric) bool {
+	return e.isDerived(m) && e.containsAggregateOutsideRefs(m.Expression)
 }
 
 // findMixedAggregationDep walks the {ref} chain of a window metric and returns
@@ -253,10 +343,10 @@ func (e *Engine) findMixedAggregationDep(rootName string) (string, bool) {
 		if m == nil {
 			return "", false
 		}
-		if name != rootName && isMixedExpression(m) {
+		if name != rootName && e.isMixedExpression(m) {
 			return name, true
 		}
-		for _, ref := range extractRefs(m.Expression) {
+		for _, ref := range e.extractRefs(m.Expression) {
 			if dep, ok := walk(ref); ok {
 				return dep, true
 			}
@@ -267,7 +357,7 @@ func (e *Engine) findMixedAggregationDep(rootName string) (string, bool) {
 }
 
 func (e *Engine) validateWindowMetric(m *Metric) error {
-	refs := extractRefs(m.Expression)
+	refs := e.extractRefs(m.Expression)
 	if len(refs) != 1 || strings.TrimSpace(m.Expression) != "{"+refs[0]+"}" {
 		return fmt.Errorf("window metric %q: expression must be exactly a single {ref}, got %q", m.Name, m.Expression)
 	}
@@ -312,7 +402,7 @@ func (e *Engine) validateRefs(name string, visited map[string]bool) error {
 	if m == nil {
 		return fmt.Errorf("metric not found: %s", name)
 	}
-	for _, ref := range extractRefs(m.Expression) {
+	for _, ref := range e.extractRefs(m.Expression) {
 		if e.metrics[ref] == nil {
 			return fmt.Errorf("references unknown metric {%s}", ref)
 		}
@@ -334,7 +424,12 @@ func (e *Engine) GenerateSQL(q *Query) (string, error) {
 // totals. Window metrics and their dependents return NULL. The input query and
 // engine are not modified.
 func (e *Engine) GenerateGrandTotalSQL(q *Query) (string, error) {
-	if len(q.Metrics) == 0 {
+	return e.totalSQL(q, q.Metrics, nil, true)
+}
+
+// totalSQL computes metrics over q's rows grouped by dims; restrict keeps only the rows q shows.
+func (e *Engine) totalSQL(q *Query, metrics []string, dims []DimensionRef, restrict bool) (string, error) {
+	if len(metrics) == 0 {
 		return "", errors.New("grand totals require at least one metric")
 	}
 	plan, err := e.planQuery(q)
@@ -346,7 +441,7 @@ func (e *Engine) GenerateGrandTotalSQL(q *Query) (string, error) {
 	}
 
 	grandTotal := *q
-	grandTotal.Dimensions, grandTotal.Sort, grandTotal.Limit = nil, nil, 0
+	grandTotal.Dimensions, grandTotal.Sort, grandTotal.Limit = dims, nil, 0
 	grandTotal.Filters = nil
 	for _, filter := range q.Filters {
 		if filter.Expression != "" {
@@ -372,7 +467,7 @@ func (e *Engine) GenerateGrandTotalSQL(q *Query) (string, error) {
 	}
 	grandTotalEngine := *e
 	grandTotalEngine.metrics = maps.Clone(e.metrics)
-	for _, name := range q.Metrics {
+	for _, name := range metrics {
 		if e.needsWindowWrap([]string{name}) {
 			metric := *e.metrics[name]
 			// An aggregate NULL also returns one row for window-only queries.
@@ -391,19 +486,22 @@ func (e *Engine) GenerateGrandTotalSQL(q *Query) (string, error) {
 	}
 	grandTotalEngine.metrics[rowCount] = &Metric{Name: rowCount, Expression: "COUNT(*)"}
 	// Compute each metric once; the outer projection repeats it by name.
-	grandTotal.Metrics = nil
-	for _, name := range q.Metrics {
-		if !slices.Contains(grandTotal.Metrics, name) {
-			grandTotal.Metrics = append(grandTotal.Metrics, name)
+	unique := func(names []string) []string {
+		var out []string
+		for _, name := range names {
+			if !slices.Contains(out, name) {
+				out = append(out, name)
+			}
 		}
+		return out
 	}
-	grandTotal.Metrics = append(grandTotal.Metrics, rowCount)
+	grandTotal.Metrics = append(unique(metrics), rowCount)
 	// Replan without excluded filters so HAVING-only joins cannot affect totals.
 	// When a limit or aggregate filter can hide rows, join to the rows the
 	// detail query returns. Window queries return one row per combination of
 	// their inner dimensions, so those key the rows.
 	shown := *q
-	shown.Metrics = grandTotal.Metrics[:len(grandTotal.Metrics)-1] // without rowCount; SQL Server rejects repeated derived-table columns
+	shown.Metrics = unique(q.Metrics) // SQL Server rejects repeated derived-table columns
 	if e.needsWindowWrap(q.Metrics) {
 		shown.Dimensions = e.collectInnerDimensions(q)
 	}
@@ -419,15 +517,25 @@ func (e *Engine) GenerateGrandTotalSQL(q *Query) (string, error) {
 	if shown.Limit == 0 {
 		shown.Sort = nil
 	}
-	restrict := len(grandTotal.Filters) < len(q.Filters) || len(grandTotal.Segments) < len(q.Segments) || (len(shown.Dimensions) > 0 && q.Limit > 0)
+	restrict = restrict && (len(grandTotal.Filters) < len(q.Filters) || len(grandTotal.Segments) < len(q.Segments) || (len(shown.Dimensions) > 0 && q.Limit > 0))
 	planned := grandTotal
 	if restrict {
-		planned.Dimensions = shown.Dimensions
+		planned.Dimensions = slices.Clone(shown.Dimensions)
+		for _, d := range dims {
+			if !slices.Contains(planned.Dimensions, d) {
+				planned.Dimensions = append(planned.Dimensions, d)
+			}
+		}
 	}
 	totalPlan, err := grandTotalEngine.planQuery(&planned)
 	if err != nil {
 		return "", err
 	}
+	var cols []string
+	for _, d := range dims {
+		cols = append(cols, totalPlan.dimensionBinding(d).outputAlias)
+	}
+	cols = append(cols, metrics...)
 	if restrict {
 		shownSQL, columns, err := e.GenerateSQLWithColumns(&shown)
 		if err != nil {
@@ -439,7 +547,7 @@ func (e *Engine) GenerateGrandTotalSQL(q *Query) (string, error) {
 		for i, d := range shown.Dimensions {
 			if names[strings.ToLower(columns[i].Name)] {
 				// Two dimensions share a column, so the shown rows can't be matched.
-				return "SELECT NULL AS " + strings.Join(q.Metrics, ", NULL AS "), nil
+				return "SELECT NULL AS " + strings.Join(cols, ", NULL AS "), nil
 			}
 			names[strings.ToLower(columns[i].Name)] = true
 			key := fmt.Sprintf("__grand_total_shown_%d", i)
@@ -458,7 +566,191 @@ func (e *Engine) GenerateGrandTotalSQL(q *Query) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return "SELECT " + strings.Join(q.Metrics, ", ") + " FROM (" + sql + ") grand_total", nil
+	return "SELECT " + strings.Join(cols, ", ") + " FROM (" + sql + ") grand_total", nil
+}
+
+// GenerateSeriesSQL returns metrics per q's dimensions and by (by alone with
+// total), ordered by by: one point per row and x, such as for a sparkline. It
+// covers only the rows q returns and, with limit > 0, each row's last limit
+// points. A by among the dimensions that key q's rows keeps every point, since
+// each row needs the ones before its own x.
+func (e *Engine) GenerateSeriesSQL(q *Query, by DimensionRef, metrics []string, limit int, total bool) (string, error) {
+	keys := q.Dimensions
+	if e.needsWindowWrap(q.Metrics) {
+		keys = e.collectInnerDimensions(q) // as totalSQL keys the shown rows
+	}
+	restrict := !slices.ContainsFunc(keys, func(d DimensionRef) bool { return d.Name == by.Name })
+	sql, x, err := e.seriesSQL(q, by, metrics, limit, restrict, total)
+	if err != nil {
+		return "", err
+	}
+	return sql + " ORDER BY " + x, nil
+}
+
+func (e *Engine) seriesSQL(q *Query, by DimensionRef, metrics []string, limit int, restrict, total bool) (sql, x string, err error) {
+	dims := []DimensionRef{by}
+	if !total {
+		dims = q.Dimensions
+		if !slices.Contains(dims, by) {
+			dims = append(slices.Clone(dims), by)
+		}
+	}
+	points := &Query{Dimensions: dims, Metrics: metrics}
+	plan, err := e.planQuery(points)
+	if err != nil {
+		return "", "", err
+	}
+	if err := e.validateQuery(points, plan); err != nil {
+		return "", "", err
+	}
+	if e.needsWindowWrap(metrics) {
+		return "", "", errors.New("window metrics are not supported in series")
+	}
+	x = plan.dimensionBinding(by).outputAlias
+	var cols, keys []string
+	for _, d := range dims {
+		alias := plan.dimensionBinding(d).outputAlias
+		if d != by && alias == x {
+			return "", "", fmt.Errorf("%s and dimension %s both return column %s", by.Name, d.Name, x)
+		}
+		cols = append(cols, alias)
+		if d != by {
+			keys = append(keys, alias)
+		}
+	}
+	if slices.Contains(metrics, x) {
+		return "", "", fmt.Errorf("%s and metric %s both return column %s", by.Name, x, x)
+	}
+	if sql, err = e.totalSQL(q, metrics, dims, restrict || total); err != nil {
+		return "", "", err
+	}
+	if limit <= 0 || (!total && slices.Contains(q.Dimensions, by)) {
+		return "SELECT * FROM (" + sql + ") points WHERE " + x + " IS NOT NULL", x, nil
+	}
+	partition := ""
+	if len(keys) > 0 {
+		partition = "PARTITION BY " + strings.Join(keys, ", ") + " "
+	}
+	cols = append(cols, metrics...)
+	// Each metric keeps its own last points that have a value, so a NULL y isn't counted.
+	ranks, kept := make([]string, len(metrics)), make([]string, len(metrics))
+	for i, m := range metrics {
+		rank := fmt.Sprintf("__series_rank_%d", i)
+		for slices.ContainsFunc(cols, func(c string) bool { return strings.EqualFold(c, rank) }) {
+			rank += "_"
+		}
+		ranks[i] = fmt.Sprintf("CASE WHEN %[1]s IS NOT NULL THEN ROW_NUMBER() OVER (%[2]sORDER BY CASE WHEN %[1]s IS NULL THEN 1 ELSE 0 END, %[3]s DESC) END AS %[4]s", m, partition, x, rank)
+		kept[i] = fmt.Sprintf("%s <= %d", rank, limit)
+	}
+	return fmt.Sprintf("SELECT %s FROM (SELECT points.*, %s FROM (%s) points WHERE %s IS NOT NULL) ranked WHERE %s",
+		strings.Join(cols, ", "), strings.Join(ranks, ", "), sql, x, strings.Join(kept, " OR ")), x, nil
+}
+
+// Series is one list column for AddSeriesSQL.
+type Series struct {
+	By     DimensionRef `json:"by"`              // x
+	Metric string       `json:"metric"`          // y
+	Limit  int          `json:"limit,omitempty"` // last N points; 0 keeps all
+}
+
+// listDialects build a list of {x, y} points newest first, skipping a NULL y, from
+// x, y and the limit suffix (empty, or limit with N).
+var listDialects = map[string]struct{ list, limit string }{
+	"bigquery":              {"ARRAY_AGG(IF(%[2]s IS NOT NULL, STRUCT(%[1]s AS x, CAST(%[2]s AS FLOAT64) AS y), NULL) IGNORE NULLS ORDER BY %[1]s DESC%[3]s)", " LIMIT %d"},
+	"google_cloud_platform": {"ARRAY_AGG(IF(%[2]s IS NOT NULL, STRUCT(%[1]s AS x, CAST(%[2]s AS FLOAT64) AS y), NULL) IGNORE NULLS ORDER BY %[1]s DESC%[3]s)", " LIMIT %d"},
+	"duckdb":                {"(ARRAY_AGG({'x': %[1]s, 'y': CAST(%[2]s AS DOUBLE)} ORDER BY %[1]s DESC) FILTER (WHERE %[2]s IS NOT NULL))%[3]s", "[1:%d]"},
+}
+
+// AddSeriesSQL joins each series' points, newest first, into sql (q's detail or,
+// with total, grand-total SQL) as column __series_<i>. ok is false when it
+// can't; callers then run GenerateSeriesSQL.
+func (e *Engine) AddSeriesSQL(q *Query, sql string, series []Series, total bool) (string, bool, error) {
+	dialect, ok := listDialects[e.Dialect]
+	// Drivers may not read a DECIMAL x inside a list, so a number x isn't merged.
+	if !ok || slices.ContainsFunc(series, func(s Series) bool {
+		b, err := e.resolveDimension(s.By)
+		return slices.Contains(q.Dimensions, s.By) || err != nil || b.dimension.Type == "number"
+	}) {
+		return "", false, nil
+	}
+	plan, err := e.planQuery(q)
+	if err != nil {
+		return "", false, err
+	}
+	var keys, order []string
+	if !total {
+		for _, d := range q.Dimensions {
+			key := plan.dimensionBinding(d).outputAlias
+			if slices.Contains(keys, key) {
+				return "", false, nil
+			}
+			keys = append(keys, key)
+		}
+		// The join may not keep the rows' order, so repeat q's sort and tie-breakers.
+		for _, s := range q.Sort {
+			name := s.Name
+			if binding := plan.sortBinding(s.Name); binding != nil {
+				name = binding.outputAlias
+			}
+			if !slices.Contains(keys, name) && !slices.Contains(q.Metrics, name) {
+				return "", false, nil
+			}
+			order = append(order, "__rows."+name+" "+cmp.Or(strings.ToUpper(s.Direction), "ASC"))
+		}
+		if len(order) > 0 && q.Limit > 0 {
+			for _, key := range keys {
+				order = append(order, "__rows."+key+" ASC")
+			}
+		}
+	}
+	cols, joins := []string{"__rows.*"}, []string{}
+	var groups []DimensionRef
+	for _, s := range series {
+		if !slices.Contains(groups, s.By) {
+			groups = append(groups, s.By)
+		}
+	}
+	for g, by := range groups {
+		var metrics []string
+		for _, s := range series {
+			if s.By == by && !slices.Contains(metrics, s.Metric) {
+				metrics = append(metrics, s.Metric)
+			}
+		}
+		points, x, err := e.seriesSQL(q, by, metrics, 0, false, total)
+		if err != nil {
+			return "", false, err
+		}
+		name := fmt.Sprintf("__series_join_%d", g)
+		selects := slices.Clone(keys)
+		for i, s := range series {
+			if s.By != by {
+				continue
+			}
+			limit := ""
+			if s.Limit > 0 {
+				limit = fmt.Sprintf(dialect.limit, s.Limit)
+			}
+			list := fmt.Sprintf(dialect.list, x, s.Metric, limit)
+			col := fmt.Sprintf("__series_%d", i)
+			selects = append(selects, list+" AS "+col)
+			cols = append(cols, name+"."+col)
+		}
+		groupBy, conditions := "", []string{"TRUE"}
+		if len(keys) > 0 {
+			// Not IS NOT DISTINCT FROM: BigQuery can't hash-join on it.
+			groupBy, conditions = " GROUP BY "+strings.Join(keys, ", "), nil
+			for _, key := range keys {
+				conditions = append(conditions, fmt.Sprintf("(__rows.%[1]s = %[2]s.%[1]s OR (__rows.%[1]s IS NULL AND %[2]s.%[1]s IS NULL))", key, name))
+			}
+		}
+		joins = append(joins, fmt.Sprintf(" LEFT JOIN (SELECT %s FROM (%s) __points%s) %s ON %s", strings.Join(selects, ", "), points, groupBy, name, strings.Join(conditions, " AND ")))
+	}
+	sql = "SELECT " + strings.Join(cols, ", ") + " FROM (" + sql + ") __rows" + strings.Join(joins, "")
+	if len(order) > 0 {
+		sql += " ORDER BY " + strings.Join(order, ", ")
+	}
+	return sql, true, nil
 }
 
 // GenerateSQLWithColumns compiles the query and also returns the result set's
@@ -551,13 +843,13 @@ func (e *Engine) validateQuery(q *Query, plan *queryPlan) error {
 }
 
 func (e *Engine) generateSimple(q *Query, plan *queryPlan) (string, error) {
-	var sel []string
+	var exprs, aliases []string
 	groupBy := make([]string, 0, len(q.Dimensions))
 
 	for i, d := range q.Dimensions {
 		binding := plan.dimensionBinding(d)
-		expr := plan.dimensionSQL(binding)
-		sel = append(sel, expr+" AS "+binding.outputAlias)
+		exprs = append(exprs, plan.dimensionSQL(binding))
+		aliases = append(aliases, binding.outputAlias)
 		groupBy = append(groupBy, strconv.Itoa(i+1))
 	}
 
@@ -566,27 +858,68 @@ func (e *Engine) generateSimple(q *Query, plan *queryPlan) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		sel = append(sel, expanded+" AS "+name)
+		exprs = append(exprs, expanded)
+		aliases = append(aliases, name)
 	}
 
-	sql := "SELECT " + strings.Join(sel, ", ")
-	sql += plan.fromSQL()
-
+	rest := plan.fromSQL()
 	where, having, err := e.buildWhereHaving(q, plan)
 	if err != nil {
 		return "", err
 	}
 	if where != "" {
-		sql += " WHERE " + where
+		rest += " WHERE " + where
 	}
 	if len(groupBy) > 0 {
-		sql += " GROUP BY " + strings.Join(groupBy, ", ")
+		rest += " GROUP BY " + strings.Join(groupBy, ", ")
 	}
 	if having != "" {
-		sql += " HAVING " + having
+		rest += " HAVING " + having
 	}
-	sql += e.buildOrderAndLimit(q, plan, false)
-	return sql, nil
+	// ORDER BY may name a field the query doesn't select, which ClickHouse's
+	// wrapper must still pass through under that name.
+	var sortOnly []string
+	for _, sort := range q.Sort {
+		name := sort.Name
+		if binding := plan.sortBinding(sort.Name); binding != nil {
+			name = binding.outputAlias
+		}
+		if !slices.Contains(aliases, name) && !slices.Contains(sortOnly, name) {
+			sortOnly = append(sortOnly, name)
+		}
+	}
+	return e.selectSQL(exprs, aliases, sortOnly, rest) + e.buildOrderAndLimit(q, plan, false), nil
+}
+
+// selectSQL returns SELECT exprs AS aliases followed by rest. ClickHouse reads a
+// name that matches a SELECT alias as that alias, even in WHERE, so there the
+// aliases are internal names no column has, renamed by an outer query that
+// also passes through the sortOnly fields.
+func (e *Engine) selectSQL(exprs, aliases, sortOnly []string, rest string) string {
+	sel := make([]string, 0, len(exprs)+len(sortOnly))
+	if e.Dialect != "clickhouse" {
+		for i := range exprs {
+			sel = append(sel, exprs[i]+" AS "+aliases[i])
+		}
+		return "SELECT " + strings.Join(sel, ", ") + rest
+	}
+	renamed := make([]string, len(exprs))
+	for i := range exprs {
+		// A repeated ref reuses its first name; one alias may not name two columns.
+		k := i
+		for j := range i {
+			if exprs[j] == exprs[i] && aliases[j] == aliases[i] {
+				k = j
+				break
+			}
+		}
+		sel = append(sel, fmt.Sprintf("%s AS __bruin_c%d", exprs[i], k))
+		renamed[i] = fmt.Sprintf("__bruin_c%d AS %s", k, aliases[i])
+	}
+	for _, name := range sortOnly {
+		sel = append(sel, name+" AS "+name)
+	}
+	return "SELECT " + strings.Join(renamed, ", ") + " FROM (SELECT " + strings.Join(sel, ", ") + rest + ") __bruin_q"
 }
 
 func (e *Engine) expandSimple(name string, visited map[string]bool, plan *queryPlan) (string, error) {
@@ -599,27 +932,34 @@ func (e *Engine) expandSimple(name string, visited map[string]bool, plan *queryP
 	if m == nil {
 		return "", fmt.Errorf("metric not found: %s", name)
 	}
+	if m.Filter != "" && e.isDerived(m) {
+		return "", derivedFilterError(name)
+	}
 
 	if isWindow(m) {
 		return "", fmt.Errorf("window metric %q in simple query path", name)
 	}
 
-	if !isDerived(m) {
+	if !e.isDerived(m) {
 		expr := m.Expression
 		if plan != nil && plan.hasJoins() {
-			expr = qualifySQLIdentifiers(expr, "base")
+			expr = qualifySQLIdentifiers(expr, "base", backslashEscapes(e.Dialect))
 		}
 		if m.Filter != "" {
 			expandedFilter, _, err := e.expandFilterExpr(m.Filter, plan)
 			if err != nil {
 				return "", err
 			}
-			return applyMetricFilter(expr, expandedFilter), nil
+			filtered, err := applyMetricFilter(expr, expandedFilter, backslashEscapes(e.Dialect))
+			if err != nil {
+				return "", fmt.Errorf("metric %q: %w", name, err)
+			}
+			return filtered, nil
 		}
 		return expr, nil
 	}
 
-	return expandRefs(m.Expression, func(refName string) (string, error) {
+	return e.expandRefs(m.Expression, func(refName string) (string, error) {
 		expanded, err := e.expandSimple(refName, copyVisited(visited), plan)
 		if err != nil {
 			return "", err
@@ -635,7 +975,7 @@ func (e *Engine) generateWrapped(q *Query, plan *queryPlan) (string, error) {
 	innerMetrics := e.collectInnerMetrics(q.Metrics)
 	innerDimensions := e.collectInnerDimensions(q)
 
-	var innerSel []string
+	var innerExprs, innerAliases []string
 	groupBy := make([]string, 0, len(innerDimensions))
 	for i, d := range innerDimensions {
 		binding := plan.dimensionBinding(d)
@@ -649,8 +989,8 @@ func (e *Engine) generateWrapped(q *Query, plan *queryPlan) (string, error) {
 				return "", err
 			}
 		}
-		expr := plan.dimensionSQL(binding)
-		innerSel = append(innerSel, expr+" AS "+binding.outputAlias)
+		innerExprs = append(innerExprs, plan.dimensionSQL(binding))
+		innerAliases = append(innerAliases, binding.outputAlias)
 		groupBy = append(groupBy, strconv.Itoa(i+1))
 	}
 	for _, name := range innerMetrics {
@@ -661,11 +1001,11 @@ func (e *Engine) generateWrapped(q *Query, plan *queryPlan) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		innerSel = append(innerSel, expr+" AS "+name)
+		innerExprs = append(innerExprs, expr)
+		innerAliases = append(innerAliases, name)
 	}
 
-	inner := "SELECT " + strings.Join(innerSel, ", ")
-	inner += plan.fromSQL()
+	inner := plan.fromSQL()
 
 	where, having, err := e.buildWhereHaving(q, plan)
 	if err != nil {
@@ -680,6 +1020,7 @@ func (e *Engine) generateWrapped(q *Query, plan *queryPlan) (string, error) {
 	if having != "" {
 		inner += " HAVING " + having
 	}
+	inner = e.selectSQL(innerExprs, innerAliases, nil, inner)
 
 	var outerSel []string
 	for _, d := range q.Dimensions {
@@ -710,8 +1051,11 @@ func (e *Engine) expandOuter(name string, visited map[string]bool) (string, erro
 	if m == nil {
 		return "", fmt.Errorf("metric not found: %s", name)
 	}
+	if m.Filter != "" && e.isDerived(m) {
+		return "", derivedFilterError(name)
+	}
 
-	if !isDerived(m) && !isWindow(m) {
+	if !e.isDerived(m) && !isWindow(m) {
 		return "base." + name, nil
 	}
 
@@ -719,7 +1063,7 @@ func (e *Engine) expandOuter(name string, visited map[string]bool) (string, erro
 		return e.windowSQL(m), nil
 	}
 
-	return expandRefs(m.Expression, func(refName string) (string, error) {
+	return e.expandRefs(m.Expression, func(refName string) (string, error) {
 		expanded, err := e.expandOuter(refName, copyVisited(visited))
 		if err != nil {
 			return "", err
@@ -732,7 +1076,7 @@ func (e *Engine) expandOuter(name string, visited map[string]bool) (string, erro
 }
 
 func (e *Engine) windowSQL(m *Metric) string {
-	refs := extractRefs(m.Expression)
+	refs := e.extractRefs(m.Expression)
 	if len(refs) == 0 {
 		return m.Expression
 	}
@@ -773,8 +1117,8 @@ func (e *Engine) windowSQL(m *Metric) string {
 	}
 }
 
-func expandRefs(expr string, resolve func(string) (string, error)) (string, error) {
-	masked := maskTemplateDelimiters(expr)
+func (e *Engine) expandRefs(expr string, resolve func(string) (string, error)) (string, error) {
+	masked := e.maskSQL(expr)
 	indices := refPattern.FindAllStringSubmatchIndex(masked, -1)
 	if len(indices) == 0 {
 		return expr, nil
@@ -810,33 +1154,69 @@ func expandRefs(expr string, resolve func(string) (string, error)) (string, erro
 	return b.String(), nil
 }
 
-func applyMetricFilter(expr, filter string) string {
-	expr = strings.TrimSpace(expr)
-	parenIdx := strings.Index(expr, "(")
-	if parenIdx == -1 {
-		return expr
+var distinctPrefix = regexp.MustCompile(`(?i)^DISTINCT\b`)
+
+// aggregateModifierPattern matches clauses inside an aggregate's parentheses
+// that cannot go inside the CASE, such as array_agg(x ORDER BY y).
+var aggregateModifierPattern = regexp.MustCompile(`(?i)\b(ORDER\s+BY|IGNORE\s+NULLS|RESPECT\s+NULLS|SEPARATOR|LIMIT)\b`)
+
+// applyMetricFilter puts filter inside a metric that is one aggregate call
+// with one argument, such as sum(x). Like Cube and Looker, other shapes are
+// rejected: filter a base metric and wrap it in a derived metric instead.
+func applyMetricFilter(expr, filter string, backslashEscapes bool) (string, error) {
+	shapeErr := fmt.Errorf("a metric with filter must be one aggregate call with one argument, such as sum(amount), got %q; to round or combine it, reference it from a derived metric such as round({metric}, 2)", expr)
+	masked := maskSQL(expr, backslashEscapes)
+	end := len(strings.TrimRight(masked, " \t\r\n;"))
+	start := end - len(strings.TrimLeft(masked[:end], " \t\r\n"))
+	open := strings.IndexByte(masked[start:end], '(') + start
+	if open <= start || findMatchingParen(masked, open) != end-1 {
+		return "", shapeErr
+	}
+	name := strings.TrimSpace(expr[start:open])
+	inner, maskedInner := expr[open+1:end-1], masked[open+1:end-1]
+	top := topLevelSQL(maskedInner)
+	if !plainColumnPattern.MatchString(name) || aggregateFuncPattern.MatchString(maskedInner) || strings.Contains(top, ",") || aggregateModifierPattern.MatchString(top) {
+		return "", shapeErr
 	}
 
-	funcName := strings.TrimSpace(expr[:parenIdx])
-	closeIdx := findMatchingParen(expr, parenIdx)
-	if closeIdx == -1 {
-		return expr
+	arg, distinct := strings.TrimSpace(inner), ""
+	if distinctPrefix.MatchString(arg) {
+		arg, distinct = strings.TrimSpace(arg[len("DISTINCT"):]), "DISTINCT "
 	}
-
-	inner := expr[parenIdx+1 : closeIdx]
-	innerTrim := strings.TrimSpace(inner)
-
-	if innerTrim == "*" {
-		return fmt.Sprintf("%s(CASE WHEN %s THEN 1 ELSE NULL END)", funcName, filter)
+	if arg == "*" {
+		arg = "1"
 	}
-
-	upperInner := strings.ToUpper(innerTrim)
-	if strings.HasPrefix(upperInner, "DISTINCT ") {
-		arg := strings.TrimSpace(innerTrim[len("DISTINCT "):])
-		return fmt.Sprintf("%s(DISTINCT CASE WHEN %s THEN %s ELSE NULL END)", funcName, filter, arg)
+	if arg == "" {
+		return "", shapeErr
 	}
+	return fmt.Sprintf("%s(%sCASE WHEN %s THEN %s ELSE NULL END)", name, distinct, endLineComment(filter), endLineComment(arg)), nil
+}
 
-	return fmt.Sprintf("%s(CASE WHEN %s THEN %s ELSE NULL END)", funcName, filter, inner)
+// topLevelSQL blanks everything inside parentheses in masked SQL.
+func topLevelSQL(masked string) string {
+	b := []byte(masked)
+	depth := 0
+	for i, c := range b {
+		switch {
+		case c == '(':
+			depth++
+			b[i] = ' '
+		case c == ')':
+			depth--
+			b[i] = ' '
+		case depth > 0:
+			b[i] = ' '
+		}
+	}
+	return string(b)
+}
+
+// endLineComment ends a trailing -- comment so the SQL after it still runs.
+func endLineComment(s string) string {
+	if strings.Contains(s, "--") {
+		return s + "\n"
+	}
+	return s
 }
 
 func findMatchingParen(s string, openIdx int) int {
@@ -903,11 +1283,11 @@ func (e *Engine) buildWhereHaving(q *Query, plan *queryPlan) (where, having stri
 }
 
 func (e *Engine) expandFilterExpr(expr string, plan *queryPlan) (string, bool, error) {
-	masked := maskTemplateDelimiters(expr)
-	hasAggregate := containsAggregateOutsideRefs(expr)
+	masked := e.maskSQL(expr)
+	hasAggregate := e.containsAggregateOutsideRefs(expr)
 	if !refPattern.MatchString(masked) {
 		if plan != nil && plan.hasJoins() {
-			expr = qualifySQLIdentifiers(expr, "base")
+			expr = qualifySQLIdentifiers(expr, "base", backslashEscapes(e.Dialect))
 		}
 		return expr, hasAggregate, nil
 	}
@@ -915,13 +1295,13 @@ func (e *Engine) expandFilterExpr(expr string, plan *queryPlan) (string, bool, e
 	hasMetricRef := false
 	var expandErr error
 
-	result := refPattern.ReplaceAllStringFunc(masked, func(match string) string {
+	expand := func(match string) string {
 		refName := match[1 : len(match)-1]
 
 		if dim, ok := e.dims[refName]; ok {
 			expr := e.dimExpr(dim, "")
 			if plan != nil && plan.hasJoins() {
-				expr = qualifySQLIdentifiers(expr, "base")
+				expr = qualifySQLIdentifiers(expr, "base", backslashEscapes(e.Dialect))
 			}
 			return expr
 		}
@@ -948,10 +1328,18 @@ func (e *Engine) expandFilterExpr(expr string, plan *queryPlan) (string, bool, e
 
 		expandErr = fmt.Errorf("unknown reference {%s} in filter", refName)
 		return match
-	})
+	}
 
-	result = strings.NewReplacer("@@", "{{", "##", "}}").Replace(result)
-	return result, hasMetricRef || hasAggregate, expandErr
+	// Refs are found in the masked text, so a {name} inside quotes stays text.
+	var b strings.Builder
+	prev := 0
+	for _, loc := range refPattern.FindAllStringIndex(masked, -1) {
+		b.WriteString(expr[prev:loc[0]])
+		b.WriteString(expand(expr[loc[0]:loc[1]]))
+		prev = loc[1]
+	}
+	b.WriteString(expr[prev:])
+	return b.String(), hasMetricRef || hasAggregate, expandErr
 }
 
 func (e *Engine) buildOrderAndLimit(q *Query, plan *queryPlan, outer bool) string {
@@ -1008,7 +1396,12 @@ func (e *Engine) buildOrderAndLimit(q *Query, plan *queryPlan, outer bool) strin
 
 func validateStructuredFilter(f Filter) error {
 	switch f.Operator {
-	case "equals", "not_equals", "gt", "gte", "lt", "lte", "in", "not_in", "is_null", "is_not_null":
+	case "equals", "not_equals", "gt", "gte", "lt", "lte", "in", "not_in":
+		if f.Value == nil {
+			return fmt.Errorf("filter %s on dimension %s needs a value; use is_null or is_not_null to match null", f.Operator, f.Dimension)
+		}
+		return nil
+	case "is_null", "is_not_null":
 		return nil
 	case "between":
 		if _, _, ok := betweenValues(f.Value); !ok {
@@ -1028,11 +1421,17 @@ func (e *Engine) filterToSQL(f Filter, plan *queryPlan) string {
 	if binding := plan.dimensionBinding(DimensionRef{Name: f.Dimension}); binding != nil {
 		dim = plan.dimensionSQL(binding)
 	}
+	// Group expression dimensions such as "NOT active" so operators like IS NULL
+	// apply to the whole expression rather than binding inside it.
+	if !plainColumnPattern.MatchString(dim) {
+		dim = "(" + dim + ")"
+	}
 	switch f.Operator {
 	case "equals":
 		return fmt.Sprintf("%s = %s", dim, formatValue(f.Value, e.Dialect))
 	case "not_equals":
-		return fmt.Sprintf("%s != %s", dim, formatValue(f.Value, e.Dialect))
+		// Keep null rows: "everything except X" should still count rows where the dimension is null.
+		return fmt.Sprintf("(%s != %s OR %s IS NULL)", dim, formatValue(f.Value, e.Dialect), dim)
 	case "gt":
 		return fmt.Sprintf("%s > %s", dim, formatValue(f.Value, e.Dialect))
 	case "gte":
@@ -1041,10 +1440,8 @@ func (e *Engine) filterToSQL(f Filter, plan *queryPlan) string {
 		return fmt.Sprintf("%s < %s", dim, formatValue(f.Value, e.Dialect))
 	case "lte":
 		return fmt.Sprintf("%s <= %s", dim, formatValue(f.Value, e.Dialect))
-	case "in":
-		return fmt.Sprintf("%s IN (%s)", dim, formatList(f.Value, e.Dialect))
-	case "not_in":
-		return fmt.Sprintf("%s NOT IN (%s)", dim, formatList(f.Value, e.Dialect))
+	case "in", "not_in":
+		return membershipSQL(dim, f.Operator == "not_in", f.Value, e.Dialect)
 	case "between":
 		start, end, ok := betweenValues(f.Value)
 		if !ok {
@@ -1058,6 +1455,42 @@ func (e *Engine) filterToSQL(f Filter, plan *queryPlan) string {
 	default:
 		return ""
 	}
+}
+
+// membershipSQL compiles in/not_in. A null in the list selects (in) or excludes
+// (not_in) null rows; without one, not_in still keeps null rows, matching not_equals.
+func membershipSQL(dim string, negate bool, value interface{}, dialect string) string {
+	values, hasNull := value, false
+	if list, ok := value.([]interface{}); ok {
+		var kept []interface{}
+		for _, item := range list {
+			if item == nil {
+				hasNull = true
+				continue
+			}
+			kept = append(kept, item)
+		}
+		if hasNull && len(kept) == 0 {
+			if negate {
+				return dim + " IS NOT NULL"
+			}
+			return dim + " IS NULL"
+		}
+		values = kept
+	}
+
+	op := "IN"
+	if negate {
+		op = "NOT IN"
+	}
+	predicate := fmt.Sprintf("%s %s (%s)", dim, op, formatList(values, dialect))
+	switch {
+	case negate && hasNull:
+		return "(" + predicate + " AND " + dim + " IS NOT NULL)"
+	case negate || hasNull:
+		return "(" + predicate + " OR " + dim + " IS NULL)"
+	}
+	return predicate
 }
 
 func betweenValues(v interface{}) (interface{}, interface{}, bool) {
@@ -1087,6 +1520,9 @@ func formatValue(v interface{}, dialect ...string) string {
 		if len(dialect) > 0 && (dialect[0] == "bigquery" || dialect[0] == "google_cloud_platform") {
 			// GoogleSQL accepts double-quoted strings and Go's escape sequences.
 			return strconv.Quote(val)
+		}
+		if len(dialect) > 0 && dialect[0] != "" && backslashEscapes(dialect[0]) {
+			val = strings.ReplaceAll(val, `\`, `\\`)
 		}
 		return "'" + strings.ReplaceAll(val, "'", "''") + "'"
 	case int:
@@ -1139,7 +1575,7 @@ func (e *Engine) needsWindowWrap(metricNames []string) bool {
 		if isWindow(m) {
 			return true
 		}
-		for _, ref := range extractRefs(m.Expression) {
+		for _, ref := range e.extractRefs(m.Expression) {
 			if check(ref) {
 				return true
 			}
@@ -1157,19 +1593,24 @@ func (e *Engine) needsWindowWrap(metricNames []string) bool {
 func (e *Engine) collectInnerMetrics(metricNames []string) []string {
 	include := map[string]bool{}
 	visited := map[string]bool{}
+	depsSeen := map[string]bool{}
 	var collectDeps func(string)
 	var collectForQuery func(string)
 
 	collectDeps = func(name string) {
+		if depsSeen[name] {
+			return
+		}
+		depsSeen[name] = true
 		m := e.metrics[name]
 		if m == nil || isWindow(m) {
 			return
 		}
-		if !isDerived(m) {
+		if !e.isDerived(m) {
 			include[name] = true
 			return
 		}
-		for _, ref := range extractRefs(m.Expression) {
+		for _, ref := range e.extractRefs(m.Expression) {
 			collectDeps(ref)
 		}
 	}
@@ -1185,7 +1626,7 @@ func (e *Engine) collectInnerMetrics(metricNames []string) []string {
 			return
 		}
 		if isWindow(m) {
-			for _, ref := range extractRefs(m.Expression) {
+			for _, ref := range e.extractRefs(m.Expression) {
 				if refMetric := e.metrics[ref]; refMetric != nil && !isWindow(refMetric) {
 					include[ref] = true
 				}
@@ -1193,11 +1634,11 @@ func (e *Engine) collectInnerMetrics(metricNames []string) []string {
 			}
 			return
 		}
-		if !isDerived(m) {
+		if !e.isDerived(m) {
 			include[name] = true
 			return
 		}
-		for _, ref := range extractRefs(m.Expression) {
+		for _, ref := range e.extractRefs(m.Expression) {
 			collectForQuery(ref)
 		}
 	}
@@ -1253,7 +1694,7 @@ func (e *Engine) collectInnerDimensions(q *Query) []DimensionRef {
 				seen[m.Window.OrderBy] = true
 			}
 		}
-		for _, ref := range extractRefs(m.Expression) {
+		for _, ref := range e.extractRefs(m.Expression) {
 			collect(ref)
 		}
 	}
@@ -1283,7 +1724,7 @@ func (e *Engine) validateMetricFiltersForWrapped(name string, visited map[string
 			return fmt.Errorf("metric %q filter cannot reference aggregates in wrapped queries", name)
 		}
 	}
-	for _, ref := range extractRefs(m.Expression) {
+	for _, ref := range e.extractRefs(m.Expression) {
 		if err := e.validateMetricFiltersForWrapped(ref, copyVisited(visited)); err != nil {
 			return err
 		}
@@ -1322,11 +1763,11 @@ func containsOperator(s string) bool {
 	return false
 }
 
-func isDerived(m *Metric) bool { return refPattern.MatchString(maskTemplateDelimiters(m.Expression)) }
-func isWindow(m *Metric) bool  { return m.Window != nil }
+func (e *Engine) isDerived(m *Metric) bool { return refPattern.MatchString(e.maskSQL(m.Expression)) }
+func isWindow(m *Metric) bool              { return m.Window != nil }
 
-func extractRefs(expr string) []string {
-	matches := refPattern.FindAllStringSubmatch(maskTemplateDelimiters(expr), -1)
+func (e *Engine) extractRefs(expr string) []string {
+	matches := refPattern.FindAllStringSubmatch(e.maskSQL(expr), -1)
 	refs := make([]string, len(matches))
 	for i, m := range matches {
 		refs[i] = m[1]

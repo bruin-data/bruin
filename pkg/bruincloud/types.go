@@ -14,6 +14,65 @@ type Team struct {
 	CompanyPrefix string `json:"company_prefix"`
 }
 
+// TeamRole is a role that can be given in the team: built-in, or custom when the team has them on.
+type TeamRole struct {
+	Key         string   `json:"key"`
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	Custom      bool     `json:"custom"`
+	Permissions []string `json:"permissions"`
+}
+
+// TeamMember is someone in the team and the role they have.
+type TeamMember struct {
+	ID            int     `json:"id"`
+	Name          string  `json:"name"`
+	Email         string  `json:"email"`
+	Role          *string `json:"role"`
+	RoleName      *string `json:"role_name"`
+	Owner         bool    `json:"owner"`
+	BruinEmployee bool    `json:"bruin_employee"`
+	ExpiresAt     *string `json:"expires_at"`
+	// GroupRoles are the team roles they get through groups, on top of Role.
+	GroupRoles []GroupRoleLine `json:"group_roles"`
+}
+
+// AddTeamMembersResult says, per address, who was added and who wasn't, and why.
+type AddTeamMembersResult struct {
+	Added      []string        `json:"added"`
+	Failed     []MemberFailure `json:"failed"`
+	NotGrouped []MemberFailure `json:"not_grouped,omitempty"`
+}
+
+// MemberFailure is an address that couldn't be added, or added but not put into the groups.
+type MemberFailure struct {
+	Email   string `json:"email"`
+	Message string `json:"message"`
+}
+
+// GroupRoleLine is a team role someone gets through a group.
+type GroupRoleLine struct {
+	Role     string `json:"role"`
+	RoleName string `json:"role_name"`
+	Group    string `json:"group"`
+}
+
+// TeamGroup is a named list of team members; with Role set, they all get that team role on top of their own.
+type TeamGroup struct {
+	ID       int               `json:"id"`
+	Name     string            `json:"name"`
+	Role     *string           `json:"role"`
+	RoleName *string           `json:"role_name"`
+	Members  []TeamGroupMember `json:"members"`
+}
+
+// TeamGroupMember is someone in a group.
+type TeamGroupMember struct {
+	ID    int    `json:"id"`
+	Name  string `json:"name"`
+	Email string `json:"email"`
+}
+
 // Project represents a Bruin Cloud project.
 type Project struct {
 	ID       string          `json:"id"`
@@ -653,4 +712,59 @@ type DataAppSaveResult struct {
 	Version   string           `json:"version"`
 	Warnings  []string         `json:"warnings,omitempty"`
 	Guide     *DataAppGuideRef `json:"guide,omitempty"`
+}
+
+// AgentQuery is one query an agent ran, from the agents' own query log (kept
+// for 30 days), labeled with where it ran. Rows holds up to 50 result rows;
+// RowCount is the full count.
+type AgentQuery struct {
+	MessagePairID    int                 `json:"message_pair_id"`
+	MessageCreatedAt string              `json:"message_created_at"`
+	Agent            AgentQueryRef       `json:"agent"`
+	Thread           AgentQueryThread    `json:"thread"`
+	ScheduledRun     *AgentQuerySchedule `json:"scheduled_run"`
+	StartedBy        *AgentQueryRef      `json:"started_by"`
+	Query            string              `json:"query"`
+	Connection       string              `json:"connection"`
+	Description      *string             `json:"description"`
+	Success          bool                `json:"success"`
+	Error            *string             `json:"error"`
+	Timestamp        string              `json:"timestamp"`
+	Columns          []string            `json:"columns"`
+	Rows             [][]any             `json:"rows"`
+	RowCount         *int                `json:"row_count"`
+}
+
+type AgentQueryRef struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+}
+
+type AgentQueryThread struct {
+	ID    int     `json:"id"`
+	Title *string `json:"title"`
+	Type  string  `json:"type"`
+}
+
+// AgentQuerySchedule is the scout or routine whose run made the query.
+type AgentQuerySchedule struct {
+	ID    int     `json:"id"`
+	Title *string `json:"title"`
+	Kind  string  `json:"kind"`
+}
+
+// AgentQueriesPage is one page of the query log; pass NextBefore as Before for
+// the next one.
+type AgentQueriesPage struct {
+	Queries    []AgentQuery `json:"queries"`
+	NextBefore *int         `json:"next_before"`
+}
+
+type ListAgentQueriesOptions struct {
+	AgentID  int
+	ThreadID int
+	Since    string
+	Until    string
+	Limit    int
+	Before   int
 }

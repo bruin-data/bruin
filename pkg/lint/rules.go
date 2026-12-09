@@ -14,6 +14,7 @@ import (
 
 	"github.com/bruin-data/bruin/pkg/bigquery"
 	"github.com/bruin-data/bruin/pkg/clickhouse"
+	"github.com/bruin-data/bruin/pkg/databricks"
 	"github.com/bruin-data/bruin/pkg/executor"
 	"github.com/bruin-data/bruin/pkg/glossary"
 	"github.com/bruin-data/bruin/pkg/helpers"
@@ -23,6 +24,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/python"
 	"github.com/bruin-data/bruin/pkg/query"
+	"github.com/bruin-data/bruin/pkg/snowflake"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/bruin-data/bruin/pkg/tablename"
 	"github.com/pkg/errors"
@@ -1661,6 +1663,105 @@ func EnsureMaterializationValuesAreValidForSingleAsset(ctx context.Context, p *p
 			})
 		}
 
+	case pipeline.MaterializationTypeMaterializedView:
+		if asset.Type != pipeline.AssetTypeBigqueryQuery && asset.Type != pipeline.AssetTypeDatabricksQuery {
+			issues = append(issues, &Issue{
+				Task: asset,
+				Description: fmt.Sprintf(
+					"Materialization type '%s' is not supported for %s assets, available types are: %v",
+					asset.Materialization.Type,
+					asset.Type,
+					availableMaterializationTypesForAsset(asset.Type),
+				),
+			})
+			return issues, nil
+		}
+		if asset.Materialization.Strategy != pipeline.MaterializationStrategyNone {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization strategy is not supported for materialized views",
+			})
+		}
+		if asset.Materialization.IncrementalKey != "" {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization incremental key is not supported for materialized views",
+			})
+		}
+		if asset.Materialization.IncrementalPredicate != "" {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization incremental predicate is not supported for materialized views",
+			})
+		}
+	case pipeline.MaterializationTypeStreamingTable:
+		if asset.Type != pipeline.AssetTypeDatabricksQuery {
+			issues = append(issues, &Issue{
+				Task: asset,
+				Description: fmt.Sprintf(
+					"Materialization type '%s' is not supported for %s assets, available types are: %v",
+					asset.Materialization.Type,
+					asset.Type,
+					availableMaterializationTypesForAsset(asset.Type),
+				),
+			})
+			return issues, nil
+		}
+		if asset.Materialization.Strategy != pipeline.MaterializationStrategyNone {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization strategy is not supported for streaming tables",
+			})
+		}
+		if asset.Materialization.IncrementalKey != "" {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization incremental key is not supported for streaming tables",
+			})
+		}
+		if asset.Materialization.IncrementalPredicate != "" {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization incremental predicate is not supported for streaming tables",
+			})
+		}
+	case pipeline.MaterializationTypeDynamicTable:
+		if asset.Type != pipeline.AssetTypeSnowflakeQuery {
+			issues = append(issues, &Issue{
+				Task: asset,
+				Description: fmt.Sprintf(
+					"Materialization type '%s' is not supported for %s assets, available types are: %v",
+					asset.Materialization.Type,
+					asset.Type,
+					availableMaterializationTypesForAsset(asset.Type),
+				),
+			})
+			return issues, nil
+		}
+		if asset.Materialization.Strategy != pipeline.MaterializationStrategyNone {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization strategy is not supported for dynamic tables",
+			})
+		}
+		if asset.Materialization.IncrementalKey != "" {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization incremental key is not supported for dynamic tables",
+			})
+		}
+		if asset.Materialization.IncrementalPredicate != "" {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization incremental predicate is not supported for dynamic tables",
+			})
+		}
+		if asset.Materialization.PartitionBy != "" {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization partition_by is not supported for dynamic tables",
+			})
+		}
 	case pipeline.MaterializationTypeTable:
 		if asset.Materialization.IncrementalPredicate != "" && !supportsIncrementalPredicate(asset) {
 			issues = append(issues, &Issue{
@@ -1717,8 +1818,11 @@ func EnsureMaterializationValuesAreValidForSingleAsset(ctx context.Context, p *p
 				})
 			}
 
+			// StarRocks merges on its primary key table's key, which `starrocks.keys`
+			// can set instead of the columns' `primary_key`.
+			hasStarRocksKeys := asset.Type == pipeline.AssetTypeStarRocksQuery && len(asset.StarRocks.Keys) > 0
 			primaryKeys := asset.ColumnNamesWithPrimaryKey()
-			if len(primaryKeys) == 0 {
+			if len(primaryKeys) == 0 && !hasStarRocksKeys {
 				issues = append(issues, &Issue{
 					Task:        asset,
 					Description: "Materialization strategy 'merge' requires the 'primary_key' field to be set on at least one column",
@@ -1793,15 +1897,41 @@ func EnsureMaterializationValuesAreValidForSingleAsset(ctx context.Context, p *p
 			Description: fmt.Sprintf(
 				"Materialization type '%s' is not supported, available types are: %v",
 				asset.Materialization.Type,
-				[]pipeline.MaterializationType{
-					pipeline.MaterializationTypeView,
-					pipeline.MaterializationTypeTable,
-				},
+				availableMaterializationTypesForAsset(asset.Type),
 			),
 		})
 	}
 
 	return issues, nil
+}
+
+func availableMaterializationTypesForAsset(assetType pipeline.AssetType) []pipeline.MaterializationType {
+	switch assetType {
+	case pipeline.AssetTypeBigqueryQuery:
+		return []pipeline.MaterializationType{
+			pipeline.MaterializationTypeView,
+			pipeline.MaterializationTypeTable,
+			pipeline.MaterializationTypeMaterializedView,
+		}
+	case pipeline.AssetTypeSnowflakeQuery:
+		return []pipeline.MaterializationType{
+			pipeline.MaterializationTypeView,
+			pipeline.MaterializationTypeTable,
+			pipeline.MaterializationTypeDynamicTable,
+		}
+	case pipeline.AssetTypeDatabricksQuery:
+		return []pipeline.MaterializationType{
+			pipeline.MaterializationTypeView,
+			pipeline.MaterializationTypeTable,
+			pipeline.MaterializationTypeMaterializedView,
+			pipeline.MaterializationTypeStreamingTable,
+		}
+	default:
+		return []pipeline.MaterializationType{
+			pipeline.MaterializationTypeView,
+			pipeline.MaterializationTypeTable,
+		}
+	}
 }
 
 // supportsIncrementalPredicate reports whether the asset's materializer applies
@@ -1834,6 +1964,40 @@ func EnsureBigQueryTableOptionsAreValid(ctx context.Context, p *pipeline.Pipelin
 	}
 
 	if err := bigquery.ValidateTableOptions(asset); err != nil {
+		return []*Issue{ //nolint:nilerr
+			{
+				Task:        asset,
+				Description: err.Error(),
+			},
+		}, nil
+	}
+
+	return []*Issue{}, nil
+}
+
+func EnsureSnowflakeTableOptionsAreValid(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
+	if asset.Type != pipeline.AssetTypeSnowflakeQuery {
+		return []*Issue{}, nil
+	}
+
+	if err := snowflake.ValidateTableOptions(asset); err != nil {
+		return []*Issue{ //nolint:nilerr
+			{
+				Task:        asset,
+				Description: err.Error(),
+			},
+		}, nil
+	}
+
+	return []*Issue{}, nil
+}
+
+func EnsureDatabricksTableOptionsAreValid(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
+	if asset.Type != pipeline.AssetTypeDatabricksQuery {
+		return []*Issue{}, nil
+	}
+
+	if err := databricks.ValidateTableOptions(asset); err != nil {
 		return []*Issue{ //nolint:nilerr
 			{
 				Task:        asset,
@@ -2313,6 +2477,9 @@ func ValidateCustomCheckQueryDryRun(connections connectionManager, renderer jinj
 
 			q := &query.Query{Query: renderedQuery}
 			valid, err := validatorInstance.IsValid(query.WithQueryType(ctx, query.QueryTypeDryRun), q)
+			if tableNotBuiltYet(err, p, asset, assetRenderer.Render) {
+				continue
+			}
 			if err != nil {
 				issues = append(issues, &Issue{
 					Task:        asset,
@@ -2342,6 +2509,12 @@ func ValidateHookQueryDryRun(connections connectionManager) AssetValidator {
 		// including hooks. Validating hooks independently would break shared
 		// script scope, such as a pre-hook DECLARE referenced by the asset query.
 		if asset.Type == pipeline.AssetTypeBigqueryQuery {
+			return issues, nil
+		}
+
+		// DuckDB runs hooks in order, so a hook often uses a schema or table an earlier hook
+		// created; EXPLAIN against the unchanged database would reject it.
+		if asset.Type == pipeline.AssetTypeDuckDBQuery || asset.Type == pipeline.AssetTypeMotherduckQuery {
 			return issues, nil
 		}
 
@@ -2497,6 +2670,9 @@ func (g *GlossaryChecker) EnsureParentDomainsExistInGlossary(ctx context.Context
 	return issues, nil
 }
 
+// ansiEscape matches the terminal highlighting SQLGlot puts in its parse errors.
+var ansiEscape = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+
 type UsedTableValidatorRule struct {
 	renderer jinja.RendererInterface
 	parser   sqlparser.Parser
@@ -2534,7 +2710,7 @@ func (u UsedTableValidatorRule) ValidateAsset(ctx context.Context, p *pipeline.P
 	if err != nil {
 		issues = append(issues, &Issue{
 			Task:        asset,
-			Description: "failed to get missing dependencies: " + err.Error(),
+			Description: "failed to get missing dependencies: " + ansiEscape.ReplaceAllString(err.Error(), ""),
 		})
 		return issues, nil //nolint
 	}
@@ -2734,19 +2910,28 @@ func EnsureTimeIntervalIsValidForAsset(ctx context.Context, p *pipeline.Pipeline
 
 	validationCtx := context.WithValue(ctx, pipeline.RunConfigApplyIntervalModifiers, true)
 
+	// Interval modifiers and pipeline macros are user content, so a template that fails to
+	// render is reported against the asset instead of aborting the validation of every pipeline.
+	renderFailure := func(err error) []*Issue {
+		return []*Issue{{
+			Task:        asset,
+			Description: fmt.Sprintf("failed to render the time interval for asset %v: %v", asset.Name, err),
+		}}
+	}
+
 	r, err := intervalRenderer.CloneForAsset(validationCtx, p, asset)
 	if err != nil {
-		return nil, err
+		return renderFailure(err), nil
 	}
 
 	renderedStartDate, err := r.Render("{{ start_datetime }}")
 	if err != nil {
-		return nil, err
+		return renderFailure(err), nil
 	}
 
 	renderedEndDate, err := r.Render("{{ end_datetime }}")
 	if err != nil {
-		return nil, err
+		return renderFailure(err), nil
 	}
 
 	parsedStartDate, err := time.Parse("2006-01-02T15:04:05", renderedStartDate)

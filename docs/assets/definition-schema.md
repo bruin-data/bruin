@@ -297,6 +297,22 @@ The asset-level value is, in turn, the default for the asset's [quality checks](
 
 - **Type:** `Integer`
 
+## `smart_retries`
+
+Retry the asset based on why it failed. See [Smart Retries](../pipelines/definition.md#smart-retries) for how each kind of failure is retried. Bruin Cloud only.
+
+```yaml
+smart_retries:
+  enabled: true
+```
+
+In a SQL or Python asset's comment header: `@bruin.smart_retries.enabled: true`.
+
+If not set, the asset inherits `smart_retries` from the pipeline's `default`. Set `enabled: false` to keep one asset on regular retries.
+
+- **Type:** `Object`
+- **Fields:** `enabled` (`Boolean`)
+
 ## `timeout`
 
 Sets the timeout for an asset. During `bruin run`, an execution step that exceeds this duration is cancelled and the asset fails with a timeout error. The value uses Go duration syntax, so it can combine units such as `1h30m` and supports `ns`, `us`/`µs`, `ms`, `s`, `m`, and `h`.

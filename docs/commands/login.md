@@ -27,7 +27,7 @@ From any directory in your Git repository, save the login for that repository:
 bruin cloud login --repo
 ```
 
-Repository login works in any Git repository, including worktrees. Existing `.bruin.yml` or pipeline files are not required. When `.bruin.yml` is missing, `bruin cloud login` offers **This repository (create .bruin.yml)** and **Global**. Choosing repository login creates the file at the repository or worktree root after successful authorization and adds it to `.gitignore`. All pipelines in that repository share the login.
+Repository login works in any Git repository, including worktrees. Existing `.bruin.yml` or pipeline files are not required. When `.bruin.yml` is missing, `bruin cloud login` offers **This repository (create .bruin.yml)** and **Global**. Choosing repository login creates the file at the repository or worktree root after successful authorization and adds it to `.gitignore`. All pipelines in that repository share the login. In Bruin Cloud's token list, the login's token is named after the repository's `origin` remote, such as **Bruin CLI (bruin-data/cloud)**; a global login's is **Bruin CLI (global)**.
 
 `--repo` selects repository login directly and also creates `.bruin.yml` if needed. Outside a Git repository, Bruin asks you to run from one or explicitly use `--global`; it does not automatically switch to global login.
 
@@ -36,6 +36,8 @@ To use the login across projects:
 ```bash
 bruin cloud login --global
 ```
+
+The global login is saved in `~/.config/bruin/cloud.yml` (or `$XDG_CONFIG_HOME/bruin/cloud.yml`), readable only by your user. Logins saved by older Bruin versions kept the token in the operating system's credential store; Bruin moves such a token into `cloud.yml` the next time it is used and removes it from the credential store, so you are asked for credential-store access at most once.
 
 If you already have a login, select **Use existing login**, **Sign in again**, or **Cancel**.
 
@@ -82,6 +84,8 @@ To skip the menu, remove the login for your current repository:
 bruin cloud logout --repo
 ```
 
+If several environments have a `bruin` connection, this removes the one in `default_environment`; add `--environment <name>` to remove another.
+
 Remove your global login:
 
 ```bash
@@ -122,4 +126,4 @@ Without an interactive terminal, specify `--repo` or `--global`; add `--reauth` 
 - **Browser did not open:** rerun with `--no-browser`, then open the printed URL on the same computer.
 - **Access expired or permissions are insufficient:** sign in again with `--reauth` and choose the access you need.
 - **No Git repository found:** run from a Git repository, or use `--global`. Existing Bruin project files are not required for repository login.
-- **Global credential store unavailable:** unlock your operating system's credential store and retry, or use `--repo` from your project.
+- **OS credential store unavailable:** this only affects a global login saved by an older Bruin version. Unlock your operating system's credential store and retry so Bruin can move the token into `cloud.yml`, or sign in again with `bruin cloud login --global --reauth`.

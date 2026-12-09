@@ -34,6 +34,7 @@ type Connections struct {
 	MsSQL               []MsSQLConnection               `yaml:"mssql,omitempty" json:"mssql,omitempty" mapstructure:"mssql"`
 	Databricks          []DatabricksConnection          `yaml:"databricks,omitempty" json:"databricks,omitempty" mapstructure:"databricks"`
 	ADLS                []ADLSConnection                `yaml:"adls,omitempty" json:"adls,omitempty" mapstructure:"adls"`
+	AzureBlob           []AzureBlobConnection           `yaml:"azure_blob,omitempty" json:"azure_blob,omitempty" mapstructure:"azure_blob"`
 	Synapse             []SynapseConnection             `yaml:"synapse,omitempty" json:"synapse,omitempty" mapstructure:"synapse"`
 	Fabric              []FabricConnection              `yaml:"fabric,omitempty" json:"fabric,omitempty" mapstructure:"fabric"`
 	OneLake             []OneLakeConnection             `yaml:"onelake,omitempty" json:"onelake,omitempty" mapstructure:"onelake"`
@@ -191,6 +192,18 @@ type Connections struct {
 	Typeform            []TypeformConnection            `yaml:"typeform,omitempty" json:"typeform,omitempty" mapstructure:"typeform"`
 	Dune                []DuneConnection                `yaml:"dune,omitempty" json:"dune,omitempty" mapstructure:"dune"`
 	Odoo                []OdooConnection                `yaml:"odoo,omitempty" json:"odoo,omitempty" mapstructure:"odoo"`
+	Privatus            []PrivatusConnection            `yaml:"privatus,omitempty" json:"privatus,omitempty" mapstructure:"privatus"`
+	PeeringDB           []PeeringDBConnection           `yaml:"peeringdb,omitempty" json:"peeringdb,omitempty" mapstructure:"peeringdb"`
+	BreezyHR            []BreezyHRConnection            `yaml:"breezyhr,omitempty" json:"breezyhr,omitempty" mapstructure:"breezyhr"`
+	Brevo               []BrevoConnection               `yaml:"brevo,omitempty" json:"brevo,omitempty" mapstructure:"brevo"`
+	Vitally             []VitallyConnection             `yaml:"vitally,omitempty" json:"vitally,omitempty" mapstructure:"vitally"`
+	Gong                []GongConnection                `yaml:"gong,omitempty" json:"gong,omitempty" mapstructure:"gong"`
+	Outreach            []OutreachConnection            `yaml:"outreach,omitempty" json:"outreach,omitempty" mapstructure:"outreach"`
+	Confluence          []ConfluenceConnection          `yaml:"confluence,omitempty" json:"confluence,omitempty" mapstructure:"confluence"`
+	SageIntacct         []SageIntacctConnection         `yaml:"sageintacct,omitempty" json:"sageintacct,omitempty" mapstructure:"sageintacct"`
+	Avalara             []AvalaraConnection             `yaml:"avalara,omitempty" json:"avalara,omitempty" mapstructure:"avalara"`
+	ElevenX             []ElevenXConnection             `yaml:"11x,omitempty" json:"11x,omitempty" mapstructure:"11x"`
+	PitchAPI            []PitchAPIConnection            `yaml:"pitchapi,omitempty" json:"pitchapi,omitempty" mapstructure:"pitchapi"`
 	byKey               map[string]any
 	typeNameMap         map[string]string
 }
@@ -239,6 +252,83 @@ func (c *Connections) ConnectionsSummaryList() map[string]string {
 
 func GetConnectionsSchema() (string, error) {
 	schema := jsonschema.Reflect(&Connections{})
+	jsonStringSchema, err := json.Marshal(schema)
+	if err != nil {
+		return "", err
+	}
+
+	return string(jsonStringSchema), nil
+}
+
+// linkableDefinitions are the schema definitions of the connection types that can use bruin_external_vault: all but
+// the ones checkExternalVaultLink refuses.
+func linkableDefinitions() map[string]bool {
+	names := map[string]bool{}
+	connections := reflect.TypeOf(Connections{})
+	for i := range connections.NumField() {
+		field := connections.Field(i)
+		if field.Type.Kind() != reflect.Slice {
+			continue
+		}
+		connType, _ := yamlTagName(field)
+		if checkExternalVaultLink(connType, "op://vault/item") == nil {
+			names[dereferenceType(field.Type.Elem()).Name()] = true
+		}
+	}
+	return names
+}
+
+// requireSettingsUnlessLinked relaxes a connection definition's settings checks for a connection that uses
+// bruin_external_vault, whose settings can come from the vault item: only its name stays required, and the other
+// required settings and the "one of these" rules apply only without a link.
+func requireSettingsUnlessLinked(def *jsonschema.Schema) *jsonschema.Schema {
+	if def == nil || def.Properties == nil {
+		return def
+	}
+	if _, linkable := def.Properties.Get(externalVaultKey); !linkable {
+		return def
+	}
+	always := []string{}
+	unlinked := []string{}
+	for _, key := range def.Required {
+		if key == "name" {
+			always = append(always, key)
+		} else {
+			unlinked = append(unlinked, key)
+		}
+	}
+	if len(unlinked) == 0 && len(def.AnyOf) == 0 && len(def.OneOf) == 0 {
+		return def
+	}
+	relaxed := *def
+	relaxed.Required = always
+	relaxed.AnyOf, relaxed.OneOf = nil, nil
+	// An empty link is no link, so it keeps the settings checks.
+	linkSet := jsonschema.NewProperties()
+	linkSet.Set(externalVaultKey, &jsonschema.Schema{Type: "string", MinLength: ptr(uint64(1))})
+	relaxed.If = &jsonschema.Schema{Required: []string{externalVaultKey}, Properties: linkSet}
+	relaxed.Else = &jsonschema.Schema{Required: unlinked, AnyOf: def.AnyOf, OneOf: def.OneOf}
+	return &relaxed
+}
+
+func ptr[T any](v T) *T {
+	return &v
+}
+
+// GetConfigSchema returns the JSON schema of a .bruin.yml file.
+func GetConfigSchema() (string, error) {
+	schema := (&jsonschema.Reflector{FieldNameTag: "yaml"}).Reflect(&Config{})
+	// Connection definitions come from the json-tag reflection so they keep the same
+	// required fields as GetConnectionsSchema; most yaml tags are omitempty.
+	for name, def := range jsonschema.Reflect(&Connections{}).Definitions {
+		if linkableDefinitions()[name] {
+			def = requireSettingsUnlessLinked(def)
+		}
+		schema.Definitions[name] = def
+	}
+	// default_environment falls back to "default" when omitted.
+	schema.Definitions["Config"].Required = []string{"environments"}
+
 	jsonStringSchema, err := json.Marshal(schema)
 	if err != nil {
 		return "", err
@@ -321,11 +411,24 @@ const (
 	SecretsBackendContextKey  EnvContextKey = "secrets_backend"
 	EnvironmentNameContextKey EnvContextKey = "environment_name"
 	ConfigFilePathContextKey  EnvContextKey = "config_file_path"
+	// ConnectionLookupErrorsContextKey holds a ConnectionLookupErrors, so a connection reported
+	// missing can say that its secrets backend couldn't be read instead.
+	ConnectionLookupErrorsContextKey EnvContextKey = "connection_lookup_errors"
 )
 
 type Config struct {
 	fs   afero.Fs
 	path string
+
+	vaultFetcher secretItemFetcher
+	previewCache *previewCache
+
+	// rawYAML is the config file as written and loadedYAML the config as loaded from it, so saving rewrites
+	// only what changed.
+	rawYAML        []byte
+	loadedYAML     []byte
+	fromEnvContent bool
+	edits          configEdits
 
 	DefaultEnvironmentName  string                 `yaml:"default_environment" json:"default_environment_name" mapstructure:"default_environment_name"`
 	SelectedEnvironmentName string                 `yaml:"-" json:"selected_environment_name" mapstructure:"selected_environment_name"`
@@ -397,7 +500,37 @@ func (c *Config) Persist() error {
 }
 
 func (c *Config) PersistToFs(fs afero.Fs) error {
-	return path2.WriteSecretYaml(fs, c.path, c)
+	out, err := c.ToYAML()
+	if err != nil {
+		return err
+	}
+	if err := path2.WriteSecretFile(fs, c.path, out); err != nil {
+		return errors2.Wrapf(err, "failed to write YAML file to %s", c.path)
+	}
+	return nil
+}
+
+// ToYAML renders the config file as saving writes it: entries that didn't change keep the file's own text.
+func (c *Config) ToYAML() ([]byte, error) {
+	if c.fromEnvContent {
+		return nil, errConfigFromEnvironment
+	}
+	current, err := yaml.Marshal(c)
+	if err != nil {
+		return nil, errors2.Wrapf(err, "failed to marshal object to yaml")
+	}
+	if c.rawYAML == nil {
+		return current, nil
+	}
+	return keepUnchangedYAML(c.rawYAML, c.loadedYAML, current, c.edits)
+}
+
+func (c *Config) rememberFile(raw []byte) {
+	loaded, err := yaml.Marshal(c)
+	if err != nil {
+		return
+	}
+	c.rawYAML, c.loadedYAML = raw, loaded
 }
 
 func (c *Config) SelectEnvironment(name string) error {
@@ -446,11 +579,13 @@ func hasAnchoredLocalPathPrefix(path string) bool {
 
 func LoadFromFileOrEnv(fs afero.Fs, path string) (*Config, error) {
 	var config Config
+	var fileYAML []byte
 	envConfig := os.Getenv("BRUIN_CONFIG_FILE_CONTENT")
 	if envConfig != "" {
 		if err := decodeConfigYAML([]byte(envConfig), &config); err != nil {
 			return nil, err
 		}
+		config.fromEnvContent = true
 	} else {
 		buf, err := readConfigYAML(fs, path)
 		if err != nil {
@@ -459,6 +594,7 @@ func LoadFromFileOrEnv(fs afero.Fs, path string) (*Config, error) {
 		if err := decodeConfigYAML(buf, &config); err != nil {
 			return nil, err
 		}
+		fileYAML = buf
 	}
 
 	config.fs = fs
@@ -482,7 +618,8 @@ func LoadFromFileOrEnv(fs afero.Fs, path string) (*Config, error) {
 
 		// Make duckdb paths absolute
 		for i, conn := range env.Connections.DuckDB {
-			if conn.Quack || filepath.IsAbs(conn.Path) {
+			// A linked connection without a path may get quack and host from its vault item instead.
+			if conn.Quack || filepath.IsAbs(conn.Path) || (conn.Path == "" && conn.ExternalVault != "") {
 				continue
 			}
 			env.Connections.DuckDB[i].Path = filepath.Join(configLocation, conn.Path)
@@ -585,6 +722,10 @@ func LoadFromFileOrEnv(fs afero.Fs, path string) (*Config, error) {
 		return nil, fmt.Errorf("failed to select default environment: %w", err)
 	}
 
+	if fileYAML != nil {
+		config.rememberFile(fileYAML)
+	}
+
 	return &config, nil
 }
 
@@ -607,7 +748,11 @@ func decodeConfigYAML(buf []byte, config *Config) error {
 		return err
 	}
 
-	return node.Decode(config)
+	if err := node.Decode(config); err != nil {
+		return err
+	}
+
+	return checkExternalVaultLinks(config)
 }
 
 func expandEnvVarsInYAMLValues(node *yaml.Node, targetType reflect.Type) error {
@@ -693,6 +838,11 @@ func mappingValueType(targetType reflect.Type, key string) reflect.Type {
 }
 
 func yamlFieldType(targetType reflect.Type, key string) (reflect.Type, bool) {
+	field, ok := yamlStructField(targetType, key)
+	return field.Type, ok
+}
+
+func yamlStructField(targetType reflect.Type, key string) (reflect.StructField, bool) {
 	for i := range targetType.NumField() {
 		field := targetType.Field(i)
 		if !field.IsExported() {
@@ -705,17 +855,17 @@ func yamlFieldType(targetType reflect.Type, key string) (reflect.Type, bool) {
 		}
 
 		if tagName == key {
-			return field.Type, true
+			return field, true
 		}
 
 		if inline {
-			if fieldType, ok := yamlFieldType(dereferenceType(field.Type), key); ok {
-				return fieldType, true
+			if found, ok := yamlStructField(dereferenceType(field.Type), key); ok {
+				return found, true
 			}
 		}
 	}
 
-	return nil, false
+	return reflect.StructField{}, false
 }
 
 func yamlTagName(field reflect.StructField) (string, bool) {
@@ -832,6 +982,7 @@ func LoadOrCreateWithoutPathAbsolutization(fs afero.Fs, path string) (*Config, e
 		if err != nil {
 			return nil, fmt.Errorf("failed to select default environment: %w", err)
 		}
+		config.rememberFile(buf)
 
 		return &config, ensureConfigIsInGitignore(fs, path)
 	}
@@ -867,6 +1018,9 @@ func (c *Config) AddConnection(environmentName, name, connType string, creds map
 	env, exists := c.Environments[environmentName]
 	if !exists {
 		return fmt.Errorf("environment '%s' does not exist", environmentName)
+	}
+	if err := validateExternalVaultCredential(connType, creds); err != nil {
+		return err
 	}
 	if err := validateMaxConcurrentAssetsCredential(creds); err != nil {
 		return err
@@ -938,6 +1092,13 @@ func (c *Config) AddConnection(environmentName, name, connType string, creds map
 		}
 		conn.Name = name
 		env.Connections.ADLS = append(env.Connections.ADLS, conn)
+	case "azure_blob":
+		var conn AzureBlobConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.AzureBlob = append(env.Connections.AzureBlob, conn)
 	case "synapse":
 		var conn SynapseConnection
 		if err := mapstructure.Decode(creds, &conn); err != nil {
@@ -1994,6 +2155,118 @@ func (c *Config) AddConnection(environmentName, name, connType string, creds map
 		}
 		conn.Name = name
 		env.Connections.Odoo = append(env.Connections.Odoo, conn)
+	case "privatus":
+		var conn PrivatusConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Privatus = append(env.Connections.Privatus, conn)
+	case "peeringdb":
+		var conn PeeringDBConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.PeeringDB = append(env.Connections.PeeringDB, conn)
+	case "brevo":
+		var conn BrevoConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Brevo = append(env.Connections.Brevo, conn)
+	case "vitally":
+		var conn VitallyConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Vitally = append(env.Connections.Vitally, conn)
+	case "gong":
+		var conn GongConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Gong = append(env.Connections.Gong, conn)
+	case "outreach":
+		var conn OutreachConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Outreach = append(env.Connections.Outreach, conn)
+	case "confluence":
+		var conn ConfluenceConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Confluence = append(env.Connections.Confluence, conn)
+	case "sageintacct":
+		var conn SageIntacctConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.SageIntacct = append(env.Connections.SageIntacct, conn)
+	case "avalara":
+		var conn AvalaraConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Avalara = append(env.Connections.Avalara, conn)
+	case "11x":
+		var conn ElevenXConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.ElevenX = append(env.Connections.ElevenX, conn)
+	case "pitchapi":
+		var conn PitchAPIConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.PitchAPI = append(env.Connections.PitchAPI, conn)
+	case "breezyhr":
+		var conn BreezyHRConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.BreezyHR = append(env.Connections.BreezyHR, conn)
+	case "couchbase":
+		var conn CouchbaseConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Couchbase = append(env.Connections.Couchbase, conn)
+	case "cursor":
+		var conn CursorConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Cursor = append(env.Connections.Cursor, conn)
+	case "allium":
+		var conn AlliumConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Allium = append(env.Connections.Allium, conn)
+	case "socrata":
+		var conn SocrataConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Socrata = append(env.Connections.Socrata, conn)
 	default:
 		return fmt.Errorf("unsupported connection type: %s", connType)
 	}
@@ -2004,6 +2277,8 @@ func (c *Config) AddConnection(environmentName, name, connType string, creds map
 		c.SelectedEnvironment = &env
 		c.SelectedEnvironment.Connections.buildConnectionKeyMap()
 	}
+
+	c.markRewritten(environmentName, connType, name)
 
 	return nil
 }
@@ -2088,6 +2363,8 @@ func (c *Config) DeleteConnection(environmentName, connectionName string) error 
 		env.Connections.Databricks = removeConnection(env.Connections.Databricks, connectionName)
 	case "adls":
 		env.Connections.ADLS = removeConnection(env.Connections.ADLS, connectionName)
+	case "azure_blob":
+		env.Connections.AzureBlob = removeConnection(env.Connections.AzureBlob, connectionName)
 	case "mongo":
 		env.Connections.Mongo = removeConnection(env.Connections.Mongo, connectionName)
 	case "cassandra":
@@ -2402,6 +2679,40 @@ func (c *Config) DeleteConnection(environmentName, connectionName string) error 
 		env.Connections.Dune = removeConnection(env.Connections.Dune, connectionName)
 	case "odoo":
 		env.Connections.Odoo = removeConnection(env.Connections.Odoo, connectionName)
+	case "privatus":
+		env.Connections.Privatus = removeConnection(env.Connections.Privatus, connectionName)
+	case "peeringdb":
+		env.Connections.PeeringDB = removeConnection(env.Connections.PeeringDB, connectionName)
+	case "brevo":
+		env.Connections.Brevo = removeConnection(env.Connections.Brevo, connectionName)
+	case "vitally":
+		env.Connections.Vitally = removeConnection(env.Connections.Vitally, connectionName)
+	case "gong":
+		env.Connections.Gong = removeConnection(env.Connections.Gong, connectionName)
+	case "outreach":
+		env.Connections.Outreach = removeConnection(env.Connections.Outreach, connectionName)
+	case "confluence":
+		env.Connections.Confluence = removeConnection(env.Connections.Confluence, connectionName)
+	case "sageintacct":
+		env.Connections.SageIntacct = removeConnection(env.Connections.SageIntacct, connectionName)
+	case "avalara":
+		env.Connections.Avalara = removeConnection(env.Connections.Avalara, connectionName)
+	case "11x":
+		env.Connections.ElevenX = removeConnection(env.Connections.ElevenX, connectionName)
+	case "pitchapi":
+		env.Connections.PitchAPI = removeConnection(env.Connections.PitchAPI, connectionName)
+	case "breezyhr":
+		env.Connections.BreezyHR = removeConnection(env.Connections.BreezyHR, connectionName)
+	case "couchbase":
+		env.Connections.Couchbase = removeConnection(env.Connections.Couchbase, connectionName)
+	case "cursor":
+		env.Connections.Cursor = removeConnection(env.Connections.Cursor, connectionName)
+	case "allium":
+		env.Connections.Allium = removeConnection(env.Connections.Allium, connectionName)
+	case "socrata":
+		env.Connections.Socrata = removeConnection(env.Connections.Socrata, connectionName)
+	case "revenuecat":
+		env.Connections.RevenueCat = removeConnection(env.Connections.RevenueCat, connectionName)
 	default:
 		return fmt.Errorf("unsupported connection type: %s", connType)
 	}
@@ -2513,6 +2824,7 @@ func (c *Connections) MergeFrom(source *Connections) error {
 	mergeConnectionList(&c.MsSQL, source.MsSQL)
 	mergeConnectionList(&c.Databricks, source.Databricks)
 	mergeConnectionList(&c.ADLS, source.ADLS)
+	mergeConnectionList(&c.AzureBlob, source.AzureBlob)
 	mergeConnectionList(&c.Synapse, source.Synapse)
 	mergeConnectionList(&c.Fabric, source.Fabric)
 	mergeConnectionList(&c.OneLake, source.OneLake)
@@ -2670,6 +2982,18 @@ func (c *Connections) MergeFrom(source *Connections) error {
 	mergeConnectionList(&c.Typeform, source.Typeform)
 	mergeConnectionList(&c.Dune, source.Dune)
 	mergeConnectionList(&c.Odoo, source.Odoo)
+	mergeConnectionList(&c.Privatus, source.Privatus)
+	mergeConnectionList(&c.PeeringDB, source.PeeringDB)
+	mergeConnectionList(&c.BreezyHR, source.BreezyHR)
+	mergeConnectionList(&c.Brevo, source.Brevo)
+	mergeConnectionList(&c.Vitally, source.Vitally)
+	mergeConnectionList(&c.Gong, source.Gong)
+	mergeConnectionList(&c.Outreach, source.Outreach)
+	mergeConnectionList(&c.Confluence, source.Confluence)
+	mergeConnectionList(&c.SageIntacct, source.SageIntacct)
+	mergeConnectionList(&c.Avalara, source.Avalara)
+	mergeConnectionList(&c.ElevenX, source.ElevenX)
+	mergeConnectionList(&c.PitchAPI, source.PitchAPI)
 	c.buildConnectionKeyMap()
 	return nil
 }
@@ -2750,6 +3074,7 @@ func (c *Config) UpdateEnvironment(oldName, newName, schemaPrefix string) error 
 		c.Environments[newName] = env
 		// Remove old name
 		delete(c.Environments, oldName)
+		c.renameEnvironmentEdits(oldName, newName)
 
 		// Update selected environment if it was the one being renamed
 		if c.SelectedEnvironmentName == oldName {
@@ -2865,6 +3190,7 @@ func (c *Config) CloneEnvironment(sourceName, targetName, schemaPrefix string) e
 	}
 
 	c.Environments[targetName] = targetEnv
+	c.copyEnvironmentEdits(sourceName, targetName)
 
 	return nil
 }

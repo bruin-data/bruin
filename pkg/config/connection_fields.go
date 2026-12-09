@@ -135,7 +135,7 @@ func filledFields(v reflect.Value) []string {
 }
 
 // extractFields reads the exported fields of a connection struct, skipping the
-// "name" field and non-primitive types (slices, maps, nested structs, complex
+// "name" and vault link fields and non-primitive types (slices, maps, nested structs, complex
 // pointer types).
 func extractFields(t reflect.Type) []ConnectionFieldDef {
 	fields := make([]ConnectionFieldDef, 0, t.NumField())
@@ -165,7 +165,8 @@ func extractFields(t reflect.Type) []ConnectionFieldDef {
 		if idx := strings.Index(msTag, ","); idx > 0 {
 			msTag = msTag[:idx]
 		}
-		if msTag == "name" {
+		// A link is added with --credentials or in the file: the form would fill the item's settings with defaults.
+		if msTag == "name" || msTag == externalVaultKey {
 			continue
 		}
 

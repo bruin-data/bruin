@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -23,6 +24,8 @@ func expectNotContains(t *testing.T, got, unwanted string) {
 		t.Fatalf("expected SQL NOT to contain %q\nSQL: %s", unwanted, got)
 	}
 }
+
+const paidFilter = "status = 'paid'"
 
 func minimalEngine(t *testing.T, m *Model) *Engine {
 	t.Helper()
@@ -64,6 +67,11 @@ func richTestModel() *Model {
 			{Name: "completed_revenue", Expression: "sum(amount)", Filter: "status = 'completed'"},
 			{Name: "completed_count", Expression: "count(*)", Filter: "status = 'completed'"},
 			{Name: "completed_distinct_orders", Expression: "count(distinct order_id)", Filter: "status = 'completed'"},
+			{Name: "all_completed", Expression: "bool_and(is_paid)", Filter: "status = 'completed'"},
+			{Name: "oreilly_revenue", Expression: "sum(CASE WHEN category = $$O'Reilly$$ THEN amount ELSE 0 END)", Filter: "status = 'completed'"},
+			// Viewer values end up in literals like these; their text is never SQL.
+			{Name: "quoted_revenue", Expression: "sum(CASE WHEN category = 'Pro Max (2024), sum(x' THEN amount END) -- note", Filter: "status = 'completed'"},
+			{Name: "distinct_paren", Expression: "count(distinct(order_id));", Filter: "status = 'completed'"},
 			{Name: "profit", Expression: "{revenue} - {cost}"},
 			{Name: "avg_order_value", Expression: "{revenue} / {order_count}"},
 			{Name: "profit_margin", Expression: "{profit} / {revenue}"},
@@ -171,6 +179,33 @@ notes:
 	}
 }
 
+func TestQueryJSON_AcceptsShorthandRefs(t *testing.T) {
+	t.Parallel()
+
+	body := `{
+  "dimensions": ["order_date:month", {"name": "region"}],
+  "metrics": ["revenue"],
+  "sort": ["revenue:desc", {"name": "region", "direction": "asc"}]
+}`
+	var q Query
+	if err := json.Unmarshal([]byte(body), &q); err != nil {
+		t.Fatalf("unmarshal query: %v", err)
+	}
+
+	wantDims := []DimensionRef{{Name: "order_date", Granularity: "month"}, {Name: "region"}}
+	wantSort := []SortSpec{{Name: "revenue", Direction: "desc"}, {Name: "region", Direction: "asc"}}
+	if !reflect.DeepEqual(q.Dimensions, wantDims) {
+		t.Fatalf("dimensions = %+v, want %+v", q.Dimensions, wantDims)
+	}
+	if !reflect.DeepEqual(q.Sort, wantSort) {
+		t.Fatalf("sort = %+v, want %+v", q.Sort, wantSort)
+	}
+
+	if err := json.Unmarshal([]byte(`{"sort": ["revenue:sideways"]}`), &q); err == nil {
+		t.Fatal("expected an invalid sort direction to be rejected")
+	}
+}
+
 func TestLoadDirPartial_ReportsParseErrorsByFile(t *testing.T) {
 	t.Parallel()
 
@@ -217,6 +252,52 @@ func TestLoadFile_DefaultsModelSchemaToV1(t *testing.T) {
 	}
 	if model.Schema != "v1" {
 		t.Fatalf("expected default schema v1, got %q", model.Schema)
+	}
+}
+
+func TestLoadFile_ParsesAndMarshalsDomain(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "signups.yml")
+	if err := os.WriteFile(path, []byte("name: signups\ndomain: growth\nsource:\n  table: signups\n"), 0o644); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+
+	model, err := LoadFile(path)
+	if err != nil {
+		t.Fatalf("load model with domain: %v", err)
+	}
+	if model.Domain != "growth" {
+		t.Fatalf("expected domain growth, got %q", model.Domain)
+	}
+	encoded, err := json.Marshal(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `"domain":"growth"`) {
+		t.Fatalf("expected domain in JSON, got %s", encoded)
+	}
+
+	model.Domain = ""
+	encoded, err = json.Marshal(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), `"domain"`) {
+		t.Fatalf("expected empty domain to be omitted, got %s", encoded)
+	}
+}
+
+func TestLoadFile_RejectsNonStringDomain(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "signups.yml")
+	if err := os.WriteFile(path, []byte("name: signups\ndomain: [growth]\nsource:\n  table: signups\n"), 0o644); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+
+	if _, err := LoadFile(path); err == nil || !strings.Contains(err.Error(), "schema validation failed") {
+		t.Fatalf("expected schema validation error for non-string domain, got %v", err)
 	}
 }
 
@@ -378,6 +459,7 @@ func TestSourceRelation_QuotesUnsafeAliases(t *testing.T) {
 		want  string
 	}{
 		{alias: "orders", want: "(select 1 as id\n) AS orders"},
+		{alias: "day", want: "(select 1 as id\n) AS day"},
 		{alias: "order-items", want: "(select 1 as id\n) AS \"order-items\""},
 		{alias: "sales model", want: "(select 1 as id\n) AS \"sales model\""},
 		{alias: "order", want: "(select 1 as id\n) AS \"order\""},
@@ -754,6 +836,26 @@ func TestGenerateSQL_Cases(t *testing.T) {
 			query: Query{Dimensions: []DimensionRef{{Name: "country"}}, Metrics: []string{"completed_distinct_orders"}},
 			must:  []string{"count(DISTINCT CASE WHEN status = 'completed' THEN order_id ELSE NULL END) AS completed_distinct_orders"},
 		},
+		{
+			name:  "filter works with any aggregate function",
+			query: Query{Dimensions: []DimensionRef{{Name: "country"}}, Metrics: []string{"all_completed"}},
+			must:  []string{"bool_and(CASE WHEN status = 'completed' THEN is_paid ELSE NULL END) AS all_completed"},
+		},
+		{
+			name:  "filter keeps dollar-quoted strings intact",
+			query: Query{Dimensions: []DimensionRef{{Name: "country"}}, Metrics: []string{"oreilly_revenue"}},
+			must:  []string{"sum(CASE WHEN status = 'completed' THEN CASE WHEN category = $$O'Reilly$$ THEN amount ELSE 0 END ELSE NULL END) AS oreilly_revenue"},
+		},
+		{
+			name:  "filter ignores parentheses, commas, aggregates, and comments in quoted text",
+			query: Query{Dimensions: []DimensionRef{{Name: "country"}}, Metrics: []string{"quoted_revenue"}},
+			must:  []string{"sum(CASE WHEN status = 'completed' THEN CASE WHEN category = 'Pro Max (2024), sum(x' THEN amount END ELSE NULL END) AS quoted_revenue"},
+		},
+		{
+			name:  "filter keeps DISTINCT written as a call",
+			query: Query{Dimensions: []DimensionRef{{Name: "country"}}, Metrics: []string{"distinct_paren"}},
+			must:  []string{"count(DISTINCT CASE WHEN status = 'completed' THEN (order_id) ELSE NULL END) AS distinct_paren"},
+		},
 
 		// --- derived metrics ---
 		{
@@ -837,7 +939,7 @@ func TestGenerateSQL_Cases(t *testing.T) {
 				Metrics: []string{"revenue"},
 				Filters: []Filter{{Dimension: "status", Operator: "not_equals", Value: "cancelled"}},
 			},
-			must: []string{"WHERE status != 'cancelled'"},
+			must: []string{"WHERE (status != 'cancelled' OR status IS NULL)"},
 		},
 		{
 			name: "filter gte",
@@ -861,7 +963,57 @@ func TestGenerateSQL_Cases(t *testing.T) {
 				Metrics: []string{"revenue"},
 				Filters: []Filter{{Dimension: "status", Operator: "not_in", Value: []string{"cancelled"}}},
 			},
-			must: []string{"WHERE status NOT IN ('cancelled')"},
+			must: []string{"WHERE (status NOT IN ('cancelled') OR status IS NULL)"},
+		},
+		{
+			name: "filter in list with null",
+			query: Query{
+				Metrics: []string{"revenue"},
+				Filters: []Filter{{Dimension: "status", Operator: "in", Value: []interface{}{"shipped", nil}}},
+			},
+			must: []string{"WHERE (status IN ('shipped') OR status IS NULL)"},
+		},
+		{
+			name: "filter not_in list with null",
+			query: Query{
+				Metrics: []string{"revenue"},
+				Filters: []Filter{{Dimension: "status", Operator: "not_in", Value: []interface{}{"cancelled", nil}}},
+			},
+			must: []string{"WHERE (status NOT IN ('cancelled') AND status IS NOT NULL)"},
+		},
+		{
+			name: "filter in only null",
+			query: Query{
+				Metrics: []string{"revenue"},
+				Filters: []Filter{{Dimension: "status", Operator: "in", Value: []interface{}{nil}}},
+			},
+			must: []string{"WHERE status IS NULL"},
+		},
+		{
+			name: "filter not_in only null",
+			query: Query{
+				Metrics: []string{"revenue"},
+				Filters: []Filter{{Dimension: "status", Operator: "not_in", Value: []interface{}{nil}}},
+			},
+			must: []string{"WHERE status IS NOT NULL"},
+		},
+		{
+			name: "filter in empty list does not select nulls",
+			query: Query{
+				Metrics: []string{"revenue"},
+				Filters: []Filter{{Dimension: "status", Operator: "in", Value: []interface{}{}}},
+			},
+			must:    []string{"WHERE status IN ()"},
+			mustNot: []string{"IS NULL"},
+		},
+		{
+			name: "filter in string null is a literal",
+			query: Query{
+				Metrics: []string{"revenue"},
+				Filters: []Filter{{Dimension: "status", Operator: "in", Value: []interface{}{"shipped", "null"}}},
+			},
+			must:    []string{"WHERE status IN ('shipped', 'null')"},
+			mustNot: []string{"IS NULL"},
 		},
 		{
 			name: "filter between number range",
@@ -1195,6 +1347,35 @@ func TestGenerateSQL_QueryErrors(t *testing.T) {
 
 // --- model-level validation errors ---
 
+// A filter can only go inside one aggregate call; anything else must be a
+// derived metric over a filtered base metric.
+func TestNewEngine_FilteredMetricMustBeOneAggregate(t *testing.T) {
+	t.Parallel()
+
+	for _, expr := range []string{
+		"round(sum(x), 2)",
+		"sum(x) - sum(y)",
+		"x * 2",
+		"sum(x) OVER ()",
+		"count(*) FILTER (WHERE x > 0)",
+		"string_agg(x, ', ')",
+		"corr(x, y)",
+		"array_agg(x ORDER BY y)",
+		"array_agg(x IGNORE NULLS)",
+		"count()",
+		"sum(CASE WHEN r = '(' THEN x END",
+	} {
+		_, err := NewEngine(&Model{
+			Name:    "m",
+			Source:  Source{Table: "t"},
+			Metrics: []Metric{{Name: "bad", Expression: expr, Filter: paidFilter}},
+		})
+		if err == nil || !strings.Contains(err.Error(), `metric "bad": a metric with filter must be one aggregate call with one argument`) {
+			t.Errorf("%s: want single aggregate error, got %v", expr, err)
+		}
+	}
+}
+
 func TestNewEngine_ValidationErrors(t *testing.T) {
 	t.Parallel()
 
@@ -1280,6 +1461,18 @@ func TestNewEngine_ValidationErrors(t *testing.T) {
 				},
 			},
 			want: "duplicate name: shared",
+		},
+		{
+			name: "filter on derived metric",
+			model: Model{
+				Name:   "m",
+				Source: Source{Table: "t"},
+				Metrics: []Metric{
+					{Name: "revenue", Expression: "sum(x)"},
+					{Name: "bad", Expression: "round({revenue}, 2)", Filter: paidFilter},
+				},
+			},
+			want: `metric "bad": filter is not supported on derived metrics`,
 		},
 		{
 			name: "metric without expression",
@@ -1497,7 +1690,25 @@ func TestFilterOnCalculatedDimension(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expectContains(t, sql, "WHERE customer_order_number = 1 = TRUE")
+	expectContains(t, sql, "WHERE (customer_order_number = 1) = TRUE")
+
+	// Null checks must apply to the whole expression, not bind inside it.
+	m.Dimensions = append(m.Dimensions, Dimension{Name: "inactive", Type: "boolean", Expression: "NOT active"})
+	engine = minimalEngine(t, m)
+	for _, tc := range []struct {
+		filter Filter
+		want   string
+	}{
+		{Filter{Dimension: "inactive", Operator: "in", Value: []interface{}{nil}}, "WHERE (NOT active) IS NULL"},
+		{Filter{Dimension: "inactive", Operator: "not_equals", Value: true}, "WHERE ((NOT active) != TRUE OR (NOT active) IS NULL)"},
+		{Filter{Dimension: "inactive", Operator: "is_null"}, "WHERE (NOT active) IS NULL"},
+	} {
+		sql, err := engine.GenerateSQL(&Query{Metrics: []string{"n"}, Filters: []Filter{tc.filter}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		expectContains(t, sql, tc.want)
+	}
 }
 
 func TestJinjaTemplateDelimitersPassThrough(t *testing.T) {
@@ -1677,6 +1888,14 @@ func TestStructuredFilterValidationRejectsInvalidOperatorAndValue(t *testing.T) 
 				Filters: []Filter{{Dimension: "order_date", Operator: "between", Value: []interface{}{"2025-01-01"}}},
 			},
 			want: "invalid between filter value",
+		},
+		{
+			name: "null scalar value",
+			query: Query{
+				Metrics: []string{"revenue"},
+				Filters: []Filter{{Dimension: "country", Operator: "not_equals", Value: nil}},
+			},
+			want: "use is_null or is_not_null",
 		},
 	}
 
@@ -1895,6 +2114,45 @@ func TestJoinGraphJoinsReachableDimension(t *testing.T) {
 	expectContains(t, sql, "FROM (SELECT * FROM orders) base")
 	expectContains(t, sql, "LEFT JOIN (SELECT * FROM customers) customers ON base.customer_id = customers.customer_id")
 	expectContains(t, sql, "GROUP BY 1")
+}
+
+func TestJoinGraphKeepsDatePartsBare(t *testing.T) {
+	t.Parallel()
+
+	orders := &Model{
+		Name:   "orders",
+		Source: Source{Table: "orders"},
+		Joins:  []Join{{Name: "customers", Relationship: "many_to_one", ForeignKey: "customer_id"}},
+		Dimensions: []Dimension{{Name: "created_at", Type: "time", Granularities: map[string]string{
+			"day":  "timestamp_trunc(created_at, DAY)",
+			"week": "date_trunc(created_at, WEEK(MONDAY))",
+		}}, {Name: "dow", Type: "number", Expression: "extract(DOW FROM created_at)"}, {Name: "day", Type: "number"}},
+		Metrics: []Metric{{Name: "revenue", Expression: "sum(order_total)"}},
+	}
+	customers := &Model{
+		Name:       "customers",
+		Source:     Source{Table: "customers"},
+		PrimaryKey: "customer_id",
+		Dimensions: []Dimension{{Name: "region", Type: "string"}},
+	}
+	engine, err := NewEngineWithModels(orders, map[string]*Model{"orders": orders, "customers": customers})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql, err := engine.GenerateSQL(&Query{
+		Dimensions: []DimensionRef{
+			{Name: "created_at", Granularity: "day"}, {Name: "created_at", Granularity: "week"}, {Name: "dow"}, {Name: "day"},
+		},
+		Metrics: []string{"revenue"},
+		Filters: []Filter{{Expression: "{customers.region} = 'EU'"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectContains(t, sql, "timestamp_trunc(base.created_at, DAY)")
+	expectContains(t, sql, "date_trunc(base.created_at, WEEK(MONDAY))")
+	expectContains(t, sql, "extract(DOW FROM base.created_at)")
+	expectContains(t, sql, "base.day AS day")
 }
 
 func TestJoinGraphRejectsMissingTargetKeyAndPrimaryKey(t *testing.T) {
@@ -2661,4 +2919,372 @@ func TestGenerateGrandTotalSQLHelperDoesNotHideJoinedDimension(t *testing.T) {
 	expectContains(t, sql, "LEFT JOIN")
 	expectContains(t, sql, "WHERE customers.country = 'US'")
 	expectContains(t, sql, "COUNT(*) AS __grand_total_row_count_")
+}
+
+// Quoted text and comments are never SQL: viewer values rendered into
+// literals stay inside them, and SQL after them still expands.
+func TestQuotedTextIsNeverSQL(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		dialect, expr, filter, where string
+		want                         []string
+	}{
+		{
+			"", "count(CASE WHEN note = '{rev}' THEN 1 END)", "", "note <> '{rev}'",
+			[]string{"count(CASE WHEN note = '{rev}' THEN 1 END) AS x", "WHERE note <> '{rev}'"},
+		},
+		{
+			"bigquery", `sum(CASE WHEN note = 'O\'Brien), sum(1' THEN amount END)`, paidFilter, "",
+			[]string{`sum(CASE WHEN status = 'paid' THEN CASE WHEN note = 'O\'Brien), sum(1' THEN amount END ELSE NULL END) AS x`},
+		},
+		{
+			"bigquery", `count(CASE WHEN note = 'O\'Brien' THEN 1 END) / {rev}`, "", `note <> 'O\'Brien' AND sum(amount) > 0`,
+			[]string{`count(CASE WHEN note = 'O\'Brien' THEN 1 END) / NULLIF(sum(amount), 0) AS x`, `HAVING note <> 'O\'Brien' AND sum(amount) > 0`},
+		},
+		{
+			"postgres", `count(CASE WHEN p = 'C:\' AND note = '{zzz}' THEN 1 END)`, paidFilter, "",
+			[]string{`note = '{zzz}' THEN 1 END ELSE NULL END) AS x`},
+		},
+		{
+			"postgres", `CASE WHEN p = 'C:\' THEN {rev} END`, "", "",
+			[]string{`CASE WHEN p = 'C:\' THEN sum(amount) END AS x`},
+		},
+		{
+			"", "sum(\n  amount -- gross\n)", "status = 'paid' -- only paid", "",
+			[]string{"sum(CASE WHEN status = 'paid' -- only paid\n THEN amount -- gross\n ELSE NULL END) AS x"},
+		},
+		{
+			"", "sum(amt$usd$x)", paidFilter, "a$b$c = 1 AND {note} = 'x'",
+			[]string{"sum(CASE WHEN status = 'paid' THEN amt$usd$x ELSE NULL END) AS x", "a$b$c = 1 AND note = 'x'"},
+		},
+		{
+			"", "max(a$b$c) + {rev}", "", "",
+			[]string{"max(a$b$c) + sum(amount) AS x"},
+		},
+	}
+	for _, tc := range cases {
+		engine := minimalEngine(t, &Model{
+			Name:       "m",
+			Source:     Source{Table: "t"},
+			Dimensions: []Dimension{{Name: "note", Type: "string"}},
+			Metrics:    []Metric{{Name: "rev", Expression: "sum(amount)"}, {Name: "x", Expression: tc.expr, Filter: tc.filter}},
+		})
+		engine.Dialect = tc.dialect
+		q := &Query{Metrics: []string{"x"}}
+		if tc.where != "" {
+			q.Filters = []Filter{{Expression: tc.where}}
+		}
+		sql, err := engine.GenerateSQL(q)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.expr, err)
+		}
+		for _, want := range tc.want {
+			expectContains(t, sql, want)
+		}
+	}
+}
+
+// A ref hidden at load (no dialect) can reveal a cycle once Dialect is set.
+func TestGenerateSQL_CycleRevealedByDialect(t *testing.T) {
+	t.Parallel()
+
+	engine := minimalEngine(t, &Model{
+		Name:       "m",
+		Source:     Source{Table: "t"},
+		Dimensions: []Dimension{{Name: "d", Type: "time"}},
+		Metrics: []Metric{
+			{Name: "x", Expression: `CASE WHEN p = 'C:\' THEN {x} END`},
+			{Name: "w", Expression: "{x}", Window: &Window{Type: "running_total", OrderBy: "d"}},
+		},
+	})
+	engine.Dialect = "duckdb"
+	_, err := engine.GenerateSQL(&Query{Metrics: []string{"w"}, Dimensions: []DimensionRef{{Name: "d"}}})
+	if err == nil || !strings.Contains(err.Error(), "circular dependency") {
+		t.Fatalf("want circular dependency error, got %v", err)
+	}
+}
+
+func TestFilterValueBackslashStaysInString(t *testing.T) {
+	t.Parallel()
+
+	engine := minimalEngine(t, &Model{
+		Name:       "m",
+		Source:     Source{Table: "t"},
+		Dimensions: []Dimension{{Name: "note", Type: "string"}},
+		Metrics:    []Metric{{Name: "n", Expression: "count(*)"}},
+	})
+	for dialect, want := range map[string]string{
+		"snowflake": `note = '\\'' OR 1=1 --'`,
+		"":          `note = '\'' OR 1=1 --'`,
+		"duckdb":    `note = '\'' OR 1=1 --'`,
+		"bigquery":  `note = "\\' OR 1=1 --"`,
+	} {
+		engine.Dialect = dialect
+		sql, err := engine.GenerateSQL(&Query{
+			Metrics: []string{"n"},
+			Filters: []Filter{{Dimension: "note", Operator: "equals", Value: `\' OR 1=1 --`}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		expectContains(t, sql, want)
+	}
+}
+
+func TestGenerateSeriesSQL(t *testing.T) {
+	t.Parallel()
+
+	e := minimalEngine(t, richTestModel())
+	day := DimensionRef{Name: "order_date", Granularity: "day"}
+	q := &Query{
+		Dimensions: []DimensionRef{{Name: "country"}},
+		Metrics:    []string{"revenue"},
+		Filters:    []Filter{{Dimension: "status", Operator: "equals", Value: "completed"}, {Expression: "sum(amount) > 100"}},
+		Sort:       []SortSpec{{Name: "revenue", Direction: "desc"}}, Limit: 10,
+	}
+	rows, err := e.GenerateSeriesSQL(q, day, []string{"order_count"}, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Points cover only the rows the table shows; its HAVING filter and limit pick
+	// them, and applied per day they would drop points.
+	perDay, shownRows := splitShownGrandTotal(t, rows)
+	expectContains(t, shownRows, "HAVING sum(amount) > 100")
+	expectContains(t, shownRows, "LIMIT 10")
+	expectContains(t, perDay, "WHERE status = 'completed' GROUP BY 1, 2")
+	expectContains(t, perDay, ") grand_total) points WHERE order_date IS NOT NULL ORDER BY order_date")
+	for _, unwanted := range []string{"HAVING", "> 100", "LIMIT", "ROW_NUMBER"} {
+		expectNotContains(t, perDay, unwanted)
+	}
+	// Without a limit or HAVING filter every row is shown, so nothing is joined.
+	all, err := e.GenerateSeriesSQL(&Query{Dimensions: q.Dimensions, Metrics: q.Metrics}, day, []string{"order_count"}, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectNotContains(t, all, "INNER JOIN")
+	// A limit keeps each row's last points in SQL.
+	last, err := e.GenerateSeriesSQL(q, day, []string{"order_count"}, 30, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectContains(t, last, "SELECT country, order_date, order_count FROM (SELECT points.*, CASE WHEN order_count IS NOT NULL THEN ROW_NUMBER() OVER (PARTITION BY country ORDER BY CASE WHEN order_count IS NULL THEN 1 ELSE 0 END, order_date DESC) END AS __series_rank_0 FROM (")
+	expectContains(t, last, ") ranked WHERE __series_rank_0 <= 30 ORDER BY order_date")
+	// Each metric skips its own NULL points.
+	two, err := e.GenerateSeriesSQL(q, day, []string{"order_count", "revenue"}, 30, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectContains(t, two, "CASE WHEN revenue IS NOT NULL THEN ROW_NUMBER() OVER (PARTITION BY country ORDER BY CASE WHEN revenue IS NULL THEN 1 ELSE 0 END, order_date DESC) END AS __series_rank_1")
+	expectContains(t, two, "WHERE __series_rank_0 <= 30 OR __series_rank_1 <= 30")
+	lastTotal, err := e.GenerateSeriesSQL(q, day, []string{"order_count"}, 30, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectContains(t, lastTotal, "ROW_NUMBER() OVER (ORDER BY CASE WHEN order_count IS NULL THEN 1 ELSE 0 END, order_date DESC)")
+	// A daily table's row needs the points before its own day, which it may not show.
+	daily := &Query{Dimensions: []DimensionRef{{Name: "country"}, day}, Metrics: []string{"revenue"}, Limit: 10}
+	window, err := e.GenerateSeriesSQL(daily, day, []string{"order_count"}, 30, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectNotContains(t, window, "ROW_NUMBER")
+	expectNotContains(t, window, "INNER JOIN")
+	// A window metric keys the shown rows by its order_date too, so joining them
+	// would drop the earlier days.
+	running := &Query{Dimensions: []DimensionRef{{Name: "category"}}, Metrics: []string{"running_revenue"}, Limit: 10}
+	history, err := e.GenerateSeriesSQL(running, day, []string{"order_count"}, 30, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectNotContains(t, history, "INNER JOIN")
+	expectContains(t, history, "ROW_NUMBER() OVER (PARTITION BY category ORDER BY CASE WHEN order_count IS NULL THEN 1 ELSE 0 END, order_date DESC)")
+	// The helper rank column steps around a field with the same name.
+	ranked := richTestModel()
+	ranked.Metrics = append(ranked.Metrics, Metric{Name: "__series_rank_0", Expression: "count(*)"})
+	named, err := minimalEngine(t, ranked).GenerateSeriesSQL(q, day, []string{"__series_rank_0"}, 30, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectContains(t, named, "AS __series_rank_0_ FROM (")
+	expectContains(t, named, "WHERE __series_rank_0_ <= 30")
+	// The total row's points cover only the rows the table shows.
+	total, err := e.GenerateSeriesSQL(q, day, []string{"order_count"}, 0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, shown := splitShownGrandTotal(t, total)
+	expectContains(t, shown, "HAVING sum(amount) > 100")
+	expectContains(t, total, "SELECT order_date, order_count FROM (")
+
+	// A weekly table with a daily x would return two order_date columns.
+	weekly := &Query{Dimensions: []DimensionRef{{Name: "order_date", Granularity: "month"}}, Metrics: []string{"revenue"}}
+	if _, err := e.GenerateSeriesSQL(weekly, day, []string{"revenue"}, 0, false); err == nil || !strings.Contains(err.Error(), "both return column order_date") {
+		t.Fatalf("expected a column clash, got %v", err)
+	}
+	// Window metrics would be NULL at every point.
+	if _, err := e.GenerateSeriesSQL(q, day, []string{"running_revenue"}, 0, false); err == nil || !strings.Contains(err.Error(), "window metrics") {
+		t.Fatalf("expected a window metric error, got %v", err)
+	}
+}
+
+func TestGenerateSeriesSQLOrdersByJoinedGranularity(t *testing.T) {
+	t.Parallel()
+
+	customers := &Model{Name: "customers", Source: Source{Table: "customers"}, PrimaryKey: "id", Dimensions: []Dimension{
+		{Name: "signup", Type: "time", Granularities: map[string]string{"month": "date_trunc('month', signup)"}},
+	}}
+	orders := &Model{
+		Name: "orders", Source: Source{Table: "orders"},
+		Joins:      []Join{{Name: "customers", Relationship: "many_to_one", ForeignKey: "customer_id"}},
+		Dimensions: []Dimension{{Name: "status", Type: "string"}},
+		Metrics:    []Metric{{Name: "revenue", Expression: "sum(amount)"}},
+	}
+	e, err := NewEngineWithModels(orders, map[string]*Model{"orders": orders, "customers": customers})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql, err := e.GenerateSeriesSQL(&Query{Dimensions: []DimensionRef{{Name: "status"}}, Metrics: []string{"revenue"}}, DimensionRef{Name: "customers.signup", Granularity: "month"}, []string{"revenue"}, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectContains(t, sql, "AS customers_signup_month")
+	expectContains(t, sql, "ORDER BY customers_signup_month")
+}
+
+func TestAddSeriesSQL(t *testing.T) {
+	t.Parallel()
+
+	e := minimalEngine(t, richTestModel())
+	e.Dialect = "bigquery"
+	day := DimensionRef{Name: "order_date", Granularity: "day"}
+	q := &Query{Dimensions: []DimensionRef{{Name: "country"}}, Metrics: []string{"revenue"}, Sort: []SortSpec{{Name: "revenue", Direction: "desc"}}, Limit: 5}
+	detail, err := e.GenerateSQL(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	series := []Series{{By: day, Metric: "revenue", Limit: 30}, {By: day, Metric: "order_count"}}
+	sql, ok, err := e.AddSeriesSQL(q, detail, series, false)
+	if err != nil || !ok {
+		t.Fatalf("ok=%v err=%v", ok, err)
+	}
+	// Columns sharing an x read one daily grouping.
+	if got := strings.Count(sql, "LEFT JOIN"); got != 1 {
+		t.Fatalf("expected one join, got %d\nSQL: %s", got, sql)
+	}
+	for _, want := range []string{
+		"SELECT __rows.*, __series_join_0.__series_0, __series_join_0.__series_1 FROM (" + detail + ") __rows",
+		"ARRAY_AGG(IF(revenue IS NOT NULL, STRUCT(order_date AS x, CAST(revenue AS FLOAT64) AS y), NULL) IGNORE NULLS ORDER BY order_date DESC LIMIT 30) AS __series_0",
+		"ARRAY_AGG(IF(order_count IS NOT NULL, STRUCT(order_date AS x, CAST(order_count AS FLOAT64) AS y), NULL) IGNORE NULLS ORDER BY order_date DESC) AS __series_1",
+		"GROUP BY country) __series_join_0",
+		"(__rows.country = __series_join_0.country OR (__rows.country IS NULL AND __series_join_0.country IS NULL))",
+		"ORDER BY __rows.revenue DESC, __rows.country ASC",
+	} {
+		expectContains(t, sql, want)
+	}
+
+	total, err := e.GenerateGrandTotalSQL(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sql, ok, err = e.AddSeriesSQL(q, total, series, true); err != nil || !ok {
+		t.Fatalf("ok=%v err=%v", ok, err)
+	}
+	expectContains(t, sql, "FROM ("+total+") __rows LEFT JOIN (SELECT ARRAY_AGG(")
+	expectContains(t, sql, ") __series_join_0 ON TRUE")
+
+	// A window cuts each row's points from its group, so every point is fetched.
+	daily := &Query{Dimensions: []DimensionRef{{Name: "country"}, day}, Metrics: []string{"revenue"}}
+	if _, ok, _ := e.AddSeriesSQL(daily, detail, series, false); ok {
+		t.Fatal("merged a window")
+	}
+	e.Dialect = "duckdb"
+	if sql, ok, err = e.AddSeriesSQL(q, detail, series, false); err != nil || !ok {
+		t.Fatalf("ok=%v err=%v", ok, err)
+	}
+	expectContains(t, sql, "(ARRAY_AGG({'x': order_date, 'y': CAST(revenue AS DOUBLE)} ORDER BY order_date DESC) FILTER (WHERE revenue IS NOT NULL))[1:30] AS __series_0")
+	e.Dialect = "snowflake"
+	if _, ok, _ := e.AddSeriesSQL(q, detail, series, false); ok {
+		t.Fatal("merged on a dialect without lists")
+	}
+	// A DECIMAL x inside a list may not reach the caller, so a number x isn't merged.
+	model := richTestModel()
+	model.Dimensions = append(model.Dimensions, Dimension{Name: "amount", Type: "number"})
+	numeric := minimalEngine(t, model)
+	numeric.Dialect = "duckdb"
+	if _, ok, _ := numeric.AddSeriesSQL(q, detail, []Series{{By: DimensionRef{Name: "amount"}, Metric: "revenue"}}, false); ok {
+		t.Fatal("merged a number x")
+	}
+}
+
+func TestGenerateSQL_ClickHouseFiltersReadColumnsNotAliases(t *testing.T) {
+	t.Parallel()
+
+	// ClickHouse resolves created_at in WHERE to a SELECT alias of that name,
+	// so the inner aliases must not match a column.
+	m := &Model{
+		Name: "events", Source: Source{Table: "events"},
+		Dimensions: []Dimension{
+			{Name: "created_at", Type: "time", Granularities: map[string]string{"week": "toMonday(created_at)"}},
+			{Name: "country", Type: "string"},
+			{Name: "region", Type: "string", Expression: "country"},
+		},
+		Metrics: []Metric{
+			{Name: "event_count", Expression: "count(*)"},
+			{Name: "units", Expression: "sum(CAST(amount AS Nullable(UInt64))) + sum(arrayCount(x -> [x, x][2] > 5, tags))"},
+			{Name: "running", Expression: "{event_count}", Window: &Window{Type: "running_total", OrderBy: "created_at"}},
+		},
+	}
+	e := minimalEngine(t, m)
+	e.Dialect = "clickhouse"
+	sql, err := e.GenerateSQL(&Query{
+		Dimensions: []DimensionRef{{Name: "created_at", Granularity: "week"}},
+		Metrics:    []string{"event_count", "units"},
+		Filters: []Filter{
+			{Dimension: "created_at", Operator: "gte", Value: "2026-08-12"},
+			{Expression: "`created_at` < '2026-08-21' AND {country} = 'US'"},
+		},
+		Sort: []SortSpec{{Name: "created_at"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "SELECT __bruin_c0 AS created_at, __bruin_c1 AS event_count, __bruin_c2 AS units FROM (SELECT toMonday(created_at) AS __bruin_c0, count(*) AS __bruin_c1," +
+		" sum(CAST(amount AS Nullable(UInt64))) + sum(arrayCount(x -> [x, x][2] > 5, tags)) AS __bruin_c2 FROM events" +
+		" WHERE created_at >= '2026-08-12' AND `created_at` < '2026-08-21' AND country = 'US' GROUP BY 1) __bruin_q ORDER BY created_at ASC"
+	if sql != want {
+		t.Fatalf("got  %s\nwant %s", sql, want)
+	}
+
+	week := DimensionRef{Name: "created_at", Granularity: "week"}
+	for _, tc := range []struct {
+		q    *Query
+		want string
+	}{
+		{
+			// Repeated refs share one inner column; ClickHouse rejects one alias on two.
+			&Query{Dimensions: []DimensionRef{{Name: "country"}, {Name: "country"}}, Metrics: []string{"event_count", "event_count"}},
+			"SELECT __bruin_c0 AS country, __bruin_c0 AS country, __bruin_c2 AS event_count, __bruin_c2 AS event_count" +
+				" FROM (SELECT country AS __bruin_c0, country AS __bruin_c0, count(*) AS __bruin_c2, count(*) AS __bruin_c2 FROM events GROUP BY 1, 2) __bruin_q",
+		},
+		{
+			&Query{Dimensions: []DimensionRef{week, {Name: "country"}, week}, Metrics: []string{"running"}},
+			"SELECT base.created_at, base.country, base.created_at, SUM(base.event_count) OVER (ORDER BY base.created_at ROWS UNBOUNDED PRECEDING) AS running" +
+				" FROM (SELECT __bruin_c0 AS created_at, __bruin_c1 AS country, __bruin_c0 AS created_at, __bruin_c3 AS event_count FROM (SELECT toMonday(created_at) AS __bruin_c0," +
+				" country AS __bruin_c1, toMonday(created_at) AS __bruin_c0, count(*) AS __bruin_c3 FROM events GROUP BY 1, 2, 3) __bruin_q) base",
+		},
+		{
+			// A sort field the query doesn't select passes through the wrapper.
+			&Query{Dimensions: []DimensionRef{{Name: "region"}}, Metrics: []string{"event_count"}, Sort: []SortSpec{{Name: "country"}}},
+			"SELECT __bruin_c0 AS region, __bruin_c1 AS event_count FROM (SELECT country AS __bruin_c0, count(*) AS __bruin_c1, country AS country FROM events GROUP BY 1) __bruin_q ORDER BY country ASC",
+		},
+	} {
+		sql, err := e.GenerateSQL(tc.q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sql != tc.want {
+			t.Fatalf("got  %s\nwant %s", sql, tc.want)
+		}
+	}
 }

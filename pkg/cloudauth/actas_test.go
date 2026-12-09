@@ -11,8 +11,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// testActAsExpiry is fixed so that every testActAsSession() call returns the
+// same session; deriving it from time.Now() made comparisons flaky across a
+// second boundary.
+var testActAsExpiry = time.Date(2099, time.January, 1, 0, 0, 0, 0, time.UTC)
+
 func testActAsSession() ActAsSession {
-	return ActAsSession{AgentID: 12, AgentName: "Reporter", Team: "acme", APIURL: DefaultAPIURL, Token: "agent-token", ExpiresAt: time.Now().Add(time.Hour).Truncate(time.Second)}
+	return ActAsSession{AgentID: 12, AgentName: "Reporter", Team: "acme", APIURL: DefaultAPIURL, Token: "agent-token", ExpiresAt: testActAsExpiry}
 }
 
 func TestActAsSessionRoundTrip(t *testing.T) {

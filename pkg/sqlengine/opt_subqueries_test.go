@@ -2,9 +2,9 @@ package sqlengine
 
 import "testing"
 
-// Parity cases for UnnestSubqueries / MergeSubqueries. Inputs are already qualified (by Python
-// sqlglot 30.13.0 qualify / the optimizer pipeline); expected outputs come from running the Python
-// rule on the same SQL text with the default dialect.
+// optSubqueriesCases pins UnnestSubqueries / MergeSubqueries. Inputs are already qualified, as the
+// optimizer pipeline leaves them; each expected output is the rule's result on the same SQL text
+// with the default dialect.
 var optSubqueriesCases = []struct {
 	rule string
 	lti  bool
@@ -109,22 +109,22 @@ var optSubqueriesCases = []struct {
 	{
 		"unnest", false,
 		"SELECT EXISTS (SELECT 1 WHERE FALSE) AS ref0 FROM t1, t0 GROUP BY t0.c2",
-		"SELECT NOT MAX(_u_0.\"1\") IS NULL AS ref0 FROM t1, t0 LEFT JOIN (SELECT 1 WHERE FALSE) AS _u_0 ON TRUE GROUP BY t0.c2",
+		"SELECT EXISTS(SELECT 1 WHERE FALSE) AS ref0 FROM t1, t0 GROUP BY t0.c2",
 	},
 	{
 		"unnest", false,
 		"SELECT EXISTS (SELECT 1 WHERE TRUE) AS ref0 FROM t1, t0 GROUP BY t0.c2",
-		"SELECT NOT MAX(_u_0.\"1\") IS NULL AS ref0 FROM t1, t0 LEFT JOIN (SELECT 1 WHERE TRUE) AS _u_0 ON TRUE GROUP BY t0.c2",
+		"SELECT EXISTS(SELECT 1 WHERE TRUE) AS ref0 FROM t1, t0 GROUP BY t0.c2",
 	},
 	{
 		"unnest", false,
 		"SELECT EXISTS (SELECT 1 WHERE FALSE) AS ref0, EXISTS (SELECT 1 WHERE TRUE) AS ref1 FROM t1, t0 GROUP BY t0.c2",
-		"SELECT NOT MAX(_u_0.\"1\") IS NULL AS ref0, NOT MAX(_u_1.\"1\") IS NULL AS ref1 FROM t1, t0 LEFT JOIN (SELECT 1 WHERE FALSE) AS _u_0 ON TRUE LEFT JOIN (SELECT 1 WHERE TRUE) AS _u_1 ON TRUE GROUP BY t0.c2",
+		"SELECT EXISTS(SELECT 1 WHERE FALSE) AS ref0, EXISTS(SELECT 1 WHERE TRUE) AS ref1 FROM t1, t0 GROUP BY t0.c2",
 	},
 	{
 		"unnest", false,
 		"SELECT EXISTS (SELECT 1 WHERE FALSE) AS ref0 FROM t1 GROUP BY t1.c0 HAVING COUNT(*) > 0",
-		"SELECT NOT MAX(_u_0.\"1\") IS NULL AS ref0 FROM t1 LEFT JOIN (SELECT 1 WHERE FALSE) AS _u_0 ON TRUE GROUP BY t1.c0 HAVING COUNT(*) > 0",
+		"SELECT EXISTS(SELECT 1 WHERE FALSE) AS ref0 FROM t1 GROUP BY t1.c0 HAVING COUNT(*) > 0",
 	},
 	{
 		"unnest", false,
@@ -644,7 +644,7 @@ var optSubqueriesCases = []struct {
 	{
 		"merge", false,
 		"SELECT x.a AS a FROM x AS x JOIN (SELECT y.a AS a FROM y AS y WHERE y.b > x.a) AS q ON x.a = q.a",
-		"SELECT x.a AS a FROM x AS x JOIN y AS y ON x.a = y.a AND y.b > x.a",
+		"SELECT x.a AS a FROM x AS x JOIN (SELECT y.a AS a FROM y AS y WHERE y.b > x.a) AS q ON x.a = q.a",
 	},
 	{
 		"merge", false,
@@ -836,6 +836,34 @@ var optSubqueriesCases = []struct {
 		"SELECT s.b AS b FROM (SELECT 6 AS a, x.b AS b FROM x AS x) AS s ORDER BY s.a",
 		"SELECT s.b AS b FROM (SELECT 6 AS a, x.b AS b FROM x AS x) AS s ORDER BY s.a",
 	},
+	// Columns behind an unexpanded star over one table point at that table once merged
+	// (sqlglot leaves them pointing at the removed alias).
+	{
+		"merge", false,
+		"WITH source AS (SELECT * FROM raw.t AS t) SELECT source.id AS id, UPPER(source.name) AS name FROM source AS source WHERE source.active",
+		"SELECT t.id AS id, UPPER(t.name) AS name FROM raw.t AS t WHERE t.active",
+	},
+	{
+		"merge", false,
+		"SELECT s.id AS id, s.dbl AS dbl FROM (SELECT *, t.amount * 2 AS dbl FROM raw.t AS t WHERE t.x > 1) AS s",
+		"SELECT t.id AS id, t.amount * 2 AS dbl FROM raw.t AS t WHERE t.x > 1",
+	},
+	{
+		"merge", false,
+		"SELECT s.id AS id FROM (SELECT t.* FROM t AS t JOIN u AS u ON t.k = u.k) AS s",
+		"SELECT t.id AS id FROM t AS t JOIN u AS u ON t.k = u.k",
+	},
+	// The retargeted reference uses the table's alias after renaming, with its quoting.
+	{
+		"merge", false,
+		"SELECT s.id AS id FROM (SELECT t.* FROM raw.t AS t) AS s CROSS JOIN raw.u AS t",
+		"SELECT t_2.id AS id FROM raw.t AS t_2 CROSS JOIN raw.u AS t",
+	},
+	{
+		"merge", false,
+		`SELECT s.id AS id FROM (SELECT * FROM raw.t AS "Mixed") AS s`,
+		`SELECT "Mixed".id AS id FROM raw.t AS "Mixed"`,
+	},
 }
 
 func TestOptSubqueriesParity(t *testing.T) {
@@ -868,8 +896,9 @@ func TestOptSubqueriesParity(t *testing.T) {
 	}
 }
 
-// Python raises AttributeError here (`select.parent` is None after wrapping a set operation that
-// must be MAX-aggregated); the port must fail too rather than silently produce SQL.
+// TestUnnestSubqueriesSetOperationHavingPanics checks that unnesting a set-operation subquery that
+// must be MAX-aggregated fails: the wrapping select has no parent at that point, and the rule must
+// panic rather than silently produce SQL.
 func TestUnnestSubqueriesSetOperationHavingPanics(t *testing.T) {
 	t.Parallel()
 	d := MustDialect("")

@@ -118,7 +118,7 @@ environments:
 
 Run `bruin cloud auth status` to check which login you are using. For command options, see the [Cloud command reference](/commands/cloud#authentication).
 
-If you're using a personal token scoped to more than one team, tell the CLI which team to act on with `--team <company_prefix>` (run `bruin cloud teams list` to see the prefixes), or set a default once so you can skip it:
+If you're using a personal token scoped to more than one team, tell the CLI which team to act on with `--team <company_prefix>` (run `bruin cloud teams list` to see the prefixes). To skip the flag, add `team: "acme"` to the `bruin` connection above, or set a default once:
 
 ```bash
 bruin cloud config set-team acme

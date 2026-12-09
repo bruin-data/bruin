@@ -261,9 +261,9 @@ func Render() *cli.Command {
 					applyEnvironmentRefreshRestrictionToAsset(cm.SelectedEnvironment, asset)
 				}
 
-				for _, conn := range cm.SelectedEnvironment.Connections.AthenaConnection {
+				for i, conn := range cm.SelectedEnvironment.Connections.AthenaConnection {
 					if conn.Name == connName {
-						resultsLocation = conn.QueryResultsPath
+						resultsLocation = cm.PreviewOf(&cm.SelectedEnvironment.Connections.AthenaConnection[i]).(*config.AthenaConnection).QueryResultsPath
 						break
 					}
 				}
@@ -291,6 +291,10 @@ func Render() *cli.Command {
 			forAsset, err := renderer.CloneForAsset(runCtx, pl, asset)
 			if err != nil {
 				return err
+			}
+			if err := renderPlatformSettingsForRender(asset, forAsset); err != nil {
+				printError(err, c.String("output"), "Failed to render databricks settings:")
+				return cli.Exit("", 1)
 			}
 			if err := renderAssetHooks(runCtx, pl, asset, forAsset); err != nil {
 				printError(err, c.String("output"), "Failed to render hooks:")
@@ -377,6 +381,13 @@ func Render() *cli.Command {
 	}
 }
 
+// renderPlatformSettingsForRender resolves templated platform settings with the asset's run-time
+// renderer, the same way `bruin run`'s asset mutator does, so they are validated and materialized
+// with their final values.
+func renderPlatformSettingsForRender(asset *pipeline.Asset, renderer jinja.RendererInterface) error {
+	return pipeline.RenderDatabricksConfig(renderer.Render, asset.Name, &asset.Databricks)
+}
+
 func clickHouseClusterForRender(cm *config.Config, pl *pipeline.Pipeline, asset *pipeline.Asset) (string, error) {
 	if cm == nil || cm.SelectedEnvironment == nil || cm.SelectedEnvironment.Connections == nil ||
 		(asset.Type != pipeline.AssetTypeClickHouse && asset.Type != pipeline.AssetTypeClickHouseQuerySensor) {
@@ -386,7 +397,7 @@ func clickHouseClusterForRender(cm *config.Config, pl *pipeline.Pipeline, asset 
 	if err != nil {
 		return "", err
 	}
-	conn, ok := cm.SelectedEnvironment.Connections.GetConnection(connName).(*config.ClickHouseConnection)
+	conn, ok := cm.PreviewOf(cm.SelectedEnvironment.Connections.GetConnection(connName)).(*config.ClickHouseConnection)
 	if !ok {
 		return "", nil
 	}
@@ -403,7 +414,7 @@ func bigQueryAssetForRender(cm *config.Config, pl *pipeline.Pipeline, asset *pip
 	if err != nil {
 		return nil, err
 	}
-	conn, ok := cm.SelectedEnvironment.Connections.GetConnection(connName).(*config.GoogleCloudPlatformConnection)
+	conn, ok := cm.PreviewOf(cm.SelectedEnvironment.Connections.GetConnection(connName)).(*config.GoogleCloudPlatformConnection)
 	if !ok {
 		return asset, nil
 	}

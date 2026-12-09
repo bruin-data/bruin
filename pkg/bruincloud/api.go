@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -141,6 +142,63 @@ func (c *APIClient) ListTeams(ctx context.Context) ([]Team, error) {
 	return resp.Teams, err
 }
 
+// ListTeamRoles returns the roles that can be given in the team, with their permissions.
+func (c *APIClient) ListTeamRoles(ctx context.Context) ([]TeamRole, error) {
+	var resp struct {
+		Roles []TeamRole `json:"roles"`
+	}
+	err := c.doRequest(ctx, http.MethodGet, "/team/roles", nil, &resp)
+	return resp.Roles, err
+}
+
+// ListTeamMembers returns everyone in the team with their role. It needs a personal API token.
+func (c *APIClient) ListTeamMembers(ctx context.Context) ([]TeamMember, error) {
+	var resp struct {
+		Members []TeamMember `json:"members"`
+	}
+	err := c.doRequest(ctx, http.MethodGet, "/team/members", nil, &resp)
+	return resp.Members, err
+}
+
+// AddTeamMembers adds people to the team, like the Add Member form. It needs a personal token with team:member:manage.
+func (c *APIClient) AddTeamMembers(ctx context.Context, body map[string]any) (*AddTeamMembersResult, error) {
+	var resp AddTeamMembersResult
+	if err := c.doRequest(ctx, http.MethodPost, "/team/members", body, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// ListTeamGroups returns the team's groups. It needs a personal token with team:member:manage.
+func (c *APIClient) ListTeamGroups(ctx context.Context) ([]TeamGroup, error) {
+	var resp struct {
+		Groups []TeamGroup `json:"groups"`
+	}
+	err := c.doRequest(ctx, http.MethodGet, "/team/groups", nil, &resp)
+	return resp.Groups, err
+}
+
+// SaveTeamGroup creates a group (id 0) or changes one. Fields left out of changes stay as they are;
+// "role" set to nil takes the group's role away.
+func (c *APIClient) SaveTeamGroup(ctx context.Context, id int, changes map[string]any) (*TeamGroup, error) {
+	var resp struct {
+		Group TeamGroup `json:"group"`
+	}
+	method, path := http.MethodPost, "/team/groups"
+	if id > 0 {
+		method, path = http.MethodPut, fmt.Sprintf("/team/groups/%d", id)
+	}
+	if err := c.doRequest(ctx, method, path, changes, &resp); err != nil {
+		return nil, err
+	}
+	return &resp.Group, nil
+}
+
+// DeleteTeamGroup deletes a group; its members stay in the team.
+func (c *APIClient) DeleteTeamGroup(ctx context.Context, id int) error {
+	return c.doRequest(ctx, http.MethodDelete, fmt.Sprintf("/team/groups/%d", id), nil, nil)
+}
+
 // --- Projects ---
 
 func (c *APIClient) ListProjects(ctx context.Context) ([]Project, error) {
@@ -230,7 +288,7 @@ func (c *APIClient) GetPipelineErrors(ctx context.Context) ([]json.RawMessage, e
 
 // --- Runs ---
 
-func (c *APIClient) ListRuns(ctx context.Context, project, pipeline string, limit, offset int) ([]PipelineRun, error) {
+func (c *APIClient) ListRuns(ctx context.Context, project, pipeline string, limit, offset int, status string) ([]PipelineRun, error) {
 	params := url.Values{}
 	params.Set("project", project)
 	params.Set("name", pipeline)
@@ -240,7 +298,10 @@ func (c *APIClient) ListRuns(ctx context.Context, project, pipeline string, limi
 	if offset > 0 {
 		params.Set("offset", strconv.Itoa(offset))
 	}
-	var runs []PipelineRun
+	if status != "" {
+		params.Set("status", status)
+	}
+	runs := []PipelineRun{}
 	err := c.doRequest(ctx, http.MethodGet, "/pipeline-runs?"+params.Encode(), nil, &runs)
 	return runs, err
 }
@@ -262,14 +323,17 @@ func (c *APIClient) GetRun(ctx context.Context, project, pipeline, runID string)
 
 // TriggerRunOptions holds the optional parameters the trigger endpoint accepts.
 type TriggerRunOptions struct {
-	Assets      []string
-	Downstream  bool
-	FullRefresh bool
-	Split       string
-	ChunkSize   int
-	Variables   map[string]any
-	Note        string
-	Tags        []string
+	Priority       *int
+	RunID          string
+	AssetOverrides map[string]any
+	Assets         []string
+	Downstream     bool
+	FullRefresh    bool
+	Split          string
+	ChunkSize      int
+	Variables      map[string]any
+	Note           string
+	Tags           []string
 }
 
 // encodeRunNote serializes the run note and tags into the single note field the Cloud expects.
@@ -311,6 +375,15 @@ func (c *APIClient) TriggerRun(ctx context.Context, project, pipeline, startDate
 		"pipeline":   pipeline,
 		"start_date": startDate,
 		"end_date":   endDate,
+	}
+	if opts.Priority != nil {
+		body["priority"] = *opts.Priority
+	}
+	if opts.RunID != "" {
+		body["run_id"] = opts.RunID
+	}
+	if len(opts.AssetOverrides) > 0 {
+		body["asset_overrides"] = opts.AssetOverrides
 	}
 	if len(opts.Assets) > 0 {
 		body["assets"] = opts.Assets
@@ -386,7 +459,7 @@ func (c *APIClient) MarkAssetInstancesStatus(ctx context.Context, project, pipel
 }
 
 func (c *APIClient) GetLatestRun(ctx context.Context, project, pipeline string) (*PipelineRun, error) {
-	runs, err := c.ListRuns(ctx, project, pipeline, 1, 0)
+	runs, err := c.ListRuns(ctx, project, pipeline, 1, 0, "")
 	if err != nil {
 		return nil, err
 	}
@@ -516,13 +589,21 @@ func (c *APIClient) GetInstanceParsed(ctx context.Context, project, pipeline, ru
 	return &result.AssetInstance, nil
 }
 
-func (c *APIClient) GetInstanceLogs(ctx context.Context, project, pipeline, runID, stepID string, tryNumber int) (json.RawMessage, error) {
+func (c *APIClient) GetInstanceLogs(ctx context.Context, project, pipeline, runID, stepID string, tryNumber int, options ...LogOptions) (json.RawMessage, error) {
 	body := map[string]any{
 		"project":    project,
 		"pipeline":   pipeline,
 		"run_id":     runID,
 		"step_id":    stepID,
 		"try_number": tryNumber,
+	}
+	if len(options) > 0 {
+		opt := options[0]
+		body["page"], body["page_size"], body["order"] = opt.Page, opt.PageSize, opt.Order
+		if opt.LatestAttempt {
+			delete(body, "try_number")
+			body["latest_attempt"] = true
+		}
 	}
 	var result json.RawMessage
 	err := c.doRequest(ctx, http.MethodPost, "/asset-instance-logs", body, &result)
@@ -798,6 +879,39 @@ func (c *APIClient) ListAgentThreads(ctx context.Context, agentID int, limit, of
 	return resp.Threads, err
 }
 
+// ListAgentQueries pages through every query the team's agents ran that the
+// token can read, newest message first.
+func (c *APIClient) ListAgentQueries(ctx context.Context, opts ListAgentQueriesOptions) (*AgentQueriesPage, error) {
+	params := url.Values{}
+	for key, value := range map[string]int{"agent_id": opts.AgentID, "thread_id": opts.ThreadID, "limit": opts.Limit, "before": opts.Before} {
+		if value > 0 {
+			params.Set(key, strconv.Itoa(value))
+		}
+	}
+	for key, value := range map[string]string{"since": opts.Since, "until": opts.Until} {
+		if value != "" {
+			params.Set(key, value)
+		}
+	}
+	path := "/queries"
+	if len(params) > 0 {
+		path += "?" + params.Encode()
+	}
+	var raw json.RawMessage
+	if err := c.doRequest(ctx, http.MethodGet, path, nil, &raw); err != nil {
+		return nil, err
+	}
+
+	// Decode row cells as json.Number so integers beyond 2^53 keep full precision.
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var page AgentQueriesPage
+	if err := dec.Decode(&page); err != nil {
+		return nil, fmt.Errorf("failed to parse queries: %w", err)
+	}
+	return &page, nil
+}
+
 // UpdateAgentThread renames a thread (title) and/or archives it (archived); the
 // server also unpins an archived thread.
 func (c *APIClient) UpdateAgentThread(ctx context.Context, agentID, threadID int, fields map[string]any) (*AgentThread, error) {
@@ -930,11 +1044,18 @@ func (c *APIClient) ListConnectionSetConnections(ctx context.Context, setID int)
 }
 
 // ConnectionSetInput is one connection in a create/update payload: a name, its
-// type, and its full credentials (the API requires full config, never partial).
+// type, and its full credentials (the API never merges a partial config).
 type ConnectionSetInput struct {
 	Type   string         `json:"type"`
 	Name   string         `json:"name"`
 	Config map[string]any `json:"config"`
+}
+
+// ConnectionSetRetain names a connection already in the set. It carries no
+// config key, which tells the API to keep the stored credentials.
+type ConnectionSetRetain struct {
+	Type string `json:"type"`
+	Name string `json:"name"`
 }
 
 func (c *APIClient) CreateConnectionSet(ctx context.Context, name string, connections []ConnectionSetInput, skipValidation bool) (*ConnectionSet, error) {
@@ -950,9 +1071,16 @@ func (c *APIClient) CreateConnectionSet(ctx context.Context, name string, connec
 	return &result, nil
 }
 
-func (c *APIClient) UpdateConnectionSet(ctx context.Context, setID int, connections []ConnectionSetInput, skipValidation bool) error {
+func (c *APIClient) UpdateConnectionSet(ctx context.Context, setID int, connections []ConnectionSetInput, retained []ConnectionSetRetain, skipValidation bool) error {
+	all := make([]any, 0, len(connections)+len(retained))
+	for _, connection := range connections {
+		all = append(all, connection)
+	}
+	for _, connection := range retained {
+		all = append(all, connection)
+	}
 	body := map[string]any{
-		"connections":     connections,
+		"connections":     all,
 		"skip_validation": skipValidation,
 	}
 	return c.doRequest(ctx, http.MethodPut, fmt.Sprintf("/connection-sets/%d", setID), body, nil)
@@ -1030,22 +1158,33 @@ func (c *APIClient) SetSkillAgents(ctx context.Context, skillID int, agentIDs []
 
 // --- Dashboards ---
 
-func (c *APIClient) ListDashboards(ctx context.Context) ([]Dashboard, error) {
+// ListDashboards lists the dashboards the caller can view. An agent's run sees
+// only its agent's dashboards unless all is set; then it sees every dashboard
+// the person it runs for can view.
+func (c *APIClient) ListDashboards(ctx context.Context, all bool) ([]Dashboard, error) {
 	var resp struct {
 		Dashboards []Dashboard `json:"dashboards"`
 	}
-	err := c.doRequest(ctx, http.MethodGet, "/dashboards", nil, &resp)
+	err := c.doRequest(ctx, http.MethodGet, "/dashboards"+allQuery(all), nil, &resp)
 	return resp.Dashboards, err
 }
 
 // ListDashboardFolders returns the team's dashboard folders, including empty
 // ones (folders with no dashboards, which never surface in the dashboard list).
-func (c *APIClient) ListDashboardFolders(ctx context.Context) ([]DashboardFolder, error) {
+// all counts the same dashboards ListDashboards(all) lists.
+func (c *APIClient) ListDashboardFolders(ctx context.Context, all bool) ([]DashboardFolder, error) {
 	var resp struct {
 		Folders []DashboardFolder `json:"folders"`
 	}
-	err := c.doRequest(ctx, http.MethodGet, "/dashboard-folders", nil, &resp)
+	err := c.doRequest(ctx, http.MethodGet, "/dashboard-folders"+allQuery(all), nil, &resp)
 	return resp.Folders, err
+}
+
+func allQuery(all bool) string {
+	if all {
+		return "?all=1"
+	}
+	return ""
 }
 
 // GetDashboard returns a single dashboard. state selects which definition to
@@ -1501,4 +1640,174 @@ func (c *APIClient) UpdateDataApp(ctx context.Context, id int, fields map[string
 
 func (c *APIClient) DeleteDataApp(ctx context.Context, id int) error {
 	return c.doRequest(ctx, http.MethodDelete, fmt.Sprintf("/data-apps/%d", id), nil, nil)
+}
+
+func (c *APIClient) operationJSON(ctx context.Context, method, path string, input map[string]any) (json.RawMessage, error) {
+	var body any = input
+	if method == http.MethodGet {
+		query := url.Values{}
+		for key, value := range input {
+			if values, ok := value.([]string); ok {
+				for _, value := range values {
+					query.Add(key+"[]", value)
+				}
+			} else if boolean, ok := value.(bool); ok {
+				if boolean {
+					query.Set(key, "1")
+				} else {
+					query.Set(key, "0")
+				}
+			} else {
+				query.Set(key, fmt.Sprint(value))
+			}
+		}
+		if len(query) > 0 {
+			path += "?" + query.Encode()
+		}
+		body = nil
+	}
+	var result json.RawMessage
+	err := c.doRequest(ctx, method, path, body, &result)
+	return result, err
+}
+
+func (c *APIClient) AssetHistory(ctx context.Context, input map[string]any) (json.RawMessage, error) {
+	return c.operationJSON(ctx, http.MethodGet, "/asset-runs", input)
+}
+
+func (c *APIClient) AssetLineage(ctx context.Context, input map[string]any) (json.RawMessage, error) {
+	return c.operationJSON(ctx, http.MethodGet, "/asset-lineage", input)
+}
+
+func (c *APIClient) AssetHealth(ctx context.Context, input map[string]any) (json.RawMessage, error) {
+	return c.operationJSON(ctx, http.MethodGet, "/asset-health", input)
+}
+
+func (c *APIClient) CreateHealthEntry(ctx context.Context, input map[string]any) (json.RawMessage, error) {
+	return c.operationJSON(ctx, http.MethodPost, "/asset-health/manual-entries", input)
+}
+
+func (c *APIClient) DeleteHealthEntry(ctx context.Context, input map[string]any) (json.RawMessage, error) {
+	return c.operationJSON(ctx, http.MethodDelete, "/asset-health/manual-entries", input)
+}
+
+func (c *APIClient) AssetMetrics(ctx context.Context, input map[string]any) (json.RawMessage, error) {
+	return c.operationJSON(ctx, http.MethodGet, "/asset-instance-metrics", input)
+}
+
+func (c *APIClient) RerunAsset(ctx context.Context, input map[string]any) (json.RawMessage, error) {
+	return c.operationJSON(ctx, http.MethodPost, "/rerun-asset", input)
+}
+
+func (c *APIClient) DeleteRun(ctx context.Context, input map[string]any) (json.RawMessage, error) {
+	return c.operationJSON(ctx, http.MethodDelete, "/pipeline-run", input)
+}
+
+func (c *APIClient) RunTags(ctx context.Context, input map[string]any) (json.RawMessage, error) {
+	return c.operationJSON(ctx, http.MethodGet, "/run-tags", input)
+}
+
+func (c *APIClient) SearchRuns(ctx context.Context, input map[string]any) (json.RawMessage, error) {
+	return c.operationJSON(ctx, http.MethodGet, "/pipeline-runs", input)
+}
+
+func (c *APIClient) SearchPipelines(ctx context.Context, input map[string]any) (json.RawMessage, error) {
+	return c.operationJSON(ctx, http.MethodGet, "/pipelines", input)
+}
+
+func (c *APIClient) SearchAssets(ctx context.Context, input map[string]any) (json.RawMessage, error) {
+	if name, ok := input["name"]; ok {
+		input["asset_name"] = name
+		delete(input, "name")
+	}
+	if pipeline, ok := input["pipeline"]; ok {
+		input["name"] = pipeline
+		delete(input, "pipeline")
+	}
+	return c.operationJSON(ctx, http.MethodGet, "/pipeline-assets", input)
+}
+
+func (c *APIClient) SearchInstances(ctx context.Context, input map[string]any) (json.RawMessage, error) {
+	return c.operationJSON(ctx, http.MethodPost, "/asset-instances-for-run", input)
+}
+
+func (c *APIClient) SearchValidationErrors(ctx context.Context, input map[string]any) (json.RawMessage, error) {
+	return c.operationJSON(ctx, http.MethodGet, "/pipeline-validation-errors", input)
+}
+
+func (c *APIClient) ConnectionTypes(ctx context.Context, input map[string]any) (json.RawMessage, error) {
+	return c.operationJSON(ctx, http.MethodGet, "/connection-types", input)
+}
+
+func (c *APIClient) DashboardGuide(ctx context.Context, input map[string]any) (json.RawMessage, error) {
+	return c.operationJSON(ctx, http.MethodGet, "/dashboards/guide", input)
+}
+
+func (c *APIClient) DeleteBackfill(ctx context.Context, id string, input map[string]any) (json.RawMessage, error) {
+	return c.operationJSON(ctx, http.MethodDelete, "/backfills/"+url.PathEscape(id), input)
+}
+
+func (c *APIClient) MarkBackfill(ctx context.Context, id string, input map[string]any) (json.RawMessage, error) {
+	return c.operationJSON(ctx, http.MethodPost, "/backfills/"+url.PathEscape(id)+"/mark", input)
+}
+
+func (c *APIClient) SkipBackfillAssets(ctx context.Context, id string, input map[string]any) (json.RawMessage, error) {
+	return c.operationJSON(ctx, http.MethodPost, "/backfills/"+url.PathEscape(id)+"/skip-assets", input)
+}
+
+func (c *APIClient) SemanticModels(ctx context.Context, input map[string]any) (json.RawMessage, error) {
+	return c.operationJSON(ctx, http.MethodGet, "/semantic-models", input)
+}
+
+func (c *APIClient) SemanticModel(ctx context.Context, name string, input map[string]any) (json.RawMessage, error) {
+	return c.operationJSON(ctx, http.MethodGet, "/semantic-models/"+url.PathEscape(name), input)
+}
+
+func (c *APIClient) SemanticQuery(ctx context.Context, id string, input map[string]any) (json.RawMessage, error) {
+	return c.operationJSON(ctx, http.MethodPost, "/connection-sets/"+url.PathEscape(id)+"/query", input)
+}
+
+func (c *APIClient) UpdateRunNote(ctx context.Context, input map[string]any) (json.RawMessage, error) {
+	return c.operationJSON(ctx, http.MethodPatch, "/pipeline-run", input)
+}
+
+type LogOptions struct {
+	Page          int
+	PageSize      int
+	Order         string
+	LatestAttempt bool
+}
+
+func (c *APIClient) MarkExternalDependency(ctx context.Context, input map[string]any) (json.RawMessage, error) {
+	project, pipeline, runID, asset, dependency := fmt.Sprint(input["project"]), fmt.Sprint(input["pipeline"]), fmt.Sprint(input["run_id"]), fmt.Sprint(input["asset"]), fmt.Sprint(input["dependency"])
+	status := fmt.Sprint(input["status"])
+	if status != "success" && status != "failed" {
+		return nil, errors.New("status must be success or failed")
+	}
+	result, err := c.GetInstance(ctx, project, pipeline, runID, asset)
+	if err != nil {
+		return nil, err
+	}
+	var response struct {
+		AssetInstance struct {
+			Steps struct {
+				Prerequisites []struct {
+					Name     string `json:"name"`
+					Instance struct {
+						TaskID string `json:"taskId"`
+					} `json:"instance"`
+				} `json:"prerequisites"`
+			} `json:"steps"`
+		} `json:"asset_instance"`
+	}
+	if err := json.Unmarshal(result, &response); err != nil {
+		return nil, err
+	}
+	for _, prerequisite := range response.AssetInstance.Steps.Prerequisites {
+		if prerequisite.Name == dependency && prerequisite.Instance.TaskID != "" {
+			err := c.MarkAssetInstancesStatus(ctx, project, pipeline, runID, []string{prerequisite.Instance.TaskID}, status)
+			return json.RawMessage(`{"success":true}`), err
+		}
+	}
+	return nil, fmt.Errorf("external dependency %q not found for asset %q", dependency, asset)
 }

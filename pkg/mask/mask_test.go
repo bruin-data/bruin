@@ -8,11 +8,13 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"math/rand"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -109,6 +111,61 @@ func TestMask(t *testing.T) {
 			}
 			if tt.gone != "" && strings.Contains(out, tt.gone) {
 				t.Errorf("secret %q leaked\n got: %s", tt.gone, out)
+			}
+		})
+	}
+}
+
+// URI builders TrimSpace secrets, so a whitespace-padded secret reaches logs
+// only in its trimmed form, raw or URL-encoded.
+func TestMaskWhitespacePaddedSecret(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		secret string
+		in     func(trimmed string) string
+	}{
+		{
+			name:   "trailing newline, raw",
+			secret: "tok/en+1\n",
+			in:     func(v string) string { return "authenticating with " + v + " now" },
+		},
+		{
+			name:   "trailing newline, query-escaped in a URI",
+			secret: "tok/en+1\n",
+			in:     func(v string) string { return "gong://?access_token=" + url.QueryEscape(v) + "&base_url=x" },
+		},
+		{
+			name:   "surrounding spaces, raw",
+			secret: "  p@ss w0rd  ",
+			in:     func(v string) string { return "password " + v + " end" },
+		},
+		{
+			name:   "surrounding spaces, query-escaped in a URI",
+			secret: "  p@ss w0rd  ",
+			in:     func(v string) string { return "vitally://?api_key=" + url.QueryEscape(v) + "&region=eu" },
+		},
+		{
+			name:   "surrounding spaces, userinfo in a URI",
+			secret: "  p@ss w0rd  ",
+			in: func(v string) string {
+				return "postgres://user:" + strings.TrimPrefix(url.UserPassword("", v).String(), ":") + "@host/db"
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			trimmed := strings.TrimSpace(tt.secret)
+			in := tt.in(trimmed)
+			out := New([]string{tt.secret}).Mask(in)
+			if !strings.Contains(out, Mask) {
+				t.Fatalf("trimmed secret not masked\n in: %s\nout: %s", in, out)
+			}
+			for _, leaked := range []string{trimmed, url.QueryEscape(trimmed)} {
+				if strings.Contains(out, leaked) {
+					t.Errorf("trimmed secret leaked as %q\nout: %s", leaked, out)
+				}
 			}
 		})
 	}
@@ -693,7 +750,7 @@ func TestPendingPrefix(t *testing.T) {
 		{"empty", "", 0},
 	}
 	for _, tt := range tests {
-		if got := r.pendingPrefix([]byte(tt.in)); got != tt.want {
+		if got := r.forms.pendingPrefix([]byte(tt.in)); got != tt.want {
 			t.Errorf("%s: pendingPrefix(%q) = %d, want %d", tt.name, tt.in, got, tt.want)
 		}
 	}
@@ -762,8 +819,8 @@ func TestBufferStaysBounded(t *testing.T) {
 		if _, err := w.Write([]byte("SSSSSSSSSS ordinary log line SSSS\n")); err != nil {
 			t.Fatal(err)
 		}
-		if len(w.buf) > r.maxLen {
-			t.Fatalf("buffer grew to %d, above maxLen %d", len(w.buf), r.maxLen)
+		if len(w.buf) > r.forms.maxLen {
+			t.Fatalf("buffer grew to %d, above maxLen %d", len(w.buf), r.forms.maxLen)
 		}
 	}
 }
@@ -829,5 +886,57 @@ func TestMaskQuotedForms(t *testing.T) {
 		if got := r.Mask(tt.in); got != tt.want {
 			t.Errorf("%s:\n got: %s\nwant: %s", tt.name, got, tt.want)
 		}
+	}
+}
+
+func TestMaskerAddMasksValuesFromThenOn(t *testing.T) {
+	t.Parallel()
+
+	r := New(nil)
+	if !r.Empty() {
+		t.Fatal("a masker without values should be empty")
+	}
+	var out bytes.Buffer
+	w := r.Writer(&out)
+
+	if _, err := w.Write([]byte("before vault-secret-1\n")); err != nil {
+		t.Fatal(err)
+	}
+	r.Add("vault-secret-1")
+	if r.Empty() {
+		t.Fatal("Add should make the masker non-empty")
+	}
+	if _, err := w.Write([]byte("after vault-secret-1\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	if want := "before vault-secret-1\nafter " + Mask + "\n"; out.String() != want {
+		t.Fatalf("got %q, want %q", out.String(), want)
+	}
+	if got := r.Mask("x vault-secret-1"); got != "x "+Mask {
+		t.Fatalf("Mask = %q", got)
+	}
+}
+
+func TestMaskerAddIsSafeWhileWriting(t *testing.T) {
+	t.Parallel()
+
+	r := New([]string{"first-secret"})
+	w := r.Writer(io.Discard)
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			for range 200 {
+				_, _ = w.Write([]byte("line with first-secret and more\n"))
+			}
+		})
+		wg.Go(func() { r.Add(fmt.Sprintf("added-secret-%d", i)) })
+	}
+	wg.Wait()
+	if got := r.Mask("added-secret-7"); got != Mask {
+		t.Fatalf("Mask = %q", got)
 	}
 }

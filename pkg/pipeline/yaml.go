@@ -343,7 +343,7 @@ type customCheck struct {
 	Name          string        `yaml:"name"`
 	Description   string        `yaml:"description"`
 	Query         string        `yaml:"query"`
-	Value         int64         `yaml:"value"`
+	Value         CheckNumber   `yaml:"value"`
 	Count         *int64        `yaml:"count"`
 	Blocking      *bool         `yaml:"blocking"`
 	Retries       *int          `yaml:"retries,omitempty"`
@@ -447,22 +447,8 @@ func convertUnitTestExpected(e unitTestExpected) UnitTestExpected {
 	return out
 }
 
-type snowflake struct {
-	Warehouse      string `yaml:"warehouse"`
-	ExternalVolume string `yaml:"external_volume"`
-	BaseLocation   string `yaml:"base_location"`
-}
-
 type athena struct {
 	QueryResultsPath string `yaml:"query_results_path"`
-}
-
-type bigquery struct {
-	RequirePartitionFilter  *bool    `yaml:"require_partition_filter"`
-	PartitionExpirationDays *float64 `yaml:"partition_expiration_days"`
-	PartitionKeyImmutable   *bool    `yaml:"partition_key_immutable"`
-	StorageURI              string   `yaml:"storage_uri"`
-	CloudResourceConnection string   `yaml:"cloud_resource_connection"`
 }
 
 type doris struct {
@@ -474,7 +460,9 @@ type doris struct {
 
 type starrocks struct {
 	TableModel string            `yaml:"table_model"`
+	Keys       []string          `yaml:"keys"`
 	Buckets    int               `yaml:"buckets"`
+	OrderBy    []string          `yaml:"order_by"`
 	Properties map[string]string `yaml:"properties"`
 }
 
@@ -486,45 +474,47 @@ func notificationsOrNil(n Notifications) *Notifications {
 }
 
 type taskDefinition struct {
-	Name                  string            `yaml:"name"`
-	URI                   string            `yaml:"uri"`
-	Enabled               *TemplatedBool    `yaml:"enabled"`
-	Description           string            `yaml:"description"`
-	Type                  string            `yaml:"type"`
-	Depends               depends           `yaml:"depends"`
-	Parameters            ParameterMap      `yaml:"parameters"`
-	Connections           map[string]string `yaml:"connections"`
-	Secrets               []secretMapping   `yaml:"secrets"`
-	Connection            string            `yaml:"connection"`
-	Image                 string            `yaml:"image"`
-	Instance              string            `yaml:"instance"`
-	Materialization       materialization   `yaml:"materialization"`
-	Owner                 string            `yaml:"owner"`
-	Tier                  int               `yaml:"tier"`
-	StartDate             string            `yaml:"start_date"`
-	Extends               []string          `yaml:"extends"`
-	Columns               []column          `yaml:"columns"`
-	CustomChecks          []customCheck     `yaml:"custom_checks"`
-	UnitTests             []unitTest        `yaml:"unit_tests"`
-	Hooks                 Hooks             `yaml:"hooks"`
-	Tags                  []string          `yaml:"tags"`
-	Snowflake             snowflake         `yaml:"snowflake"`
-	Athena                athena            `yaml:"athena"`
-	BigQuery              bigquery          `yaml:"bigquery"`
-	ClickHouse            ClickHouseConfig  `yaml:"clickhouse"`
-	Doris                 doris             `yaml:"doris"`
-	StarRocks             starrocks         `yaml:"starrocks"`
-	Routing               *RoutingConfig    `yaml:"routing"`
-	IntervalModifiers     IntervalModifiers `yaml:"interval_modifiers"`
-	Domains               []string          `yaml:"domains"`
-	Meta                  map[string]string `yaml:"meta"`
-	Metadata              map[string]string `yaml:"metadata"`
-	Retries               *int              `yaml:"retries"`
-	Timeout               DurationSeconds   `yaml:"timeout"`
-	RerunCooldown         *int              `yaml:"rerun_cooldown"`
-	RefreshRestricted     *bool             `yaml:"refresh_restricted,omitempty"`
-	FullRefreshRestricted *bool             `yaml:"full_refresh_restricted,omitempty"`
-	Notifications         Notifications     `yaml:"notifications"`
+	Name                  string              `yaml:"name"`
+	URI                   string              `yaml:"uri"`
+	Enabled               *TemplatedBool      `yaml:"enabled"`
+	Description           string              `yaml:"description"`
+	Type                  string              `yaml:"type"`
+	Depends               depends             `yaml:"depends"`
+	Parameters            ParameterMap        `yaml:"parameters"`
+	Connections           map[string]string   `yaml:"connections"`
+	Secrets               []secretMapping     `yaml:"secrets"`
+	Connection            string              `yaml:"connection"`
+	Image                 string              `yaml:"image"`
+	Instance              string              `yaml:"instance"`
+	Materialization       materialization     `yaml:"materialization"`
+	Owner                 string              `yaml:"owner"`
+	Tier                  int                 `yaml:"tier"`
+	StartDate             string              `yaml:"start_date"`
+	Extends               []string            `yaml:"extends"`
+	Columns               []column            `yaml:"columns"`
+	CustomChecks          []customCheck       `yaml:"custom_checks"`
+	UnitTests             []unitTest          `yaml:"unit_tests"`
+	Hooks                 Hooks               `yaml:"hooks"`
+	Tags                  []string            `yaml:"tags"`
+	Snowflake             SnowflakeConfig     `yaml:"snowflake"`
+	Athena                athena              `yaml:"athena"`
+	BigQuery              BigQueryConfig      `yaml:"bigquery"`
+	Databricks            DatabricksConfig    `yaml:"databricks"`
+	ClickHouse            ClickHouseConfig    `yaml:"clickhouse"`
+	Doris                 doris               `yaml:"doris"`
+	StarRocks             starrocks           `yaml:"starrocks"`
+	Routing               *RoutingConfig      `yaml:"routing"`
+	IntervalModifiers     IntervalModifiers   `yaml:"interval_modifiers"`
+	Domains               []string            `yaml:"domains"`
+	Meta                  map[string]string   `yaml:"meta"`
+	Metadata              map[string]string   `yaml:"metadata"`
+	Retries               *int                `yaml:"retries"`
+	SmartRetries          *SmartRetriesConfig `yaml:"smart_retries"`
+	Timeout               DurationSeconds     `yaml:"timeout"`
+	RerunCooldown         *int                `yaml:"rerun_cooldown"`
+	RefreshRestricted     *bool               `yaml:"refresh_restricted,omitempty"`
+	FullRefreshRestricted *bool               `yaml:"full_refresh_restricted,omitempty"`
+	Notifications         Notifications       `yaml:"notifications"`
 }
 
 func (d taskDefinition) refreshRestricted() *bool {
@@ -716,20 +706,11 @@ func taskDefinitionToAsset(definition taskDefinition) (*Asset, error) {
 		Columns:         columns,
 		CustomChecks:    make([]CustomCheck, len(definition.CustomChecks)),
 		Hooks:           definition.Hooks,
-		Snowflake: SnowflakeConfig{
-			Warehouse:      definition.Snowflake.Warehouse,
-			ExternalVolume: definition.Snowflake.ExternalVolume,
-			BaseLocation:   definition.Snowflake.BaseLocation,
-		},
-		Athena: AthenaConfig{Location: definition.Athena.QueryResultsPath},
-		BigQuery: BigQueryConfig{
-			RequirePartitionFilter:  definition.BigQuery.RequirePartitionFilter,
-			PartitionExpirationDays: definition.BigQuery.PartitionExpirationDays,
-			PartitionKeyImmutable:   definition.BigQuery.PartitionKeyImmutable,
-			StorageURI:              definition.BigQuery.StorageURI,
-			CloudResourceConnection: definition.BigQuery.CloudResourceConnection,
-		},
-		ClickHouse: definition.ClickHouse,
+		Snowflake:       definition.Snowflake,
+		Athena:          AthenaConfig{Location: definition.Athena.QueryResultsPath},
+		BigQuery:        definition.BigQuery,
+		Databricks:      definition.Databricks,
+		ClickHouse:      definition.ClickHouse,
 		Doris: DorisConfig{
 			TableModel:    definition.Doris.TableModel,
 			DistributedBy: definition.Doris.DistributedBy,
@@ -738,7 +719,9 @@ func taskDefinitionToAsset(definition taskDefinition) (*Asset, error) {
 		},
 		StarRocks: StarRocksConfig{
 			TableModel: definition.StarRocks.TableModel,
+			Keys:       definition.StarRocks.Keys,
 			Buckets:    definition.StarRocks.Buckets,
+			OrderBy:    definition.StarRocks.OrderBy,
 			Properties: definition.StarRocks.Properties,
 		},
 		Routing:           definition.Routing,
@@ -747,6 +730,7 @@ func taskDefinitionToAsset(definition taskDefinition) (*Asset, error) {
 		Meta:              definition.Meta,
 		Metadata:          definition.Metadata,
 		Retries:           definition.Retries,
+		SmartRetries:      definition.SmartRetries,
 		Timeout:           definition.Timeout,
 		RerunCooldown:     definition.RerunCooldown,
 		RefreshRestricted: definition.refreshRestricted(),

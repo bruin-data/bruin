@@ -21,6 +21,7 @@ import (
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
 	"github.com/bruin-data/bruin/pkg/athena"
+	"github.com/bruin-data/bruin/pkg/autocreate"
 	"github.com/bruin-data/bruin/pkg/backfill"
 	"github.com/bruin-data/bruin/pkg/bigquery"
 	"github.com/bruin-data/bruin/pkg/claudecode"
@@ -35,6 +36,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/emr_serverless"
 	"github.com/bruin-data/bruin/pkg/executor"
 	fabric "github.com/bruin-data/bruin/pkg/fabric"
+	"github.com/bruin-data/bruin/pkg/failurereport"
 	"github.com/bruin-data/bruin/pkg/gcs"
 	"github.com/bruin-data/bruin/pkg/git"
 	"github.com/bruin-data/bruin/pkg/inference"
@@ -206,10 +208,15 @@ func printExecutionTable(results []*scheduler.TaskExecutionResult, s *scheduler.
 			// Check if this is upstream failed
 			_, isUpstreamFailed := find(upstreamFailedTasks, mainResult.Instance)
 
-			if isUpstreamFailed {
+			switch {
+			case isUpstreamFailed:
 				assetStatus = "UPSTREAM FAILED"
 				assetColor = color.New(color.FgYellow)
-			} else {
+			case hasFailedCheck(results):
+				// Matches the summary, which counts the asset as failed due to checks.
+				assetStatus = "FAIL"
+				assetColor = color.New(color.FgRed)
+			default:
 				assetStatus = "PASS"
 				assetColor = color.New(color.FgGreen)
 			}
@@ -246,6 +253,15 @@ func printExecutionTable(results []*scheduler.TaskExecutionResult, s *scheduler.
 
 		fmt.Println()
 	}
+}
+
+func hasFailedCheck(results map[string]*scheduler.TaskExecutionResult) bool {
+	for key, result := range results {
+		if key != "main" && result != nil && result.Error != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func find(slice []scheduler.TaskInstance, item scheduler.TaskInstance) (int, bool) { // nolint:unparam
@@ -775,10 +791,25 @@ func Run(isDebug *bool) *cli.Command {
 				Name:  "backfill-total",
 				Usage: "total number of chunks in this backfill; written to the run log so progress can be reported. Informational only.",
 			},
+			outputFlag(),
 		},
 		DisableSliceFlagSeparator: true,
-		Action: func(ctx context.Context, c *cli.Command) error {
+		Action: func(ctx context.Context, c *cli.Command) (runErr error) {
 			defer RecoverFromPanic()
+			// With -o json, logs go to stderr and stdout gets only the run state file.
+			var stateFile string
+			if c.String("output") == "json" {
+				stdout, colorOut := os.Stdout, color.Output
+				os.Stdout, color.Output = os.Stderr, os.Stderr
+				defer func() {
+					os.Stdout, color.Output = stdout, colorOut
+					r := recover()
+					printRunResultJSON(stateFile, runErr, r != nil)
+					if r != nil {
+						panic(r) // RecoverFromPanic logs it and exits
+					}
+				}()
+			}
 			childState := os.Getenv(backfillChildStateEnv)
 			childGeneration := os.Getenv(backfillChildGenerationEnv)
 			childTimezone := os.Getenv(backfillTimezoneEnv)
@@ -1040,6 +1071,7 @@ func Run(isDebug *bool) *cli.Command {
 				}
 
 				runConfig = &pipelineState.Parameters
+				runConfig.Output = c.String("output")
 
 				parsedStartDate, parsedEndDate, err := ParseDate(runConfig.StartDate, runConfig.EndDate, logger)
 				if err != nil {
@@ -1258,6 +1290,10 @@ func Run(isDebug *bool) *cli.Command {
 			// Errors are printed below, once credential masking is installed: a
 			// connection error can echo the DSN or URI it failed on, password included.
 			connectionManager, errs = connectionManagerFromConfig(runCtx, cm, logger)
+			// A connection reported missing can then say that its secrets backend couldn't be read.
+			if lookupErrors, ok := connectionManager.(config.ConnectionLookupErrors); ok {
+				runCtx = context.WithValue(runCtx, config.ConnectionLookupErrorsContextKey, lookupErrors)
+			}
 
 			foundPipeline := pipelineInfo.Pipeline
 			connectionOverride, err := continuedConnectionOverride(c.String("connection-override"), c.Bool("continue"), runConfig.ConnectionOverride)
@@ -1310,7 +1346,15 @@ func Run(isDebug *bool) *cli.Command {
 				}
 				masker = mask.New(secrets)
 			}
-			maskingActive := !masker.Empty()
+			// Connections read from a vault later in the run add their secrets as they are read.
+			vaultSecrets, readsVault := connectionManager.(interface{ MaskSecretsWith(masker *mask.Masker) })
+			if masker != nil && readsVault {
+				vaultSecrets.MaskSecretsWith(masker)
+			}
+			maskingActive := !masker.Empty() || (masker != nil && readsVault)
+			if !maskingActive {
+				masker = nil
+			}
 
 			// Pass ingestr output through verbatim (keeping \r) for live progress bars;
 			// needs a bare terminal: single worker, no TUI/log-file/masking.
@@ -1387,11 +1431,27 @@ func Run(isDebug *bool) *cli.Command {
 			}
 
 			s := scheduler.NewScheduler(logger, foundPipeline, runID)
+			s.MaskError = masker.Mask
 
 			if c.Bool("continue") {
 				if err := s.RestoreState(pipelineState); err != nil {
 					errorPrinter.Printf("Failed to restore state: %v\n", err)
 					return cli.Exit("", 1)
+				}
+				var succeeded []string
+				for _, asset := range pipelineState.State {
+					if asset.Status == scheduler.Succeeded.String() || asset.SucceededEarlier {
+						succeeded = append(succeeded, asset.Name)
+					}
+				}
+				if len(succeeded) > 0 {
+					slices.Sort(succeeded)
+					msg := fmt.Sprintf("--continue skips %d asset(s) that succeeded in an earlier run: %s\n", len(succeeded), strings.Join(succeeded, ", "))
+					warningPrinter.Print(msg)
+					// With a log file, the TUI sends regular output only to that file.
+					if realTerminal != nil && !runConfig.NoLogFile {
+						warningPrinter.Fprint(realTerminal, msg)
+					}
 				}
 				if err := SkipDisabledAssets(context.Background(), filter, s, foundPipeline); err != nil { //nolint:contextcheck
 					errorPrinter.Printf("Failed to skip disabled assets: %v\n", err)
@@ -1552,6 +1612,7 @@ func Run(isDebug *bool) *cli.Command {
 				if err := s.SavePipelineState(afero.NewOsFs(), os.Args, runConfig, backfillID, backfillTotal, runID, statePath); err != nil {
 					logger.Error("failed to save pipeline state", zap.Error(err))
 				}
+				stateFile = filepath.Join(statePath, runID+".json")
 
 				errorsInTaskResults := make([]*scheduler.TaskExecutionResult, 0)
 				for _, res := range results {
@@ -1602,6 +1663,7 @@ func Run(isDebug *bool) *cli.Command {
 				if err := s.SavePipelineState(afero.NewOsFs(), os.Args, runConfig, backfillID, backfillTotal, runID, statePath); err != nil {
 					logger.Error("failed to save pipeline state", zap.Error(err))
 				}
+				stateFile = filepath.Join(statePath, runID+".json")
 
 				errorsInTaskResults := make([]*scheduler.TaskExecutionResult, 0)
 				for _, res := range results {
@@ -1650,6 +1712,27 @@ func Run(isDebug *bool) *cli.Command {
 		Before: telemetry.BeforeCommand,
 		After:  telemetry.AfterCommand,
 	}
+}
+
+// printRunResultJSON prints the run state file, or an error when the run stopped before writing it.
+func printRunResultJSON(stateFile string, runErr error, panicked bool) {
+	if stateFile != "" {
+		content, err := os.ReadFile(stateFile) //nolint:gosec // G304: the run's own state file.
+		if err != nil {
+			printErrorJSON(errors.Wrap(err, "the run finished but its result could not be read"))
+			return
+		}
+		fmt.Println(string(content))
+		return
+	}
+	if runErr == nil && !panicked {
+		fmt.Println(`{"state": []}`) // nothing to run
+		return
+	}
+	if runErr == nil || runErr.Error() == "" {
+		runErr = errors.New("bruin run failed; the reason is printed on stderr")
+	}
+	printErrorJSON(runErr)
 }
 
 func ReadState(fs afero.Fs, statePath string, filter *Filter) (*scheduler.PipelineState, error) {
@@ -1954,10 +2037,13 @@ func printErrorsInResults(errorsInTaskResults []*scheduler.TaskExecutionResult, 
 	fmt.Println(tree.String())
 }
 
+// printErrorsMinimal prints each failed asset's error, followed by a failurereport line that says
+// in a machine-readable way why it failed. Minimal logs are what Bruin Cloud runs with.
 func printErrorsMinimal(errorsInTaskResults []*scheduler.TaskExecutionResult) {
 	for _, result := range errorsInTaskResults {
 		assetName := result.Instance.GetAsset().Name
 		fmt.Printf("\n  %s: %s\n", assetName, result.Error)
+		fmt.Println(failurereport.Line(assetName, result.Error))
 	}
 }
 
@@ -1968,7 +2054,7 @@ func printSingleCheckError(result *scheduler.TaskExecutionResult) {
 	checkErr, ok := result.Error.(*ansisql.CheckError) //nolint:errorlint
 	if ok {
 		fmt.Printf("Error: %s\n\n", checkErr.Message)
-		fmt.Printf("Result: %d (expected: %d)\n\n", checkErr.Result, checkErr.Expected)
+		fmt.Printf("Result: %s (expected: %s)\n\n", checkErr.Result, checkErr.Expected)
 		fmt.Println("Query:")
 		fmt.Println(checkErr.Query + "\n")
 	} else {
@@ -2101,7 +2187,7 @@ func SetupExecutors(
 		bqQuerySensor := bigquery.NewQuerySensor(conn, wholeFileExtractor, sensorMode)
 		bqTableSensor := bigquery.NewTableSensor(conn, sensorMode, wholeFileExtractor)
 
-		mainExecutors[pipeline.AssetTypeBigqueryQuery][scheduler.TaskInstanceTypeMain] = bqOperator
+		mainExecutors[pipeline.AssetTypeBigqueryQuery][scheduler.TaskInstanceTypeMain] = autocreate.Wrap(bqOperator, conn)
 		mainExecutors[pipeline.AssetTypeBigqueryQuery][scheduler.TaskInstanceTypeColumnCheck] = bqCheckRunner
 		mainExecutors[pipeline.AssetTypeBigqueryQuery][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 		mainExecutors[pipeline.AssetTypeBigqueryQuery][scheduler.TaskInstanceTypeMetadataPush] = metadataPushOperator
@@ -2135,7 +2221,8 @@ func SetupExecutors(
 	if s.WillRunTaskOfType(pipeline.AssetTypePostgresQuery) || estimateCustomCheckType == pipeline.AssetTypePostgresQuery ||
 		s.WillRunTaskOfType(pipeline.AssetTypeRedshiftQuery) || estimateCustomCheckType == pipeline.AssetTypeRedshiftQuery ||
 		s.WillRunTaskOfType(pipeline.AssetTypeRedshiftSeed) || s.WillRunTaskOfType(pipeline.AssetTypePostgresSeed) ||
-		s.WillRunTaskOfType(pipeline.AssetTypePostgresQuerySensor) || s.WillRunTaskOfType(pipeline.AssetTypeRedshiftQuerySensor) || s.WillRunTaskOfType(pipeline.AssetTypePostgresTableSensor) || s.WillRunTaskOfType(pipeline.AssetTypeRedshiftTableSensor) {
+		s.WillRunTaskOfType(pipeline.AssetTypePostgresQuerySensor) || s.WillRunTaskOfType(pipeline.AssetTypeRedshiftQuerySensor) || s.WillRunTaskOfType(pipeline.AssetTypePostgresTableSensor) || s.WillRunTaskOfType(pipeline.AssetTypeRedshiftTableSensor) ||
+		s.WillRunTaskOfType(pipeline.AssetTypePostgresSource) || s.WillRunTaskOfType(pipeline.AssetTypeRedshiftSource) {
 		pgCheckRunner := postgres.NewColumnCheckOperator(conn)
 		pgOperator := postgres.NewBasicOperator(conn, wholeFileExtractor, pipeline.HookWrapperMaterializer{
 			Mat:     postgres.NewMaterializer(fullRefresh),
@@ -2145,12 +2232,13 @@ func SetupExecutors(
 		pgTableSensor := ansisql.NewTableSensor(conn, sensorMode, wholeFileExtractor)
 		pgMetadataPushOperator := postgres.NewMetadataPushOperator(conn)
 		rsTableSensor := redshift.NewTableSensor(conn, sensorMode, wholeFileExtractor)
+		pgMainOperator := autocreate.Wrap(pgOperator, conn)
 
-		mainExecutors[pipeline.AssetTypeRedshiftQuery][scheduler.TaskInstanceTypeMain] = pgOperator
+		mainExecutors[pipeline.AssetTypeRedshiftQuery][scheduler.TaskInstanceTypeMain] = pgMainOperator
 		mainExecutors[pipeline.AssetTypeRedshiftQuery][scheduler.TaskInstanceTypeColumnCheck] = pgCheckRunner
 		mainExecutors[pipeline.AssetTypeRedshiftQuery][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 
-		mainExecutors[pipeline.AssetTypePostgresQuery][scheduler.TaskInstanceTypeMain] = pgOperator
+		mainExecutors[pipeline.AssetTypePostgresQuery][scheduler.TaskInstanceTypeMain] = pgMainOperator
 		mainExecutors[pipeline.AssetTypePostgresQuery][scheduler.TaskInstanceTypeColumnCheck] = pgCheckRunner
 		mainExecutors[pipeline.AssetTypePostgresQuery][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 		mainExecutors[pipeline.AssetTypePostgresQuery][scheduler.TaskInstanceTypeMetadataPush] = pgMetadataPushOperator
@@ -2183,6 +2271,12 @@ func SetupExecutors(
 		mainExecutors[pipeline.AssetTypeRedshiftTableSensor][scheduler.TaskInstanceTypeColumnCheck] = pgCheckRunner
 		mainExecutors[pipeline.AssetTypeRedshiftTableSensor][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 
+		// Source assets don't execute, but their checks still query the existing table.
+		mainExecutors[pipeline.AssetTypePostgresSource][scheduler.TaskInstanceTypeColumnCheck] = pgCheckRunner
+		mainExecutors[pipeline.AssetTypePostgresSource][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
+		mainExecutors[pipeline.AssetTypeRedshiftSource][scheduler.TaskInstanceTypeColumnCheck] = pgCheckRunner
+		mainExecutors[pipeline.AssetTypeRedshiftSource][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
+
 		// we set the Python runners to run the checks on Snowflake assuming that there won't be many usecases where a user has both BQ and Snowflake
 		if estimateCustomCheckType == pipeline.AssetTypePostgresQuery || estimateCustomCheckType == pipeline.AssetTypeRedshiftQuery {
 			mainExecutors[pipeline.AssetTypePython][scheduler.TaskInstanceTypeColumnCheck] = pgCheckRunner
@@ -2199,7 +2293,7 @@ func SetupExecutors(
 			Hoister: hoister,
 		}, parser)
 		trinoCheckRunner := athena.NewColumnCheckOperator(conn)
-		mainExecutors[pipeline.AssetTypeTrinoQuery][scheduler.TaskInstanceTypeMain] = trinoOperator
+		mainExecutors[pipeline.AssetTypeTrinoQuery][scheduler.TaskInstanceTypeMain] = autocreate.Wrap(trinoOperator, conn)
 		mainExecutors[pipeline.AssetTypeTrinoQuery][scheduler.TaskInstanceTypeColumnCheck] = trinoCheckRunner
 		mainExecutors[pipeline.AssetTypeTrinoQuery][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 
@@ -2208,14 +2302,15 @@ func SetupExecutors(
 		mainExecutors[pipeline.AssetTypeTrinoQuerySensor][scheduler.TaskInstanceTypeColumnCheck] = trinoCheckRunner
 		mainExecutors[pipeline.AssetTypeTrinoQuerySensor][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 	}
-	if s.WillRunTaskOfType(pipeline.AssetTypeDremioQuery) || estimateCustomCheckType == pipeline.AssetTypeDremioQuery || s.WillRunTaskOfType(pipeline.AssetTypeDremioQuerySensor) {
+	if s.WillRunTaskOfType(pipeline.AssetTypeDremioQuery) || estimateCustomCheckType == pipeline.AssetTypeDremioQuery || s.WillRunTaskOfType(pipeline.AssetTypeDremioQuerySensor) ||
+		s.WillRunTaskOfType(pipeline.AssetTypeDremioSource) {
 		dremioFileExtractor := &query.FileQuerySplitterExtractor{
 			Fs:       fs,
 			Renderer: renderer,
 		}
 		dremioOperator := dremio.NewBasicOperator(conn, dremioFileExtractor, fullRefresh, hoister, parser)
 		dremioCheckRunner := athena.NewColumnCheckOperator(conn)
-		mainExecutors[pipeline.AssetTypeDremioQuery][scheduler.TaskInstanceTypeMain] = dremioOperator
+		mainExecutors[pipeline.AssetTypeDremioQuery][scheduler.TaskInstanceTypeMain] = autocreate.Wrap(dremioOperator, conn)
 		mainExecutors[pipeline.AssetTypeDremioQuery][scheduler.TaskInstanceTypeColumnCheck] = dremioCheckRunner
 		mainExecutors[pipeline.AssetTypeDremioQuery][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 
@@ -2223,6 +2318,10 @@ func SetupExecutors(
 		mainExecutors[pipeline.AssetTypeDremioQuerySensor][scheduler.TaskInstanceTypeMain] = dremioQuerySensor
 		mainExecutors[pipeline.AssetTypeDremioQuerySensor][scheduler.TaskInstanceTypeColumnCheck] = dremioCheckRunner
 		mainExecutors[pipeline.AssetTypeDremioQuerySensor][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
+
+		// Source assets don't execute, but their checks still query the existing table.
+		mainExecutors[pipeline.AssetTypeDremioSource][scheduler.TaskInstanceTypeColumnCheck] = dremioCheckRunner
+		mainExecutors[pipeline.AssetTypeDremioSource][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 	}
 	if s.WillRunTaskOfType(pipeline.AssetTypeSailQuery) || estimateCustomCheckType == pipeline.AssetTypeSailQuery || s.WillRunTaskOfType(pipeline.AssetTypeSailQuerySensor) {
 		sailFileExtractor := &query.FileQuerySplitterExtractor{
@@ -2232,7 +2331,7 @@ func SetupExecutors(
 		}
 		sailOperator := sail.NewBasicOperator(conn, sailFileExtractor, fullRefresh, hoister, parser)
 		sailCheckRunner := sail.NewColumnCheckOperator(conn)
-		mainExecutors[pipeline.AssetTypeSailQuery][scheduler.TaskInstanceTypeMain] = sailOperator
+		mainExecutors[pipeline.AssetTypeSailQuery][scheduler.TaskInstanceTypeMain] = autocreate.Wrap(sailOperator, conn)
 		mainExecutors[pipeline.AssetTypeSailQuery][scheduler.TaskInstanceTypeColumnCheck] = sailCheckRunner
 		mainExecutors[pipeline.AssetTypeSailQuery][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 
@@ -2256,7 +2355,7 @@ func SetupExecutors(
 		sparkTableSensor := spark.NewTableSensor(conn, sensorMode)
 		sparkSeedOperator := spark.NewSeedOperator(conn, renderer)
 
-		mainExecutors[pipeline.AssetTypeSparkQuery][scheduler.TaskInstanceTypeMain] = sparkOperator
+		mainExecutors[pipeline.AssetTypeSparkQuery][scheduler.TaskInstanceTypeMain] = autocreate.Wrap(sparkOperator, conn)
 		mainExecutors[pipeline.AssetTypeSparkQuery][scheduler.TaskInstanceTypeColumnCheck] = sparkCheckRunner
 		mainExecutors[pipeline.AssetTypeSparkQuery][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 
@@ -2292,7 +2391,7 @@ func SetupExecutors(
 		fabricSparkCheckRunner := spark.NewColumnCheckOperator(fabricSparkConnections)
 		fabricSparkCustomCheckRunner := ansisql.NewCustomCheckOperator(fabricSparkConnections, renderer)
 
-		mainExecutors[pipeline.AssetTypeFabricSparkQuery][scheduler.TaskInstanceTypeMain] = fabricSparkOperator
+		mainExecutors[pipeline.AssetTypeFabricSparkQuery][scheduler.TaskInstanceTypeMain] = autocreate.Wrap(fabricSparkOperator, fabricSparkConnections)
 		mainExecutors[pipeline.AssetTypeFabricSparkQuery][scheduler.TaskInstanceTypeColumnCheck] = fabricSparkCheckRunner
 		mainExecutors[pipeline.AssetTypeFabricSparkQuery][scheduler.TaskInstanceTypeCustomCheck] = fabricSparkCustomCheckRunner
 
@@ -2313,7 +2412,7 @@ func SetupExecutors(
 		}, parser)
 		oracleMetadataPushOperator := postgres.NewMetadataPushOperator(conn) // using Postgres Metadata Push for Oracle if suitable, or skipping it
 
-		mainExecutors[pipeline.AssetTypeOracleQuery][scheduler.TaskInstanceTypeMain] = oracleOperator
+		mainExecutors[pipeline.AssetTypeOracleQuery][scheduler.TaskInstanceTypeMain] = autocreate.Wrap(oracleOperator, conn)
 		mainExecutors[pipeline.AssetTypeOracleQuery][scheduler.TaskInstanceTypeColumnCheck] = oracleCheckRunner
 		mainExecutors[pipeline.AssetTypeOracleQuery][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 		mainExecutors[pipeline.AssetTypeOracleQuery][scheduler.TaskInstanceTypeMetadataPush] = oracleMetadataPushOperator
@@ -2323,7 +2422,7 @@ func SetupExecutors(
 		mainExecutors[pipeline.AssetTypeOracleSource][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 		mainExecutors[pipeline.AssetTypeOracleSource][scheduler.TaskInstanceTypeMetadataPush] = oracleMetadataPushOperator
 	}
-	shouldInitiateSnowflake := s.WillRunTaskOfType(pipeline.AssetTypeSnowflakeQuery) || s.WillRunTaskOfType(pipeline.AssetTypeSnowflakeQuerySensor) || estimateCustomCheckType == pipeline.AssetTypeSnowflakeQuery || s.WillRunTaskOfType(pipeline.AssetTypeSnowflakeSeed) || s.WillRunTaskOfType(pipeline.AssetTypeSnowflakeTableSensor)
+	shouldInitiateSnowflake := s.WillRunTaskOfType(pipeline.AssetTypeSnowflakeQuery) || s.WillRunTaskOfType(pipeline.AssetTypeSnowflakeQuerySensor) || estimateCustomCheckType == pipeline.AssetTypeSnowflakeQuery || s.WillRunTaskOfType(pipeline.AssetTypeSnowflakeSeed) || s.WillRunTaskOfType(pipeline.AssetTypeSnowflakeTableSensor) || s.WillRunTaskOfType(pipeline.AssetTypeSnowflakeSource)
 	if shouldInitiateSnowflake {
 		sfOperator := snowflake.NewBasicOperator(conn, wholeFileExtractor, pipeline.HookWrapperMaterializer{
 			Mat:     snowflake.NewMaterializer(fullRefresh),
@@ -2337,7 +2436,7 @@ func SetupExecutors(
 
 		sfMetadataPushOperator := snowflake.NewMetadataPushOperator(conn)
 
-		mainExecutors[pipeline.AssetTypeSnowflakeQuery][scheduler.TaskInstanceTypeMain] = sfOperator
+		mainExecutors[pipeline.AssetTypeSnowflakeQuery][scheduler.TaskInstanceTypeMain] = autocreate.Wrap(sfOperator, conn)
 		mainExecutors[pipeline.AssetTypeSnowflakeQuery][scheduler.TaskInstanceTypeColumnCheck] = sfCheckRunner
 		mainExecutors[pipeline.AssetTypeSnowflakeQuery][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 		mainExecutors[pipeline.AssetTypeSnowflakeQuerySensor][scheduler.TaskInstanceTypeMain] = sfQuerySensor
@@ -2355,6 +2454,10 @@ func SetupExecutors(
 		mainExecutors[pipeline.AssetTypeSnowflakeSeed][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 		mainExecutors[pipeline.AssetTypeSnowflakeSeed][scheduler.TaskInstanceTypeMetadataPush] = sfMetadataPushOperator
 
+		// Source assets don't execute, but their checks still query the existing table.
+		mainExecutors[pipeline.AssetTypeSnowflakeSource][scheduler.TaskInstanceTypeColumnCheck] = sfCheckRunner
+		mainExecutors[pipeline.AssetTypeSnowflakeSource][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
+
 		// we set the Python runners to run the checks on Snowflake assuming that there won't be many usecases where a user has both BQ and Snowflake
 		if estimateCustomCheckType == pipeline.AssetTypeSnowflakeQuery {
 			mainExecutors[pipeline.AssetTypePython][scheduler.TaskInstanceTypeColumnCheck] = sfCheckRunner
@@ -2367,7 +2470,8 @@ func SetupExecutors(
 	if s.WillRunTaskOfType(pipeline.AssetTypeMsSQLQuery) || estimateCustomCheckType == pipeline.AssetTypeMsSQLQuery ||
 		s.WillRunTaskOfType(pipeline.AssetTypeSynapseQuery) || estimateCustomCheckType == pipeline.AssetTypeSynapseQuery ||
 		s.WillRunTaskOfType(pipeline.AssetTypeMsSQLSeed) || s.WillRunTaskOfType(pipeline.AssetTypeSynapseSeed) ||
-		s.WillRunTaskOfType(pipeline.AssetTypeMsSQLQuerySensor) || s.WillRunTaskOfType(pipeline.AssetTypeSynapseQuerySensor) || s.WillRunTaskOfType(pipeline.AssetTypeMsSQLTableSensor) || s.WillRunTaskOfType(pipeline.AssetTypeSynapseTableSensor) {
+		s.WillRunTaskOfType(pipeline.AssetTypeMsSQLQuerySensor) || s.WillRunTaskOfType(pipeline.AssetTypeSynapseQuerySensor) || s.WillRunTaskOfType(pipeline.AssetTypeMsSQLTableSensor) || s.WillRunTaskOfType(pipeline.AssetTypeSynapseTableSensor) ||
+		s.WillRunTaskOfType(pipeline.AssetTypeMsSQLSource) || s.WillRunTaskOfType(pipeline.AssetTypeSynapseSource) {
 		msOperator := mssql.NewBasicOperator(conn, wholeFileExtractor, pipeline.HookWrapperMaterializer{
 			Mat:     mssql.NewMaterializer(fullRefresh),
 			Hoister: hoister,
@@ -2386,11 +2490,11 @@ func SetupExecutors(
 		msTableSensor := ansisql.NewTableSensor(conn, sensorMode, wholeFileExtractor)
 		synapseTableSensor := ansisql.NewTableSensor(conn, sensorMode, wholeFileExtractor)
 
-		mainExecutors[pipeline.AssetTypeMsSQLQuery][scheduler.TaskInstanceTypeMain] = msOperator
+		mainExecutors[pipeline.AssetTypeMsSQLQuery][scheduler.TaskInstanceTypeMain] = autocreate.Wrap(msOperator, conn)
 		mainExecutors[pipeline.AssetTypeMsSQLQuery][scheduler.TaskInstanceTypeColumnCheck] = msCheckRunner
 		mainExecutors[pipeline.AssetTypeMsSQLQuery][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 
-		mainExecutors[pipeline.AssetTypeSynapseQuery][scheduler.TaskInstanceTypeMain] = synapseOperator
+		mainExecutors[pipeline.AssetTypeSynapseQuery][scheduler.TaskInstanceTypeMain] = autocreate.Wrap(synapseOperator, conn)
 		mainExecutors[pipeline.AssetTypeSynapseQuery][scheduler.TaskInstanceTypeColumnCheck] = synapseCheckRunner
 		mainExecutors[pipeline.AssetTypeSynapseQuery][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 
@@ -2422,6 +2526,12 @@ func SetupExecutors(
 		mainExecutors[pipeline.AssetTypeSynapseQuerySensor][scheduler.TaskInstanceTypeColumnCheck] = synapseCheckRunner
 		mainExecutors[pipeline.AssetTypeSynapseQuerySensor][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 
+		// Source assets don't execute, but their checks still query the existing table.
+		mainExecutors[pipeline.AssetTypeMsSQLSource][scheduler.TaskInstanceTypeColumnCheck] = msCheckRunner
+		mainExecutors[pipeline.AssetTypeMsSQLSource][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
+		mainExecutors[pipeline.AssetTypeSynapseSource][scheduler.TaskInstanceTypeColumnCheck] = synapseCheckRunner
+		mainExecutors[pipeline.AssetTypeSynapseSource][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
+
 		// we set the Python runners to run the checks on MsSQL
 		if estimateCustomCheckType == pipeline.AssetTypeMsSQLQuery || estimateCustomCheckType == pipeline.AssetTypeSynapseQuery {
 			mainExecutors[pipeline.AssetTypePython][scheduler.TaskInstanceTypeColumnCheck] = msCheckRunner
@@ -2431,7 +2541,8 @@ func SetupExecutors(
 
 	if s.WillRunTaskOfType(pipeline.AssetTypeVerticaQuery) || estimateCustomCheckType == pipeline.AssetTypeVerticaQuery ||
 		s.WillRunTaskOfType(pipeline.AssetTypeVerticaSeed) ||
-		s.WillRunTaskOfType(pipeline.AssetTypeVerticaQuerySensor) || s.WillRunTaskOfType(pipeline.AssetTypeVerticaTableSensor) {
+		s.WillRunTaskOfType(pipeline.AssetTypeVerticaQuerySensor) || s.WillRunTaskOfType(pipeline.AssetTypeVerticaTableSensor) ||
+		s.WillRunTaskOfType(pipeline.AssetTypeVerticaSource) {
 		verticaOperator := vertica.NewBasicOperator(conn, wholeFileExtractor, pipeline.HookWrapperMaterializer{
 			Mat:     vertica.NewMaterializer(fullRefresh),
 			Hoister: hoister,
@@ -2440,7 +2551,7 @@ func SetupExecutors(
 		verticaQuerySensor := ansisql.NewQuerySensor(conn, wholeFileExtractor, sensorMode)
 		verticaTableSensor := ansisql.NewTableSensor(conn, sensorMode, wholeFileExtractor)
 
-		mainExecutors[pipeline.AssetTypeVerticaQuery][scheduler.TaskInstanceTypeMain] = verticaOperator
+		mainExecutors[pipeline.AssetTypeVerticaQuery][scheduler.TaskInstanceTypeMain] = autocreate.Wrap(verticaOperator, conn)
 		mainExecutors[pipeline.AssetTypeVerticaQuery][scheduler.TaskInstanceTypeColumnCheck] = verticaCheckRunner
 		mainExecutors[pipeline.AssetTypeVerticaQuery][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 
@@ -2456,6 +2567,10 @@ func SetupExecutors(
 		mainExecutors[pipeline.AssetTypeVerticaTableSensor][scheduler.TaskInstanceTypeColumnCheck] = verticaCheckRunner
 		mainExecutors[pipeline.AssetTypeVerticaTableSensor][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 
+		// Source assets don't execute, but their checks still query the existing table.
+		mainExecutors[pipeline.AssetTypeVerticaSource][scheduler.TaskInstanceTypeColumnCheck] = verticaCheckRunner
+		mainExecutors[pipeline.AssetTypeVerticaSource][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
+
 		if estimateCustomCheckType == pipeline.AssetTypeVerticaQuery {
 			mainExecutors[pipeline.AssetTypePython][scheduler.TaskInstanceTypeColumnCheck] = verticaCheckRunner
 			mainExecutors[pipeline.AssetTypePython][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
@@ -2467,11 +2582,12 @@ func SetupExecutors(
 		estimateCustomCheckType == pipeline.AssetTypeFabricQuery || estimateCustomCheckType == pipeline.AssetTypeFabricQueryLegacy ||
 		s.WillRunTaskOfType(pipeline.AssetTypeFabricSeed) || s.WillRunTaskOfType(pipeline.AssetTypeFabricSeedLegacy) ||
 		s.WillRunTaskOfType(pipeline.AssetTypeFabricQuerySensor) || s.WillRunTaskOfType(pipeline.AssetTypeFabricQuerySensorLegacy) ||
-		s.WillRunTaskOfType(pipeline.AssetTypeFabricTableSensor) || s.WillRunTaskOfType(pipeline.AssetTypeFabricTableSensorLegacy) {
-		fabricOperator := fabric.NewBasicOperator(conn, wholeFileExtractor, pipeline.HookWrapperMaterializer{
+		s.WillRunTaskOfType(pipeline.AssetTypeFabricTableSensor) || s.WillRunTaskOfType(pipeline.AssetTypeFabricTableSensorLegacy) ||
+		s.WillRunTaskOfType(pipeline.AssetTypeFabricSource) {
+		fabricOperator := autocreate.Wrap(fabric.NewBasicOperator(conn, wholeFileExtractor, pipeline.HookWrapperMaterializer{
 			Mat:     fabric.NewMaterializer(fullRefresh),
 			Hoister: hoister,
-		}, parser)
+		}, parser), conn)
 
 		fabricCheckRunner := fabric.NewColumnCheckOperator(conn)
 
@@ -2506,6 +2622,10 @@ func SetupExecutors(
 		mainExecutors[pipeline.AssetTypeFabricTableSensorLegacy][scheduler.TaskInstanceTypeColumnCheck] = fabricCheckRunner
 		mainExecutors[pipeline.AssetTypeFabricTableSensorLegacy][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 
+		// Source assets don't execute, but their checks still query the existing table.
+		mainExecutors[pipeline.AssetTypeFabricSource][scheduler.TaskInstanceTypeColumnCheck] = fabricCheckRunner
+		mainExecutors[pipeline.AssetTypeFabricSource][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
+
 		if estimateCustomCheckType == pipeline.AssetTypeFabricQuery || estimateCustomCheckType == pipeline.AssetTypeFabricQueryLegacy {
 			mainExecutors[pipeline.AssetTypePython][scheduler.TaskInstanceTypeColumnCheck] = fabricCheckRunner
 			mainExecutors[pipeline.AssetTypePython][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
@@ -2525,7 +2645,7 @@ func SetupExecutors(
 		databricksTableSensor := ansisql.NewTableSensor(conn, sensorMode, wholeFileExtractor)
 
 		registerDatabricksExecutors(mainExecutors, databricksExecutorSet{
-			main:        databricksOperator,
+			main:        autocreate.Wrap(databricksOperator, conn),
 			check:       databricksCheckRunner,
 			customCheck: customCheckRunner,
 			seed:        seedOperator,
@@ -2551,7 +2671,8 @@ func SetupExecutors(
 
 	//nolint:dupl
 	if s.WillRunTaskOfType(pipeline.AssetTypeAthenaQuery) || estimateCustomCheckType == pipeline.AssetTypeAthenaQuery || s.WillRunTaskOfType(pipeline.AssetTypeAthenaSeed) ||
-		s.WillRunTaskOfType(pipeline.AssetTypeAthenaTableSensor) || s.WillRunTaskOfType(pipeline.AssetTypeAthenaSQLSensor) {
+		s.WillRunTaskOfType(pipeline.AssetTypeAthenaTableSensor) || s.WillRunTaskOfType(pipeline.AssetTypeAthenaSQLSensor) ||
+		s.WillRunTaskOfType(pipeline.AssetTypeAthenaSource) {
 		athenaOperator := athena.NewBasicOperator(conn, wholeFileExtractor, pipeline.HookWrapperMaterializerListWithLocation{
 			Mat:     athena.NewMaterializer(fullRefresh),
 			Hoister: hoister,
@@ -2560,7 +2681,7 @@ func SetupExecutors(
 		athenaTableSensor := ansisql.NewTableSensor(conn, sensorMode, wholeFileExtractor)
 		athenaQuerySensor := ansisql.NewQuerySensor(conn, wholeFileExtractor, sensorMode)
 
-		mainExecutors[pipeline.AssetTypeAthenaQuery][scheduler.TaskInstanceTypeMain] = athenaOperator
+		mainExecutors[pipeline.AssetTypeAthenaQuery][scheduler.TaskInstanceTypeMain] = autocreate.Wrap(athenaOperator, conn)
 		mainExecutors[pipeline.AssetTypeAthenaQuery][scheduler.TaskInstanceTypeColumnCheck] = athenaCheckRunner
 		mainExecutors[pipeline.AssetTypeAthenaQuery][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 
@@ -2576,6 +2697,10 @@ func SetupExecutors(
 		mainExecutors[pipeline.AssetTypeAthenaSQLSensor][scheduler.TaskInstanceTypeColumnCheck] = athenaCheckRunner
 		mainExecutors[pipeline.AssetTypeAthenaSQLSensor][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 
+		// Source assets don't execute, but their checks still query the existing table.
+		mainExecutors[pipeline.AssetTypeAthenaSource][scheduler.TaskInstanceTypeColumnCheck] = athenaCheckRunner
+		mainExecutors[pipeline.AssetTypeAthenaSource][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
+
 		if estimateCustomCheckType == pipeline.AssetTypeAthenaQuery {
 			mainExecutors[pipeline.AssetTypePython][scheduler.TaskInstanceTypeColumnCheck] = athenaCheckRunner
 			mainExecutors[pipeline.AssetTypePython][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
@@ -2584,7 +2709,8 @@ func SetupExecutors(
 
 	//nolint:dupl
 	if s.WillRunTaskOfType(pipeline.AssetTypeDuckDBQuery) || estimateCustomCheckType == pipeline.AssetTypeDuckDBQuery ||
-		s.WillRunTaskOfType(pipeline.AssetTypeDuckDBSeed) || s.WillRunTaskOfType(pipeline.AssetTypeDuckDBQuerySensor) {
+		s.WillRunTaskOfType(pipeline.AssetTypeDuckDBSeed) || s.WillRunTaskOfType(pipeline.AssetTypeDuckDBQuerySensor) ||
+		s.WillRunTaskOfType(pipeline.AssetTypeDuckDBSource) {
 		duckDBOperator := duck.NewBasicOperator(conn, wholeFileExtractor, pipeline.HookWrapperMaterializer{
 			Mat:     duck.NewMaterializer(fullRefresh),
 			Hoister: hoister,
@@ -2592,7 +2718,7 @@ func SetupExecutors(
 		duckDBCheckRunner := duck.NewColumnCheckOperator(conn)
 		duckDBQuerySensor := ansisql.NewQuerySensor(conn, wholeFileExtractor, sensorMode)
 
-		mainExecutors[pipeline.AssetTypeDuckDBQuery][scheduler.TaskInstanceTypeMain] = duckDBOperator
+		mainExecutors[pipeline.AssetTypeDuckDBQuery][scheduler.TaskInstanceTypeMain] = autocreate.Wrap(duckDBOperator, conn)
 		mainExecutors[pipeline.AssetTypeDuckDBQuery][scheduler.TaskInstanceTypeColumnCheck] = duckDBCheckRunner
 		mainExecutors[pipeline.AssetTypeDuckDBQuery][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 
@@ -2604,6 +2730,10 @@ func SetupExecutors(
 		mainExecutors[pipeline.AssetTypeDuckDBQuerySensor][scheduler.TaskInstanceTypeColumnCheck] = duckDBCheckRunner
 		mainExecutors[pipeline.AssetTypeDuckDBQuerySensor][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 
+		// Source assets don't execute, but their checks still query the existing table.
+		mainExecutors[pipeline.AssetTypeDuckDBSource][scheduler.TaskInstanceTypeColumnCheck] = duckDBCheckRunner
+		mainExecutors[pipeline.AssetTypeDuckDBSource][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
+
 		if estimateCustomCheckType == pipeline.AssetTypeDuckDBQuery {
 			mainExecutors[pipeline.AssetTypePython][scheduler.TaskInstanceTypeColumnCheck] = duckDBCheckRunner
 			mainExecutors[pipeline.AssetTypePython][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
@@ -2612,13 +2742,14 @@ func SetupExecutors(
 
 	//nolint:dupl
 	if s.WillRunTaskOfType(pipeline.AssetTypeClickHouse) || estimateCustomCheckType == pipeline.AssetTypeClickHouse ||
-		s.WillRunTaskOfType(pipeline.AssetTypeClickHouseSeed) || s.WillRunTaskOfType(pipeline.AssetTypeClickHouseQuerySensor) || s.WillRunTaskOfType(pipeline.AssetTypeClickHouseTableSensor) {
+		s.WillRunTaskOfType(pipeline.AssetTypeClickHouseSeed) || s.WillRunTaskOfType(pipeline.AssetTypeClickHouseQuerySensor) || s.WillRunTaskOfType(pipeline.AssetTypeClickHouseTableSensor) ||
+		s.WillRunTaskOfType(pipeline.AssetTypeClickHouseSource) {
 		clickHouseOperator := clickhouse.NewBasicOperator(conn, wholeFileExtractor, fullRefresh, hoister, parser)
 		checkRunner := clickhouse.NewColumnCheckOperator(conn)
 		clickHouseQuerySensor := ansisql.NewQuerySensor(conn, wholeFileExtractor, sensorMode)
 		clickHouseTableSensor := ansisql.NewTableSensor(conn, sensorMode, wholeFileExtractor)
 
-		mainExecutors[pipeline.AssetTypeClickHouse][scheduler.TaskInstanceTypeMain] = clickHouseOperator
+		mainExecutors[pipeline.AssetTypeClickHouse][scheduler.TaskInstanceTypeMain] = autocreate.Wrap(clickHouseOperator, conn)
 		mainExecutors[pipeline.AssetTypeClickHouse][scheduler.TaskInstanceTypeColumnCheck] = checkRunner
 		mainExecutors[pipeline.AssetTypeClickHouse][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 
@@ -2633,6 +2764,10 @@ func SetupExecutors(
 		mainExecutors[pipeline.AssetTypeClickHouseTableSensor][scheduler.TaskInstanceTypeMain] = clickHouseTableSensor
 		mainExecutors[pipeline.AssetTypeClickHouseTableSensor][scheduler.TaskInstanceTypeColumnCheck] = checkRunner
 		mainExecutors[pipeline.AssetTypeClickHouseTableSensor][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
+
+		// Source assets don't execute, but their checks still query the existing table.
+		mainExecutors[pipeline.AssetTypeClickHouseSource][scheduler.TaskInstanceTypeColumnCheck] = checkRunner
+		mainExecutors[pipeline.AssetTypeClickHouseSource][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 
 		if estimateCustomCheckType == pipeline.AssetTypeClickHouse {
 			mainExecutors[pipeline.AssetTypePython][scheduler.TaskInstanceTypeColumnCheck] = checkRunner
@@ -2717,7 +2852,7 @@ func SetupExecutors(
 		mysqlQuerySensor := ansisql.NewQuerySensor(conn, wholeFileExtractor, sensorMode)
 		mysqlTableSensor := ansisql.NewTableSensor(conn, sensorMode, wholeFileExtractor)
 
-		mainExecutors[pipeline.AssetTypeMySQLQuery][scheduler.TaskInstanceTypeMain] = mysqlOperator
+		mainExecutors[pipeline.AssetTypeMySQLQuery][scheduler.TaskInstanceTypeMain] = autocreate.Wrap(mysqlOperator, conn)
 		mainExecutors[pipeline.AssetTypeMySQLQuery][scheduler.TaskInstanceTypeColumnCheck] = mysqlCheckRunner
 		mainExecutors[pipeline.AssetTypeMySQLQuery][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 
@@ -2738,14 +2873,15 @@ func SetupExecutors(
 		estimateCustomCheckType == pipeline.AssetTypeDorisQuery ||
 		s.WillRunTaskOfType(pipeline.AssetTypeDorisSeed) ||
 		s.WillRunTaskOfType(pipeline.AssetTypeDorisQuerySensor) ||
-		s.WillRunTaskOfType(pipeline.AssetTypeDorisTableSensor) {
+		s.WillRunTaskOfType(pipeline.AssetTypeDorisTableSensor) ||
+		s.WillRunTaskOfType(pipeline.AssetTypeDorisSource) {
 		dorisOperator := doris.NewBasicOperator(conn, wholeFileExtractor, fullRefresh, hoister, parser)
 		dorisCheckRunner := doris.NewColumnCheckOperator(conn)
 		dorisQuerySensor := ansisql.NewQuerySensor(conn, wholeFileExtractor, sensorMode)
 		dorisTableSensor := ansisql.NewTableSensor(conn, sensorMode, wholeFileExtractor)
 		dorisSeedOperator := doris.NewSeedOperator(conn, renderer)
 
-		mainExecutors[pipeline.AssetTypeDorisQuery][scheduler.TaskInstanceTypeMain] = dorisOperator
+		mainExecutors[pipeline.AssetTypeDorisQuery][scheduler.TaskInstanceTypeMain] = autocreate.Wrap(dorisOperator, conn)
 		mainExecutors[pipeline.AssetTypeDorisQuery][scheduler.TaskInstanceTypeColumnCheck] = dorisCheckRunner
 		mainExecutors[pipeline.AssetTypeDorisQuery][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 
@@ -2760,20 +2896,25 @@ func SetupExecutors(
 		mainExecutors[pipeline.AssetTypeDorisTableSensor][scheduler.TaskInstanceTypeMain] = dorisTableSensor
 		mainExecutors[pipeline.AssetTypeDorisTableSensor][scheduler.TaskInstanceTypeColumnCheck] = dorisCheckRunner
 		mainExecutors[pipeline.AssetTypeDorisTableSensor][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
+
+		// Source assets don't execute, but their checks still query the existing table.
+		mainExecutors[pipeline.AssetTypeDorisSource][scheduler.TaskInstanceTypeColumnCheck] = dorisCheckRunner
+		mainExecutors[pipeline.AssetTypeDorisSource][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 	}
 
 	if s.WillRunTaskOfType(pipeline.AssetTypeStarRocksQuery) ||
 		estimateCustomCheckType == pipeline.AssetTypeStarRocksQuery ||
 		s.WillRunTaskOfType(pipeline.AssetTypeStarRocksSeed) ||
 		s.WillRunTaskOfType(pipeline.AssetTypeStarRocksQuerySensor) ||
-		s.WillRunTaskOfType(pipeline.AssetTypeStarRocksTableSensor) {
+		s.WillRunTaskOfType(pipeline.AssetTypeStarRocksTableSensor) ||
+		s.WillRunTaskOfType(pipeline.AssetTypeStarRocksSource) {
 		starRocksOperator := starrocks.NewBasicOperator(conn, wholeFileExtractor, fullRefresh, hoister, parser)
 		starRocksCheckRunner := starrocks.NewColumnCheckOperator(conn)
 		starRocksQuerySensor := ansisql.NewQuerySensor(conn, wholeFileExtractor, sensorMode)
 		starRocksTableSensor := ansisql.NewTableSensor(conn, sensorMode, wholeFileExtractor)
 		starRocksSeedOperator := starrocks.NewSeedOperator(conn, renderer)
 
-		mainExecutors[pipeline.AssetTypeStarRocksQuery][scheduler.TaskInstanceTypeMain] = starRocksOperator
+		mainExecutors[pipeline.AssetTypeStarRocksQuery][scheduler.TaskInstanceTypeMain] = autocreate.Wrap(starRocksOperator, conn)
 		mainExecutors[pipeline.AssetTypeStarRocksQuery][scheduler.TaskInstanceTypeColumnCheck] = starRocksCheckRunner
 		mainExecutors[pipeline.AssetTypeStarRocksQuery][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 
@@ -2788,6 +2929,10 @@ func SetupExecutors(
 		mainExecutors[pipeline.AssetTypeStarRocksTableSensor][scheduler.TaskInstanceTypeMain] = starRocksTableSensor
 		mainExecutors[pipeline.AssetTypeStarRocksTableSensor][scheduler.TaskInstanceTypeColumnCheck] = starRocksCheckRunner
 		mainExecutors[pipeline.AssetTypeStarRocksTableSensor][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
+
+		// Source assets don't execute, but their checks still query the existing table.
+		mainExecutors[pipeline.AssetTypeStarRocksSource][scheduler.TaskInstanceTypeColumnCheck] = starRocksCheckRunner
+		mainExecutors[pipeline.AssetTypeStarRocksSource][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 	}
 
 	if s.WillRunTaskOfType(pipeline.AssetTypeAgentClaudeCode) {
@@ -2909,7 +3054,7 @@ func logOutput(logPath string, terminalWriter io.Writer, masker *mask.Masker) (f
 	// or the log file; everything written during the run funnels through this sink.
 	sink := sinkTarget
 	var lineMasker *mask.LineWriter
-	if !masker.Empty() {
+	if masker != nil {
 		lineMasker = masker.Writer(sinkTarget)
 		sink = lineMasker
 	}
