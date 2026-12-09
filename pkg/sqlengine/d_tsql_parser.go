@@ -704,7 +704,11 @@ func tsqlParseCommitOrRollback(p *Parser) *Expr {
 	rollback := p.prev.Type == TK_ROLLBACK
 
 	p.matchTexts("TRAN", "TRANSACTION")
-	this := p.parseIdVar(true, nil)
+	// The END that closes a block is not a transaction name: BEGIN ... COMMIT END.
+	var this *Expr
+	if !p.matchNoAdvance(TK_END) {
+		this = p.parseIdVar(true, nil)
+	}
 
 	if rollback {
 		return p.expression(New(KRollback, "this", this))
@@ -745,6 +749,10 @@ func tsqlParseTransaction(p *Parser) *Expr {
 		return transaction
 	}
 
+	if p.matchTextSeq("TRY") {
+		return tsqlParseTryCatch(p)
+	}
+
 	if p.curr.ok() {
 		p.retreat(p.index - 1)
 		startsTransaction := tsqlBlockStartsTransaction(p)
@@ -755,6 +763,35 @@ func tsqlParseTransaction(p *Parser) *Expr {
 	}
 
 	return p.parseAsCommand(p.prev)
+}
+
+// tsqlParseTryCatch parses the rest of BEGIN TRY ... END TRY BEGIN CATCH ... END CATCH after
+// BEGIN TRY, as one block whose catch block holds the handler's statements.
+// https://learn.microsoft.com/en-us/sql/t-sql/language-elements/try-catch-transact-sql
+func tsqlParseTryCatch(p *Parser) *Expr {
+	statements := tsqlParseStatementsUntil(p, "TRY")
+	// A semicolon may separate END TRY from BEGIN CATCH; a comment after it stays on the block.
+	var comments []string
+	for {
+		if !p.curr.ok() && p.chunkIndex < len(p.chunks) {
+			p.advanceChunk()
+		} else if p.match(TK_SEMICOLON) {
+			comments = append(comments, p.prev.Comments...)
+		} else {
+			break
+		}
+	}
+	if !p.match(TK_BEGIN) || !p.matchTextSeq("CATCH") {
+		p.raiseError("Expected BEGIN CATCH after END TRY", nil)
+	}
+	// The CATCH block may be empty.
+	var catch *Expr
+	if handler := tsqlParseStatementsUntil(p, "CATCH"); len(handler) > 0 {
+		catch = p.expression(New(KBlock, "expressions", handler))
+	}
+	block := p.expression(New(KBlock, "expressions", statements, "try", true, "catch", catch))
+	block.AddComments(comments, true)
+	return block
 }
 
 // tsqlParseReturns parses RETURNS, including the @table variable of table-valued functions.
@@ -936,6 +973,11 @@ func tsqlParseTable(p *Parser, schema bool, joins bool, aliasTokens *TokenSet, p
 func tsqlParseCreate(p *Parser) *Expr {
 	create := p.baseParseCreate()
 
+	// CREATE PROCEDURE p AS BEGIN TRY ...: the body is the TRY block, which writes its own BEGIN.
+	if create.IsA(KCreate) && create.ArgB("begin") && create.Expression().ArgB("try") {
+		create.Set("begin", nil)
+	}
+
 	if create.IsA(KCreate) {
 		var table *Expr
 		if create.This().IsA(KSchema) {
@@ -1011,6 +1053,10 @@ func tsqlParseBlock(p *Parser) *Expr {
 	if !consumed {
 		p.advance(1)
 	}
+	if p.matchTextSeq("TRY") {
+		// The block writes its own BEGIN TRY; tsqlParseCreate drops the CREATE's BEGIN.
+		return tsqlParseTryCatch(p)
+	}
 	return tsqlParseBlockBody(p, !consumed)
 }
 
@@ -1064,20 +1110,33 @@ func tsqlCommand(p *Parser, start *Token) *Expr {
 // tsqlParseStatementsUntilEnd parses statements, across semicolon-separated chunks, up to and
 // including END, which is kept as a closing EndStatement.
 func tsqlParseStatementsUntilEnd(p *Parser) []*Expr {
+	return append(tsqlParseStatementsUntil(p, ""), New(KEndStatement))
+}
+
+// tsqlParseStatementsUntil parses statements, across semicolon-separated chunks, up to and
+// including END followed by word (END TRY, END CATCH), or a bare END when word is empty.
+func tsqlParseStatementsUntil(p *Parser, word string) []*Expr {
 	p.blockDepth++
 	defer func() { p.blockDepth-- }()
 	statements := []*Expr{}
 	for {
 		if !p.curr.ok() {
 			if p.chunkIndex >= len(p.chunks) {
-				p.raiseError("Expected END to close BEGIN", p.prev)
+				if word == "" {
+					p.raiseError("Expected END to close BEGIN", p.prev)
+				} else {
+					p.raiseError("Expected END "+word, p.prev)
+				}
 				return statements
 			}
 			p.advanceChunk()
 			continue
 		}
 		if p.match(TK_END) {
-			return append(statements, New(KEndStatement))
+			if word != "" && !p.matchTextSeq(word) {
+				p.raiseError("Expected END "+word, p.prev)
+			}
+			return statements
 		}
 		chunk, index := p.chunkIndex, p.index
 		statement := p.parseStatement()
@@ -1169,5 +1228,7 @@ func tsqlReserveEnd(d *Dialect) {
 	// Nor does it read the rest of a statement after PRINT, THROW, ... as raw text, which would
 	// swallow the END after it (BEGIN PRINT 'x' END); tsqlParseCommand finds where it ends.
 	d.T.COMMANDS = d.T.COMMANDS.Without(TK_END, TK_COMMAND)
+	// THROW, like PRINT, is a statement kept as a command.
+	d.T.KEYWORDS["THROW"] = TK_COMMAND
 	d.tok = newTokenizerConfig(d.T, d.S)
 }

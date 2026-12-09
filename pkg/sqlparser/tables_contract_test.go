@@ -100,6 +100,8 @@ func TestUsedTablesContractPlatformFeatures(t *testing.T) {
 		{"temp tables and variables lose sigils", "tsql", "SELECT * FROM #temp JOIN @rows r ON #temp.id=r.id", []string{"rows", "temp"}},
 		{"openjson apply", "tsql", "SELECT j.value FROM dbo.events e CROSS APPLY OPENJSON(e.payload) j", []string{"dbo.events"}},
 		{"temporal table", "tsql", "SELECT * FROM dbo.events FOR SYSTEM_TIME ALL", []string{"dbo.events"}},
+		// TRY ... CATCH lost the tables of the statements that run in it.
+		{"try catch", "tsql", "BEGIN TRY INSERT INTO dbo.t SELECT * FROM dbo.s; END TRY BEGIN CATCH INSERT INTO dbo.log SELECT ERROR_MESSAGE(); THROW; END CATCH; SELECT * FROM dbo.u", []string{"dbo.log", "dbo.s", "dbo.t", "dbo.u"}},
 		// The last USE applies retroactively, even to references before any USE.
 		{"last use wins globally", "tsql", "SELECT * FROM before_use; USE firstdb; SELECT * FROM orders; USE lastdb; SELECT * FROM other..items", []string{"lastdb.dbo.before_use", "lastdb.dbo.orders", "other.dbo.items"}},
 		{"brackets and hints", "fabric", "SELECT * FROM [lake].[dbo].[Order Details] WITH (NOLOCK)", []string{"lake.dbo.Order Details"}},

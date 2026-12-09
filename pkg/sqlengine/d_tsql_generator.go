@@ -389,6 +389,10 @@ func customizeTSQLGenerator(d *Dialect) {
 	G.h.storedprocedureSQL = tsqlStoredprocedureSQL
 	G.h.ifblockSQL = tsqlIfblockSQL
 	G.h.whileblockSQL = tsqlWhileblockSQL
+	G.methods[KBlock] = tsqlBlockSQL
+	// A bare THROW re-raises the current error; it has nothing after the word.
+	command := G.methods[KCommand]
+	G.methods[KCommand] = func(g *Generator, e *Expr) string { return strings.TrimRight(command(g, e), " ") }
 	G.h.executeSQL = tsqlExecuteSQL
 	G.h.executesqlSQL = tsqlExecutesqlSQL
 	G.h.filterSQL = tsqlFilterSQL
@@ -1028,6 +1032,24 @@ func tsqlIfblockSQL(g *Generator, e *Expr) string {
 		sql += " ELSE " + falseS
 	}
 	return sql
+}
+
+// tsqlBlockSQL writes BEGIN TRY ... END TRY BEGIN CATCH ... END CATCH, and other blocks as usual.
+func tsqlBlockSQL(g *Generator, e *Expr) string {
+	if !e.ArgB("try") {
+		return g.blockSQL(e)
+	}
+	statements := func(block *Expr) string {
+		if block == nil {
+			return ""
+		}
+		var b strings.Builder
+		for _, statement := range block.Expressions() {
+			b.WriteString(" " + g.sql(statement) + ";")
+		}
+		return b.String()
+	}
+	return "BEGIN TRY" + statements(e) + " END TRY BEGIN CATCH" + statements(e.ArgE("catch")) + " END CATCH"
 }
 
 func tsqlWhileblockSQL(g *Generator, e *Expr) string {
