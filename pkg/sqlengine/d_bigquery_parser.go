@@ -243,6 +243,7 @@ var bigqueryBracketOffsets = map[string]struct {
 
 func customizeBigQueryParser(d *Dialect) {
 	P := d.P
+	P.EXTRACT_FUNCTIONS["DAYOFWEEK"] = fromArgList(KDayOfWeek)
 
 	delete(P.FUNCTIONS, "SEARCH")
 	P.FUNCTIONS["APPROX_TOP_COUNT"] = fromArgList(KApproxTopK)

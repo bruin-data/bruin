@@ -296,6 +296,7 @@ func customizeTSQLGenerator(d *Dialect) {
 	T[KRtrimmedLength] = func(g *Generator, e *Expr) string { return tsqlUncastText(g, e, "LEN") }
 	// WEEKDAY counts Sunday as 1 with the default DATEFIRST of 7.
 	T[KDayOfWeek] = dayOfWeekSQL(false, func(g *Generator, this *Expr) string { return g.fn("DATEPART", "WEEKDAY", this) })
+	T[KDayOfWeekIso] = dayOfWeekIsoSQL(false)
 	T[KAtan2] = renameFunc("ATN2")
 	T[KArrayToString] = renameFunc("STRING_AGG")
 	T[KAutoIncrementColumnConstraint] = func(g *Generator, e *Expr) string { return "IDENTITY" }
@@ -1015,30 +1016,22 @@ func tsqlStoredprocedureSQL(g *Generator, e *Expr) string {
 	return this
 }
 
+// tsqlIfblockSQL writes IF <condition> <statement> [ELSE <statement>], where a statement may be a
+// BEGIN ... END block. No semicolon precedes ELSE.
 func tsqlIfblockSQL(g *Generator, e *Expr) string {
-	this := g.sqlKey(e, "this")
-	trueS := g.sqlKey(e, "true")
-	if trueS != "" {
-		trueS = " " + trueS
-	} else {
-		trueS = " "
+	sql := "IF " + g.sqlKey(e, "this") + " " + g.sqlKey(e, "true")
+	if falseS := g.sqlKey(e, "false"); falseS != "" {
+		// A MERGE must end with a semicolon, also before an ELSE.
+		if branch := e.ArgE("true"); !branch.ArgB("begin") && len(branch.Expressions()) == 1 && branch.Expressions()[0].IsA(KMerge) {
+			sql += ";"
+		}
+		sql += " ELSE " + falseS
 	}
-	falseS := g.sqlKey(e, "false")
-	if falseS != "" {
-		falseS = "; ELSE BEGIN " + falseS
-	}
-	return "IF " + this + " BEGIN" + trueS + falseS
+	return sql
 }
 
 func tsqlWhileblockSQL(g *Generator, e *Expr) string {
-	this := g.sqlKey(e, "this")
-	body := g.sqlKey(e, "body")
-	if body != "" {
-		body = " " + body
-	} else {
-		body = " "
-	}
-	return "WHILE " + this + " BEGIN" + body
+	return "WHILE " + g.sqlKey(e, "this") + " " + g.sqlKey(e, "body")
 }
 
 func tsqlExecuteSQL(g *Generator, e *Expr) string {
