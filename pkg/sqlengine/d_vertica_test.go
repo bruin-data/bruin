@@ -20,6 +20,7 @@ func TestVertica(t *testing.T) {
 		// An ordinary alias still works.
 		{"SELECT x.a FROM s.src x", "SELECT x.a FROM s.src AS x"},
 		{`SELECT "segmented".a FROM s.src "segmented"`, `SELECT "segmented".a FROM s.src AS "segmented"`},
+		{`CREATE TABLE s.t ("segmented" INT) ORDER BY "segmented" UNSEGMENTED ALL NODES`, `CREATE TABLE s.t ("segmented" INT) ORDER BY "segmented" UNSEGMENTED ALL NODES`},
 		// Unquoted date parts are date parts, not columns.
 		{"SELECT DATEDIFF(day, a, b), DATEADD(hour, 1, a) FROM s.t", "SELECT DATEDIFF(DAY, a, b), DATEADD(HOUR, 1, a) FROM s.t"},
 		// DATEDIFF / DATEADD take a date part first; Postgres read it as a date.

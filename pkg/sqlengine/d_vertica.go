@@ -77,7 +77,9 @@ loop:
 				break loop
 			}
 			depth--
-		case depth == 0 && (p.curr.Type == TK_SEMICOLON || verticaLayoutClauses[upperText(p.curr)]):
+		// A quoted name or a string spelled like a clause keyword is part of the value.
+		case depth == 0 && (p.curr.Type == TK_SEMICOLON ||
+			(verticaLayoutClauses[upperText(p.curr)] && p.curr.Type != TK_IDENTIFIER && p.curr.Type != TK_STRING)):
 			break loop
 		}
 		p.advance(1)
