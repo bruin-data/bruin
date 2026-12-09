@@ -383,3 +383,86 @@ func TestPipelineStarRocksRandomDistributionOverridesDefaults(t *testing.T) {
 		assert.Equal(t, "hash", got.StarRocks.DistributedType)
 	})
 }
+
+func TestPipelineStarRocksTemplatedDistributionResolvesDefaults(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		defaults    pipeline.StarRocksConfig
+		asset       pipeline.StarRocksConfig
+		layout      string
+		wantColumns []string
+		wantType    string
+	}{
+		{
+			name:     "templated asset type renders to random",
+			defaults: pipeline.StarRocksConfig{DistributedBy: []string{"tenant_id"}},
+			asset:    pipeline.StarRocksConfig{DistributedType: "{{ var.layout }}"},
+			layout:   "random", wantColumns: nil, wantType: "random",
+		},
+		{
+			name:     "templated asset type renders to hash",
+			defaults: pipeline.StarRocksConfig{DistributedBy: []string{"tenant_id"}},
+			asset:    pipeline.StarRocksConfig{DistributedType: "{{ var.layout }}"},
+			layout:   "hash", wantColumns: []string{"tenant_id"}, wantType: "hash",
+		},
+		{
+			name:     "templated default type renders to random under asset hash columns",
+			defaults: pipeline.StarRocksConfig{DistributedType: "{{ var.layout }}"},
+			asset:    pipeline.StarRocksConfig{DistributedBy: []string{"account_id"}},
+			layout:   "random", wantColumns: []string{"account_id"}, wantType: "",
+		},
+		{
+			name:     "templated default type renders to hash under asset hash columns",
+			defaults: pipeline.StarRocksConfig{DistributedType: "{{ var.layout }}"},
+			asset:    pipeline.StarRocksConfig{DistributedBy: []string{"account_id"}},
+			layout:   "hash", wantColumns: []string{"account_id"}, wantType: "hash",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			p := &pipeline.Pipeline{DefaultValues: &pipeline.DefaultValues{StarRocks: tt.defaults}}
+			asset := &pipeline.Asset{
+				Type:            pipeline.AssetTypeStarRocksQuery,
+				Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable},
+				StarRocks:       tt.asset,
+			}
+			got, err := (&pipeline.Builder{}).SetupDefaultsFromPipeline(t.Context(), asset, p)
+			require.NoError(t, err)
+
+			render := func(s string) (string, error) { return strings.ReplaceAll(s, "{{ var.layout }}", tt.layout), nil }
+			require.NoError(t, pipeline.RenderStarRocksConfig(render, "analytics.orders", &got.StarRocks))
+			if tt.wantColumns == nil {
+				assert.Empty(t, got.StarRocks.DistributedBy)
+			} else {
+				assert.Equal(t, tt.wantColumns, got.StarRocks.DistributedBy)
+			}
+			assert.Equal(t, tt.wantType, got.StarRocks.DistributedType)
+		})
+	}
+}
+
+func TestPipelineStarRocksAssetAggregationsWinOverTemplatedDefaults(t *testing.T) {
+	t.Parallel()
+
+	p := &pipeline.Pipeline{DefaultValues: &pipeline.DefaultValues{
+		StarRocks: pipeline.StarRocksConfig{Aggregations: map[string]string{"{{ var.metric }}": "SUM", "price": "MAX"}},
+	}}
+	asset := &pipeline.Asset{
+		Type:            pipeline.AssetTypeStarRocksQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable},
+		StarRocks: pipeline.StarRocksConfig{
+			TableModel:   "aggregate_key",
+			Aggregations: map[string]string{"revenue": "MAX"},
+		},
+	}
+	got, err := (&pipeline.Builder{}).SetupDefaultsFromPipeline(t.Context(), asset, p)
+	require.NoError(t, err)
+
+	render := func(s string) (string, error) { return strings.ReplaceAll(s, "{{ var.metric }}", "revenue"), nil }
+	require.NoError(t, pipeline.RenderStarRocksConfig(render, "analytics.daily", &got.StarRocks))
+	assert.Equal(t, map[string]string{"revenue": "MAX", "price": "MAX"}, got.StarRocks.Aggregations)
+	assert.Equal(t, map[string]string{"{{ var.metric }}": "SUM", "price": "MAX"}, p.DefaultValues.StarRocks.Aggregations, "pipeline defaults must not be mutated")
+}

@@ -3,6 +3,7 @@ package pipeline
 import (
 	"fmt"
 	"maps"
+	"strings"
 )
 
 // RenderStarRocksConfig renders the Jinja templates in an asset's string-valued StarRocks settings.
@@ -62,13 +63,23 @@ func RenderStarRocksConfig(render RenderFunc, assetName string, cfg *StarRocksCo
 		*f.value = rendered
 	}
 
-	// Default aggregations held back for a templated table_model apply now that the model is known.
-	if pending := cfg.pendingDefaultAggregations; pending != nil {
-		cfg.pendingDefaultAggregations = nil
-		if isStarRocksAggregateKeyModel(cfg.TableModel) {
-			merged := maps.Clone(cfg.Aggregations)
-			mergeStringMapDefaults(&merged, pending)
-			cfg.Aggregations = merged
+	// Defaults held back until the templates they depend on were rendered apply now.
+	pending := cfg.pending
+	cfg.pending = nil
+	if pending == nil {
+		pending = &starRocksPendingDefaults{}
+	}
+	isRandom := func(value string) bool { return strings.EqualFold(strings.TrimSpace(value), "random") }
+	if len(pending.distributedBy) > 0 && len(cfg.DistributedBy) == 0 && !isRandom(cfg.DistributedType) {
+		cfg.DistributedBy = append([]string(nil), pending.distributedBy...)
+	}
+	if pending.distributedType != "" && cfg.DistributedType == "" {
+		renderedType, err := renderField("distributed_type", pending.distributedType)
+		if err != nil {
+			return err
+		}
+		if len(cfg.DistributedBy) == 0 || !isRandom(renderedType) {
+			cfg.DistributedType = renderedType
 		}
 	}
 
@@ -92,6 +103,17 @@ func RenderStarRocksConfig(render RenderFunc, assetName string, cfg *StarRocksCo
 	var err error
 	if cfg.Aggregations, err = renderAggregations(renderField, cfg.Aggregations); err != nil {
 		return err
+	}
+	if len(pending.aggregations) > 0 && isStarRocksAggregateKeyModel(cfg.TableModel) {
+		// Asset and default column names are rendered separately, so a default never conflicts
+		// with the asset's own method for the same rendered column.
+		defaultAggregations, err := renderAggregations(renderField, pending.aggregations)
+		if err != nil {
+			return err
+		}
+		merged := maps.Clone(cfg.Aggregations)
+		mergeStringMapDefaults(&merged, defaultAggregations)
+		cfg.Aggregations = merged
 	}
 	if cfg.Properties, err = renderMap("properties", cfg.Properties); err != nil {
 		return err

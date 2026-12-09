@@ -1580,10 +1580,39 @@ type StarRocksConfig struct {
 	Properties       map[string]string   `json:"properties,omitempty" yaml:"properties,omitempty" mapstructure:"properties"`
 	Grants           map[string][]string `json:"grants,omitempty" yaml:"grants,omitempty" mapstructure:"grants"`
 
-	// pendingDefaultAggregations holds the pipeline's default `aggregations` for an asset whose
-	// `table_model` is a template. Whether they apply is only known once the model is rendered,
-	// so RenderStarRocksConfig merges them then, for aggregate key tables only.
-	pendingDefaultAggregations map[string]string
+	// pending holds pipeline defaults whose use depends on templated settings. Whether they
+	// apply is only known once the templates render, so RenderStarRocksConfig resolves them.
+	pending *starRocksPendingDefaults
+}
+
+// starRocksPendingDefaults are pipeline-level StarRocks defaults held back until rendering.
+// They are never mutated after creation, so copies of a config can share them.
+type starRocksPendingDefaults struct {
+	// aggregations apply only if the rendered table_model is aggregate_key. They are also held
+	// back when a column name is templated, so asset and default names are rendered separately
+	// and the asset's methods take precedence.
+	aggregations map[string]string
+	// distributedBy applies only if the asset's templated distributed_type does not render to random.
+	distributedBy []string
+	// distributedType applies only if the templated default does not render to random while the
+	// asset sets its own hash columns.
+	distributedType string
+}
+
+func starRocksPendingDefaultsOf(cfg *StarRocksConfig) *starRocksPendingDefaults {
+	if cfg.pending == nil {
+		cfg.pending = &starRocksPendingDefaults{}
+	}
+	return cfg.pending
+}
+
+func hasTemplatedKey(values map[string]string) bool {
+	for key := range values {
+		if isTemplatedValue(key) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s StarRocksConfig) MarshalJSON() ([]byte, error) {
@@ -4219,13 +4248,26 @@ func mergeStarRocksDefaults(target *StarRocksConfig, defaults StarRocksConfig) {
 	}
 	// Random distribution takes no hash columns, so an asset that picks one layout does not
 	// inherit the other's settings and fail validation.
+	// A templated type is only known after rendering, so the matching defaults wait until then.
 	assetPicksRandom := strings.EqualFold(strings.TrimSpace(target.DistributedType), "random")
 	assetSetsHashColumns := len(target.DistributedBy) > 0
-	if !assetSetsHashColumns && !assetPicksRandom && len(defaults.DistributedBy) > 0 {
-		target.DistributedBy = append([]string(nil), defaults.DistributedBy...)
+	if !assetSetsHashColumns && len(defaults.DistributedBy) > 0 {
+		switch {
+		case isTemplatedValue(target.DistributedType):
+			starRocksPendingDefaultsOf(target).distributedBy = append([]string(nil), defaults.DistributedBy...)
+		case !assetPicksRandom:
+			target.DistributedBy = append([]string(nil), defaults.DistributedBy...)
+		}
 	}
-	if !assetSetsHashColumns || !strings.EqualFold(strings.TrimSpace(defaults.DistributedType), "random") {
-		applyStringDefault(&target.DistributedType, defaults.DistributedType)
+	if target.DistributedType == "" && defaults.DistributedType != "" {
+		switch {
+		case !assetSetsHashColumns:
+			target.DistributedType = defaults.DistributedType
+		case isTemplatedValue(defaults.DistributedType):
+			starRocksPendingDefaultsOf(target).distributedType = defaults.DistributedType
+		case !strings.EqualFold(strings.TrimSpace(defaults.DistributedType), "random"):
+			target.DistributedType = defaults.DistributedType
+		}
 	}
 	if target.Buckets == 0 {
 		target.Buckets = defaults.Buckets
@@ -4239,11 +4281,12 @@ func mergeStarRocksDefaults(target *StarRocksConfig, defaults StarRocksConfig) {
 	}
 	// Aggregation methods only apply to aggregate key tables, so an asset that picks
 	// another table model does not inherit them and fail validation. A templated model
-	// is only known after rendering, so its defaults are kept until then.
+	// is only known after rendering, so its defaults are kept until then, as are defaults
+	// whose column names only line up with the asset's once both are rendered.
 	switch {
 	case len(defaults.Aggregations) == 0:
-	case isTemplatedValue(target.TableModel):
-		target.pendingDefaultAggregations = maps.Clone(defaults.Aggregations)
+	case isTemplatedValue(target.TableModel) || hasTemplatedKey(target.Aggregations) || hasTemplatedKey(defaults.Aggregations):
+		starRocksPendingDefaultsOf(target).aggregations = maps.Clone(defaults.Aggregations)
 	case isStarRocksAggregateKeyModel(target.TableModel):
 		mergeStringMapDefaults(&target.Aggregations, defaults.Aggregations)
 	}
