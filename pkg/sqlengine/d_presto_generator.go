@@ -397,6 +397,9 @@ func customizePrestoGenerator(d *Dialect) {
 		return g.fn("TO_UNIXTIME", g.fn("DATE_PARSE", e.This(), g.d.S.TIME_FORMAT))
 	}
 	T[KTimeToStr] = func(g *Generator, e *Expr) string {
+		if e.ArgB("joda") {
+			return g.fn("FORMAT_DATETIME", e.Arg("this"), prestoFmtArg(g.formatTime(e, prestoInverseJodaTimeMapping, prestoInverseJodaTimeTrie)))
+		}
 		return g.fn("DATE_FORMAT", e.Arg("this"), prestoFmtArg(g.formatTime(e, nil, nil)))
 	}
 	T[KTimeToUnix] = renameFunc("TO_UNIXTIME")
