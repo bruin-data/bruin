@@ -154,6 +154,12 @@ func (p *Parser) parseStatement() *Expr {
 		return stmt
 	}
 
+	return p.parseUnkeyedStatement()
+}
+
+// parseUnkeyedStatement parses a statement whose first token has no STATEMENT_PARSERS entry: a
+// command, a WHILE block, a query or an expression.
+func (p *Parser) parseUnkeyedStatement() *Expr {
 	if p.matchSet(p.d.T.COMMANDS) {
 		return p.parseCommand()
 	}

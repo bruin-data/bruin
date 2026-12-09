@@ -33,9 +33,9 @@ func customizeVertica(d *Dialect) {
 
 	// A CREATE TABLE ... AS query that ends with a table name is followed directly by the layout
 	// clauses, which are not the table's alias: SELECT * FROM src SEGMENTED BY HASH(a) ALL NODES.
-	// Quoted names are still aliases.
+	// TIMESERIES, a reserved word, starts a gap filling clause. Quoted names are still aliases.
 	P.h.parseTableAlias = func(p *Parser, aliasTokens *TokenSet) *Expr {
-		if p.curr.Type == TK_VAR && verticaLayoutStart[upperText(p.curr)] {
+		if p.curr.Type == TK_VAR && (verticaLayoutStart[upperText(p.curr)] || upperText(p.curr) == "TIMESERIES") {
 			return nil
 		}
 		return p.baseParseTableAlias(aliasTokens)
@@ -59,6 +59,8 @@ func customizeVertica(d *Dialect) {
 		}
 		return property(g, e)
 	}
+
+	customizeVerticaQueries(d)
 }
 
 // verticaLayoutClause parses the rest of a layout clause up to the next layout clause, the end of
