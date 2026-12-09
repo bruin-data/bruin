@@ -255,6 +255,54 @@ func TestRenderAssetParamsMutatorRendersSnowflakeConfig(t *testing.T) {
 	assert.Equal(t, []string{"{{ var.role }}"}, sharedRoles, "shared role slices must not be mutated")
 }
 
+func TestRenderAssetParamsMutatorRendersDatabricksConfig(t *testing.T) {
+	t.Parallel()
+	sharedPrincipals := []string{"{{ var.group }}"}
+	sharedTags := map[string]string{"env": "{{ var.env }}"}
+	asset := &pipeline.Asset{
+		Name: "analytics.orders",
+		Type: pipeline.AssetTypeDatabricksQuery,
+		Databricks: pipeline.DatabricksConfig{
+			LocationRoot:      "s3://{{ var.bucket }}/root",
+			ReplaceWhere:      "dt >= '{{ start_date }}'",
+			LiquidClusteredBy: []string{"order_date"},
+			TblProperties:     map[string]string{"owner": "{{ var.env }}-team"},
+			Tags:              sharedTags,
+			Schedule:          &pipeline.DatabricksSchedule{Every: "{{ var.every }}"},
+			Grants:            map[string][]string{"SELECT": sharedPrincipals},
+		},
+	}
+	p := &pipeline.Pipeline{
+		Name: "pipe",
+		Variables: pipeline.Variables{
+			"bucket": map[string]any{"type": "string", "default": "lake"},
+			"env":    map[string]any{"type": "string", "default": "prod"},
+			"every":  map[string]any{"type": "string", "default": "1 HOUR"},
+			"group":  map[string]any{"type": "string", "default": "analysts"},
+		},
+	}
+
+	mutator := renderAssetParamsMutator(jinja.NewRenderer(jinja.Context{}))
+	runDate := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	ctx := context.WithValue(t.Context(), pipeline.RunConfigStartDate, runDate)
+	ctx = context.WithValue(ctx, pipeline.RunConfigEndDate, runDate)
+	ctx = context.WithValue(ctx, pipeline.RunConfigExecutionDate, runDate)
+	ctx = context.WithValue(ctx, pipeline.RunConfigRunID, "test-run-id")
+	_, err := mutator(ctx, asset, p)
+	require.NoError(t, err)
+
+	assert.Equal(t, "s3://lake/root", asset.Databricks.LocationRoot)
+	assert.Equal(t, "dt >= '2024-01-01'", asset.Databricks.ReplaceWhere)
+	assert.Equal(t, []string{"order_date"}, asset.Databricks.LiquidClusteredBy)
+	assert.Equal(t, map[string]string{"owner": "prod-team"}, asset.Databricks.TblProperties)
+	assert.Equal(t, map[string]string{"env": "prod"}, asset.Databricks.Tags)
+	require.NotNil(t, asset.Databricks.Schedule)
+	assert.Equal(t, "1 HOUR", asset.Databricks.Schedule.Every)
+	assert.Equal(t, map[string][]string{"SELECT": {"analysts"}}, asset.Databricks.Grants)
+	assert.Equal(t, []string{"{{ var.group }}"}, sharedPrincipals, "shared principal slices must not be mutated")
+	assert.Equal(t, map[string]string{"env": "{{ var.env }}"}, sharedTags, "shared tag maps must not be mutated")
+}
+
 func TestRenderInferenceRowTemplatesAreDeferred(t *testing.T) {
 	t.Parallel()
 	asset := &pipeline.Asset{

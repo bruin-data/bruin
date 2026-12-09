@@ -105,6 +105,8 @@ func TestUsedTablesContractPlatformFeatures(t *testing.T) {
 		{"unnest", "starrocks", "SELECT * FROM events, UNNEST(items) AS x", []string{"events"}},
 		{"vertica alias", "vertica", "SELECT * FROM ONLY public.parent", []string{"public.parent"}},
 		{"generic dialect", "", "SELECT * FROM raw.orders", []string{"raw.orders"}},
+		// A statement starting with ELSE used to end the script, dropping every statement after it.
+		{"statements after a script else", "bigquery", `IF TRUE THEN SELECT 1; ELSE SELECT 2; END IF; SELECT * FROM ds.out`, []string{"ds.out"}},
 		{"four part currently loses schema", "bigquery", "SELECT * FROM `a.b.c.d`", []string{"a.b.d"}},
 		{"quoted dots and escaped quote", "postgres", `SELECT * FROM "a.b"."c""d"`, []string{`a.b.c"d`}},
 		{"escaped backtick", "mysql", "SELECT * FROM `a.b`.`c``d`", []string{"a.b.c`d"}},

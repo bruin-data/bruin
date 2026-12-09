@@ -562,10 +562,50 @@ func PingConnection() *cli.Command {
 	}
 }
 
+// CreateVault inherits --provider and --output from the vaults command.
+func CreateVault() *cli.Command {
+	return &cli.Command{
+		Name:  "create",
+		Usage: "create a vault to link connections to; only you can open it until you share it in the provider",
+		Flags: []cli.Flag{
+			&cli.StringFlag{
+				Name:     "name",
+				Aliases:  []string{"n"},
+				Required: true,
+				Usage:    "the name of the vault",
+			},
+		},
+		Action: func(ctx context.Context, c *cli.Command) error {
+			defer RecoverFromPanic()
+			output := c.String("output")
+
+			vault, err := config.CreateVault(ctx, c.String("provider"), c.String("name"))
+			if err != nil {
+				printErrorForOutput(output, err)
+				return cli.Exit("", 1)
+			}
+
+			if output == "json" {
+				js, err := json.Marshal(vault)
+				if err != nil {
+					printErrorJSON(err)
+					return cli.Exit("", 1)
+				}
+				fmt.Println(string(js))
+				return nil
+			}
+			fmt.Printf("Created the vault '%s'. Link connections to its items with %s/<item>.\n", vault.Name, vault.URI)
+			fmt.Println("Only you can open it for now; share it with your team in the provider.")
+			return nil
+		},
+	}
+}
+
 func ListVaults() *cli.Command {
 	return &cli.Command{
-		Name:  "vaults",
-		Usage: "list the vaults you can link connections to with bruin_external_vault",
+		Name:     "vaults",
+		Usage:    "list the vaults you can link connections to with bruin_external_vault",
+		Commands: []*cli.Command{CreateVault()},
 		Flags: []cli.Flag{
 			&cli.StringFlag{
 				Name:  "provider",
