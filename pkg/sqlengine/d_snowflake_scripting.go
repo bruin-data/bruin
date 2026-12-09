@@ -31,8 +31,8 @@ func customizeSnowflakeScripting(d *Dialect) {
 	// DECLARE is a word in Snowflake: a block's declarations reach parseExpression.
 	parseExpression := P.h.parseExpression
 	P.h.parseExpression = func(p *Parser) *Expr {
-		if p.index == 0 && pyUpperEq(p.curr.Text, "DECLARE") {
-			p.advance(1)
+		// A quoted "DECLARE" is a variable name, which matchTextSeq does not match.
+		if p.index == 0 && p.matchTextSeq("DECLARE") {
 			return snowflakeParseDeclareBlock(p)
 		}
 		return parseExpression(p)

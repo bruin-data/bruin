@@ -33,6 +33,12 @@ func TestSnowflakeScripting(t *testing.T) {
 			[]string{"BEGIN IF (x = 1) THEN EXECUTE IMMEDIATE 'SELECT 1'; ELSE CALL a.p(1); END IF; WHILE (i < 3) DO EXECUTE IMMEDIATE 'SELECT 2'; END WHILE; END"},
 			nil,
 		},
+		// A quoted "DECLARE" is a variable, not the start of a declaration section.
+		{
+			`BEGIN LET "DECLARE" INT := 0; "DECLARE" := 1; SELECT * FROM a.s; END`,
+			[]string{`BEGIN LET "DECLARE" INT := 0; "DECLARE" := 1; SELECT * FROM a.s; END`},
+			[]string{"a.s"},
+		},
 		// Cursors, result sets and exceptions are declared, not tables.
 		{
 			"DECLARE c CURSOR FOR SELECT id FROM a.s; res RESULTSET DEFAULT (SELECT * FROM a.u); e EXCEPTION (-20001, 'bad'); BEGIN FOR r IN c DO INSERT INTO a.t VALUES (r.id); END FOR; RETURN TABLE(res); END",
