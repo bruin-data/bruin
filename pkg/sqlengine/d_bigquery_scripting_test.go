@@ -62,6 +62,12 @@ func TestBigQueryScripting(t *testing.T) {
 			[]string{"CASE WHEN x = 1 THEN CASE WHEN y = 1 THEN SELECT * FROM a.t; END CASE; ELSE SELECT * FROM a.u; END CASE"},
 			[]string{"a.t", "a.u"},
 		},
+		// A command in a branch keeps its whole text, as it does at the start of the script.
+		{
+			"IF x THEN EXECUTE IMMEDIATE 'SELECT 1'; ELSE CALL a.p(1); END IF; WHILE TRUE DO EXECUTE IMMEDIATE 'SELECT 2' USING 1 AS y; END WHILE",
+			[]string{"IF x THEN EXECUTE IMMEDIATE 'SELECT 1'; ELSE CALL a.p(1); END IF", "WHILE TRUE DO EXECUTE IMMEDIATE 'SELECT 2' USING 1 AS y; END WHILE"},
+			nil,
+		},
 		// A block with an exception handler.
 		{
 			"BEGIN SELECT * FROM a.t; EXCEPTION WHEN ERROR THEN INSERT INTO a.log SELECT @@error.message; END",

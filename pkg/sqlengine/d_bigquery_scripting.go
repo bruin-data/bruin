@@ -117,6 +117,9 @@ func bigqueryIfHasThen(p *Parser) bool {
 	return false
 }
 
+// bigqueryScriptCommands start statements kept as commands, such as EXECUTE IMMEDIATE and CALL.
+var bigqueryScriptCommands = newTokenSet(TK_COMMAND, TK_EXECUTE)
+
 // bigqueryParseScriptStatement parses one statement of a script or block: a procedural statement,
 // or else an ordinary SQL statement.
 func bigqueryParseScriptStatement(p *Parser) *Expr {
@@ -158,6 +161,11 @@ func bigqueryParseScriptStatement(p *Parser) *Expr {
 	case p.matchTextSeq("RETURN"):
 		return p.expression(New(KReturn, "this", New(KVar, "this", "")))
 	case p.matchTextSeq("RAISE"):
+		return p.parseAsCommand(p.prev)
+	case p.matchSet(bigqueryScriptCommands):
+		// The tokenizer gathers a command's text only at the start of the script or after a
+		// semicolon, so after THEN, DO or BEGIN the command takes its tokens up to the end of
+		// the statement: EXECUTE IMMEDIATE 'SELECT 1'.
 		return p.parseAsCommand(p.prev)
 	default:
 		if label != nil {
