@@ -12,14 +12,14 @@ Acting as agents is being rolled out team by team. If you don't see the options 
 
 Open an agent and click **Manage access**. One window shows everything about who can do what with the agent:
 
-- **Owner**: whoever created the agent. The owner can always use and act as it, and chooses who else can.
-- **Who can use it**: **Team** (everyone in the team can chat with it) or **Private** (only the people you set).
+- **Owner**: whoever created the agent. The owner can always use it and can act as it, unless an Org Admin still has to approve permissions beyond the owner's role (see below). The owner chooses who else can use it or act as it.
+- **Who can use it**: **Team** (everyone whose role can see team resources can chat with it) or **Private** (only the people you set).
 - **People**: one choice per person.
-  - **No access**: private agents only.
+  - **No access**: for people **Who can use it** doesn't already cover.
   - **Can use**: chat with the agent.
   - **Can act as**: also work as the agent from the Bruin CLI, with the agent's permissions instead of their own.
 
-Org Admins can always use and act as every agent.
+Org Admins (anyone whose role can use and manage every AI agent) can always use and act as every agent.
 
 ### Who can change it
 
@@ -30,11 +30,11 @@ Org Admins can always use and act as every agent.
 | Which API tokens can use it | | ✅ |
 | Transfer ownership, or take the agent over | | ✅ |
 
-Nobody can hand out permissions they don't have: to set someone to **Can act as**, your own role must cover everything the agent can do. Nobody can add themselves.
+Nobody can hand out permissions they don't have: to set someone to **Can act as**, your own role must cover everything the agent can do. This applies to owners and Org Admins alike. Nobody can add themselves.
 
 ### When the agent can do more than its owner
 
-If the agent's permissions go beyond its owner's role, a yellow note lists them (**See all**). Until an Org Admin clicks **Approve**, only Org Admins can act as the agent.
+If the agent's permissions go beyond its owner's role, a yellow note says so. Click **See all** to list them. Until an Org Admin clicks **Approve**, only Org Admins can act as the agent. After approval the owner can act as it, but still can't add other people.
 
 ### When the owner leaves
 
@@ -42,14 +42,14 @@ If the owner leaves the team, only Org Admins can act as the agent until one of 
 
 ## Act as an agent from the CLI
 
-1. Run `bruin cloud login --global` and keep **Allow acting as agents** ticked. It is ticked for you if you can act as one of your team's agents; a normal login (for example Bruin Desktop) leaves it unticked.
+1. Run `bruin cloud login --global` and tick **Allow acting as agents**. It is already ticked if someone set you to **Can act as** on an agent. Owners and Org Admins tick it themselves.
 2. Start acting as the agent:
 
 ```bash
 bruin cloud act-as --agent-id 12
 ```
 
-Cloud commands now use the agent's permissions and reach only the agent's own dashboards, scheduled agents and data apps. The session lasts an hour and renews on its own. If the agent isn't allowed to do something, the command fails and names the missing permission: ask the agent's owner to add it rather than switching back to your own login.
+Cloud commands now use the agent's permissions and reach only the agent's own dashboards, scheduled agents and data apps. The session lasts an hour and renews while you keep running commands. If the agent isn't allowed to do something, the command fails and names the missing permission: ask the agent's owner to add it rather than switching back to your own login.
 
 An API key takes priority over the agent session: if `BRUIN_CLOUD_API_KEY` is set or a command passes `--api-key`, Cloud commands use that key and its access, not the agent's. Unset the variable and leave out `--api-key` while acting as an agent. [`bruin cloud auth status`](/commands/cloud#auth-status) shows which credential commands use.
 
@@ -57,11 +57,11 @@ An API key takes priority over the agent session: if `BRUIN_CLOUD_API_KEY` is se
 bruin cloud act-as --stop   # use your own login again
 ```
 
-If your login doesn't allow acting as agents yet, `act-as` opens the login page for you. See [`bruin cloud act-as`](/commands/cloud#act-as) for all options.
+If your login doesn't allow acting as agents yet, `act-as` opens the login page for you, or tells you to run `bruin cloud login --global --reauth` when it can't open a browser. See [`bruin cloud act-as`](/commands/cloud#act-as) for all options.
 
 ## Run a scheduled agent as the agent
 
-A scheduled agent runs as its owner by default. To run it with only the agent's permissions and connections, open the scheduled agent and change **Runs as** to the agent. See [Scheduled Agents](/cloud/ai-agents/scheduled#run-as-the-agent).
+A scheduled agent you set up in the app runs as you by default. One created while acting as the agent runs as the agent. To run it with only the agent's permissions and connections, open the scheduled agent and change **Runs as** to the agent. See [Scheduled Agents](/cloud/ai-agents/scheduled#run-as-the-agent).
 
 ## Next
 
