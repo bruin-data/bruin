@@ -75,6 +75,7 @@ type parserHooks struct {
 	parsePropertyBefore                func(p *Parser) any
 	parseRange                         func(p *Parser, this *Expr, parseIs bool) *Expr
 	parseReturns                       func(p *Parser) *Expr
+	parseRoutineStatement              func(p *Parser) *Expr
 	parseSet                           func(p *Parser, unset bool, tag bool) *Expr
 	parseStructTypes                   func(p *Parser, typeRequired bool) *Expr
 	parseSubstring                     func(p *Parser) *Expr
@@ -96,6 +97,7 @@ type parserHooks struct {
 	parseUserDefinedType               func(p *Parser, identifier *Expr) *Expr
 	parseValue                         func(p *Parser, values bool) *Expr
 	parseVersion                       func(p *Parser) *Expr
+	parseWhileblock                    func(p *Parser) *Expr
 	parseWindow                        func(p *Parser, this *Expr, alias bool) *Expr
 	parseWithProperty                  func(p *Parser) any
 	parseWrappedIdVars                 func(p *Parser, optional bool) []*Expr
@@ -175,6 +177,7 @@ func defaultParserHooks() parserHooks {
 		parsePropertyBefore:                (*Parser).baseParsePropertyBefore,
 		parseRange:                         (*Parser).baseParseRange,
 		parseReturns:                       (*Parser).baseParseReturns,
+		parseRoutineStatement:              (*Parser).baseParseRoutineStatement,
 		parseSet:                           (*Parser).baseParseSet,
 		parseStructTypes:                   (*Parser).baseParseStructTypes,
 		parseSubstring:                     (*Parser).baseParseSubstring,
@@ -196,6 +199,7 @@ func defaultParserHooks() parserHooks {
 		parseUserDefinedType:               (*Parser).baseParseUserDefinedType,
 		parseValue:                         (*Parser).baseParseValue,
 		parseVersion:                       (*Parser).baseParseVersion,
+		parseWhileblock:                    (*Parser).baseParseWhileblock,
 		parseWindow:                        (*Parser).baseParseWindow,
 		parseWithProperty:                  (*Parser).baseParseWithProperty,
 		parseWrappedIdVars:                 (*Parser).baseParseWrappedIdVars,
@@ -484,6 +488,12 @@ func (p *Parser) parseReturns() *Expr {
 	return p.s.h.parseReturns(p)
 }
 
+func (p *Parser) parseRoutineStatement() *Expr {
+	p.enter()
+	defer p.leave()
+	return p.s.h.parseRoutineStatement(p)
+}
+
 func (p *Parser) parseSet(unset bool, tag bool) *Expr {
 	return p.s.h.parseSet(p, unset, tag)
 }
@@ -570,6 +580,10 @@ func (p *Parser) parseValue(values bool) *Expr {
 
 func (p *Parser) parseVersion() *Expr {
 	return p.s.h.parseVersion(p)
+}
+
+func (p *Parser) parseWhileblock() *Expr {
+	return p.s.h.parseWhileblock(p)
 }
 
 func (p *Parser) parseWindow(this *Expr, alias bool) *Expr {

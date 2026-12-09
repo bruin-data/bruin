@@ -385,7 +385,6 @@ func customizeBigQueryParser(d *Dialect) {
 
 	P.STATEMENT_PARSERS[TK_ELSE] = func(p *Parser) *Expr { return p.parseAsCommand(p.prev) }
 	P.STATEMENT_PARSERS[TK_END] = func(p *Parser) *Expr { return p.parseAsCommand(p.prev) }
-	P.STATEMENT_PARSERS[TK_FOR] = func(p *Parser) *Expr { return bigqueryParseForIn(p) }
 	P.STATEMENT_PARSERS[TK_EXPORT] = func(p *Parser) *Expr { return bigqueryParseExportData(p) }
 	P.STATEMENT_PARSERS[TK_DECLARE] = func(p *Parser) *Expr { return p.parseDeclare() }
 
@@ -398,17 +397,6 @@ func customizeBigQueryParser(d *Dialect) {
 	P.h.parseBracket = bigqueryParseBracket
 	P.h.parseUnnest = bigqueryParseUnnest
 	P.h.parseColumnOps = bigqueryParseColumnOps
-}
-
-func bigqueryParseForIn(p *Parser) *Expr {
-	index := p.index
-	this := p.parseRange(nil, false)
-	p.matchTextSeq("DO")
-	if p.match(TK_COMMAND) {
-		p.retreat(index)
-		return p.parseAsCommand(p.prev)
-	}
-	return p.expression(New(KForIn, "this", this, "expression", p.parseStatement()))
 }
 
 // bigqueryParseProperty parses NOT DETERMINISTIC as a VOLATILE stability property; NOT and

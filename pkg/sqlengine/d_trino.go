@@ -2,7 +2,6 @@ package sqlengine
 
 import (
 	"regexp"
-	"strings"
 )
 
 func init() { registerCustomizer("trino", customizeTrino) }
@@ -57,11 +56,11 @@ func customizeTrino(d *Dialect) {
 
 	G.methods[KJSONExtract] = trinoJSONExtractSQL
 	G.methods[KFunctionSpecification] = trinoFunctionspecificationSQL
-	G.methods[KIfBlock] = trinoIfblockSQL
-	G.methods[KCaseStatement] = trinoCasestatementSQL
-	G.methods[KWhileBlock] = trinoWhileblockSQL
-	G.methods[KLoopBlock] = trinoLoopblockSQL
-	G.methods[KRepeatBlock] = trinoRepeatblockSQL
+	G.methods[KIfBlock] = routineIfblockSQL
+	G.methods[KCaseStatement] = routineCasestatementSQL
+	G.methods[KWhileBlock] = routineWhileblockSQL
+	G.methods[KLoopBlock] = routineLoopblockSQL
+	G.methods[KRepeatBlock] = routineRepeatblockSQL
 	G.methods[KLeave] = func(g *Generator, e *Expr) string { return "LEAVE " + g.sqlKey(e, "this") }
 	G.methods[KIterate] = func(g *Generator, e *Expr) string { return "ITERATE " + g.sqlKey(e, "this") }
 }
@@ -116,180 +115,8 @@ func trinoParseFunctionSpecification(p *Parser) *Expr {
 		"this", this,
 		"characteristics", characteristicsExpr,
 		"properties", propertiesExpr,
-		"expression", trinoParseRoutineStatement(p),
+		"expression", p.parseRoutineStatement(),
 	))
-}
-
-// trinoParseRoutineStatements parses routine statements, across semicolon-separated chunks, up
-// to and including one of the terminators. Unlike a top-level block it stops at a terminator
-// even when tokens follow it: the enclosing query does (... END SELECT f(1)).
-func trinoParseRoutineStatements(p *Parser, terminators ...string) []*Expr {
-	statements := []*Expr{}
-
-	for !p.matchTexts(terminators...) {
-		if !p.curr.ok() {
-			if p.chunkIndex >= len(p.chunks) {
-				p.raiseError("Unexpected end of routine body", nil)
-				break
-			}
-
-			p.advanceChunk()
-		} else if !p.match(TK_SEMICOLON) {
-			statement := trinoParseRoutineStatement(p)
-			if statement == nil {
-				break
-			}
-
-			statements = append(statements, statement)
-		}
-	}
-
-	return statements
-}
-
-func trinoParseRoutineBlock(p *Parser) *Expr {
-	p.match(TK_BEGIN)
-	statements := trinoParseRoutineStatements(p, "END")
-	statements = append(statements, New(KEndStatement))
-
-	return p.expression(New(KBlock, "expressions", statements, "begin", true))
-}
-
-// trinoParseRoutineIf parses the rest of an IF routine statement, nesting each ELSEIF branch into
-// the "false" slot of the previous branch.
-func trinoParseRoutineIf(p *Parser) *Expr {
-	parseBranch := func() *Expr {
-		condition := p.parseDisjunction()
-		p.matchTextSeq("THEN")
-		trueBlock := p.expression(New(KBlock, "expressions", trinoParseRoutineStatements(p, "ELSEIF", "ELSE", "END")))
-		return p.expression(New(KIfBlock, "this", condition, "true", trueBlock))
-	}
-
-	this := parseBranch()
-	tail := this
-	for pyUpperEq(p.prev.Text, "ELSEIF") {
-		chunk, index := p.chunkIndex, p.index
-		node := parseBranch()
-		tail.Set("false", node)
-		tail = node
-		if p.chunkIndex == chunk && p.index == index {
-			break
-		}
-	}
-
-	if pyUpperEq(p.prev.Text, "ELSE") {
-		tail.Set("false", p.expression(New(KBlock, "expressions", trinoParseRoutineStatements(p, "END"))))
-	}
-
-	p.matchTextSeq("IF")
-	return this
-}
-
-func trinoParseRoutineCase(p *Parser) *Expr {
-	this := p.parseDisjunction()
-
-	parseBranch := func() *Expr {
-		condition := p.parseDisjunction()
-		p.matchTextSeq("THEN")
-		trueBlock := p.expression(New(KBlock, "expressions", trinoParseRoutineStatements(p, "WHEN", "ELSE", "END")))
-		return p.expression(New(KIf, "this", condition, "true", trueBlock))
-	}
-
-	ifs := []*Expr{}
-	p.matchTextSeq("WHEN")
-	for pyUpperEq(p.prev.Text, "WHEN") {
-		chunk, index := p.chunkIndex, p.index
-		ifs = append(ifs, parseBranch())
-		if p.chunkIndex == chunk && p.index == index {
-			break
-		}
-	}
-
-	var defaultBlock *Expr
-	if pyUpperEq(p.prev.Text, "ELSE") {
-		defaultBlock = p.expression(New(KBlock, "expressions", trinoParseRoutineStatements(p, "END")))
-	}
-
-	p.matchTextSeq("CASE")
-	return p.expression(New(KCaseStatement, "this", this, "ifs", ifs, "default", defaultBlock))
-}
-
-func trinoParseRoutineWhile(p *Parser, label *Expr) *Expr {
-	condition := p.parseDisjunction()
-	p.matchTextSeq("DO")
-	body := p.expression(New(KBlock, "expressions", trinoParseRoutineStatements(p, "END")))
-	p.matchTextSeq("WHILE")
-	return p.expression(New(KWhileBlock, "this", condition, "body", body, "label", label))
-}
-
-func trinoParseRoutineLoop(p *Parser, label *Expr) *Expr {
-	body := p.expression(New(KBlock, "expressions", trinoParseRoutineStatements(p, "END")))
-	p.matchTextSeq("LOOP")
-	return p.expression(New(KLoopBlock, "body", body, "label", label))
-}
-
-func trinoParseRoutineRepeat(p *Parser, label *Expr) *Expr {
-	body := p.expression(New(KBlock, "expressions", trinoParseRoutineStatements(p, "UNTIL")))
-	until := p.parseDisjunction()
-	p.matchTextSeq("END", "REPEAT")
-	return p.expression(New(KRepeatBlock, "body", body, "until", until, "label", label))
-}
-
-func trinoParseRoutineStatement(p *Parser) *Expr {
-	// A "label:" may name a WHILE, LOOP or REPEAT block for ITERATE and LEAVE. Any non-reserved
-	// keyword (SET, IF, ITERATE, ...) can be a label, so the colon is looked for first.
-	var label *Expr
-	if p.next.Type == TK_COLON {
-		label = p.parseIdVar(true, nil)
-		p.match(TK_COLON)
-	}
-
-	if p.matchNoAdvance(TK_BEGIN) {
-		return trinoParseRoutineBlock(p)
-	}
-
-	if p.matchTextSeq("RETURN") {
-		return p.expression(New(KReturn, "this", p.parseDisjunction()))
-	}
-
-	if p.matchTextSeq("IF") {
-		return trinoParseRoutineIf(p)
-	}
-
-	if p.matchTextSeq("CASE") {
-		return trinoParseRoutineCase(p)
-	}
-
-	if p.match(TK_DECLARE) {
-		return p.parseDeclare()
-	}
-
-	if p.match(TK_SET) {
-		return p.parseSet(false, false)
-	}
-
-	if p.matchTextSeq("ITERATE") {
-		return p.expression(New(KIterate, "this", p.parseIdVar(true, nil)))
-	}
-
-	if p.matchTextSeq("LEAVE") {
-		return p.expression(New(KLeave, "this", p.parseIdVar(true, nil)))
-	}
-
-	if p.matchTextSeq("WHILE") {
-		return trinoParseRoutineWhile(p, label)
-	}
-
-	if p.matchTextSeq("LOOP") {
-		return trinoParseRoutineLoop(p, label)
-	}
-
-	if p.matchTextSeq("REPEAT") {
-		return trinoParseRoutineRepeat(p, label)
-	}
-
-	p.raiseError("Expected routine statement", nil)
-	return nil
 }
 
 func trinoFunctionspecificationSQL(g *Generator, e *Expr) string {
@@ -303,64 +130,6 @@ func trinoFunctionspecificationSQL(g *Generator, e *Expr) string {
 	}
 	body := g.sqlKey(e, "expression")
 	return "FUNCTION " + g.sqlKey(e, "this") + characteristicsSQL + withSQL + " " + body
-}
-
-// trinoIfblockSQL renders an IF routine statement, flattening the ELSEIF branches nested in the
-// "false" slots back into IF ... THEN ...; ELSEIF ... THEN ...; [ELSE ...;] END IF.
-func trinoIfblockSQL(g *Generator, e *Expr) string {
-	var branches []string
-	node := e
-	for node != nil && node.IsA(KIfBlock) {
-		keyword := "IF"
-		if len(branches) > 0 {
-			keyword = "ELSEIF"
-		}
-		branches = append(branches, keyword+" "+g.sqlKey(node, "this")+" THEN "+g.sqlKey(node, "true")+";")
-		node = node.ArgE("false")
-	}
-
-	if node != nil {
-		branches = append(branches, "ELSE "+g.sql(node)+";")
-	}
-
-	return strings.Join(branches, " ") + " END IF"
-}
-
-func trinoCasestatementSQL(g *Generator, e *Expr) string {
-	branches := []string{"CASE"}
-	if this := g.sqlKey(e, "this"); this != "" {
-		branches[0] = "CASE " + this
-	}
-
-	for _, node := range e.ArgL("ifs") {
-		branches = append(branches, "WHEN "+g.sqlKey(node, "this")+" THEN "+g.sqlKey(node, "true")+";")
-	}
-
-	if defaultBlock := e.ArgE("default"); defaultBlock != nil {
-		branches = append(branches, "ELSE "+g.sql(defaultBlock)+";")
-	}
-
-	branches = append(branches, "END CASE")
-	return strings.Join(branches, " ")
-}
-
-func trinoRoutineLabelSQL(g *Generator, e *Expr) string {
-	if label := e.ArgE("label"); label != nil {
-		return g.sql(label) + ": "
-	}
-	return ""
-}
-
-func trinoWhileblockSQL(g *Generator, e *Expr) string {
-	return trinoRoutineLabelSQL(g, e) + "WHILE " + g.sqlKey(e, "this") + " DO " + g.sqlKey(e, "body") + "; END WHILE"
-}
-
-func trinoLoopblockSQL(g *Generator, e *Expr) string {
-	return trinoRoutineLabelSQL(g, e) + "LOOP " + g.sqlKey(e, "body") + "; END LOOP"
-}
-
-func trinoRepeatblockSQL(g *Generator, e *Expr) string {
-	return trinoRoutineLabelSQL(g, e) + "REPEAT " + g.sqlKey(e, "body") + "; UNTIL " + g.sqlKey(e, "until") + " END REPEAT"
 }
 
 var trinoFractionalSecondsRE = regexp.MustCompile(`:\d+\.(\d+)`)

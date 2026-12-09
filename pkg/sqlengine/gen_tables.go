@@ -305,6 +305,8 @@ func cloneGeneratorSettings(s *GeneratorSettings) *GeneratorSettings {
 		GeneratorData:      cloneGeneratorData(s.GeneratorData),
 		UNICODE_SUBSTITUTE: s.UNICODE_SUBSTITUTE,
 		h:                  s.h,
+
+		PROCEDURE_BEGIN_WITHOUT_AS: s.PROCEDURE_BEGIN_WITHOUT_AS,
 	}
 	if s.TRANSFORMS != nil {
 		c.TRANSFORMS = make(map[Kind]GenFunc, len(s.TRANSFORMS))
