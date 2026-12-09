@@ -102,6 +102,9 @@ type Parser struct {
 
 	// depth counts nested entries into the recursive parse methods (see enter).
 	depth int
+	// blockDepth counts the procedural blocks being parsed. Inside one, END closes the block, so
+	// a statement that would otherwise take it as text stops before it.
+	blockDepth int
 	// maxIndex and stall implement the no-progress guard (see tick).
 	maxIndex int
 	stall    int
@@ -585,12 +588,27 @@ func (p *Parser) parseBatchStatements(parseMethod func(p *Parser) *Expr, sepFirs
 			continue
 		}
 		expressions = append(expressions, parseMethod(p))
+		// A statement may follow a block without a semicolon, as in T-SQL: BEGIN ... END SELECT 1.
+		for p.index < p.tokensSize && isProceduralBlock(expressions[len(expressions)-1]) &&
+			(p.prev.Type == TK_END || upperText(p.prev) == "CATCH") {
+			index := p.index
+			expressions = append(expressions, parseMethod(p))
+			if p.index == index {
+				break
+			}
+		}
 		if p.index < p.tokensSize {
 			p.raiseError("Invalid expression / Unexpected token", nil)
 		}
 		p.checkErrors()
 	}
 	return expressions
+}
+
+// isProceduralBlock reports whether e is a block statement, such as BEGIN ... END, IF or WHILE:
+// when it ends with END, the next statement needs no semicolon before it.
+func isProceduralBlock(e *Expr) bool {
+	return e.IsA(KBlock, KIfBlock, KWhileBlock)
 }
 
 func (p *Parser) parseImpl(parseMethod func(p *Parser) *Expr, rawTokens []*Token, sql string) []*Expr {

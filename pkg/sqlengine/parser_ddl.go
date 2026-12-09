@@ -121,11 +121,14 @@ func (p *Parser) parseTtl() *Expr {
 	))
 }
 
+// parseCondition parses the condition of an IF or WHILE statement. It takes no alias, so the
+// statement that follows is never read as one (IF @x = 1 EXEC ...), and a leading parenthesis
+// may group only part of it (IF (a) OR (b) ...).
 func (p *Parser) parseCondition() *Expr {
-	return p.parseWrapped(p.parseExpression, true)
+	return p.parseDisjunction()
 }
 
-func (p *Parser) parseBlock() *Expr {
+func (p *Parser) baseParseBlock() *Expr {
 	return p.expression(New(
 		KBlock,
 		"expressions", p.parseBatchStatements(func(p *Parser) *Expr { return p.parseStatement() }, true),
@@ -596,7 +599,7 @@ func (p *Parser) baseParseCreate() *Expr {
 		}
 	}
 
-	if p.curr.ok() && !p.matchAnyNoAdvance(TK_R_PAREN, TK_COMMA) {
+	if p.curr.ok() && !p.matchAnyNoAdvance(TK_R_PAREN, TK_COMMA) && (p.blockDepth == 0 || p.curr.Type != TK_END) {
 		return p.parseAsCommand(start)
 	}
 
