@@ -1086,9 +1086,9 @@ type VersionPhrase struct {
 	Kind  string
 }
 
-// parseVersion parses a time travel clause (a VERSION_PHRASES prefix such as FOR SYSTEM_TIME)
+// baseParseVersion parses a time travel clause (a VERSION_PHRASES prefix such as FOR SYSTEM_TIME)
 // with FROM / BETWEEN, CONTAINED IN, ALL or AS OF.
-func (p *Parser) parseVersion() *Expr {
+func (p *Parser) baseParseVersion() *Expr {
 	var this string
 	for _, phrase := range p.s.VERSION_PHRASES {
 		if p.matchTextSeq(phrase.Words...) {

@@ -87,6 +87,10 @@ func TestUsedTablesContractPlatformFeatures(t *testing.T) {
 		{"qualify", "databricks", "SELECT * FROM events QUALIFY ROW_NUMBER() OVER(PARTITION BY id ORDER BY ts DESC)=1", []string{"events"}},
 		{"unnest ordinality", "trino", "SELECT * FROM events CROSS JOIN UNNEST(items) WITH ORDINALITY AS u(item, n)", []string{"events"}},
 		{"tablesample", "trino", "SELECT * FROM raw.events TABLESAMPLE BERNOULLI (13)", []string{"raw.events"}},
+		// Dremio's AT references and CREATE TABLE layout clauses failed to parse as Trino.
+		{"dremio branch reference", "dremio", "SELECT * FROM nessie.sch.t AT BRANCH main AS a JOIN nessie.sch.u AT TAG v1 b ON a.id = b.id", []string{"nessie.sch.t", "nessie.sch.u"}},
+		{"dremio insert into branch", "dremio", "INSERT INTO nessie.sch.t AT BRANCH dev SELECT * FROM nessie.sch.s AT SNAPSHOT '1'", []string{"nessie.sch.s", "nessie.sch.t"}},
+		{"dremio ctas with localsort", "dremio", "CREATE TABLE s.t PARTITION BY (d) LOCALSORT BY (a) AS SELECT * FROM s.src", []string{"s.src", "s.t"}},
 		{"partition metadata", "athena", `SELECT * FROM "raw"."events$partitions"`, []string{"raw.events$partitions"}},
 		{"unnest ordinality", "athena", "SELECT * FROM events CROSS JOIN UNNEST(items) WITH ORDINALITY AS u(item, n)", []string{"events"}},
 		{"super iteration", "redshift", "SELECT e.id, item FROM raw.events e, e.payload.items item", []string{"raw.events"}},
