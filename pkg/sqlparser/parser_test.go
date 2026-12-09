@@ -1382,6 +1382,17 @@ func TestSqlParser_RenameTablesClearsStaleCatalog(t *testing.T) { //nolint
 	}
 }
 
+// A Dremio dev rename keeps the branch the query reads.
+func TestDremioRenameKeepsBranch(t *testing.T) {
+	t.Parallel()
+
+	dialect, err := AssetTypeToDialect(pipeline.AssetTypeDremioQuery)
+	require.NoError(t, err)
+	renamed, err := sharedSQLParser.RenameTables("SELECT * FROM nessie.sch.t AT BRANCH main LIMIT 7 OFFSET 2", dialect, map[string]string{"nessie.sch.t": "nessie.dev_sch.t"})
+	require.NoError(t, err)
+	require.Equal(t, "SELECT * FROM nessie.dev_sch.t AT BRANCH main LIMIT 7 OFFSET 2", renamed)
+}
+
 func TestAssetTypeToDialect(t *testing.T) {
 	t.Parallel()
 
@@ -1392,7 +1403,7 @@ func TestAssetTypeToDialect(t *testing.T) {
 		pipeline.AssetTypeDatabricksQuery:   "databricks",
 		pipeline.AssetTypeDorisQuery:        "doris",
 		pipeline.AssetTypeStarRocksQuery:    "starrocks",
-		pipeline.AssetTypeDremioQuery:       "trino",
+		pipeline.AssetTypeDremioQuery:       "dremio",
 		pipeline.AssetTypeDuckDBQuery:       "duckdb",
 		pipeline.AssetTypeFabricQuery:       "fabric",
 		pipeline.AssetTypeFabricSparkQuery:  "spark",
@@ -1435,7 +1446,7 @@ func TestConnectionTypeToDialect(t *testing.T) {
 		"athena":                "athena",
 		"clickhouse":            "clickhouse",
 		"databricks":            "databricks",
-		"dremio":                "trino",
+		"dremio":                "dremio",
 		"duckdb":                "duckdb",
 		"fabric":                "fabric",
 		"doris":                 "doris",

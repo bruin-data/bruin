@@ -301,13 +301,27 @@ func postgresVersionedAnyvalueSQL(g *Generator, expression *Expr) string {
 func postgresRoundSQL(g *Generator, expression *Expr) string {
 	this := g.sqlKey(expression, "this")
 	decimals := g.sqlKey(expression, "decimals")
-
-	if decimals == "" {
-		return g.fn("ROUND", this)
-	}
+	halfEven, _ := roundMode(expression)
+	// The parser decides the same way whether ROUND of one argument rounds halves to even.
+	isDouble := isFloatValue(expression.This())
 
 	if expression.Type() == nil {
 		expression = annotateTypes(expression, g.d)
+	}
+
+	if decimals == "" {
+		// ROUND of a double rounds halves to even; of a numeric, away from zero.
+		switch {
+		case halfEven && !isDouble:
+			g.unsupported("Postgres rounds a numeric half away from zero only")
+		case !halfEven && isDouble:
+			this = g.sql(New(KCast, "this", this, "to", New(KDataType, "this", DT_DECIMAL)))
+		}
+		return g.fn("ROUND", this)
+	}
+
+	if halfEven {
+		g.unsupported("Postgres rounds to decimal places half away from zero only")
 	}
 
 	// ROUND(double precision, integer) is not permitted in Postgres
@@ -348,6 +362,13 @@ func customizePostgresGenerator(d *Dialect) {
 		}
 		return g.sql(New(KExtract, "this", VarExpr("DOW"), "expression", this))
 	})
+	T[KDayOfWeekIso] = func(g *Generator, e *Expr) string {
+		this := e.This()
+		if this.IsString() || dhIsType(this, DataType_TEXT_TYPES.Items()...) {
+			this = CastExpr(this, DT_DATE, false, nil)
+		}
+		return g.sql(New(KExtract, "this", VarExpr("ISODOW"), "expression", this))
+	}
 	T[KArrayConcat] = arrayConcatSQL("ARRAY_CAT")
 	T[KArrayFilter] = filterArrayUsingUnnest
 	T[KArrayAppend] = arrayAppendSQL("ARRAY_APPEND", false)

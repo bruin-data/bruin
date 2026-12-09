@@ -788,6 +788,17 @@ func (a *TypeAnnotator) annotateExpression(expression *Expr, scope *Scope) {
 		}
 
 		spec := a.expressionMetadata[expr.Kind()]
+		// A function parsed from EXTRACT, such as a day of the week, has the type of EXTRACT.
+		if part, ok := expr.MetaGet("extract_part").(*Expr); ok && part != nil {
+			if extract := a.expressionMetadata[KExtract]; extract != nil && extract.Annotator != nil {
+				e := New(KExtract, "this", part.Copy(), "expression", expr.This().Copy())
+				extract.Annotator(a, e)
+				a.setType(expr, e.Type())
+				continue
+			} else if extract != nil {
+				spec = extract
+			}
+		}
 
 		if spec != nil && spec.Annotator != nil {
 			spec.Annotator(a, expr)
