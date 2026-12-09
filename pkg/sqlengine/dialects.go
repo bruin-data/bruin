@@ -37,6 +37,8 @@ func init() {
 		{"redshift", "Redshift", "postgres", []string{"postgres"}, dialectSettings_redshift, tokenizerSettings_redshift, parserSettings_redshift, generatorSettings_redshift},
 		{"presto", "Presto", "", nil, dialectSettings_presto, tokenizerSettings_presto, parserSettings_presto, generatorSettings_presto},
 		{"trino", "Trino", "presto", []string{"presto"}, dialectSettings_trino, tokenizerSettings_trino, parserSettings_trino, generatorSettings_trino},
+		// Dremio has no generated tables of its own: it is Trino plus the customizer in d_dremio.go.
+		{"dremio", "Dremio", "trino", []string{"trino", "presto"}, dialectSettings_trino, tokenizerSettings_trino, parserSettings_trino, generatorSettings_trino},
 		{"sqlite", "SQLite", "", nil, dialectSettings_sqlite, tokenizerSettings_sqlite, parserSettings_sqlite, generatorSettings_sqlite},
 		{"snowflake", "Snowflake", "", nil, dialectSettings_snowflake, tokenizerSettings_snowflake, parserSettings_snowflake, generatorSettings_snowflake},
 	}

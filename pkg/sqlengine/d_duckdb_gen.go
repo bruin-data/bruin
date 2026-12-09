@@ -409,9 +409,6 @@ func duckdbCustomizeGenerator(d *Dialect) {
 	}
 	M[KLeft] = func(g *Generator, e *Expr) string { return duckdbLeftRightSQL(g, e, "LEFT") }
 	M[KRight] = func(g *Generator, e *Expr) string { return duckdbLeftRightSQL(g, e, "RIGHT") }
-	M[KRtrimmedLength] = func(g *Generator, e *Expr) string {
-		return g.fn("LENGTH", New(KTrim, "this", e.This(), "position", "TRAILING"))
-	}
 	M[KStuff] = duckdbStuffSQL
 	M[KByteLength] = duckdbBytelengthSQL
 	M[KBase64Encode] = duckdbBase64encodeSQL

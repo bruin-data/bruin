@@ -182,6 +182,8 @@ func customizePostgresParser(d *Dialect) {
 	P.PLACEHOLDER_PARSERS[TK_MOD] = func(p *Parser) *Expr { return postgresParseQueryParameter(p) }
 
 	P.FUNCTIONS["ROUND"] = postgresBuildRound
+	P.EXTRACT_FUNCTIONS["DOW"] = buildDayOfWeekZeroBased
+	P.EXTRACT_FUNCTIONS["ISODOW"] = fromArgList(KDayOfWeekIso)
 	P.FUNCTIONS["ARRAY_PREPEND"] = func(args []*Expr, _ *Dialect) *Expr {
 		return New(KArrayPrepend, "this", seqGet(args, 1), "expression", seqGet(args, 0))
 	}
@@ -392,7 +394,7 @@ func postgresParseDatePart(p *Parser) *Expr {
 		part = VarChecked(pyUpper(part.Name()))
 	}
 
-	return p.expression(New(KExtract, "this", part, "expression", value))
+	return p.buildExtract(part, value)
 }
 
 func postgresParseConvert(p *Parser, _ bool, _ bool) *Expr {

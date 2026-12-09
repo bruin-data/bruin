@@ -268,10 +268,7 @@ func customizeSpark2Generator(d *Dialect) {
 	T[KDateTrunc] = func(g *Generator, e *Expr) string { return g.fn("TRUNC", e.Arg("this"), g.truncUnitToStr(e, "DAY")) }
 	T[KDayOfMonth] = renameFunc("DAYOFMONTH")
 	T[KDayOfWeek] = dayOfWeekSQL(false, dayOfWeekFunc("DAYOFWEEK"))
-	// (DAY_OF_WEEK(datetime) % 7) + 1 is equivalent to DAYOFWEEK_ISO(datetime)
-	T[KDayOfWeekIso] = func(g *Generator, e *Expr) string {
-		return "((" + g.fn("DAYOFWEEK", e.Arg("this")) + " % 7) + 1)"
-	}
+	T[KDayOfWeekIso] = dayOfWeekIsoSQL(false)
 	T[KDayOfYear] = renameFunc("DAYOFYEAR")
 	T[KFormat] = func(g *Generator, e *Expr) string {
 		if e.ArgB("is_fmt") {

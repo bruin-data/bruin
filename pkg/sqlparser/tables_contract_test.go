@@ -87,6 +87,10 @@ func TestUsedTablesContractPlatformFeatures(t *testing.T) {
 		{"qualify", "databricks", "SELECT * FROM events QUALIFY ROW_NUMBER() OVER(PARTITION BY id ORDER BY ts DESC)=1", []string{"events"}},
 		{"unnest ordinality", "trino", "SELECT * FROM events CROSS JOIN UNNEST(items) WITH ORDINALITY AS u(item, n)", []string{"events"}},
 		{"tablesample", "trino", "SELECT * FROM raw.events TABLESAMPLE BERNOULLI (13)", []string{"raw.events"}},
+		// Dremio's AT references and CREATE TABLE layout clauses failed to parse as Trino.
+		{"dremio branch reference", "dremio", "SELECT * FROM nessie.sch.t AT BRANCH main AS a JOIN nessie.sch.u AT TAG v1 b ON a.id = b.id", []string{"nessie.sch.t", "nessie.sch.u"}},
+		{"dremio insert into branch", "dremio", "INSERT INTO nessie.sch.t AT BRANCH dev SELECT * FROM nessie.sch.s AT SNAPSHOT '1'", []string{"nessie.sch.s", "nessie.sch.t"}},
+		{"dremio ctas with localsort", "dremio", "CREATE TABLE s.t PARTITION BY (d) LOCALSORT BY (a) AS SELECT * FROM s.src", []string{"s.src", "s.t"}},
 		{"partition metadata", "athena", `SELECT * FROM "raw"."events$partitions"`, []string{"raw.events$partitions"}},
 		{"unnest ordinality", "athena", "SELECT * FROM events CROSS JOIN UNNEST(items) WITH ORDINALITY AS u(item, n)", []string{"events"}},
 		{"super iteration", "redshift", "SELECT e.id, item FROM raw.events e, e.payload.items item", []string{"raw.events"}},
@@ -135,6 +139,9 @@ func TestUsedTablesContractPlatformFeatures(t *testing.T) {
 		{"inline function reading a table", "trino", "WITH FUNCTION f() RETURNS bigint RETURN (SELECT max(v) FROM lookup) SELECT f() FROM t", []string{"lookup", "t"}},
 		{"created function", "trino", "CREATE FUNCTION f(x bigint) RETURNS bigint RETURN x+1", []string{"f"}},
 		{"tsql use qualifies", "tsql", "USE db; SELECT * FROM t", []string{"db.dbo.t"}},
+		// END closes the block; it used to be read as an alias, giving the table "AS END".
+		{"if block without semicolons", "tsql", "IF @x = 1 BEGIN INSERT INTO dbo.t SELECT * FROM dbo.u END ELSE BEGIN DELETE FROM dbo.v END", []string{"dbo.t", "dbo.u", "dbo.v"}},
+		{"exec of dynamic sql is not a table", "tsql", "IF NOT EXISTS (SELECT * FROM dbo.t) EXEC('CREATE TABLE dbo.x (a INT)')", []string{"dbo.t"}},
 		{"fabric use is a table", "fabric", "USE db; SELECT * FROM t", []string{"db", "t"}},
 		{"update from output", "tsql", "UPDATE t SET x=s.x FROM dbo.target t JOIN dbo.source s ON t.id=s.id OUTPUT inserted.x", []string{"dbo.source", "dbo.target", "t"}},
 		// OUTPUT is a clause keyword, but where a table name is expected it names a table.

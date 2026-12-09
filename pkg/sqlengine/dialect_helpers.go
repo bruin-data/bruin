@@ -193,6 +193,20 @@ func dayOfWeekSQL(zeroBased bool, native func(g *Generator, this *Expr) string) 
 	}
 }
 
+// dayOfWeekIsoSQL renders the ISO day of the week, Monday 1 to Sunday 7, from the dialect's
+// DAYOFWEEK, which counts Sunday as 0 when zeroBased and as 1 otherwise.
+func dayOfWeekIsoSQL(zeroBased bool) GenFunc {
+	shift := 5
+	if zeroBased {
+		shift = 6
+	}
+	return func(g *Generator, e *Expr) string {
+		dow := New(KDayOfWeek, "this", e.This(), "zero_based", zeroBased)
+		mod := New(KMod, "this", Paren(New(KAdd, "this", dow, "expression", LiteralInt(shift))), "expression", LiteralInt(7))
+		return g.sql(Paren(New(KAdd, "this", mod, "expression", LiteralInt(1))))
+	}
+}
+
 // buildDayOfWeekZeroBased parses a DAYOFWEEK that counts Sunday as 0.
 func buildDayOfWeekZeroBased(args []*Expr, _ *Dialect) *Expr {
 	return New(KDayOfWeek, "this", seqGet(args, 0), "zero_based", true)

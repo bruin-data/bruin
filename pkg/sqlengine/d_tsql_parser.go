@@ -419,6 +419,10 @@ func tsqlBuildDatetrunc(args []*Expr, _ *Dialect) *Expr {
 
 func customizeTSQLParser(d *Dialect) {
 	P := d.P
+	// WEEKDAY and DW count Sunday as 1 with the default DATEFIRST of 7.
+	P.EXTRACT_FUNCTIONS["WEEKDAY"] = fromArgList(KDayOfWeek)
+	P.EXTRACT_FUNCTIONS["DW"] = fromArgList(KDayOfWeek)
+	P.EXTRACT_FUNCTIONS["DAYOFWEEK"] = fromArgList(KDayOfWeek)
 
 	P.QUERY_MODIFIER_PARSERS[TK_OPTION] = func(p *Parser) (string, any) { return "options", tsqlParseOptions(p) }
 	P.QUERY_MODIFIER_PARSERS[TK_FOR] = func(p *Parser) (string, any) {
@@ -455,7 +459,8 @@ func customizeTSQLParser(d *Dialect) {
 	P.FUNCTIONS["ISNULL"] = func(args []*Expr, _ *Dialect) *Expr { return buildCoalesce(args, nil, true) }
 	P.FUNCTIONS["JSON_QUERY"] = tsqlBuildJSONQuery
 	P.FUNCTIONS["JSON_VALUE"] = buildExtractJSONWithPath(KJSONExtractScalar)
-	P.FUNCTIONS["LEN"] = tsqlBuildWithArgAsText(KLength)
+	// LEN does not count trailing spaces.
+	P.FUNCTIONS["LEN"] = tsqlBuildWithArgAsText(KRtrimmedLength)
 	P.FUNCTIONS["LEFT"] = tsqlBuildWithArgAsText(KLeft)
 	P.FUNCTIONS["NEWID"] = fromArgList(KUuid)
 	P.FUNCTIONS["RIGHT"] = tsqlBuildWithArgAsText(KRight)
@@ -524,6 +529,11 @@ func customizeTSQLParser(d *Dialect) {
 	P.h.parseTable = tsqlParseTable
 	P.h.parseCreate = tsqlParseCreate
 	P.h.parseIf = tsqlParseIf
+	P.h.parseBlock = tsqlParseBlock
+	// END TRY / END CATCH outside a block parser stays a command, as before.
+	P.STATEMENT_PARSERS[TK_END] = func(p *Parser) *Expr { return p.parseAsCommand(p.prev) }
+	P.STATEMENT_PARSERS[TK_COMMAND] = tsqlParseCommand
+	tsqlReserveEnd(d)
 	P.h.parseUnique = tsqlParseUnique
 	P.h.parseUpdate = tsqlParseUpdate
 	P.h.parsePartition = tsqlParsePartition
@@ -545,7 +555,13 @@ func tsqlParseExecute(p *Parser) *Expr {
 		}
 	}
 
-	this := p.parseTable(true, false, nil, false, false, false, false)
+	// EXEC ('...' + @sql) runs a string of dynamic SQL, not a procedure, so it is not a table.
+	var this *Expr
+	if p.matchNoAdvance(TK_L_PAREN) {
+		this = p.parseBitwise()
+	} else {
+		this = p.parseTable(true, false, nil, false, false, false, false)
+	}
 	expressions := p.parseCSV(p.parseExpression, TK_COMMA)
 	execute := p.expression(New(
 		KExecute,
@@ -574,7 +590,7 @@ func tsqlParseDatepart(p *Parser) *Expr {
 	}
 	name := mapDatePart(this, p.d)
 
-	return p.expression(New(KExtract, "this", name, "expression", expression))
+	return p.buildExtract(name, expression)
 }
 
 func tsqlParseAlterTableSet(p *Parser) *Expr {
@@ -712,15 +728,30 @@ func tsqlParseCommitOrRollback(p *Parser) *Expr {
 	return p.expression(New(KCommit, "this", this, "durability", durability))
 }
 
-// tsqlParseTransaction parses BEGIN TRAN[SACTION]; any other BEGIN is kept as a Command.
+// tsqlParseTransaction parses BEGIN TRAN[SACTION] and a BEGIN ... END block; any other BEGIN
+// (TRY, CATCH, DISTRIBUTED TRANSACTION, a lone BEGIN) is kept as a Command.
 func tsqlParseTransaction(p *Parser) *Expr {
 	if p.matchTexts("TRAN", "TRANSACTION") {
-		transaction := p.expression(New(KTransaction, "this", p.parseIdVar(true, nil)))
+		// END or ELSE closes the enclosing block or IF; it is not the transaction's name.
+		var name *Expr
+		if p.curr.Type != TK_END && p.curr.Type != TK_ELSE {
+			name = p.parseIdVar(true, nil)
+		}
+		transaction := p.expression(New(KTransaction, "this", name))
 		if p.matchTextSeq("WITH", "MARK") {
 			transaction.Set("mark", p.parseString())
 		}
 
 		return transaction
+	}
+
+	if p.curr.ok() {
+		p.retreat(p.index - 1)
+		startsTransaction := tsqlBlockStartsTransaction(p)
+		p.advance(1)
+		if !startsTransaction {
+			return tsqlParseBlockBody(p, true)
+		}
 	}
 
 	return p.parseAsCommand(p.prev)
@@ -924,17 +955,138 @@ func tsqlParseCreate(p *Parser) *Expr {
 	return create
 }
 
+// tsqlParseIf parses IF <condition> <statement> [ELSE <statement>], where each statement may be a
+// BEGIN ... END block. The ELSE may follow a semicolon.
 func tsqlParseIf(p *Parser) *Expr {
 	this := p.parseCondition()
+	if this == nil || this.IsA(KTuple) {
+		p.raiseError("Expected a condition after IF", nil)
+	} else if this.IsA(KParen) {
+		this = this.This()
+	}
 	trueE := p.parseBlock()
+	if len(trueE.Expressions()) == 0 || trueE.Expressions()[0] == nil {
+		p.raiseError("Expected a statement after the IF condition", nil)
+	}
 
 	// false (not nil) when ELSE is absent.
 	var falseE any = false
+	if !p.curr.ok() && p.chunkIndex < len(p.chunks) && len(p.chunks[p.chunkIndex]) > 0 &&
+		p.chunks[p.chunkIndex][0].Type == TK_ELSE {
+		p.advanceChunk()
+	}
 	if p.match(TK_ELSE) {
 		falseE = p.parseBlock()
 	}
 
 	return p.expression(New(KIfBlock, "this", this, "true", trueE, "false", falseE))
+}
+
+// tsqlBlockStartsTransaction reports whether the BEGIN at the current token starts a statement
+// of its own (BEGIN TRANSACTION, BEGIN TRY, ...) rather than a BEGIN ... END block.
+func tsqlBlockStartsTransaction(p *Parser) bool {
+	switch pyUpper(p.next.Text) {
+	case "TRAN", "TRANSACTION", "DISTRIBUTED", "TRY", "CATCH", "DIALOG", "CONVERSATION":
+		return true
+	}
+	return false
+}
+
+// tsqlParseBlock parses the body of an IF, WHILE or CREATE PROCEDURE: a BEGIN ... END block, or
+// a single statement. In a block, statements need no semicolons between them and END closes it.
+func tsqlParseBlock(p *Parser) *Expr {
+	// CREATE PROCEDURE ... AS BEGIN has already consumed the BEGIN and records it itself.
+	consumed := p.prev.Type == TK_BEGIN && p.prev != sentinelNone
+	// CREATE PROCEDURE p AS BEGIN TRANSACTION ...: the BEGIN opens a transaction, not a block, and
+	// the body runs to the end of the batch.
+	if consumed {
+		switch pyUpper(p.curr.Text) {
+		case "TRAN", "TRANSACTION", "DISTRIBUTED":
+			return p.baseParseBlock()
+		}
+	}
+	if !consumed && !(p.matchNoAdvance(TK_BEGIN) && !tsqlBlockStartsTransaction(p)) {
+		return p.expression(New(KBlock, "expressions", []*Expr{p.parseStatement()}))
+	}
+	if !consumed {
+		p.advance(1)
+	}
+	return tsqlParseBlockBody(p, !consumed)
+}
+
+// tsqlParseBlockBody parses the statements of a block after its BEGIN, up to its END. With begin
+// the block writes its own BEGIN; a CREATE PROCEDURE body leaves it to the CREATE.
+func tsqlParseBlockBody(p *Parser, begin bool) *Expr {
+	statements := tsqlParseStatementsUntilEnd(p)
+	return p.expression(New(KBlock, "expressions", statements, "begin", begin))
+}
+
+// tsqlParseCommand keeps a statement the parser does not model (PRINT, THROW, ...) as a command
+// that runs to the end of the statement. Since a statement inside a block needs no semicolon, it
+// also ends before an END or ELSE outside a CASE: IF @x = 1 BEGIN PRINT 'a' END ELSE PRINT 'b'.
+func tsqlParseCommand(p *Parser) *Expr {
+	start := p.prev
+	depth := 0
+	for p.curr.ok() {
+		switch p.curr.Type {
+		case TK_CASE:
+			depth++
+		case TK_END:
+			if depth == 0 {
+				return tsqlCommand(p, start)
+			}
+			depth--
+		case TK_ELSE:
+			if depth == 0 {
+				return tsqlCommand(p, start)
+			}
+		}
+		p.advance(1)
+	}
+	return tsqlCommand(p, start)
+}
+
+func tsqlCommand(p *Parser, start *Token) *Expr {
+	text := []rune(p.findSQL(start, p.prev))
+	size := min(len([]rune(start.Text)), len(text))
+	p.warnUnsupported()
+	command := New(KCommand, "this", string(text[:size]), "expression", string(text[size:]))
+	// The command's text stops at its last token, so keep the comments after its first token,
+	// such as PRINT 'x' -- note.
+	if start != p.prev {
+		for i := p.index - 1; i >= 0 && p.tokens[i] != start; i-- {
+			command.AddComments(p.tokens[i].Comments, true)
+		}
+	}
+	return command
+}
+
+// tsqlParseStatementsUntilEnd parses statements, across semicolon-separated chunks, up to and
+// including END, which is kept as a closing EndStatement.
+func tsqlParseStatementsUntilEnd(p *Parser) []*Expr {
+	p.blockDepth++
+	defer func() { p.blockDepth-- }()
+	statements := []*Expr{}
+	for {
+		if !p.curr.ok() {
+			if p.chunkIndex >= len(p.chunks) {
+				p.raiseError("Expected END to close BEGIN", p.prev)
+				return statements
+			}
+			p.advanceChunk()
+			continue
+		}
+		if p.match(TK_END) {
+			return append(statements, New(KEndStatement))
+		}
+		chunk, index := p.chunkIndex, p.index
+		statement := p.parseStatement()
+		if statement == nil || (p.chunkIndex == chunk && p.index == index) {
+			p.raiseError("Invalid expression / Unexpected token", nil)
+			return statements
+		}
+		statements = append(statements, statement)
+	}
 }
 
 func tsqlParseUnique(p *Parser) *Expr {
@@ -995,4 +1147,27 @@ func tsqlParseAlterTableAlter(p *Parser) *Expr {
 
 func tsqlParsePrimaryKeyPart(p *Parser) *Expr {
 	return p.parseOrdered(nil)
+}
+
+// tsqlReserveEnd makes END a reserved word, as it is in T-SQL: it closes a BEGIN ... END block
+// and is never an alias or a name (SELECT * FROM u END is not u aliased END). The tokenizer no
+// longer reads the rest of a statement that starts with END as raw text, so an ELSE after the
+// END of a block (...; END ELSE ...) is seen.
+func tsqlReserveEnd(d *Dialect) {
+	P := d.P
+	P.ALIAS_TOKENS = P.ALIAS_TOKENS.Without(TK_END)
+	P.COLON_PLACEHOLDER_TOKENS = P.COLON_PLACEHOLDER_TOKENS.Without(TK_END)
+	P.COMMENT_TABLE_ALIAS_TOKENS = P.COMMENT_TABLE_ALIAS_TOKENS.Without(TK_END)
+	P.FETCH_TOKENS = P.FETCH_TOKENS.Without(TK_END)
+	P.ID_VAR_TOKENS = P.ID_VAR_TOKENS.Without(TK_END)
+	P.RETURNS_TABLE_TOKENS = P.RETURNS_TABLE_TOKENS.Without(TK_END)
+	P.TABLE_ALIAS_TOKENS = P.TABLE_ALIAS_TOKENS.Without(TK_END)
+	P.UNNEST_OFFSET_ALIAS_TOKENS = P.UNNEST_OFFSET_ALIAS_TOKENS.Without(TK_END)
+	P.UPDATE_ALIAS_TOKENS = P.UPDATE_ALIAS_TOKENS.Without(TK_END)
+	P.WINDOW_ALIAS_TOKENS = P.WINDOW_ALIAS_TOKENS.Without(TK_END)
+
+	// Nor does it read the rest of a statement after PRINT, THROW, ... as raw text, which would
+	// swallow the END after it (BEGIN PRINT 'x' END); tsqlParseCommand finds where it ends.
+	d.T.COMMANDS = d.T.COMMANDS.Without(TK_END, TK_COMMAND)
+	d.tok = newTokenizerConfig(d.T, d.S)
 }

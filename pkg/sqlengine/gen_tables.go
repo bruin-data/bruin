@@ -52,7 +52,11 @@ func baseGeneratorTransforms() map[Kind]GenFunc {
 		},
 		KAnalyzeColumns: func(g *Generator, e *Expr) string { return this(g, e) },
 		KRound:          roundSQL(nil),
-		KDayOfWeek:      dayOfWeekSQL(false, dayOfWeekFunc("DAY_OF_WEEK")),
+		// The length without trailing spaces, as T-SQL's LEN and Snowflake's RTRIMMED_LENGTH count it.
+		KRtrimmedLength: func(g *Generator, e *Expr) string {
+			return g.sql(New(KLength, "this", New(KTrim, "this", e.This(), "expression", LiteralString(" "), "position", "TRAILING")))
+		},
+		KDayOfWeek: dayOfWeekSQL(false, dayOfWeekFunc("DAY_OF_WEEK")),
 		KAnalyzeWith: func(g *Generator, e *Expr) string {
 			return g.expressions(e, exprsOpts{prefix: "WITH ", sep: strp2(" ")})
 		},

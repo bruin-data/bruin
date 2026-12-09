@@ -57,6 +57,12 @@ func customizeHiveParser(d *Dialect) {
 	P.FUNCTION_PARSERS["PERCENTILE_APPROX"] = func(p *Parser) *Expr { return p.parseDistinctArgFunction(KApproxQuantile, 0) }
 
 	F := P.FUNCTIONS
+	// DOW and DAYOFWEEK count Sunday as 1.
+	P.EXTRACT_FUNCTIONS["DAYOFWEEK"] = fromArgList(KDayOfWeek)
+	P.EXTRACT_FUNCTIONS["DOW"] = fromArgList(KDayOfWeek)
+	P.EXTRACT_FUNCTIONS["DAYOFWEEK_ISO"] = fromArgList(KDayOfWeekIso)
+	P.EXTRACT_FUNCTIONS["DOW_ISO"] = fromArgList(KDayOfWeekIso)
+	P.FUNCTION_PARSERS["DATE_PART"] = parseDatePartFunction
 	F["BASE64"] = fromArgList(KToBase64)
 	F["BROUND"] = roundHalfEven
 	F["COLLECT_LIST"] = func(args []*Expr, d *Dialect) *Expr {

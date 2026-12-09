@@ -362,6 +362,13 @@ func customizePostgresGenerator(d *Dialect) {
 		}
 		return g.sql(New(KExtract, "this", VarExpr("DOW"), "expression", this))
 	})
+	T[KDayOfWeekIso] = func(g *Generator, e *Expr) string {
+		this := e.This()
+		if this.IsString() || dhIsType(this, DataType_TEXT_TYPES.Items()...) {
+			this = CastExpr(this, DT_DATE, false, nil)
+		}
+		return g.sql(New(KExtract, "this", VarExpr("ISODOW"), "expression", this))
+	}
 	T[KArrayConcat] = arrayConcatSQL("ARRAY_CAT")
 	T[KArrayFilter] = filterArrayUsingUnnest
 	T[KArrayAppend] = arrayAppendSQL("ARRAY_APPEND", false)
