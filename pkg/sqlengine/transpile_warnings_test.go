@@ -61,3 +61,55 @@ func TestGeneratorWarnings(t *testing.T) { //nolint:paralleltest // Replaces the
 		t.Errorf("ErrorLevelIgnore: got warnings %q, logged %q; want warnings %q and no log", g.Warnings(), logged, want)
 	}
 }
+
+// TestGenerateVerify checks the Verify option, which re-parses the generated SQL with the target
+// dialect and reports output that does not parse or parses only as an opaque Command.
+func TestGenerateVerify(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ read, write, sql, want string }{
+		// Athena's TBLPROPERTIES lose their keyword in Redshift.
+		{"athena", "redshift", "CREATE TABLE t (name STRING) LOCATION 's3://b/t/' TBLPROPERTIES ('table_type'='iceberg')", "The generated SQL does not parse as Redshift: Expecting ) (line 1, column 68)"},
+		// T-SQL's IIF cannot take DISTINCT.
+		{"snowflake", "tsql", "SELECT COUNT_IF(DISTINCT c) FROM t", "The generated SQL does not parse as TSQL: Required keyword: 'true' missing for If (line 1, column 37)"},
+		// BigQuery has no stages, so the output parses only as an opaque Command.
+		{"snowflake", "bigquery", "CREATE OR REPLACE STAGE s", "The generated SQL parses as BigQuery only as an unparsed command"},
+		// Athena writes the statement with its Hive or Trino generator and verifies it with its own
+		// parser, which reads Athena-only syntax.
+		{"snowflake", "athena", "CREATE OR REPLACE STAGE s", "The generated SQL parses as Athena only as an unparsed command"},
+		{"athena", "athena", "CREATE TABLE t WITH (format='PARQUET') AS USING EXTERNAL FUNCTION f(x VARCHAR) RETURNS VARCHAR LAMBDA 'l' SELECT f('a') AS b", ""},
+		// Valid output reports nothing.
+		{"duckdb", "postgres", "SELECT a, d + INTERVAL 1 DAY FROM t WHERE b > 1", ""},
+		{"bigquery", "snowflake", "SELECT DATE_TRUNC(d, MONTH) FROM t", ""},
+	}
+	for _, c := range cases {
+		e, err := MustDialect(c.read).ParseOne(c.sql, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ignore := ErrorLevelIgnore
+		for _, opts := range []*GenerateOptions{{Verify: true}, {Verify: true, UnsupportedLevel: &ignore}, nil} {
+			g := MustDialect(c.write).NewGenerator(opts)
+			if _, err := g.Generate(e, true); err != nil {
+				t.Fatal(err)
+			}
+			var want []string
+			// Verification is off by default, and off under ErrorLevelIgnore.
+			if c.want != "" && opts != nil && opts.UnsupportedLevel == nil {
+				want = []string{c.want}
+			}
+			if got := g.Warnings(); !slices.Equal(got, want) {
+				t.Errorf("[%s -> %s] %s, options %+v: warnings %q, want %q", c.read, c.write, c.sql, opts, got, want)
+			}
+		}
+	}
+
+	// ErrorLevelRaise fails the generation.
+	raise := ErrorLevelRaise
+	e, err := MustDialect("snowflake").ParseOne("SELECT COUNT_IF(DISTINCT c) FROM t", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := MustDialect("tsql").Generate(e, &GenerateOptions{Verify: true, UnsupportedLevel: &raise}); err == nil {
+		t.Error("ErrorLevelRaise: got no error for SQL that does not parse")
+	}
+}

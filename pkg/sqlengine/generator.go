@@ -1,6 +1,7 @@
 package sqlengine
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -81,6 +82,9 @@ type GenerateOptions struct {
 	LeadingComma       bool
 	MaxTextWidth       int
 	NoComments         bool
+	// Verify re-parses the generated SQL with the target dialect and reports it, like an
+	// unsupported feature, when it does not parse or parses only as an opaque Command.
+	Verify bool
 }
 
 // Generator renders expression trees as SQL text for one dialect.
@@ -99,6 +103,10 @@ type Generator struct {
 	leadingComma       bool
 	maxTextWidth       int
 	comments           bool
+	verify             bool
+	// verifyDialect parses the output for verify when it is not the generator's own dialect, as
+	// for Athena, which writes SQL with a Trino or Hive generator.
+	verifyDialect *Dialect
 
 	unsupportedMessages []string
 
@@ -148,6 +156,7 @@ func (d *Dialect) NewGenerator(opts *GenerateOptions) *Generator {
 			g.maxTextWidth = opts.MaxTextWidth
 		}
 		g.comments = !opts.NoComments
+		g.verify = opts.Verify
 	}
 	g.normalizeFunctions = d.S.NORMALIZE_FUNCTIONS
 	if opts != nil && opts.NormalizeFunctions != nil {
@@ -235,6 +244,9 @@ func (g *Generator) baseGenerate(e *Expr, copy bool) string {
 	if g.unsupportedLevel == ErrorLevelIgnore {
 		return sql
 	}
+	if g.verify {
+		g.verifyOutput(e, sql)
+	}
 	if g.unsupportedLevel == ErrorLevelWarn {
 		for _, m := range g.unsupportedMessages {
 			Logger(m)
@@ -247,6 +259,34 @@ func (g *Generator) baseGenerate(e *Expr, copy bool) string {
 		panic(&UnsupportedError{Msg: concatMessages(errs, g.maxUnsupported)})
 	}
 	return sql
+}
+
+// verifyOutput reports sql when the target dialect cannot parse it, or parses it only as an
+// opaque Command although e is a parsed statement. Either means the SQL is not valid there.
+func (g *Generator) verifyOutput(e *Expr, sql string) {
+	d := g.d
+	if g.verifyDialect != nil {
+		d = g.verifyDialect
+	}
+	stmts, err := d.Parse(sql, nil)
+	if err != nil {
+		reason := err.Error()
+		var pe *ParseError
+		if errors.As(err, &pe) && len(pe.Errors) > 0 {
+			reason = fmt.Sprintf("%s (line %d, column %d)", pe.Errors[0].Description, pe.Errors[0].Line, pe.Errors[0].Col)
+		}
+		g.unsupported(fmt.Sprintf("The generated SQL does not parse as %s: %s", d.ClassName, reason))
+		return
+	}
+	if e.IsA(KCommand) {
+		return
+	}
+	for _, s := range stmts {
+		if s != nil && s.IsA(KCommand) {
+			g.unsupported(fmt.Sprintf("The generated SQL parses as %s only as an unparsed command", d.ClassName))
+			return
+		}
+	}
 }
 
 // preprocess moves nested CTEs to the top level and ensures boolean conditions where the dialect
