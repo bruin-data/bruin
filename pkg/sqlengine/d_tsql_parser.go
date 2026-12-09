@@ -459,7 +459,8 @@ func customizeTSQLParser(d *Dialect) {
 	P.FUNCTIONS["ISNULL"] = func(args []*Expr, _ *Dialect) *Expr { return buildCoalesce(args, nil, true) }
 	P.FUNCTIONS["JSON_QUERY"] = tsqlBuildJSONQuery
 	P.FUNCTIONS["JSON_VALUE"] = buildExtractJSONWithPath(KJSONExtractScalar)
-	P.FUNCTIONS["LEN"] = tsqlBuildWithArgAsText(KLength)
+	// LEN does not count trailing spaces.
+	P.FUNCTIONS["LEN"] = tsqlBuildWithArgAsText(KRtrimmedLength)
 	P.FUNCTIONS["LEFT"] = tsqlBuildWithArgAsText(KLeft)
 	P.FUNCTIONS["NEWID"] = fromArgList(KUuid)
 	P.FUNCTIONS["RIGHT"] = tsqlBuildWithArgAsText(KRight)

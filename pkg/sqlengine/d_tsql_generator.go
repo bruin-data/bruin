@@ -293,6 +293,7 @@ func customizeTSQLGenerator(d *Dialect) {
 	T := G.TRANSFORMS
 	delete(T, KReturnsProperty)
 	T[KAnyValue] = anyValueToMaxSQL
+	T[KRtrimmedLength] = func(g *Generator, e *Expr) string { return tsqlUncastText(g, e, "LEN") }
 	// WEEKDAY counts Sunday as 1 with the default DATEFIRST of 7.
 	T[KDayOfWeek] = dayOfWeekSQL(false, func(g *Generator, this *Expr) string { return g.fn("DATEPART", "WEEKDAY", this) })
 	T[KDayOfWeekIso] = dayOfWeekIsoSQL(false)
@@ -901,7 +902,15 @@ func tsqlConstraintSQL(g *Generator, e *Expr) string {
 	return "CONSTRAINT " + this + " " + expressions
 }
 
-func tsqlLengthSQL(g *Generator, e *Expr) string { return tsqlUncastText(g, e, "LEN") }
+// tsqlLengthSQL renders a length that counts trailing spaces. LEN skips them, so spaces are
+// replaced with another character first.
+func tsqlLengthSQL(g *Generator, e *Expr) string {
+	this := e.This()
+	if this.IsA(KCast) && DataTypeIsType(this.ArgE("to"), []any{DT_TEXT}, false) {
+		this = this.This()
+	}
+	return g.fn("LEN", g.fn("REPLACE", this, LiteralString(" "), LiteralString("_")))
+}
 
 func tsqlRightSQL(g *Generator, e *Expr) string { return tsqlUncastText(g, e, "RIGHT") }
 

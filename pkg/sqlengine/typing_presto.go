@@ -10,6 +10,7 @@ func typingPrestoMetadata() ExprMetadataType {
 		KBitwiseOr,
 		KBitwiseXor,
 		KLength,
+		KRtrimmedLength,
 		KLevenshtein,
 		KStrPosition,
 		KWidthBucket,
