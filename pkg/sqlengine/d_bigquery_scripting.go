@@ -64,15 +64,38 @@ func bigqueryStartsScriptStatement(p *Parser) bool {
 	}
 	switch upperText(p.curr) {
 	case "CASE":
-		// A CASE expression parsed on its own ends its chunk with END; a CASE statement's first
-		// branch ends with a statement.
-		return p.tokens[p.tokensSize-1].Type != TK_END
+		return bigqueryCaseIsStatement(p)
 	case "IF":
 		return bigqueryIfHasThen(p)
 	case "LOOP", "REPEAT", "BREAK", "LEAVE", "CONTINUE", "ITERATE", "RETURN", "RAISE":
 		return true
 	}
 	return false
+}
+
+// bigqueryCaseIsStatement reports whether the CASE at the current token is a CASE statement. The
+// tokens run to the end of the current statement, and a CASE statement's first branch ends a
+// statement before the CASE closes, so a CASE that stays open is a statement, while one that closes
+// is an expression unless it closes with END CASE: CASE WHEN a THEN 1 END + 1 is an expression,
+// CASE WHEN x THEN SET y = CASE WHEN z THEN 1 END; ... END CASE a statement.
+func bigqueryCaseIsStatement(p *Parser) bool {
+	depth := 0
+	for i := p.index; i < p.tokensSize; i++ {
+		switch p.tokens[i].Type {
+		case TK_CASE:
+			depth++
+		case TK_END:
+			depth--
+			endCase := i+1 < p.tokensSize && p.tokens[i+1].Type == TK_CASE
+			if endCase {
+				i++
+			}
+			if depth == 0 {
+				return endCase
+			}
+		}
+	}
+	return true
 }
 
 // bigqueryIfHasThen reports whether the IF at the current token is followed by a THEN outside

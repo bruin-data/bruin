@@ -489,6 +489,8 @@ func (p *Parser) parseReturns() *Expr {
 }
 
 func (p *Parser) parseRoutineStatement() *Expr {
+	p.enter()
+	defer p.leave()
 	return p.s.h.parseRoutineStatement(p)
 }
 

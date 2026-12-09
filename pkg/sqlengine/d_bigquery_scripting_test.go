@@ -2,6 +2,7 @@ package sqlengine
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -49,6 +50,18 @@ func TestBigQueryScripting(t *testing.T) {
 			[]string{"CASE WHEN x = 1 THEN SELECT * FROM a.t; ELSE SELECT * FROM a.u; END CASE"},
 			[]string{"a.t", "a.u"},
 		},
+		// A CASE expression inside a branch, or a CASE statement nested in one, does not end the
+		// outer CASE statement.
+		{
+			"CASE WHEN x = 1 THEN SET y = CASE WHEN z THEN 1 END; INSERT INTO a.t SELECT y; END CASE",
+			[]string{"CASE WHEN x = 1 THEN SET y = CASE WHEN z THEN 1 END; INSERT INTO a.t SELECT y; END CASE"},
+			[]string{"a.t"},
+		},
+		{
+			"CASE WHEN x = 1 THEN CASE WHEN y = 1 THEN SELECT * FROM a.t; END CASE; ELSE SELECT * FROM a.u; END CASE",
+			[]string{"CASE WHEN x = 1 THEN CASE WHEN y = 1 THEN SELECT * FROM a.t; END CASE; ELSE SELECT * FROM a.u; END CASE"},
+			[]string{"a.t", "a.u"},
+		},
 		// A block with an exception handler.
 		{
 			"BEGIN SELECT * FROM a.t; EXCEPTION WHEN ERROR THEN INSERT INTO a.log SELECT @@error.message; END",
@@ -76,6 +89,7 @@ func TestBigQueryScripting(t *testing.T) {
 		{"SELECT IF(a > 1, 'x', 'y') AS v FROM a.t", []string{"SELECT IF(a > 1, 'x', 'y') AS v FROM a.t"}, []string{"a.t"}},
 		{"IF(a > 1, 'x', 'y')", []string{"IF(a > 1, 'x', 'y')"}, nil},
 		{"CASE a WHEN 1 THEN 'x' ELSE 'y' END", []string{"CASE a WHEN 1 THEN 'x' ELSE 'y' END"}, nil},
+		{"CASE WHEN a THEN 1 END + 1", []string{"CASE WHEN a THEN 1 END + 1"}, nil},
 		// The keywords are still names.
 		{"SELECT loop, repeat FROM a.t AS while", []string{"SELECT loop, repeat FROM a.t AS while"}, []string{"a.t"}},
 	}
@@ -140,5 +154,11 @@ func TestBigQueryScripting(t *testing.T) {
 		if _, err := d.Parse(sql, nil); err == nil {
 			t.Errorf("%s: parsed without its closing keyword", sql)
 		}
+	}
+
+	// Blocks nested past the parser's depth limit return its error instead of exhausting the stack.
+	deep := strings.Repeat("BEGIN ", 5000) + "SELECT 1;" + strings.Repeat(" END;", 5000)
+	if _, err := d.Parse(deep, nil); err == nil || !strings.Contains(err.Error(), "recursion") {
+		t.Errorf("deeply nested blocks: got %v, want the depth limit error", err)
 	}
 }
