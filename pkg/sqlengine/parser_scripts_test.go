@@ -33,10 +33,9 @@ func TestTopLevelElseKeepsTheRestOfTheScript(t *testing.T) {
 		{
 			"bigquery",
 			`DECLARE d DATE DEFAULT CURRENT_DATE(); IF d > DATE "2024-01-01" THEN INSERT INTO ds.out SELECT * FROM ds.src; ELSE DELETE FROM ds.out WHERE TRUE; END IF; SELECT * FROM ds.out`,
+			// BigQuery scripting parses the IF with both branches into one statement.
 			"Declare: DECLARE d DATE DEFAULT CURRENT_DATE\n" +
-				"Command: IF d > DATE \"2024-01-01\" THEN INSERT INTO ds.out SELECT * FROM ds.src\n" +
-				"Command: ELSE DELETE FROM ds.out WHERE TRUE\n" +
-				"Command: END IF\n" +
+				"IfBlock: IF d > CAST('2024-01-01' AS DATE) THEN INSERT INTO ds.out SELECT * FROM ds.src; ELSE DELETE FROM ds.out WHERE TRUE; END IF\n" +
 				"Select: SELECT * FROM ds.out",
 		},
 		{"snowflake", "SELECT 1; ELSE; SELECT 2", "Select: SELECT 1\nCommand: ELSE\nSelect: SELECT 2"},
