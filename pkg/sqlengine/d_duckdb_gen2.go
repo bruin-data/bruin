@@ -1247,6 +1247,10 @@ func duckdbRoundSQL(g *Generator, e *Expr) string {
 		case "ROUND_HALF_EVEN", "HALF_TO_EVEN":
 			fn = "ROUND_EVEN"
 			truncate = nil
+			if decimals == nil {
+				// ROUND_EVEN has no one-argument form.
+				decimals = LiteralInt(0)
+			}
 		// BigQuery uses ROUND_HALF_AWAY_FROM_ZERO; Snowflake uses HALF_AWAY_FROM_ZERO
 		case "ROUND_HALF_AWAY_FROM_ZERO", "HALF_AWAY_FROM_ZERO":
 			truncate = nil

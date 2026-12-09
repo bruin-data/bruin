@@ -51,6 +51,7 @@ func baseGeneratorTransforms() map[Kind]GenFunc {
 			return "ALLOWED_VALUES " + g.expressions(e, exprsOpts{flat: true})
 		},
 		KAnalyzeColumns: func(g *Generator, e *Expr) string { return this(g, e) },
+		KRound:          roundSQL(nil),
 		// The length without trailing spaces, as T-SQL's LEN and Snowflake's RTRIMMED_LENGTH count it.
 		KRtrimmedLength: func(g *Generator, e *Expr) string {
 			return g.sql(New(KLength, "this", New(KTrim, "this", e.This(), "expression", LiteralString(" "), "position", "TRAILING")))

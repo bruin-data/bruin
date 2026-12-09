@@ -60,6 +60,8 @@ func customizeRedshiftParser(d *Dialect) {
 	P := d.P
 
 	delete(P.FUNCTIONS, "GET_BIT")
+	// Redshift does not document how its ROUND breaks ties, so it keeps no rounding mode.
+	P.FUNCTIONS["ROUND"] = fromArgList(KRound)
 	// DAYOFWEEK, DW and WEEKDAY count Sunday as 0, as DOW does.
 	// Redshift has no ISODOW.
 	delete(P.EXTRACT_FUNCTIONS, "ISODOW")
@@ -221,10 +223,11 @@ func customizeRedshiftGenerator(d *Dialect) {
 
 	T := G.TRANSFORMS
 
-	for _, k := range []Kind{KPivot, KParseJSON, KAnyValue, KLastDay, KSHA2, KGetbit, KIntDiv, KRound, KTryCast} {
+	for _, k := range []Kind{KPivot, KParseJSON, KAnyValue, KLastDay, KSHA2, KGetbit, KIntDiv, KTryCast} {
 		delete(T, k)
 	}
 
+	T[KRound] = roundSQL(nil)
 	T[KArrayConcat] = arrayConcatSQL("ARRAY_CONCAT")
 	// Redshift's EXTRACT has no ISODOW.
 	T[KDayOfWeekIso] = dayOfWeekIsoSQL(true)
