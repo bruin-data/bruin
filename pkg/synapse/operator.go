@@ -37,7 +37,7 @@ func NewBasicOperator(conn config.ConnectionGetter, extractor query.QueryExtract
 		extractor:    extractor,
 		materializer: materializer,
 		devEnv: &devenv.DevEnvQueryModifier{
-			Dialect: "tsql",
+			Dialect: "synapse",
 			Conn:    conn,
 			Parser:  parser,
 		},

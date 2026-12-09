@@ -146,6 +146,11 @@ func TestUsedTablesContractPlatformFeatures(t *testing.T) {
 		// END closes the block; it used to be read as an alias, giving the table "AS END".
 		{"if block without semicolons", "tsql", "IF @x = 1 BEGIN INSERT INTO dbo.t SELECT * FROM dbo.u END ELSE BEGIN DELETE FROM dbo.v END", []string{"dbo.t", "dbo.u", "dbo.v"}},
 		{"exec of dynamic sql is not a table", "tsql", "IF NOT EXISTS (SELECT * FROM dbo.t) EXEC('CREATE TABLE dbo.x (a INT)')", []string{"dbo.t"}},
+		// Synapse's default CTAS failed to parse as T-SQL, so its dependencies were lost.
+		{"ctas with distribution", "synapse", "CREATE TABLE dbo.t WITH (DISTRIBUTION = HASH(a), CLUSTERED COLUMNSTORE INDEX) AS SELECT * FROM dbo.s", []string{"dbo.s", "dbo.t"}},
+		{"openrowset files are not tables", "synapse", "SELECT r.a FROM OPENROWSET(BULK 'p/*.csv', FORMAT = 'CSV') WITH (a INT) AS r JOIN dbo.u ON r.a = u.a", []string{"dbo.u"}},
+		{"rename object", "synapse", "RENAME OBJECT dbo.t_new TO t", []string{"dbo.t_new", "t"}},
+		{"synapse use qualifies", "synapse", "USE db; SELECT * FROM t", []string{"db.dbo.t"}},
 		{"fabric use is a table", "fabric", "USE db; SELECT * FROM t", []string{"db", "t"}},
 		{"update from output", "tsql", "UPDATE t SET x=s.x FROM dbo.target t JOIN dbo.source s ON t.id=s.id OUTPUT inserted.x", []string{"dbo.source", "dbo.target", "t"}},
 		// OUTPUT is a clause keyword, but where a table name is expected it names a table.

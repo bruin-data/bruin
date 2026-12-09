@@ -75,7 +75,7 @@ func TestTSQLBlocks(t *testing.T) {
 			"IF @x = 1 MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE; ELSE SELECT 1",
 		},
 	}
-	for _, dialect := range []string{"tsql", "fabric"} {
+	for _, dialect := range []string{"tsql", "fabric", "synapse"} {
 		d := MustDialect(dialect)
 		for _, c := range cases {
 			stmts, err := d.Parse(c.sql, nil)

@@ -293,7 +293,7 @@ func extractTables(parsed *sqlengine.Expr) []*sqlengine.Expr {
 		if isCTEReference(table) {
 			continue
 		}
-		if isInlineFunctionName(table) {
+		if isInlineFunctionName(table) || isOpenrowset(table) {
 			continue
 		}
 		refs = append(refs, table)
@@ -323,6 +323,13 @@ func isCTEReference(table *sqlengine.Expr) bool {
 		}
 	}
 	return false
+}
+
+// isOpenrowset reports whether table is a T-SQL OPENROWSET(...) call. It reads files (BULK) or
+// runs a query on another server, so its name is not a table the query depends on.
+func isOpenrowset(table *sqlengine.Expr) bool {
+	fn := table.This()
+	return fn.IsA(sqlengine.KAnonymous) && strings.EqualFold(fn.Name(), "OPENROWSET")
 }
 
 // isInlineFunctionName reports whether table is the name of a function defined by a WITH clause
@@ -411,8 +418,8 @@ func sortedUnique(names []string) []string {
 	return out
 }
 
-func getTablesTSQL(query string) map[string]any {
-	d, err := getDialect("tsql")
+func getTablesTSQL(query, dialect string) map[string]any {
+	d, err := getDialect(dialect)
 	if err != nil {
 		return map[string]any{"tables": []string{}, "error": err.Error()}
 	}
@@ -448,8 +455,8 @@ func getTablesTSQL(query string) map[string]any {
 // getTables returns the sorted, deduplicated names of the tables a query references. For T-SQL,
 // names are resolved against the database selected by USE statements.
 func getTables(query, dialect string) map[string]any {
-	if dialect == "tsql" {
-		return getTablesTSQL(query)
+	if dialect == "tsql" || dialect == "synapse" {
+		return getTablesTSQL(query, dialect)
 	}
 	d, err := getDialect(dialect)
 	if err != nil {

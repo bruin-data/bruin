@@ -1428,7 +1428,7 @@ func TestAssetTypeToDialect(t *testing.T) {
 		pipeline.AssetTypeSailQuery:         "spark",
 		pipeline.AssetTypeSparkQuery:        "spark",
 		pipeline.AssetTypeSnowflakeQuery:    "snowflake",
-		pipeline.AssetTypeSynapseQuery:      "tsql",
+		pipeline.AssetTypeSynapseQuery:      "synapse",
 		pipeline.AssetTypeTrinoQuery:        "trino",
 		pipeline.AssetTypeVerticaQuery:      "vertica",
 	}
@@ -1472,7 +1472,7 @@ func TestConnectionTypeToDialect(t *testing.T) {
 		"sail":                  "spark",
 		"spark":                 "spark",
 		"snowflake":             "snowflake",
-		"synapse":               "tsql",
+		"synapse":               "synapse",
 		"trino":                 "trino",
 		"vertica":               "vertica",
 	}
@@ -1508,6 +1508,17 @@ func TestSailDialectUsedTables(t *testing.T) {
 	renamed, err := sharedSQLParser.RenameTables("SELECT `a` FROM `db`.`orders` WHERE name = \"bob\"", dialect, map[string]string{"db.orders": "dev_db.orders"})
 	require.NoError(t, err)
 	require.Equal(t, "SELECT `a` FROM dev_db.`orders` WHERE name = 'bob'", renamed)
+}
+
+// A Synapse dev rename keeps the CTAS and its options; T-SQL rewrote it to SELECT ... INTO.
+func TestSynapseRenameKeepsCTAS(t *testing.T) {
+	t.Parallel()
+
+	dialect, err := AssetTypeToDialect(pipeline.AssetTypeSynapseQuery)
+	require.NoError(t, err)
+	renamed, err := sharedSQLParser.RenameTables("CREATE TABLE dbo.t WITH (DISTRIBUTION = ROUND_ROBIN, HEAP) AS SELECT a FROM dbo.s", dialect, map[string]string{"dbo.s": "dev_dbo.s"})
+	require.NoError(t, err)
+	require.Equal(t, "CREATE TABLE dbo.t WITH (DISTRIBUTION=ROUND_ROBIN, HEAP) AS SELECT a FROM dev_dbo.s", renamed)
 }
 
 func TestGetMissingDependenciesForAsset(t *testing.T) {

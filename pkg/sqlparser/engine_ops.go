@@ -149,7 +149,7 @@ func replaceTableReferences(query, dialectName string, mappingAny any) (any, err
 			}
 		}
 
-		if dialectName == "tsql" {
+		if dialectName == "tsql" || dialectName == "synapse" {
 			preserveTSQLInferredAliasCase(pq)
 		}
 	}

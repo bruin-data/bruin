@@ -426,6 +426,10 @@ func semanticCheckDialect(connectionType string) string {
 	if connectionType == "sail" {
 		return "spark"
 	}
+	// The semantic engine writes Synapse checks as T-SQL; only parsing has a Synapse dialect.
+	if connectionType == "synapse" {
+		return "tsql"
+	}
 	return sqlparser.ConnectionTypeToDialect(connectionType)
 }
 
