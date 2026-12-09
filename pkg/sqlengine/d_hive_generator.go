@@ -463,7 +463,7 @@ func customizeHiveGenerator(d *Dialect) {
 	T[KPrimaryKeyColumnConstraint] = func(g *Generator, e *Expr) string { return "PRIMARY KEY" }
 	T[KWeekOfYear] = renameFunc("WEEKOFYEAR")
 	T[KDayOfMonth] = renameFunc("DAYOFMONTH")
-	T[KDayOfWeek] = renameFunc("DAYOFWEEK")
+	T[KDayOfWeek] = dayOfWeekSQL(false, dayOfWeekFunc("DAYOFWEEK"))
 	levenshtein := renameFunc("LEVENSHTEIN")
 	T[KLevenshtein] = func(g *Generator, e *Expr) string {
 		dhUnsupportedArgs(g, e, "ins_cost", "del_cost", "sub_cost", "max_dist")

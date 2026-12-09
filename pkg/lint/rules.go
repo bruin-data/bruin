@@ -14,6 +14,7 @@ import (
 
 	"github.com/bruin-data/bruin/pkg/bigquery"
 	"github.com/bruin-data/bruin/pkg/clickhouse"
+	"github.com/bruin-data/bruin/pkg/databricks"
 	"github.com/bruin-data/bruin/pkg/executor"
 	"github.com/bruin-data/bruin/pkg/glossary"
 	"github.com/bruin-data/bruin/pkg/helpers"
@@ -1663,7 +1664,7 @@ func EnsureMaterializationValuesAreValidForSingleAsset(ctx context.Context, p *p
 		}
 
 	case pipeline.MaterializationTypeMaterializedView:
-		if asset.Type != pipeline.AssetTypeBigqueryQuery {
+		if asset.Type != pipeline.AssetTypeBigqueryQuery && asset.Type != pipeline.AssetTypeDatabricksQuery {
 			issues = append(issues, &Issue{
 				Task: asset,
 				Description: fmt.Sprintf(
@@ -1691,6 +1692,37 @@ func EnsureMaterializationValuesAreValidForSingleAsset(ctx context.Context, p *p
 			issues = append(issues, &Issue{
 				Task:        asset,
 				Description: "Materialization incremental predicate is not supported for materialized views",
+			})
+		}
+	case pipeline.MaterializationTypeStreamingTable:
+		if asset.Type != pipeline.AssetTypeDatabricksQuery {
+			issues = append(issues, &Issue{
+				Task: asset,
+				Description: fmt.Sprintf(
+					"Materialization type '%s' is not supported for %s assets, available types are: %v",
+					asset.Materialization.Type,
+					asset.Type,
+					availableMaterializationTypesForAsset(asset.Type),
+				),
+			})
+			return issues, nil
+		}
+		if asset.Materialization.Strategy != pipeline.MaterializationStrategyNone {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization strategy is not supported for streaming tables",
+			})
+		}
+		if asset.Materialization.IncrementalKey != "" {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization incremental key is not supported for streaming tables",
+			})
+		}
+		if asset.Materialization.IncrementalPredicate != "" {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization incremental predicate is not supported for streaming tables",
 			})
 		}
 	case pipeline.MaterializationTypeDynamicTable:
@@ -1887,6 +1919,13 @@ func availableMaterializationTypesForAsset(assetType pipeline.AssetType) []pipel
 			pipeline.MaterializationTypeTable,
 			pipeline.MaterializationTypeDynamicTable,
 		}
+	case pipeline.AssetTypeDatabricksQuery:
+		return []pipeline.MaterializationType{
+			pipeline.MaterializationTypeView,
+			pipeline.MaterializationTypeTable,
+			pipeline.MaterializationTypeMaterializedView,
+			pipeline.MaterializationTypeStreamingTable,
+		}
 	default:
 		return []pipeline.MaterializationType{
 			pipeline.MaterializationTypeView,
@@ -1942,6 +1981,23 @@ func EnsureSnowflakeTableOptionsAreValid(ctx context.Context, p *pipeline.Pipeli
 	}
 
 	if err := snowflake.ValidateTableOptions(asset); err != nil {
+		return []*Issue{ //nolint:nilerr
+			{
+				Task:        asset,
+				Description: err.Error(),
+			},
+		}, nil
+	}
+
+	return []*Issue{}, nil
+}
+
+func EnsureDatabricksTableOptionsAreValid(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
+	if asset.Type != pipeline.AssetTypeDatabricksQuery {
+		return []*Issue{}, nil
+	}
+
+	if err := databricks.ValidateTableOptions(asset); err != nil {
 		return []*Issue{ //nolint:nilerr
 			{
 				Task:        asset,

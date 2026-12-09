@@ -136,6 +136,58 @@ from analytics.events
 where event_name = "install"
 ```
 
+#### Databricks asset options (`databricks:`)
+
+The top-level `databricks:` block configures Databricks-specific materialization, layout, governance, and optimization options (also inheritable via `default.databricks` in `pipeline.yml`):
+
+| Field | Type | Applies To | Description |
+|-------|------|------------|-------------|
+| `file_format` | String | `table` | Storage format: `delta`, `parquet`, `orc`, `csv`, `json`, `avro`, or `iceberg` (`USING <FORMAT>`). Formats other than `delta` and `iceberg` are created with `CREATE TABLE` instead of `CREATE OR REPLACE TABLE`, and support only the `create+replace`, `append`, `truncate+insert`, and `ddl` strategies. |
+| `location` | String | `table` | Explicit external storage location (`LOCATION '...'`). |
+| `location_root` | String | `table` | Root external path; Bruin appends `/<table_name>` (`LOCATION '<root>/<table>'`). |
+| `liquid_clustered_by` | List | `table`, `materialized_view`, `streaming_table` | Columns for Delta Liquid Clustering (`CLUSTER BY (...)`). `materialization.cluster_by` is also accepted as an alias. |
+| `liquid_clustered_by_auto` | Boolean | `table`, `materialized_view`, `streaming_table` | Enables automatic Liquid Clustering (`CLUSTER BY AUTO`). |
+| `bucketed_by` | List | `table` | Hash-bucketing columns (`CLUSTERED BY (...) INTO <buckets> BUCKETS`). |
+| `buckets` | Integer | `table` | Number of buckets when `bucketed_by` is set. |
+| `zorder` | List | `table` | Runs `OPTIMIZE <table> ZORDER BY (...)` after materialization. |
+| `optimize` | Boolean | `table` | Runs `OPTIMIZE <table>` after materialization. |
+| `tblproperties` | Map | `table`, `view`, `materialized_view`, `streaming_table` | Table/view properties (`TBLPROPERTIES ('k' = 'v', ...)`). |
+| `tags` | Map | `table`, `view`, `materialized_view`, `streaming_table` | Unity Catalog tags applied via `ALTER ... SET TAGS (...)`. |
+| `merge_with_schema_evolution` | Boolean | `table` (`merge`) | Emits `MERGE WITH SCHEMA EVOLUTION INTO ...`. |
+| `replace_where` | String | `table` (`append`) | Emits `INSERT INTO <table> REPLACE WHERE <cond> ...` for atomic slice replacement. |
+| `schedule` | Object | `materialized_view`, `streaming_table` | Refresh schedule (`cron` + optional `timezone`, or `every`). |
+| `grants` | Map | `table`, `view`, `materialized_view`, `streaming_table` | Map of privilege to principal list emitted as `GRANT` statements. |
+
+Table options apply to every table strategy, including `delete+insert`, `truncate+insert`, `time_interval`, and the SCD2 strategies; tags, `OPTIMIZE`, and grants run after the data is written.
+
+Assets inherit `default.databricks` values only where the "Applies To" column allows, so a `file_format` default does not reach views and a `schedule` default does not reach tables. An asset with an explicit `location` does not inherit `location_root`, and an asset that declares its own layout (`materialization.partition_by`, `materialization.cluster_by`, liquid clustering, bucketing, or `zorder`) inherits none of the layout defaults.
+
+Databricks also supports `materialization.type: materialized_view` and `materialization.type: streaming_table`:
+
+```bruin-sql
+/* @bruin
+name: analytics.mv_installs
+type: databricks.sql
+materialization:
+  type: materialized_view
+databricks:
+  liquid_clustered_by:
+    - country
+  schedule:
+    cron: "0 0 * * * ?"
+    timezone: UTC
+  tblproperties:
+    pipelines.autoOptimize.managed: "true"
+  tags:
+    env: prod
+@bruin */
+
+select country, count(*) as installs
+from analytics.events
+where event_name = 'install'
+group by country
+```
+
 #### Example: Run a script
 
 ```bruin-sql

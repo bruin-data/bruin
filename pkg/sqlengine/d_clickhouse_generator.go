@@ -512,6 +512,14 @@ func customizeClickHouseGenerator(d *Dialect) {
 	} {
 		s.TRANSFORMS[k] = f
 	}
+	// Mode 2 counts Sunday as 0, mode 3 as 1.
+	s.TRANSFORMS[KDayOfWeek] = func(g *Generator, e *Expr) string {
+		mode := "3"
+		if e.ArgB("zero_based") {
+			mode = "2"
+		}
+		return g.fn("toDayOfWeek", e.This(), mode)
+	}
 
 	// Renderers for kinds that only this dialect defines a method for
 	s.methods[KGroupConcat] = clickhouseGroupconcatSQL

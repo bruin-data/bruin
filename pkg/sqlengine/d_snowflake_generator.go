@@ -594,7 +594,8 @@ func customizeSnowflakeGenerator(d *Dialect) {
 		)
 	}
 	T[KDayOfMonth] = renameFunc("DAYOFMONTH")
-	T[KDayOfWeek] = renameFunc("DAYOFWEEK")
+	// DAYOFWEEK counts Sunday as 0 with the default WEEK_START of 0.
+	T[KDayOfWeek] = dayOfWeekSQL(true, dayOfWeekFunc("DAYOFWEEK"))
 	T[KDayOfWeekIso] = renameFunc("DAYOFWEEKISO")
 	T[KDayOfYear] = renameFunc("DAYOFYEAR")
 	T[KDotProduct] = renameFunc("VECTOR_INNER_PRODUCT")
