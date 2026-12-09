@@ -33,7 +33,7 @@ environments:
           bruin_external_vault: op://Employee/analytics-postgres
 ```
 
-The link is `op://<vault>/<item>`, using the vault and item names as they appear in 1Password, or their IDs. `bruin connections vaults` lists the vaults you can use, with the start of the link for each. Each connection in each environment can point to its own item.
+The link is `op://<vault>/<item>`, using the vault and item names as they appear in 1Password, or their IDs. `bruin connections vaults` lists the vaults you can use, with the start of the link for each. `bruin connections vaults create --name <name>` creates a new one; only you can open it until you share it in 1Password. Each connection in each environment can point to its own item.
 
 To add a linked connection from the command line, pass the link with the other settings:
 
