@@ -42,6 +42,11 @@ func TestTSQLBlocks(t *testing.T) {
 		{"IF @x = 1 BEGIN BEGIN SELECT 1 END END ELSE SELECT 2", "IF @x = 1 BEGIN BEGIN SELECT 1; END; END ELSE SELECT 2"},
 		// CREATE TABLE stops before the END that closes its block.
 		{"BEGIN CREATE TABLE #t (id VARCHAR(10)) END", "BEGIN CREATE TABLE #t (id VARCHAR(10)); END"},
+		// END closes the block rather than naming a transaction, and SET stops before it.
+		{"BEGIN BEGIN TRANSACTION END", "BEGIN BEGIN TRANSACTION; END"},
+		{"IF @x = 1 BEGIN TRAN ELSE SELECT 2", "IF @x = 1 BEGIN TRANSACTION ELSE SELECT 2"},
+		{"BEGIN SET NOCOUNT ON END", "BEGIN SET NOCOUNT ON; END"},
+		{"BEGIN SET @i = @i + 1 END", "BEGIN SET @i = @i + 1; END"},
 		// A MERGE keeps the semicolon it needs before ELSE.
 		{
 			"IF @x = 1 MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE; ELSE SELECT 1",
@@ -70,6 +75,27 @@ func TestTSQLBlocks(t *testing.T) {
 			} else if out, _ := d.Generate(again, nil); out != got {
 				t.Errorf("[%s] %s: round trip gives %s", dialect, got, out)
 			}
+		}
+	}
+
+	// A statement may follow a block without a semicolon.
+	for sql, want := range map[string][]string{
+		"BEGIN SELECT 1; END SELECT * FROM dbo.t":                  {"BEGIN SELECT 1; END", "SELECT * FROM dbo.t"},
+		"IF @x = 1 BEGIN SELECT 1 END SELECT * FROM dbo.t":         {"IF @x = 1 BEGIN SELECT 1; END", "SELECT * FROM dbo.t"},
+		"WHILE @i < 3 BEGIN SET @i = @i + 1 END DELETE FROM dbo.t": {"WHILE @i < 3 BEGIN SET @i = @i + 1; END", "DELETE FROM dbo.t"},
+	} {
+		stmts, err := MustDialect("tsql").Parse(sql, nil)
+		if err != nil {
+			t.Errorf("%s: %v", sql, err)
+			continue
+		}
+		var got []string
+		for _, e := range stmts {
+			out, _ := MustDialect("tsql").Generate(e, nil)
+			got = append(got, out)
+		}
+		if strings.Join(got, " | ") != strings.Join(want, " | ") {
+			t.Errorf("%s: got %q, want %q", sql, got, want)
 		}
 	}
 

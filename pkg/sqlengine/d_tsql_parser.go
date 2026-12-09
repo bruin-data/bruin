@@ -727,7 +727,12 @@ func tsqlParseCommitOrRollback(p *Parser) *Expr {
 // (TRY, CATCH, DISTRIBUTED TRANSACTION, a lone BEGIN) is kept as a Command.
 func tsqlParseTransaction(p *Parser) *Expr {
 	if p.matchTexts("TRAN", "TRANSACTION") {
-		transaction := p.expression(New(KTransaction, "this", p.parseIdVar(true, nil)))
+		// END or ELSE closes the enclosing block or IF; it is not the transaction's name.
+		var name *Expr
+		if p.curr.Type != TK_END && p.curr.Type != TK_ELSE {
+			name = p.parseIdVar(true, nil)
+		}
+		transaction := p.expression(New(KTransaction, "this", name))
 		if p.matchTextSeq("WITH", "MARK") {
 			transaction.Set("mark", p.parseString())
 		}
