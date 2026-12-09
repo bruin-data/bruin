@@ -1403,7 +1403,7 @@ func TestAssetTypeToDialect(t *testing.T) {
 		pipeline.AssetTypeOracleQuery:       "oracle",
 		pipeline.AssetTypePostgresQuery:     "postgres",
 		pipeline.AssetTypeRedshiftQuery:     "redshift",
-		pipeline.AssetTypeSailQuery:         "trino",
+		pipeline.AssetTypeSailQuery:         "spark",
 		pipeline.AssetTypeSparkQuery:        "spark",
 		pipeline.AssetTypeSnowflakeQuery:    "snowflake",
 		pipeline.AssetTypeSynapseQuery:      "tsql",
@@ -1447,7 +1447,7 @@ func TestConnectionTypeToDialect(t *testing.T) {
 		"oracle":                "oracle",
 		"postgres":              "postgres",
 		"redshift":              "redshift",
-		"sail":                  "trino",
+		"sail":                  "spark",
 		"spark":                 "spark",
 		"snowflake":             "snowflake",
 		"synapse":               "tsql",
@@ -1471,6 +1471,21 @@ func TestDorisDialectUsedTables(t *testing.T) {
 	got, err := sharedSQLParser.UsedTables("SELECT * FROM `bruin_test`.`orders` WHERE order_id > 0", "doris")
 	require.NoError(t, err)
 	require.Equal(t, []string{"bruin_test.orders"}, got)
+}
+
+// Sail speaks Spark SQL: backticks quote identifiers and double quotes are strings.
+func TestSailDialectUsedTables(t *testing.T) {
+	t.Parallel()
+
+	dialect, err := AssetTypeToDialect(pipeline.AssetTypeSailQuery)
+	require.NoError(t, err)
+	got, err := sharedSQLParser.UsedTables("SELECT `a` FROM `db`.`orders` o JOIN db.users u ON o.id = u.id WHERE name = \"bob\"", dialect)
+	require.NoError(t, err)
+	require.Equal(t, []string{"db.orders", "db.users"}, got)
+
+	renamed, err := sharedSQLParser.RenameTables("SELECT `a` FROM `db`.`orders` WHERE name = \"bob\"", dialect, map[string]string{"db.orders": "dev_db.orders"})
+	require.NoError(t, err)
+	require.Equal(t, "SELECT `a` FROM dev_db.`orders` WHERE name = 'bob'", renamed)
 }
 
 func TestGetMissingDependenciesForAsset(t *testing.T) {
