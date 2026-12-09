@@ -5,6 +5,7 @@ package sqlengine
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -77,6 +78,105 @@ func dhUnsupportedArgs(g *Generator, e *Expr, args ...string) {
 	}
 }
 
+// roundHalfEven builds a Round that rounds halves to even, such as DuckDB's ROUND_EVEN, Spark's
+// BROUND and ClickHouse's roundBankers.
+func roundHalfEven(args []*Expr, _ *Dialect) *Expr {
+	return New(KRound, "this", seqGet(args, 0), "decimals", seqGet(args, 1), "truncate", LiteralString("HALF_TO_EVEN"))
+}
+
+// roundMode reads the rounding mode of a Round: Snowflake's HALF_TO_EVEN or BigQuery's
+// ROUND_HALF_EVEN, or their half-away-from-zero names. ok is false when there is no mode, such
+// as for T-SQL, whose third argument is a truncate flag.
+func roundMode(e *Expr) (halfEven, ok bool) {
+	mode := e.ArgE("truncate")
+	if !mode.IsString() {
+		return false, false
+	}
+	switch pyUpper(mode.ThisS()) {
+	case "HALF_TO_EVEN", "ROUND_HALF_EVEN":
+		return true, true
+	case "HALF_AWAY_FROM_ZERO", "ROUND_HALF_AWAY_FROM_ZERO":
+		return false, true
+	}
+	return false, false
+}
+
+// isFloatValue reports whether e is a floating-point number: a value typed or cast as one, seen
+// through parentheses, negation, arithmetic and the branches of COALESCE, NULLIF, CASE and IF, as
+// in (CAST(x AS DOUBLE)) or COALESCE(CAST(x AS DOUBLE), 0). Other functions are not inferred,
+// since some dialects have exact forms of SQRT, POWER or AVG.
+func isFloatValue(e *Expr) bool {
+	floatTypes := []DType{DT_DOUBLE, DT_FLOAT, DT_UDOUBLE}
+	switch {
+	case e == nil:
+		return false
+	case e.Type() != nil && !e.IsTypeOf(DT_UNKNOWN):
+		return dhIsType(e, floatTypes...)
+	case e.IsA(KParen), e.IsA(KNeg), e.IsA(KNullif):
+		return isFloatValue(e.This())
+	case e.IsA(KCoalesce):
+		return isFloatValue(e.This()) || slices.ContainsFunc(e.Expressions(), isFloatValue)
+	case e.IsA(KIf):
+		return isFloatValue(e.ArgE("true")) || isFloatValue(e.ArgE("false"))
+	case e.IsA(KCase):
+		for _, branch := range e.ArgL("ifs") {
+			if isFloatValue(branch.ArgE("true")) {
+				return true
+			}
+		}
+		return isFloatValue(e.ArgE("default"))
+	case e.IsA(KAdd), e.IsA(KSub), e.IsA(KMul), e.IsA(KDiv):
+		return isFloatValue(e.This()) || isFloatValue(e.Expression())
+	case e.IsA(KCast), e.IsA(KTryCast):
+		return dhIsType(e, floatTypes...)
+	}
+	return false
+}
+
+// roundSQL renders a Round for a dialect whose ROUND rounds halves away from zero. halfEven
+// renders rounding halves to even, or is nil when the dialect has no way to.
+func roundSQL(halfEven func(g *Generator, this, decimals *Expr) string) GenFunc {
+	return func(g *Generator, e *Expr) string {
+		even, ok := roundMode(e)
+		if !ok {
+			return g.functionFallbackSQL(e)
+		}
+		if even {
+			if halfEven != nil {
+				return halfEven(g, e.This(), e.ArgE("decimals"))
+			}
+			g.unsupported(g.d.ClassName + " has no rounding half to even; rounding half away from zero")
+		}
+		return g.fn("ROUND", e.This(), e.ArgE("decimals"))
+	}
+}
+
+// roundWithModeSQL renders a Round with a rounding mode argument named evenMode or awayMode, as
+// Snowflake and BigQuery write it. They accept a mode for fixed-point numbers only.
+func roundWithModeSQL(evenMode, awayMode string) GenFunc {
+	return func(g *Generator, e *Expr) string {
+		even, ok := roundMode(e)
+		if !ok {
+			return g.functionFallbackSQL(e)
+		}
+		this, decimals := e.This(), e.ArgE("decimals")
+		if isFloatValue(this) {
+			if even {
+				g.unsupported(g.d.ClassName + " rounds a floating-point number half away from zero only")
+			}
+			return g.fn("ROUND", this, decimals)
+		}
+		if decimals == nil {
+			decimals = LiteralInt(0)
+		}
+		mode := awayMode
+		if even {
+			mode = evenMode
+		}
+		return g.fn("ROUND", this, decimals, LiteralString(mode))
+	}
+}
+
 // dayOfWeekSQL renders DayOfWeek, which counts Sunday as 1, or as 0 when zero_based is set. A
 // target whose native function counts the other way gets the day number shifted by one.
 func dayOfWeekSQL(zeroBased bool, native func(g *Generator, this *Expr) string) GenFunc {
@@ -90,6 +190,20 @@ func dayOfWeekSQL(zeroBased bool, native func(g *Generator, this *Expr) string) 
 		}
 		inner := New(KDayOfWeek, "this", e.This(), "zero_based", zeroBased)
 		return g.sql(Paren(New(op, "this", inner, "expression", LiteralInt(1))))
+	}
+}
+
+// dayOfWeekIsoSQL renders the ISO day of the week, Monday 1 to Sunday 7, from the dialect's
+// DAYOFWEEK, which counts Sunday as 0 when zeroBased and as 1 otherwise.
+func dayOfWeekIsoSQL(zeroBased bool) GenFunc {
+	shift := 5
+	if zeroBased {
+		shift = 6
+	}
+	return func(g *Generator, e *Expr) string {
+		dow := New(KDayOfWeek, "this", e.This(), "zero_based", zeroBased)
+		mod := New(KMod, "this", Paren(New(KAdd, "this", dow, "expression", LiteralInt(shift))), "expression", LiteralInt(7))
+		return g.sql(Paren(New(KAdd, "this", mod, "expression", LiteralInt(1))))
 	}
 }
 

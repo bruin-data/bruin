@@ -965,7 +965,7 @@ func (p *Parser) baseParseSet(unset bool, tag bool) *Expr {
 		"tag", tag,
 	))
 
-	if p.curr.ok() {
+	if p.curr.ok() && (p.blockDepth == 0 || p.curr.Type != TK_END) {
 		p.retreat(index)
 		return p.parseAsCommand(p.prev)
 	}
@@ -1021,7 +1021,19 @@ func (p *Parser) parseVarFromOptions(options OptionsType, raiseUnmatched bool) *
 // parseAsCommand consumes the rest of the statement into a Command: start's text, then the
 // remaining SQL.
 func (p *Parser) parseAsCommand(start *Token) *Expr {
+	// Inside a block the command ends before the END that closes the block, outside any CASE.
+	depth := 0
 	for p.curr.ok() {
+		if p.blockDepth > 0 {
+			if p.curr.Type == TK_CASE {
+				depth++
+			} else if p.curr.Type == TK_END {
+				if depth == 0 {
+					break
+				}
+				depth--
+			}
+		}
 		p.advance(1)
 	}
 	text := []rune(p.findSQL(start, p.prev))

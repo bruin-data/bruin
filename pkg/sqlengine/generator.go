@@ -43,6 +43,29 @@ func (s *GeneratorSettings) buildDispatch() {
 			s.dispatch[k] = f
 		}
 	}
+	for _, k := range []Kind{KDayOfWeek, KDayOfWeekIso} {
+		s.dispatch[k] = keepExtractSQL(s.dispatch[k])
+	}
+}
+
+// keepExtractSQL writes a function parsed from EXTRACT back as EXTRACT when the dialect reads that
+// part name as the same function, so a day of the week keeps its syntax unless its numbering
+// changes.
+func keepExtractSQL(f GenFunc) GenFunc {
+	return func(g *Generator, e *Expr) string {
+		if part, ok := e.MetaGet("extract_part").(*Expr); ok && part != nil && g.d != nil && g.d.P != nil {
+			// Only a part the dialect names itself: its looser aliases may not be valid in its EXTRACT.
+			if build := g.d.P.EXTRACT_FUNCTIONS[pyUpper(part.Name())]; build != nil {
+				if r := build([]*Expr{e.This()}, g.d); r.kind == e.kind && r.ArgB("zero_based") == e.ArgB("zero_based") {
+					return g.sql(New(KExtract, "this", part.Copy(), "expression", e.This()))
+				}
+			}
+		}
+		if f == nil {
+			return g.functionFallbackSQL(e)
+		}
+		return f(g, e)
+	}
 }
 
 // GenerateOptions configures a Generator; zero values select the defaults.

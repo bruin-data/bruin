@@ -463,6 +463,7 @@ func customizeHiveGenerator(d *Dialect) {
 	T[KPrimaryKeyColumnConstraint] = func(g *Generator, e *Expr) string { return "PRIMARY KEY" }
 	T[KWeekOfYear] = renameFunc("WEEKOFYEAR")
 	T[KDayOfMonth] = renameFunc("DAYOFMONTH")
+	T[KRound] = roundSQL(func(g *Generator, this, decimals *Expr) string { return g.fn("BROUND", this, decimals) })
 	T[KDayOfWeek] = dayOfWeekSQL(false, dayOfWeekFunc("DAYOFWEEK"))
 	levenshtein := renameFunc("LEVENSHTEIN")
 	T[KLevenshtein] = func(g *Generator, e *Expr) string {

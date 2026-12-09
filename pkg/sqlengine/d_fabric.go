@@ -6,8 +6,10 @@ func init() { registerCustomizer("fabric", customizeFabric) }
 
 func customizeFabric(d *Dialect) {
 	d.P.h.parseCreate = fabricParseCreate
+	tsqlReserveEnd(d)
 
 	d.G.TRANSFORMS[KCreate] = transformPreprocess([]func(*Expr) *Expr{fabricAddDefaultPrecisionToVarchar}, nil)
+	d.G.h.createSQL = fabricCreateSQL
 	d.G.h.datatypeSQL = fabricDatatypeSQL
 	d.G.h.castSQL = fabricCastSQL
 	d.G.h.attimezoneSQL = fabricAttimezoneSQL
@@ -35,6 +37,23 @@ func fabricParseCreate(p *Parser) *Expr {
 	}
 
 	return create
+}
+
+// fabricCreateSQL keeps CREATE TABLE ... AS SELECT as written: Fabric Warehouse runs CTAS
+// natively, and SQL Server's SELECT ... INTO rewrite would change the statement the user wrote.
+// Temporary tables keep the rewrite.
+// https://learn.microsoft.com/en-us/sql/t-sql/statements/create-table-as-select-azure-sql-data-warehouse?view=fabric
+func fabricCreateSQL(g *Generator, e *Expr) string {
+	query := e.Expression()
+	if e.KindText() != "TABLE" || e.ArgB("exists") || e.Find(KLikeProperty) != nil || e.Find(KTemporaryProperty) != nil ||
+		!query.IsA(KQuery) {
+		return tsqlCreateSQL(g, e)
+	}
+	// CTEs moved up to the CREATE go back into the query: CTAS takes them after AS.
+	if with := e.ArgE("with_"); with != nil {
+		query.Set("with_", with.Pop())
+	}
+	return g.baseCreateSQL(e)
 }
 
 func fabricCapDataTypePrecision(expression *Expr, maxPrecision int /*=6*/) *Expr {

@@ -165,6 +165,7 @@ func customizeClickHouseParser(d *Dialect) {
 
 	delete(s.FUNCTIONS, "TRANSFORM")
 	delete(s.FUNCTIONS, "APPROX_TOP_SUM")
+	s.FUNCTIONS["ROUNDBANKERS"] = roundHalfEven
 	regexpExtract := func(args []*Expr, _ *Dialect) *Expr {
 		return New(
 			KRegexpExtract,

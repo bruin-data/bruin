@@ -93,6 +93,7 @@ func duckdbCustomizeGenerator(d *Dialect) {
 		return "LOCALTIME"
 	}
 	T[KDayOfMonth] = renameFunc("DAYOFMONTH")
+	T[KRound] = duckdbRoundSQL
 	T[KDayOfWeek] = dayOfWeekSQL(true, dayOfWeekFunc("DAYOFWEEK"))
 	T[KDayOfWeekIso] = renameFunc("ISODOW")
 	T[KDayOfYear] = renameFunc("DAYOFYEAR")
@@ -408,9 +409,6 @@ func duckdbCustomizeGenerator(d *Dialect) {
 	}
 	M[KLeft] = func(g *Generator, e *Expr) string { return duckdbLeftRightSQL(g, e, "LEFT") }
 	M[KRight] = func(g *Generator, e *Expr) string { return duckdbLeftRightSQL(g, e, "RIGHT") }
-	M[KRtrimmedLength] = func(g *Generator, e *Expr) string {
-		return g.fn("LENGTH", New(KTrim, "this", e.This(), "position", "TRAILING"))
-	}
 	M[KStuff] = duckdbStuffSQL
 	M[KByteLength] = duckdbBytelengthSQL
 	M[KBase64Encode] = duckdbBase64encodeSQL
@@ -445,7 +443,6 @@ func duckdbCustomizeGenerator(d *Dialect) {
 	M[KFormat] = duckdbFormatSQL
 	M[KDateTrunc] = duckdbDatetruncSQL
 	M[KTimestampTrunc] = duckdbTimestamptruncSQL
-	M[KRound] = duckdbRoundSQL
 	M[KStrtok] = duckdbStrtokSQL
 	M[KStrtokToArray] = duckdbStrtoktoarraySQL
 	M[KApproxQuantile] = duckdbApproxquantileSQL
