@@ -63,6 +63,8 @@ Without `--dry-run`, Bruin shows the plan and asks before moving; `--yes` skips 
 
 If a step after creating the item fails, `.bruin.yml` is left as it was and the error names the new item, which then holds a copy of the settings. Bruin never deletes items. The settings used by lineage and render are remembered as soon as the move succeeds.
 
+To have an AI agent do the move, install the `move-secrets-to-1password` skill with [`bruin ai skills move-secrets-to-1password`](../commands/ai-skills.md). It follows the steps above, waits for your approval before moving, and never calls `op` or edits `.bruin.yml` itself.
+
 ## How item fields are matched
 
 Each field of the item whose label is a setting name is used for that setting, for example a field labelled `password` sets `password`.
