@@ -11,6 +11,10 @@ import (
 // moves into a wrapping derived table for STAR_EXCLUDE_REQUIRES_DERIVED_TABLE dialects.
 func (g *Generator) baseSelectSQL(expression *Expr) string {
 	into := expression.ArgE("into")
+	// INTO :a, :b assigns variables; only a table target becomes CREATE TABLE ... AS.
+	if into.ArgB("variables") {
+		into = nil
+	}
 	if !g.s.SUPPORTS_SELECT_INTO && into != nil {
 		into.Pop()
 	}
