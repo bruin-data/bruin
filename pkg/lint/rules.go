@@ -26,6 +26,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/query"
 	"github.com/bruin-data/bruin/pkg/snowflake"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
+	"github.com/bruin-data/bruin/pkg/starrocks"
 	"github.com/bruin-data/bruin/pkg/tablename"
 	"github.com/pkg/errors"
 	"github.com/robfig/cron/v3"
@@ -1664,7 +1665,7 @@ func EnsureMaterializationValuesAreValidForSingleAsset(ctx context.Context, p *p
 		}
 
 	case pipeline.MaterializationTypeMaterializedView:
-		if asset.Type != pipeline.AssetTypeBigqueryQuery && asset.Type != pipeline.AssetTypeDatabricksQuery {
+		if asset.Type != pipeline.AssetTypeBigqueryQuery && asset.Type != pipeline.AssetTypeDatabricksQuery && asset.Type != pipeline.AssetTypeStarRocksQuery {
 			issues = append(issues, &Issue{
 				Task: asset,
 				Description: fmt.Sprintf(
@@ -1926,6 +1927,12 @@ func availableMaterializationTypesForAsset(assetType pipeline.AssetType) []pipel
 			pipeline.MaterializationTypeMaterializedView,
 			pipeline.MaterializationTypeStreamingTable,
 		}
+	case pipeline.AssetTypeStarRocksQuery:
+		return []pipeline.MaterializationType{
+			pipeline.MaterializationTypeView,
+			pipeline.MaterializationTypeTable,
+			pipeline.MaterializationTypeMaterializedView,
+		}
 	default:
 		return []pipeline.MaterializationType{
 			pipeline.MaterializationTypeView,
@@ -1998,6 +2005,23 @@ func EnsureDatabricksTableOptionsAreValid(ctx context.Context, p *pipeline.Pipel
 	}
 
 	if err := databricks.ValidateTableOptions(asset); err != nil {
+		return []*Issue{ //nolint:nilerr
+			{
+				Task:        asset,
+				Description: err.Error(),
+			},
+		}, nil
+	}
+
+	return []*Issue{}, nil
+}
+
+func EnsureStarRocksTableOptionsAreValid(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
+	if asset.Type != pipeline.AssetTypeStarRocksQuery {
+		return []*Issue{}, nil
+	}
+
+	if err := starrocks.ValidateTableOptions(asset); err != nil {
 		return []*Issue{ //nolint:nilerr
 			{
 				Task:        asset,

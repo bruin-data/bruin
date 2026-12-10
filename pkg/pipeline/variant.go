@@ -545,23 +545,8 @@ func renderAssetStrings(render RenderFunc, a *Asset) error {
 			return err
 		}
 	}
-	if a.StarRocks.TableModel, err = maybeRender(render, fmt.Sprintf("asset[%s].starrocks.table_model", originalName), a.StarRocks.TableModel); err != nil {
+	if err = RenderStarRocksConfig(render, originalName, &a.StarRocks); err != nil {
 		return err
-	}
-	for i, column := range a.StarRocks.Keys {
-		if a.StarRocks.Keys[i], err = maybeRender(render, fmt.Sprintf("asset[%s].starrocks.keys[%d]", originalName, i), column); err != nil {
-			return err
-		}
-	}
-	for i, column := range a.StarRocks.OrderBy {
-		if a.StarRocks.OrderBy[i], err = maybeRender(render, fmt.Sprintf("asset[%s].starrocks.order_by[%d]", originalName, i), column); err != nil {
-			return err
-		}
-	}
-	for key, value := range a.StarRocks.Properties {
-		if a.StarRocks.Properties[key], err = maybeRender(render, fmt.Sprintf("asset[%s].starrocks.properties[%s]", originalName, key), value); err != nil {
-			return err
-		}
 	}
 	if err := renderRoutingConfig(render, fmt.Sprintf("asset[%s].routing", originalName), a.Routing); err != nil {
 		return err

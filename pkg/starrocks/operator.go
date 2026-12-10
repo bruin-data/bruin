@@ -122,7 +122,12 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 
 		ansisql.LogQueryIfVerbose(ctx, writer, queryToRun.Query)
 
-		if err = conn.RunQueryWithoutResult(ctx, queryToRun); err != nil {
+		if sessionVariables := insertOverwriteSessionVariables(t, queryToRun.Query); len(sessionVariables) > 0 {
+			err = conn.RunQueryWithSessionVariables(ctx, queryToRun, sessionVariables)
+		} else {
+			err = conn.RunQueryWithoutResult(ctx, queryToRun)
+		}
+		if err != nil {
 			return err
 		}
 		lastQuery = queryToRun
