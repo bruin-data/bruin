@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -41,6 +42,14 @@ type VaultMovePlan struct {
 	values     map[string]string
 	uploads    map[string]keyFileUpload
 	structType reflect.Type
+}
+
+// SameAs reports whether the plan would do exactly what other, an earlier plan of the same connection, showed: the
+// same item, the same settings with the same values, and the same key files with the same contents.
+func (p *VaultMovePlan) SameAs(other *VaultMovePlan) bool {
+	return p.Environment == other.Environment && p.Name == other.Name && p.Type == other.Type && p.Link == other.Link &&
+		slices.Equal(p.Moves, other.Moves) && slices.Equal(p.Stays, other.Stays) &&
+		maps.Equal(p.values, other.values) && maps.Equal(p.uploads, other.uploads)
 }
 
 // keyFileUpload is a key file the move attaches to the item, under name, read from path.

@@ -308,3 +308,35 @@ func TestMoveToVaultNeedsNamesOrAll(t *testing.T) {
 		assert.Contains(t, out, "name the connections to move with --name, or move all of the environment's unlinked connections with --all")
 	}
 }
+
+//nolint:paralleltest // it replaces PATH.
+func TestMoveToVaultMovesARepeatedNameOnce(t *testing.T) {
+	calls, _ := fakeItemStore(t, "")
+	path := writeSeveralConfig(t)
+
+	out, code := runConnectionsCommand(t, "move-to-vault", "--config-file", path, "-e", "dev", "-n", "events_pg", "-n", "events_pg", "--vault", "op://acme_dev", "--yes", "-o", "json")
+	require.Equal(t, 0, code, out)
+	assert.JSONEq(t, `{"moved":[{"name":"events_pg","status":"success","bruin_external_vault":"op://acme_dev/dev_events_pg"}],"failed":[],"skipped":[]}`, out)
+
+	logged, err := os.ReadFile(calls)
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(string(logged), "item create"))
+}
+
+//nolint:paralleltest // it replaces PATH.
+func TestMoveToVaultAllSucceedsWhenNothingIsLeftToMove(t *testing.T) {
+	fakeItemStore(t, "")
+	path := writeSeveralConfig(t)
+
+	out, code := runConnectionsCommand(t, "move-to-vault", "--config-file", path, "-e", "dev", "--all", "--vault", "op://acme_dev", "--yes", "-o", "json")
+	require.Equal(t, 0, code, out)
+
+	out, code = runConnectionsCommand(t, "move-to-vault", "--config-file", path, "-e", "dev", "--all", "--vault", "op://acme_dev", "--yes", "-o", "json")
+	assert.Equal(t, 0, code, "running --all again only reports the Bruin Cloud connection")
+	assert.Contains(t, out, `"moved":[]`)
+	assert.Contains(t, out, `"name":"cloud"`)
+
+	out, code = runConnectionsCommand(t, "move-to-vault", "--config-file", path, "-e", "dev", "--all", "--vault", "op://acme_dev", "--yes")
+	assert.Equal(t, 0, code)
+	assert.Contains(t, out, "Nothing to move.")
+}

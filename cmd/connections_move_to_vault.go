@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	path2 "path"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -181,7 +182,7 @@ func moveSeveralToVault(ctx context.Context, c *cli.Command, cm *config.Config, 
 
 	plans := []*config.VaultMovePlan{}
 	skipped := []vaultMoveResult{}
-	for _, name := range names {
+	for _, name := range withoutRepeats(names) {
 		plan, err := cm.PlanVaultMove(environment, name, vault)
 		if err != nil {
 			skipped = append(skipped, vaultMoveResult{Name: name, Status: "skipped", Error: err.Error()})
@@ -209,13 +210,14 @@ func moveSeveralToVault(ctx context.Context, c *cli.Command, cm *config.Config, 
 		return exitWith(exitCode)
 	}
 
+	// Nothing left to move is a success with --all, such as after an earlier run moved everything.
 	if len(plans) == 0 {
 		if output == "json" {
-			return printJSONWithExit(map[string]any{"moved": []vaultMoveResult{}, "failed": []vaultMoveResult{}, "skipped": skipped}, 1)
+			return printJSONWithExit(map[string]any{"moved": []vaultMoveResult{}, "failed": []vaultMoveResult{}, "skipped": skipped}, exitCode)
 		}
 		printSkippedMoves(skipped)
-		printErrorForOutput(output, errors.New("none of the connections can be moved"))
-		return cli.Exit("", 1)
+		fmt.Println("Nothing to move.")
+		return exitWith(exitCode)
 	}
 
 	if !c.Bool("yes") {
@@ -276,10 +278,25 @@ func moveOneOfSeveral(ctx context.Context, configFilePath string, previewed *con
 	if err != nil {
 		return vaultMoveResult{}, err
 	}
+	// The file can change while the user confirms or earlier moves run; only the approved plan may run.
+	if !plan.SameAs(previewed) {
+		return vaultMoveResult{}, fmt.Errorf("connection '%s' changed after its plan was shown, so it wasn't moved; run the command again to see the new plan", previewed.Name)
+	}
 	if err := cm.MoveToVault(ctx, plan); err != nil {
 		return vaultMoveResult{}, err
 	}
 	return vaultMoveResult{Name: plan.Name, Status: "success", Link: plan.Link, Attached: attachedFiles(plan), Warnings: plan.Warnings}, nil
+}
+
+// withoutRepeats keeps the first of each name, so a connection named twice is moved once.
+func withoutRepeats(names []string) []string {
+	unique := []string{}
+	for _, name := range names {
+		if !slices.Contains(unique, name) {
+			unique = append(unique, name)
+		}
+	}
+	return unique
 }
 
 func printSkippedMoves(skipped []vaultMoveResult) {
