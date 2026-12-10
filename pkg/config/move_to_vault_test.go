@@ -640,3 +640,22 @@ func TestMoveToVaultLeavesTheFileWhenTheAttachedKeyDoesNotMatch(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, keyFileConfig, string(saved))
 }
+
+func TestVaultMovePlanSameAsNoticesAnyChangeToWhatMoves(t *testing.T) {
+	t.Parallel()
+
+	approved, err := loadForMove(t, moveConfig).PlanVaultMove("dev", "analytics_pg", "op://acme_dev")
+	require.NoError(t, err)
+	again, err := loadForMove(t, moveConfig).PlanVaultMove("dev", "analytics_pg", "op://acme_dev")
+	require.NoError(t, err)
+	assert.True(t, again.SameAs(approved))
+
+	for name, edited := range map[string]string{
+		"a changed value":  strings.Replace(moveConfig, "password: sup3r-s3cret", "password: an0ther-s3cret", 1),
+		"an added setting": strings.Replace(moveConfig, "database: analytics", "database: analytics\n          sslrootcert: /etc/ca.pem", 1),
+	} {
+		changed, err := loadForMove(t, edited).PlanVaultMove("dev", "analytics_pg", "op://acme_dev")
+		require.NoError(t, err, name)
+		assert.False(t, changed.SameAs(approved), name)
+	}
+}
