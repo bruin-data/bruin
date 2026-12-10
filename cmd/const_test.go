@@ -316,7 +316,6 @@ func TestRenderAssetParamsMutatorRendersStarRocksConfig(t *testing.T) {
 			TableModel:    "{{ var.model }}",
 			Keys:          []string{"id"},
 			DistributedBy: []string{"{{ var.dist_col }}"},
-			PartitionBy:   []string{"date_trunc('day', ts)"},
 			RefreshMethod: "ASYNC EVERY (INTERVAL {{ var.hours }} HOUR)",
 			Aggregations:  map[string]string{"amount": "{{ var.agg }}"},
 			Indexes:       []pipeline.StarRocksIndex{{Name: "idx_{{ var.status_col }}", Columns: sharedIndexColumns}},
@@ -351,7 +350,6 @@ func TestRenderAssetParamsMutatorRendersStarRocksConfig(t *testing.T) {
 	assert.Equal(t, "primary_key", sr.TableModel)
 	assert.Equal(t, []string{"id"}, sr.Keys)
 	assert.Equal(t, []string{"account_id"}, sr.DistributedBy)
-	assert.Equal(t, []string{"date_trunc('day', ts)"}, sr.PartitionBy)
 	assert.Equal(t, "ASYNC EVERY (INTERVAL 2 HOUR)", sr.RefreshMethod)
 	assert.Equal(t, map[string]string{"amount": "SUM"}, sr.Aggregations)
 	require.Len(t, sr.Indexes, 1)

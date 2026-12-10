@@ -89,7 +89,6 @@ func RenderStarRocksConfig(render RenderFunc, assetName string, cfg *StarRocksCo
 	}{
 		{"keys", &cfg.Keys},
 		{"distributed_by", &cfg.DistributedBy},
-		{"partition_by", &cfg.PartitionBy},
 		{"order_by", &cfg.OrderBy},
 	}
 	for _, s := range slices {

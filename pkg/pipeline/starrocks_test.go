@@ -20,10 +20,10 @@ name: analytics.mv_orders
 type: starrocks.sql
 materialization:
   type: materialized_view
+  partition_by: order_date
 starrocks:
   distributed_by: [order_id]
   buckets: 8
-  partition_by: [order_date]
   partition_type: RANGE
   refresh_method: ASYNC
   properties:
@@ -39,9 +39,9 @@ starrocks:
 	asset, err := pipeline.CreateTaskFromFileComments(fs)("mv.sql")
 	require.NoError(t, err)
 	assert.Equal(t, pipeline.MaterializationTypeMaterializedView, asset.Materialization.Type)
+	assert.Equal(t, "order_date", asset.Materialization.PartitionBy)
 	assert.Equal(t, []string{"order_id"}, asset.StarRocks.DistributedBy)
 	assert.Equal(t, 8, asset.StarRocks.Buckets)
-	assert.Equal(t, []string{"order_date"}, asset.StarRocks.PartitionBy)
 	assert.Equal(t, "RANGE", asset.StarRocks.PartitionType)
 	assert.Equal(t, "ASYNC", asset.StarRocks.RefreshMethod)
 	assert.Equal(t, map[string]string{"replication_num": "3"}, asset.StarRocks.Properties)
@@ -283,7 +283,6 @@ func TestPipelineStarRocksLayoutDefaultsYieldToAssetMaterializationAliases(t *te
 		StarRocks: pipeline.StarRocksConfig{
 			DistributedBy:   []string{"tenant_id"},
 			DistributedType: "hash",
-			PartitionBy:     []string{"event_date"},
 			PartitionType:   "RANGE",
 			Buckets:         8,
 		},
@@ -299,16 +298,16 @@ func TestPipelineStarRocksLayoutDefaultsYieldToAssetMaterializationAliases(t *te
 		require.NoError(t, err)
 		assert.Empty(t, got.StarRocks.DistributedBy)
 		assert.Empty(t, got.StarRocks.DistributedType)
-		assert.Equal(t, []string{"event_date"}, got.StarRocks.PartitionBy)
+		assert.Equal(t, "RANGE", got.StarRocks.PartitionType)
 		assert.Equal(t, 8, got.StarRocks.Buckets)
 	})
 
-	t.Run("asset partition_by blocks inherited partitioning", func(t *testing.T) {
+	t.Run("asset partition_by still inherits partition_type", func(t *testing.T) {
 		t.Parallel()
 		got, err := (&pipeline.Builder{}).SetupDefaultsFromPipeline(t.Context(), newAsset(pipeline.Materialization{PartitionBy: "dt"}), p)
 		require.NoError(t, err)
-		assert.Empty(t, got.StarRocks.PartitionBy)
-		assert.Empty(t, got.StarRocks.PartitionType)
+		assert.Equal(t, "dt", got.Materialization.PartitionBy)
+		assert.Equal(t, "RANGE", got.StarRocks.PartitionType)
 		assert.Equal(t, []string{"tenant_id"}, got.StarRocks.DistributedBy)
 	})
 
@@ -317,7 +316,7 @@ func TestPipelineStarRocksLayoutDefaultsYieldToAssetMaterializationAliases(t *te
 		got, err := (&pipeline.Builder{}).SetupDefaultsFromPipeline(t.Context(), newAsset(pipeline.Materialization{}), p)
 		require.NoError(t, err)
 		assert.Equal(t, []string{"tenant_id"}, got.StarRocks.DistributedBy)
-		assert.Equal(t, []string{"event_date"}, got.StarRocks.PartitionBy)
+		assert.Equal(t, "RANGE", got.StarRocks.PartitionType)
 	})
 
 	t.Run("pipeline materialization alias does not block starrocks defaults", func(t *testing.T) {

@@ -143,7 +143,7 @@ func ValidateTableOptions(asset *pipeline.Asset) error {
 	case pipeline.MaterializationTypeView:
 		if cfg.Engine != "" || cfg.TableModel != "" || len(cfg.Keys) > 0 ||
 			len(cfg.DistributedBy) > 0 || cfg.DistributedType != "" || cfg.Buckets != 0 ||
-			len(cfg.PartitionBy) > 0 || cfg.PartitionType != "" || len(cfg.OrderBy) > 0 ||
+			cfg.PartitionType != "" || len(cfg.OrderBy) > 0 ||
 			len(cfg.Aggregations) > 0 || len(cfg.Indexes) > 0 || cfg.RefreshMethod != "" ||
 			cfg.DynamicOverwrite != nil {
 			return errors.New("table and materialized view options under starrocks are not supported for views")
@@ -689,7 +689,6 @@ func requiresTypedCreateTable(asset *pipeline.Asset) bool {
 		len(asset.StarRocks.DistributedBy) > 0 ||
 		strings.TrimSpace(asset.StarRocks.DistributedType) != "" ||
 		len(asset.Materialization.ClusterBy) > 0 ||
-		len(asset.StarRocks.PartitionBy) > 0 ||
 		strings.TrimSpace(asset.StarRocks.PartitionType) != "" ||
 		strings.TrimSpace(asset.Materialization.PartitionBy) != "" ||
 		asset.StarRocks.Buckets != 0 ||
@@ -788,16 +787,11 @@ func buildQueryTableLayout(asset *pipeline.Asset) (string, error) {
 }
 
 func buildStarRocksPartitionClause(asset *pipeline.Asset) string {
-	var exprs []string
-	if len(asset.StarRocks.PartitionBy) > 0 {
-		for _, p := range asset.StarRocks.PartitionBy {
-			if trimmed := strings.TrimSpace(p); trimmed != "" {
-				exprs = append(exprs, trimmed)
-			}
-		}
-	} else if partitionBy := strings.TrimSpace(asset.Materialization.PartitionBy); partitionBy != "" {
-		exprs = []string{partitionBy}
+	partitionBy := strings.TrimSpace(asset.Materialization.PartitionBy)
+	if partitionBy == "" {
+		return ""
 	}
+	exprs := splitTopLevelExpressions(partitionBy)
 	if len(exprs) == 0 {
 		return ""
 	}
@@ -812,6 +806,46 @@ func buildStarRocksPartitionClause(asset *pipeline.Asset) string {
 		}
 		return "PARTITION BY (" + joined + ")"
 	}
+}
+
+// splitTopLevelExpressions splits a comma-separated list of SQL expressions while
+// ignoring commas nested inside parentheses or quotes.
+func splitTopLevelExpressions(raw string) []string {
+	var parts []string
+	var cur strings.Builder
+	depth := 0
+	var quote rune
+	for _, r := range raw {
+		switch {
+		case quote != 0:
+			cur.WriteRune(r)
+			if r == quote {
+				quote = 0
+			}
+		case r == '\'' || r == '`' || r == '"':
+			quote = r
+			cur.WriteRune(r)
+		case r == '(':
+			depth++
+			cur.WriteRune(r)
+		case r == ')':
+			if depth > 0 {
+				depth--
+			}
+			cur.WriteRune(r)
+		case r == ',' && depth == 0:
+			if part := strings.TrimSpace(cur.String()); part != "" {
+				parts = append(parts, part)
+			}
+			cur.Reset()
+		default:
+			cur.WriteRune(r)
+		}
+	}
+	if part := strings.TrimSpace(cur.String()); part != "" {
+		parts = append(parts, part)
+	}
+	return parts
 }
 
 func buildStarRocksDistributionClause(asset *pipeline.Asset, keyColumns []string) string {

@@ -1561,8 +1561,9 @@ type StarRocksIndex struct {
 }
 
 // StarRocksConfig carries StarRocks-specific table and materialized view options.
-// Materialization `cluster_by` and `partition_by` remain accepted as backward-compatible aliases
-// when `distributed_by` and `partition_by` under `starrocks` are not set.
+// Partitioning uses the standard `materialization.partition_by` field (optionally paired
+// with `starrocks.partition_type`), and `materialization.cluster_by` remains accepted as a
+// backward-compatible alias when `starrocks.distributed_by` is not set.
 type StarRocksConfig struct {
 	Engine           string              `json:"engine,omitempty" yaml:"engine,omitempty" mapstructure:"engine"`
 	TableModel       string              `json:"table_model,omitempty" yaml:"table_model,omitempty" mapstructure:"table_model"`
@@ -1570,7 +1571,6 @@ type StarRocksConfig struct {
 	DistributedBy    []string            `json:"distributed_by,omitempty" yaml:"distributed_by,omitempty" mapstructure:"distributed_by"`
 	DistributedType  string              `json:"distributed_type,omitempty" yaml:"distributed_type,omitempty" mapstructure:"distributed_type"`
 	Buckets          int                 `json:"buckets,omitempty" yaml:"buckets,omitempty" mapstructure:"buckets"`
-	PartitionBy      []string            `json:"partition_by,omitempty" yaml:"partition_by,omitempty" mapstructure:"partition_by"`
 	PartitionType    string              `json:"partition_type,omitempty" yaml:"partition_type,omitempty" mapstructure:"partition_type"`
 	OrderBy          []string            `json:"order_by,omitempty" yaml:"order_by,omitempty" mapstructure:"order_by"`
 	Aggregations     map[string]string   `json:"aggregations,omitempty" yaml:"aggregations,omitempty" mapstructure:"aggregations"`
@@ -1627,7 +1627,7 @@ func (s StarRocksConfig) MarshalJSON() ([]byte, error) {
 func (s StarRocksConfig) IsZero() bool {
 	return s.Engine == "" && s.TableModel == "" && len(s.Keys) == 0 &&
 		len(s.DistributedBy) == 0 && s.DistributedType == "" && s.Buckets == 0 &&
-		len(s.PartitionBy) == 0 && s.PartitionType == "" && len(s.OrderBy) == 0 &&
+		s.PartitionType == "" && len(s.OrderBy) == 0 &&
 		len(s.Aggregations) == 0 && len(s.Indexes) == 0 && s.RefreshMethod == "" && s.DynamicOverwrite == nil &&
 		len(s.Properties) == 0 && len(s.Grants) == 0
 }
@@ -3843,10 +3843,9 @@ func (b *Builder) SetupDefaultsFromPipeline(ctx context.Context, asset *Asset, f
 	appendMissingStringValues(&asset.Tags, defaults.Tags)
 	appendMissingStringValues(&asset.Domains, defaults.Domains)
 	appendMissingStringValues(&asset.Extends, defaults.Extends)
-	// The asset's own materialization layout aliases take precedence over StarRocks layout defaults,
-	// so they are recorded before the materialization defaults are merged in.
+	// The asset's own materialization cluster_by alias takes precedence over StarRocks distribution
+	// defaults, so it is recorded before the materialization defaults are merged in.
 	assetSetsClusterBy := len(asset.Materialization.ClusterBy) > 0
-	assetSetsPartitionBy := strings.TrimSpace(asset.Materialization.PartitionBy) != ""
 	mergeMaterializationDefaults(&asset.Materialization, defaults.Materialization)
 	// The table format default only applies where it is supported, so other assets in the pipeline
 	// still pass lint without a way to opt out of it.
@@ -3900,10 +3899,6 @@ func (b *Builder) SetupDefaultsFromPipeline(ctx context.Context, asset *Asset, f
 		// `distributed_by` would otherwise take precedence over it.
 		starRocksDefaults.DistributedBy = nil
 		starRocksDefaults.DistributedType = ""
-	}
-	if assetSetsPartitionBy {
-		starRocksDefaults.PartitionBy = nil
-		starRocksDefaults.PartitionType = ""
 	}
 	mergeStarRocksDefaults(&asset.StarRocks, starRocksDefaults)
 	if !defaults.Routing.IsZero() {
@@ -4271,9 +4266,6 @@ func mergeStarRocksDefaults(target *StarRocksConfig, defaults StarRocksConfig) {
 	}
 	if target.Buckets == 0 {
 		target.Buckets = defaults.Buckets
-	}
-	if len(target.PartitionBy) == 0 && len(defaults.PartitionBy) > 0 {
-		target.PartitionBy = append([]string(nil), defaults.PartitionBy...)
 	}
 	applyStringDefault(&target.PartitionType, defaults.PartitionType)
 	if len(target.OrderBy) == 0 && len(defaults.OrderBy) > 0 {

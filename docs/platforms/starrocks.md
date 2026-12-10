@@ -62,7 +62,7 @@ View materialization is also supported. For local and single-node StarRocks clus
 Distribution and partitioning are taken from the standard materialization fields, so they work the same way as on the other platforms:
 
 - `materialization.cluster_by` → `DISTRIBUTED BY HASH(...)` (defaults to the key columns)
-- `materialization.partition_by` → `PARTITION BY` (columns such as `event_date` become `PARTITION BY (event_date)`; an expression such as `date_trunc('day', event_date)` is emitted as written)
+- `materialization.partition_by` → `PARTITION BY` (single columns such as `event_date` become `PARTITION BY (event_date)`; a function expression such as `date_trunc('day', event_date)` is emitted as written; comma-separated expressions such as `dt, region` or `date_trunc('day', event_ts), region` emit multi-column partitioning, optionally paired with `starrocks.partition_type: RANGE | LIST | EXPR`)
 
 `partition_by` is emitted verbatim so that expressions work, so it is **not** automatically backtick-quoted. If you partition on a single column whose name is a StarRocks reserved word (e.g. `date`, `value`, `key`), quote it yourself: `partition_by: "`date`"`.
 
@@ -72,6 +72,7 @@ StarRocks-specific layout and materialization options are declared under `starro
 materialization:
   type: table
   strategy: create+replace
+  partition_by: event_date          # PARTITION BY RANGE(event_date) when paired with starrocks.partition_type
 
 starrocks:
   engine: OLAP                      # optional storage engine
@@ -80,8 +81,7 @@ starrocks:
   distributed_by: [account_id]      # DISTRIBUTED BY HASH(account_id) (materialization.cluster_by also accepted)
   distributed_type: hash            # hash | random
   buckets: 8                        # StarRocks picks the number when unset
-  partition_by: [event_date]        # PARTITION BY (event_date) (materialization.partition_by also accepted)
-  partition_type: RANGE             # RANGE | LIST | EXPR
+  partition_type: RANGE             # RANGE | LIST | EXPR (applied to materialization.partition_by)
   order_by: [event_date]            # sort key, defaults to the key columns
   aggregations:                     # aggregate_key only: method for every value column
     revenue: SUM                    # SUM | MAX | MIN | REPLACE | REPLACE_IF_NOT_NULL | HLL_UNION | BITMAP_UNION | PERCENTILE_UNION
@@ -100,7 +100,7 @@ starrocks:
 - `indexes` need typed `columns`, and every index column has to be one of them. A table created from the query cannot declare indexes, so Bruin rejects that combination instead of silently dropping them.
 - `dynamic_overwrite` is set only for the `INSERT OVERWRITE` statement, on a connection that is closed afterwards, so it never affects other assets. `false` is sent explicitly too.
 - `grants` run after every successful run, so adding a role to an existing table takes effect on its next run without a rebuild.
-- Pipeline-level `default.starrocks` options only apply where they are supported: views inherit only `grants`, materialized views skip the table-only options, and tables skip `refresh_method`, and `aggregations` only reach tables whose `table_model` is `aggregate_key` (a templated `table_model` is resolved first). An asset's own `materialization.cluster_by` or `materialization.partition_by` takes precedence over inherited `distributed_by` or `partition_by` defaults. The same options set on the asset itself are still rejected.
+- Pipeline-level `default.starrocks` options only apply where they are supported: views inherit only `grants`, materialized views skip the table-only options, and tables skip `refresh_method`, and `aggregations` only reach tables whose `table_model` is `aggregate_key` (a templated `table_model` is resolved first). An asset's own `materialization.cluster_by` takes precedence over inherited `distributed_by` defaults. The same options set on the asset itself are still rejected.
 
 #### Materialized views (`materialization.type: materialized_view`)
 
@@ -112,9 +112,8 @@ name: analytics.mv_daily_orders
 type: starrocks.sql
 materialization:
   type: materialized_view
+  partition_by: date_trunc('day', event_ts)
 starrocks:
-  partition_by:
-    - date_trunc('day', event_ts)
   distributed_by:
     - account_id
   buckets: 8

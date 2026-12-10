@@ -27,10 +27,10 @@ func TestStarRocksMaterializedView(t *testing.T) {
 			Name: "analytics.mv_sales",
 			Type: pipeline.AssetTypeStarRocksQuery,
 			Materialization: pipeline.Materialization{
-				Type: pipeline.MaterializationTypeMaterializedView,
+				Type:        pipeline.MaterializationTypeMaterializedView,
+				PartitionBy: "date_trunc('day', event_ts)",
 			},
 			StarRocks: pipeline.StarRocksConfig{
-				PartitionBy:   []string{"date_trunc('day', event_ts)"},
 				DistributedBy: []string{"store_id"},
 				Buckets:       8,
 				RefreshMethod: "ASYNC EVERY (INTERVAL 1 HOUR)",
@@ -135,8 +135,9 @@ func TestStarRocksExtendedTableOptions(t *testing.T) {
 			Name: "analytics.daily_metrics",
 			Type: pipeline.AssetTypeStarRocksQuery,
 			Materialization: pipeline.Materialization{
-				Type:     pipeline.MaterializationTypeTable,
-				Strategy: pipeline.MaterializationStrategyDDL,
+				Type:        pipeline.MaterializationTypeTable,
+				Strategy:    pipeline.MaterializationStrategyDDL,
+				PartitionBy: "dt",
 			},
 			StarRocks: pipeline.StarRocksConfig{
 				Engine:        "OLAP",
@@ -144,7 +145,6 @@ func TestStarRocksExtendedTableOptions(t *testing.T) {
 				Keys:          []string{"dt", "country"},
 				DistributedBy: []string{"country"},
 				Buckets:       4,
-				PartitionBy:   []string{"dt"},
 				PartitionType: "RANGE",
 				Aggregations:  map[string]string{"revenue": "sum", "last_seen": "REPLACE"},
 				Indexes: []pipeline.StarRocksIndex{
@@ -175,6 +175,38 @@ func TestStarRocksExtendedTableOptions(t *testing.T) {
 			"PROPERTIES (\"replication_num\" = \"1\");\n" +
 			"GRANT SELECT ON TABLE `analytics`.`daily_metrics` TO ROLE bi_role;"
 		assert.Equal(t, want, got)
+	})
+
+	t.Run("multi-column and expression partition_by via materialization.partition_by", func(t *testing.T) {
+		t.Parallel()
+		listAsset := &pipeline.Asset{
+			Name: "analytics.events_list",
+			Type: pipeline.AssetTypeStarRocksQuery,
+			Materialization: pipeline.Materialization{
+				Type:        pipeline.MaterializationTypeTable,
+				Strategy:    pipeline.MaterializationStrategyCreateReplace,
+				PartitionBy: "dt, region",
+			},
+			StarRocks: pipeline.StarRocksConfig{
+				PartitionType: "LIST",
+			},
+		}
+		gotList, err := m.Render(listAsset, "SELECT dt, region FROM raw.events")
+		require.NoError(t, err)
+		assert.Contains(t, gotList, "PARTITION BY LIST(dt, region)")
+
+		exprAsset := &pipeline.Asset{
+			Name: "analytics.events_expr",
+			Type: pipeline.AssetTypeStarRocksQuery,
+			Materialization: pipeline.Materialization{
+				Type:        pipeline.MaterializationTypeTable,
+				Strategy:    pipeline.MaterializationStrategyCreateReplace,
+				PartitionBy: "date_trunc('day', event_ts), region",
+			},
+		}
+		gotExpr, err := m.Render(exprAsset, "SELECT event_ts, region FROM raw.events")
+		require.NoError(t, err)
+		assert.Contains(t, gotExpr, "PARTITION BY (date_trunc('day', event_ts), region)")
 	})
 
 	t.Run("random distribution even with keys", func(t *testing.T) {
