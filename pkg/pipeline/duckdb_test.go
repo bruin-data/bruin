@@ -20,10 +20,10 @@ name: exports.orders
 type: duckdb.sql
 materialization:
   type: external
+  partition_by: year
 duckdb:
   location: s3://bucket/orders.parquet
   format: parquet
-  partition_by: [year]
   options:
     compression: zstd
   create_view: true
@@ -43,9 +43,9 @@ duckdb:
 	asset, err := pipeline.CreateTaskFromFileComments(fs)("ext.sql")
 	require.NoError(t, err)
 	assert.Equal(t, pipeline.MaterializationTypeExternal, asset.Materialization.Type)
+	assert.Equal(t, "year", asset.Materialization.PartitionBy)
 	assert.Equal(t, "s3://bucket/orders.parquet", asset.DuckDB.Location)
 	assert.Equal(t, "parquet", asset.DuckDB.Format)
-	assert.Equal(t, []string{"year"}, asset.DuckDB.PartitionBy)
 	assert.Equal(t, map[string]string{"compression": "zstd"}, asset.DuckDB.Options)
 	require.NotNil(t, asset.DuckDB.CreateView)
 	assert.True(t, *asset.DuckDB.CreateView)
@@ -101,7 +101,6 @@ default:
   duckdb:
     format: csv
     delimiter: "|"
-    partition_by: [year]
     create_view: true
     options:
       header: "true"
@@ -121,7 +120,6 @@ default:
 	require.NoError(t, err)
 	assert.Empty(t, tableAsset.DuckDB.Format)
 	assert.Empty(t, tableAsset.DuckDB.Delimiter)
-	assert.Empty(t, tableAsset.DuckDB.PartitionBy)
 	assert.Nil(t, tableAsset.DuckDB.CreateView)
 	assert.Empty(t, tableAsset.DuckDB.Options)
 	assert.Equal(t, []string{"httpfs"}, tableAsset.DuckDB.Extensions)
@@ -134,7 +132,6 @@ default:
 	require.NoError(t, err)
 	assert.Equal(t, "csv", externalAsset.DuckDB.Format)
 	assert.Equal(t, "|", externalAsset.DuckDB.Delimiter)
-	assert.Equal(t, []string{"year"}, externalAsset.DuckDB.PartitionBy)
 	require.NotNil(t, externalAsset.DuckDB.CreateView)
 	assert.True(t, *externalAsset.DuckDB.CreateView)
 	assert.Equal(t, map[string]string{"header": "true"}, externalAsset.DuckDB.Options)

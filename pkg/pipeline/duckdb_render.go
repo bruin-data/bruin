@@ -75,9 +75,6 @@ func renderDuckDBConfig(render RenderFunc, assetName string, cfg *DuckDBConfig, 
 	}
 
 	var err error
-	if cfg.PartitionBy, err = renderSlice("partition_by", cfg.PartitionBy); err != nil {
-		return err
-	}
 	if cfg.Extensions, err = renderSlice("extensions", cfg.Extensions); err != nil {
 		return err
 	}

@@ -158,11 +158,6 @@ func ValidateTableOptions(asset *pipeline.Asset) error {
 			return errors.Errorf("duckdb.attach[%d].path is required", i)
 		}
 	}
-	for i, col := range cfg.PartitionBy {
-		if strings.TrimSpace(col) == "" {
-			return errors.Errorf("duckdb.partition_by[%d] must not be empty", i)
-		}
-	}
 	for k := range cfg.Options {
 		if strings.TrimSpace(k) == "" {
 			return errors.New("duckdb.options keys must not be empty")
@@ -171,8 +166,8 @@ func ValidateTableOptions(asset *pipeline.Asset) error {
 
 	if asset.Materialization.Type != pipeline.MaterializationTypeExternal {
 		if cfg.Location != "" || cfg.Format != "" || cfg.Delimiter != "" ||
-			len(cfg.PartitionBy) > 0 || len(cfg.Options) > 0 || cfg.CreateView != nil {
-			return errors.New("duckdb external export options (location, format, delimiter, partition_by, options, create_view) are only supported with materialization.type: external")
+			len(cfg.Options) > 0 || cfg.CreateView != nil {
+			return errors.New("duckdb external export options (location, format, delimiter, options, create_view) are only supported with materialization.type: external")
 		}
 		return nil
 	}
@@ -288,10 +283,12 @@ func externalMaterializer(asset *pipeline.Asset, query string) (string, error) {
 	}
 
 	var partitionCols []string
-	if len(cfg.PartitionBy) > 0 {
-		partitionCols = cfg.PartitionBy
-	} else if pb := strings.TrimSpace(asset.Materialization.PartitionBy); pb != "" {
-		partitionCols = []string{pb}
+	if pb := strings.TrimSpace(asset.Materialization.PartitionBy); pb != "" {
+		for _, part := range strings.Split(pb, ",") {
+			if col := strings.TrimSpace(part); col != "" {
+				partitionCols = append(partitionCols, col)
+			}
+		}
 	}
 	if len(partitionCols) > 0 {
 		copyOpts = append(copyOpts, fmt.Sprintf("PARTITION_BY (%s)", strings.Join(partitionCols, ", ")))

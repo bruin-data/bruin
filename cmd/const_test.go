@@ -372,13 +372,12 @@ func TestRenderAssetParamsMutatorRendersDuckDBConfig(t *testing.T) {
 		Type:            pipeline.AssetTypeDuckDBQuery,
 		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeExternal},
 		DuckDB: pipeline.DuckDBConfig{
-			Location:    "s3://bucket/{{ var.env }}/orders",
-			Format:      "{{ var.format }}",
-			PartitionBy: []string{"{{ var.part_col }}"},
-			Options:     map[string]string{"compression": "{{ var.codec }}"},
-			Extensions:  sharedExtensions,
-			Settings:    sharedSettings,
-			Attach:      sharedAttach,
+			Location:   "s3://bucket/{{ var.env }}/orders",
+			Format:     "{{ var.format }}",
+			Options:    map[string]string{"compression": "{{ var.codec }}"},
+			Extensions: sharedExtensions,
+			Settings:   sharedSettings,
+			Attach:     sharedAttach,
 		},
 	}
 	p := &pipeline.Pipeline{
@@ -406,7 +405,6 @@ func TestRenderAssetParamsMutatorRendersDuckDBConfig(t *testing.T) {
 	d := asset.DuckDB
 	assert.Equal(t, "s3://bucket/prod/orders", d.Location)
 	assert.Equal(t, "parquet", d.Format)
-	assert.Equal(t, []string{"year"}, d.PartitionBy)
 	assert.Equal(t, map[string]string{"compression": "zstd"}, d.Options)
 	assert.Equal(t, []string{"httpfs"}, d.Extensions)
 	assert.Equal(t, map[string]string{"s3_region": "eu-west-1"}, d.Settings)

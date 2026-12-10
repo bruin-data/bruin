@@ -36,12 +36,12 @@ func TestDuckDBExternalMaterialization(t *testing.T) {
 			Name: "analytics.orders_ext",
 			Type: pipeline.AssetTypeDuckDBQuery,
 			Materialization: pipeline.Materialization{
-				Type: pipeline.MaterializationTypeExternal,
+				Type:        pipeline.MaterializationTypeExternal,
+				PartitionBy: "year, month",
 			},
 			DuckDB: pipeline.DuckDBConfig{
-				Location:    "s3://my-bucket/exports/orders",
-				Format:      "parquet",
-				PartitionBy: []string{"year", "month"},
+				Location: "s3://my-bucket/exports/orders",
+				Format:   "parquet",
 				Options: map[string]string{
 					"compression":         "zstd",
 					"overwrite_or_ignore": "true",

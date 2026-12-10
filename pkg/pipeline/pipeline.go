@@ -1506,15 +1506,14 @@ type DuckDBAttach struct {
 }
 
 type DuckDBConfig struct {
-	Location    string            `json:"location,omitempty" yaml:"location,omitempty" mapstructure:"location"`
-	Format      string            `json:"format,omitempty" yaml:"format,omitempty" mapstructure:"format"`
-	Delimiter   string            `json:"delimiter,omitempty" yaml:"delimiter,omitempty" mapstructure:"delimiter"`
-	PartitionBy []string          `json:"partition_by,omitempty" yaml:"partition_by,omitempty" mapstructure:"partition_by"`
-	Options     map[string]string `json:"options,omitempty" yaml:"options,omitempty" mapstructure:"options"`
-	CreateView  *bool             `json:"create_view,omitempty" yaml:"create_view,omitempty" mapstructure:"create_view"`
-	Extensions  []string          `json:"extensions,omitempty" yaml:"extensions,omitempty" mapstructure:"extensions"`
-	Settings    map[string]string `json:"settings,omitempty" yaml:"settings,omitempty" mapstructure:"settings"`
-	Attach      []DuckDBAttach    `json:"attach,omitempty" yaml:"attach,omitempty" mapstructure:"attach"`
+	Location   string            `json:"location,omitempty" yaml:"location,omitempty" mapstructure:"location"`
+	Format     string            `json:"format,omitempty" yaml:"format,omitempty" mapstructure:"format"`
+	Delimiter  string            `json:"delimiter,omitempty" yaml:"delimiter,omitempty" mapstructure:"delimiter"`
+	Options    map[string]string `json:"options,omitempty" yaml:"options,omitempty" mapstructure:"options"`
+	CreateView *bool             `json:"create_view,omitempty" yaml:"create_view,omitempty" mapstructure:"create_view"`
+	Extensions []string          `json:"extensions,omitempty" yaml:"extensions,omitempty" mapstructure:"extensions"`
+	Settings   map[string]string `json:"settings,omitempty" yaml:"settings,omitempty" mapstructure:"settings"`
+	Attach     []DuckDBAttach    `json:"attach,omitempty" yaml:"attach,omitempty" mapstructure:"attach"`
 }
 
 func (d DuckDBConfig) MarshalJSON() ([]byte, error) {
@@ -1528,7 +1527,7 @@ func (d DuckDBConfig) MarshalJSON() ([]byte, error) {
 
 func (d DuckDBConfig) IsZero() bool {
 	return d.Location == "" && d.Format == "" && d.Delimiter == "" &&
-		len(d.PartitionBy) == 0 && len(d.Options) == 0 && d.CreateView == nil &&
+		len(d.Options) == 0 && d.CreateView == nil &&
 		len(d.Extensions) == 0 && len(d.Settings) == 0 && len(d.Attach) == 0
 }
 
@@ -4191,16 +4190,13 @@ func mergeDatabricksLayoutDefaults(asset *Asset, defaults DatabricksConfig, isTa
 
 // mergeDuckDBDefaults applies pipeline-level DuckDB defaults. Session defaults
 // (extensions, settings, attach) apply to every DuckDB asset; export defaults
-// (format, delimiter, partition_by, options, create_view) only apply to
+// (format, delimiter, options, create_view) only apply to
 // external assets, since other materializations reject them.
 func mergeDuckDBDefaults(target *DuckDBConfig, defaults DuckDBConfig, external bool) {
 	if external {
 		// Location is per-asset and intentionally not inherited.
 		applyStringDefault(&target.Format, defaults.Format)
 		applyStringDefault(&target.Delimiter, defaults.Delimiter)
-		if len(target.PartitionBy) == 0 && len(defaults.PartitionBy) > 0 {
-			target.PartitionBy = append([]string(nil), defaults.PartitionBy...)
-		}
 		if target.CreateView == nil && defaults.CreateView != nil {
 			value := *defaults.CreateView
 			target.CreateView = &value
