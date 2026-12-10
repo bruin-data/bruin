@@ -99,22 +99,23 @@ func TestAthenaHiveDDLPartitionsAndFormats(t *testing.T) {
 	t.Parallel()
 
 	m := NewMaterializer(false)
-	hiveDDL := func(format string, partitionedBy []string, columns []pipeline.Column) *pipeline.Asset {
+	hiveDDL := func(format string, partitionBy string, columns []pipeline.Column) *pipeline.Asset {
 		return &pipeline.Asset{
 			Name: "analytics.events",
 			Type: pipeline.AssetTypeAthenaQuery,
 			Materialization: pipeline.Materialization{
-				Type:     pipeline.MaterializationTypeTable,
-				Strategy: pipeline.MaterializationStrategyDDL,
+				Type:        pipeline.MaterializationTypeTable,
+				Strategy:    pipeline.MaterializationStrategyDDL,
+				PartitionBy: partitionBy,
 			},
-			Athena:  pipeline.AthenaConfig{Location: "s3://lake/hive", TableType: "hive", Format: format, PartitionedBy: partitionedBy},
+			Athena:  pipeline.AthenaConfig{Location: "s3://lake/hive", TableType: "hive", Format: format},
 			Columns: columns,
 		}
 	}
 
 	t.Run("json uses the hive json serde and typed partitions", func(t *testing.T) {
 		t.Parallel()
-		got, err := m.Render(hiveDDL("json", []string{"dt"}, []pipeline.Column{
+		got, err := m.Render(hiveDDL("json", "dt", []pipeline.Column{
 			{Name: "id", Type: "BIGINT"},
 			{Name: "dt", Type: "STRING", Description: "event's day"},
 		}), "", "s3://default")
@@ -134,7 +135,7 @@ func TestAthenaHiveDDLPartitionsAndFormats(t *testing.T) {
 
 	t.Run("textfile is stored as textfile", func(t *testing.T) {
 		t.Parallel()
-		got, err := m.Render(hiveDDL("textfile", nil, []pipeline.Column{{Name: "id", Type: "BIGINT"}}), "", "s3://default")
+		got, err := m.Render(hiveDDL("textfile", "", []pipeline.Column{{Name: "id", Type: "BIGINT"}}), "", "s3://default")
 		require.NoError(t, err)
 		require.Len(t, got, 1)
 		assert.Contains(t, got[0], "\nSTORED AS TEXTFILE\n")
@@ -142,14 +143,14 @@ func TestAthenaHiveDDLPartitionsAndFormats(t *testing.T) {
 
 	t.Run("undeclared partition column is rejected", func(t *testing.T) {
 		t.Parallel()
-		_, err := m.Render(hiveDDL("parquet", []string{"dt"}, []pipeline.Column{{Name: "id", Type: "BIGINT"}}), "", "s3://default")
+		_, err := m.Render(hiveDDL("parquet", "dt", []pipeline.Column{{Name: "id", Type: "BIGINT"}}), "", "s3://default")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), `partition column "dt" to be declared in columns with a type`)
 	})
 
 	t.Run("partition-only columns are rejected", func(t *testing.T) {
 		t.Parallel()
-		_, err := m.Render(hiveDDL("parquet", []string{"dt"}, []pipeline.Column{{Name: "dt", Type: "STRING"}}), "", "s3://default")
+		_, err := m.Render(hiveDDL("parquet", "dt", []pipeline.Column{{Name: "dt", Type: "STRING"}}), "", "s3://default")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "at least one non-partition column")
 	})

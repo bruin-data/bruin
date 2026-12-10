@@ -960,20 +960,21 @@ func TestRenderPlatformSettingsForRenderResolvesAthenaTemplates(t *testing.T) {
 	pl := &pipeline.Pipeline{
 		Name: "pipe",
 		Variables: pipeline.Variables{
-			"env":      map[string]any{"type": "string", "default": "prod"},
-			"part_col": map[string]any{"type": "string", "default": "region"},
+			"env":    map[string]any{"type": "string", "default": "prod"},
+			"format": map[string]any{"type": "string", "default": "orc"},
 		},
 	}
 	asset := &pipeline.Asset{
 		Name: "analytics.orders",
 		Type: pipeline.AssetTypeAthenaQuery,
 		Materialization: pipeline.Materialization{
-			Type:     pipeline.MaterializationTypeTable,
-			Strategy: pipeline.MaterializationStrategyCreateReplace,
+			Type:        pipeline.MaterializationTypeTable,
+			Strategy:    pipeline.MaterializationStrategyCreateReplace,
+			PartitionBy: "region",
 		},
 		Athena: pipeline.AthenaConfig{
-			Location:      "s3://lake/{{ var.env }}/orders",
-			PartitionedBy: []string{"{{ var.part_col }}"},
+			Location: "s3://lake/{{ var.env }}/orders",
+			Format:   "{{ var.format }}",
 		},
 	}
 
@@ -986,5 +987,6 @@ func TestRenderPlatformSettingsForRenderResolvesAthenaTemplates(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, got)
 	assert.Contains(t, got[0], "location='s3://lake/prod/orders/__bruin_tmp_")
+	assert.Contains(t, got[0], "format='ORC'")
 	assert.Contains(t, got[0], "partitioning = ARRAY['region']")
 }

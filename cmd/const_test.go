@@ -544,7 +544,7 @@ func TestPythonImageMutatorRejectsUnknownImages(t *testing.T) {
 
 func TestRenderAssetParamsMutatorRendersAthenaConfig(t *testing.T) {
 	t.Parallel()
-	sharedPartitions := []string{"{{ var.part_col }}"}
+	sharedBuckets := []string{"{{ var.bucket_col }}"}
 	sharedProps := map[string]string{"vacuum_max_snapshot_age_seconds": "{{ var.max_age }}"}
 	asset := &pipeline.Asset{
 		Name:            "analytics.orders",
@@ -556,8 +556,7 @@ func TestRenderAssetParamsMutatorRendersAthenaConfig(t *testing.T) {
 			Format:           "{{ var.format }}",
 			WriteCompression: "{{ var.codec }}",
 			Workgroup:        "{{ var.env }}_wg",
-			PartitionedBy:    sharedPartitions,
-			BucketedBy:       []string{"{{ var.bucket_col }}"},
+			BucketedBy:       sharedBuckets,
 			TableProperties:  sharedProps,
 		},
 	}
@@ -568,7 +567,6 @@ func TestRenderAssetParamsMutatorRendersAthenaConfig(t *testing.T) {
 			"table_type": map[string]any{"type": "string", "default": "hive"},
 			"format":     map[string]any{"type": "string", "default": "orc"},
 			"codec":      map[string]any{"type": "string", "default": "zstd"},
-			"part_col":   map[string]any{"type": "string", "default": "dt"},
 			"bucket_col": map[string]any{"type": "string", "default": "user_id"},
 			"max_age":    map[string]any{"type": "string", "default": "86400"},
 		},
@@ -589,9 +587,8 @@ func TestRenderAssetParamsMutatorRendersAthenaConfig(t *testing.T) {
 	assert.Equal(t, "orc", a.Format)
 	assert.Equal(t, "zstd", a.WriteCompression)
 	assert.Equal(t, "prod_wg", a.Workgroup)
-	assert.Equal(t, []string{"dt"}, a.PartitionedBy)
 	assert.Equal(t, []string{"user_id"}, a.BucketedBy)
 	assert.Equal(t, map[string]string{"vacuum_max_snapshot_age_seconds": "86400"}, a.TableProperties)
-	assert.Equal(t, []string{"{{ var.part_col }}"}, sharedPartitions, "shared partition slices must not be mutated")
+	assert.Equal(t, []string{"{{ var.bucket_col }}"}, sharedBuckets, "shared bucket slices must not be mutated")
 	assert.Equal(t, map[string]string{"vacuum_max_snapshot_age_seconds": "{{ var.max_age }}"}, sharedProps, "shared property maps must not be mutated")
 }

@@ -22,15 +22,15 @@ func TestAthenaExtendedOptions(t *testing.T) {
 			Name: "analytics.orders",
 			Type: pipeline.AssetTypeAthenaQuery,
 			Materialization: pipeline.Materialization{
-				Type:     pipeline.MaterializationTypeTable,
-				Strategy: pipeline.MaterializationStrategyCreateReplace,
+				Type:        pipeline.MaterializationTypeTable,
+				Strategy:    pipeline.MaterializationStrategyCreateReplace,
+				PartitionBy: "day(order_ts), region",
 			},
 			Athena: pipeline.AthenaConfig{
 				Location:         "s3://custom-bucket/iceberg/",
 				TableType:        "iceberg",
 				Format:           "parquet",
 				WriteCompression: "zstd",
-				PartitionedBy:    []string{"day(order_ts)", "region"},
 				TableProperties: map[string]string{
 					"vacuum_max_snapshot_age_seconds": "86400",
 				},
@@ -51,21 +51,37 @@ func TestAthenaExtendedOptions(t *testing.T) {
 		assert.Equal(t, "VACUUM analytics.orders", got[4])
 	})
 
-	t.Run("hive create+replace with format, compression, partitioned_by, bucketed_by, bucket_count", func(t *testing.T) {
+	t.Run("iceberg multi-argument transform partition_by preserves inner commas", func(t *testing.T) {
+		t.Parallel()
+		asset := &pipeline.Asset{
+			Name: "analytics.bucketed_orders",
+			Type: pipeline.AssetTypeAthenaQuery,
+			Materialization: pipeline.Materialization{
+				Type:        pipeline.MaterializationTypeTable,
+				Strategy:    pipeline.MaterializationStrategyCreateReplace,
+				PartitionBy: "bucket(16, user_id), day(order_ts)",
+			},
+		}
+		got, err := m.Render(asset, "SELECT * FROM raw.orders", "s3://default-bucket")
+		require.NoError(t, err)
+		assert.Contains(t, got[0], "partitioning = ARRAY['bucket(16, user_id)', 'day(order_ts)']")
+	})
+
+	t.Run("hive create+replace with format, compression, partition_by, bucketed_by, bucket_count", func(t *testing.T) {
 		t.Parallel()
 		asset := &pipeline.Asset{
 			Name: "analytics.hive_events",
 			Type: pipeline.AssetTypeAthenaQuery,
 			Materialization: pipeline.Materialization{
-				Type:     pipeline.MaterializationTypeTable,
-				Strategy: pipeline.MaterializationStrategyCreateReplace,
+				Type:        pipeline.MaterializationTypeTable,
+				Strategy:    pipeline.MaterializationStrategyCreateReplace,
+				PartitionBy: "dt, country",
 			},
 			Athena: pipeline.AthenaConfig{
 				Location:         "s3://lake-bucket/hive",
 				TableType:        "hive",
 				Format:           "orc",
 				WriteCompression: "snappy",
-				PartitionedBy:    []string{"dt", "country"},
 				BucketedBy:       []string{"user_id"},
 				BucketCount:      16,
 			},
@@ -85,15 +101,15 @@ func TestAthenaExtendedOptions(t *testing.T) {
 			Name: "analytics.hive_ddl",
 			Type: pipeline.AssetTypeAthenaQuery,
 			Materialization: pipeline.Materialization{
-				Type:     pipeline.MaterializationTypeTable,
-				Strategy: pipeline.MaterializationStrategyDDL,
+				Type:        pipeline.MaterializationTypeTable,
+				Strategy:    pipeline.MaterializationStrategyDDL,
+				PartitionBy: "dt",
 			},
 			Athena: pipeline.AthenaConfig{
 				Location:         "s3://lake-bucket/hive/",
 				TableType:        "hive",
 				Format:           "parquet",
 				WriteCompression: "zstd",
-				PartitionedBy:    []string{"dt"},
 				BucketedBy:       []string{"id"},
 				BucketCount:      8,
 			},

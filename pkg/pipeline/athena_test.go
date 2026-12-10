@@ -20,12 +20,12 @@ name: analytics.orders
 type: athena.sql
 materialization:
   type: table
+  partition_by: day(order_ts), region
 athena:
   location: s3://custom-bucket/orders
   table_type: iceberg
   format: parquet
   write_compression: zstd
-  partitioned_by: [day(order_ts), region]
   table_properties:
     vacuum_max_snapshot_age_seconds: "86400"
   workgroup: analytics_wg
@@ -38,11 +38,11 @@ athena:
 
 	asset, err := pipeline.CreateTaskFromFileComments(fs)("orders.sql")
 	require.NoError(t, err)
+	assert.Equal(t, "day(order_ts), region", asset.Materialization.PartitionBy)
 	assert.Equal(t, "s3://custom-bucket/orders", asset.Athena.Location)
 	assert.Equal(t, "iceberg", asset.Athena.TableType)
 	assert.Equal(t, "parquet", asset.Athena.Format)
 	assert.Equal(t, "zstd", asset.Athena.WriteCompression)
-	assert.Equal(t, []string{"day(order_ts)", "region"}, asset.Athena.PartitionedBy)
 	assert.Equal(t, map[string]string{"vacuum_max_snapshot_age_seconds": "86400"}, asset.Athena.TableProperties)
 	assert.Equal(t, "analytics_wg", asset.Athena.Workgroup)
 	require.NotNil(t, asset.Athena.Optimize)
@@ -114,7 +114,6 @@ default:
     table_type: iceberg
     format: parquet
     write_compression: zstd
-    partitioned_by: [dt]
     table_properties:
       write_target_data_file_size_bytes: "536870912"
     optimize: true
@@ -140,37 +139,6 @@ default:
 	require.NoError(t, err)
 	assert.Equal(t, "default_wg", table.Athena.Workgroup)
 	assert.Equal(t, "parquet", table.Athena.Format)
-	assert.Equal(t, []string{"dt"}, table.Athena.PartitionedBy)
 	require.NotNil(t, table.Athena.Optimize)
 	assert.True(t, *table.Athena.Optimize)
-}
-
-func TestPipelineAthenaDefaultPartitionsYieldToAssetPartitionBy(t *testing.T) {
-	t.Parallel()
-
-	var p pipeline.Pipeline
-	err := yaml.Unmarshal([]byte(`
-name: athena-pipeline
-default:
-  type: athena.sql
-  athena:
-    partitioned_by: [region]
-`), &p)
-	require.NoError(t, err)
-
-	builder := &pipeline.Builder{}
-	explicit, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{
-		Type:            pipeline.AssetTypeAthenaQuery,
-		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, PartitionBy: "event_date"},
-	}, &p)
-	require.NoError(t, err)
-	assert.Empty(t, explicit.Athena.PartitionedBy, "the asset's own partition_by must not be overridden by the default")
-	assert.Equal(t, "event_date", explicit.Materialization.PartitionBy)
-
-	inherited, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{
-		Type:            pipeline.AssetTypeAthenaQuery,
-		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable},
-	}, &p)
-	require.NoError(t, err)
-	assert.Equal(t, []string{"region"}, inherited.Athena.PartitionedBy)
 }

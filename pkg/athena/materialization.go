@@ -91,19 +91,52 @@ func resolveAthenaLocation(asset *pipeline.Asset, defaultLocation string) string
 }
 
 func effectivePartitionColumns(asset *pipeline.Asset) []string {
-	if len(asset.Athena.PartitionedBy) > 0 {
-		out := make([]string, 0, len(asset.Athena.PartitionedBy))
-		for _, p := range asset.Athena.PartitionedBy {
-			if trimmed := strings.TrimSpace(p); trimmed != "" {
-				out = append(out, trimmed)
+	pb := strings.TrimSpace(asset.Materialization.PartitionBy)
+	if pb == "" {
+		return nil
+	}
+	return splitTopLevelPartitionExprs(pb)
+}
+
+// splitTopLevelPartitionExprs splits comma-separated partition columns or Iceberg
+// transform expressions (such as "bucket(16, user_id), day(order_ts)") while
+// ignoring commas nested inside parentheses or quotes.
+func splitTopLevelPartitionExprs(raw string) []string {
+	var parts []string
+	var cur strings.Builder
+	depth := 0
+	var quote rune
+	for _, r := range raw {
+		switch {
+		case quote != 0:
+			cur.WriteRune(r)
+			if r == quote {
+				quote = 0
 			}
+		case r == '\'' || r == '`' || r == '"':
+			quote = r
+			cur.WriteRune(r)
+		case r == '(':
+			depth++
+			cur.WriteRune(r)
+		case r == ')':
+			if depth > 0 {
+				depth--
+			}
+			cur.WriteRune(r)
+		case r == ',' && depth == 0:
+			if part := strings.TrimSpace(cur.String()); part != "" {
+				parts = append(parts, part)
+			}
+			cur.Reset()
+		default:
+			cur.WriteRune(r)
 		}
-		return out
 	}
-	if pb := strings.TrimSpace(asset.Materialization.PartitionBy); pb != "" {
-		return []string{pb}
+	if part := strings.TrimSpace(cur.String()); part != "" {
+		parts = append(parts, part)
 	}
-	return nil
+	return parts
 }
 
 func formatAthenaStringArray(items []string) string {
@@ -125,7 +158,7 @@ func ValidateTableOptions(asset *pipeline.Asset) error {
 
 	if asset.Materialization.Type == pipeline.MaterializationTypeView {
 		if cfg.TableType != "" || cfg.Format != "" || cfg.WriteCompression != "" ||
-			len(cfg.PartitionedBy) > 0 || len(cfg.BucketedBy) > 0 || cfg.BucketCount != 0 ||
+			len(cfg.BucketedBy) > 0 || cfg.BucketCount != 0 ||
 			len(cfg.TableProperties) > 0 || (cfg.Optimize != nil && *cfg.Optimize) || (cfg.Vacuum != nil && *cfg.Vacuum) {
 			return errors.New("table options under athena are not supported for views")
 		}
@@ -146,11 +179,6 @@ func ValidateTableOptions(asset *pipeline.Asset) error {
 		}
 	}
 
-	for i, col := range cfg.PartitionedBy {
-		if strings.TrimSpace(col) == "" {
-			return fmt.Errorf("athena.partitioned_by[%d] must not be empty", i)
-		}
-	}
 	for i, col := range cfg.BucketedBy {
 		if strings.TrimSpace(col) == "" {
 			return fmt.Errorf("athena.bucketed_by[%d] must not be empty", i)

@@ -46,9 +46,6 @@ func RenderAthenaConfig(render RenderFunc, assetName string, cfg *AthenaConfig) 
 	}
 
 	var err error
-	if cfg.PartitionedBy, err = renderSlice("partitioned_by", cfg.PartitionedBy); err != nil {
-		return err
-	}
 	if cfg.BucketedBy, err = renderSlice("bucketed_by", cfg.BucketedBy); err != nil {
 		return err
 	}
