@@ -58,10 +58,11 @@ func TestEnsureAthenaTableOptionsAreValidHiveDDLPartitions(t *testing.T) {
 		Name: "analytics.events",
 		Type: pipeline.AssetTypeAthenaQuery,
 		Materialization: pipeline.Materialization{
-			Type:     pipeline.MaterializationTypeTable,
-			Strategy: pipeline.MaterializationStrategyDDL,
+			Type:        pipeline.MaterializationTypeTable,
+			Strategy:    pipeline.MaterializationStrategyDDL,
+			PartitionBy: "dt",
 		},
-		Athena:  pipeline.AthenaConfig{TableType: "hive", PartitionedBy: []string{"dt"}},
+		Athena:  pipeline.AthenaConfig{TableType: "hive"},
 		Columns: []pipeline.Column{{Name: "id", Type: "BIGINT"}},
 	}
 	issues, err := EnsureAthenaTableOptionsAreValid(t.Context(), &pipeline.Pipeline{}, asset)

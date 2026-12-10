@@ -99,7 +99,7 @@ from sales_data
 group by order_date;
 ```
 
-Bruin Athena assets support single-column partitioning via `materialization.partition_by` as well as multi-column partitioning and Iceberg transforms via `athena.partitioned_by`:
+Bruin Athena assets support single-column, multi-column, and Iceberg transform partitioning via `materialization.partition_by` (comma-separated, e.g. `day(order_ts), region` or `bucket(16, user_id), day(order_ts)`). For Hive `ddl` tables, each partition column must be declared in `columns` with a type:
 
 ```bruin-sql
 /* @bruin
@@ -107,14 +107,12 @@ name: daily_sales_analysis.orders
 type: athena.sql
 materialization:
   type: table
+  partition_by: day(order_ts), region
 athena:
   location: s3://my-lake-bucket/sales
   table_type: iceberg
   format: parquet
   write_compression: zstd
-  partitioned_by:
-    - day(order_ts)
-    - region
   table_properties:
     vacuum_max_snapshot_age_seconds: "86400"
   workgroup: analytics_wg
@@ -141,7 +139,6 @@ The top-level `athena:` block configures Athena-specific storage, table layout, 
 | `table_type` | String | `table` | Table architecture: `iceberg` (default) or `hive`. Hive tables support `create+replace`, `append`, and `ddl` only; `merge`, `delete+insert`, `truncate+insert`, `time_interval`, and the SCD2 strategies require Iceberg. |
 | `format` | String | `table` | Storage format. Iceberg: `PARQUET`, `ORC`, or `AVRO`. Hive: also `JSON` or `TEXTFILE`. |
 | `write_compression` | String | `table` | Compression codec (e.g. `SNAPPY`, `GZIP`, `ZSTD`, `LZ4`). |
-| `partitioned_by` | List | `table` | Partition columns or Iceberg partition transforms (e.g. `["day(order_ts)", "region"]`). For Hive `ddl` tables, each partition column must be declared in `columns` with a type. |
 | `bucketed_by` | List | `table` (`hive`) | Hash-bucketing columns (requires `table_type: hive` and `bucket_count`). Not supported with the `append` strategy, since Athena cannot `INSERT INTO` bucketed Hive tables. |
 | `bucket_count` | Integer | `table` (`hive`) | Number of buckets for Hive bucketing. |
 | `table_properties` | Map | `table` | Custom Athena `WITH (...)` / `TBLPROPERTIES (...)` entries. In `WITH (...)`, Athena's numeric and boolean properties (such as `vacuum_max_snapshot_age_seconds` or `bucket_count`) are written as literals, e.g. `vacuum_max_snapshot_age_seconds=86400`, and all other properties, including delimiters, stay quoted strings; `TBLPROPERTIES` values are always strings. |

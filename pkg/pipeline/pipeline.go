@@ -1397,7 +1397,6 @@ type AthenaConfig struct {
 	TableType        string            `json:"table_type,omitempty" yaml:"table_type,omitempty" mapstructure:"table_type"`
 	Format           string            `json:"format,omitempty" yaml:"format,omitempty" mapstructure:"format"`
 	WriteCompression string            `json:"write_compression,omitempty" yaml:"write_compression,omitempty" mapstructure:"write_compression"`
-	PartitionedBy    []string          `json:"partitioned_by,omitempty" yaml:"partitioned_by,omitempty" mapstructure:"partitioned_by"`
 	BucketedBy       []string          `json:"bucketed_by,omitempty" yaml:"bucketed_by,omitempty" mapstructure:"bucketed_by"`
 	BucketCount      int               `json:"bucket_count,omitempty" yaml:"bucket_count,omitempty" mapstructure:"bucket_count"`
 	TableProperties  map[string]string `json:"table_properties,omitempty" yaml:"table_properties,omitempty" mapstructure:"table_properties"`
@@ -1417,7 +1416,7 @@ func (s AthenaConfig) MarshalJSON() ([]byte, error) {
 
 func (s AthenaConfig) IsZero() bool {
 	return s.Location == "" && s.TableType == "" && s.Format == "" && s.WriteCompression == "" &&
-		len(s.PartitionedBy) == 0 && len(s.BucketedBy) == 0 && s.BucketCount == 0 &&
+		len(s.BucketedBy) == 0 && s.BucketCount == 0 &&
 		len(s.TableProperties) == 0 && s.Workgroup == "" && s.Optimize == nil && s.Vacuum == nil
 }
 
@@ -3896,10 +3895,9 @@ func (b *Builder) SetupDefaultsFromPipeline(ctx context.Context, asset *Asset, f
 	appendMissingStringValues(&asset.Tags, defaults.Tags)
 	appendMissingStringValues(&asset.Domains, defaults.Domains)
 	appendMissingStringValues(&asset.Extends, defaults.Extends)
-	// The asset's own materialization layout aliases take precedence over StarRocks and Athena layout
-	// defaults, so they are recorded before the materialization defaults are merged in.
+	// The asset's own materialization cluster_by alias takes precedence over StarRocks distribution
+	// defaults, so it is recorded before the materialization defaults are merged in.
 	assetSetsClusterBy := len(asset.Materialization.ClusterBy) > 0
-	assetSetsPartitionBy := strings.TrimSpace(asset.Materialization.PartitionBy) != ""
 	mergeMaterializationDefaults(&asset.Materialization, defaults.Materialization)
 	// The table format default only applies where it is supported, so other assets in the pipeline
 	// still pass lint without a way to opt out of it.
@@ -3936,7 +3934,7 @@ func (b *Builder) SetupDefaultsFromPipeline(ctx context.Context, asset *Asset, f
 		asset.Hooks.Post = append([]Hook(nil), defaults.Hooks.Post...)
 	}
 	mergeSnowflakeDefaults(&asset.Snowflake, defaults.Snowflake)
-	mergeAthenaDefaults(&asset.Athena, defaults.Athena, asset.Materialization.Type != MaterializationTypeView, assetSetsPartitionBy)
+	mergeAthenaDefaults(&asset.Athena, defaults.Athena, asset.Materialization.Type != MaterializationTypeView)
 	mergeBigQueryDefaults(&asset.BigQuery, defaults.BigQuery)
 	if asset.Type == AssetTypeDatabricksQuery {
 		mergeDatabricksDefaults(asset, defaults.Databricks)
@@ -4040,10 +4038,7 @@ func mergeSnowflakeDefaults(target *SnowflakeConfig, defaults SnowflakeConfig) {
 
 // mergeAthenaDefaults applies pipeline-level Athena defaults. Location and workgroup apply to every
 // asset; table storage options only apply when includeTableOptions is set, since views reject them.
-//
-// assetSetsPartitionBy reports whether the asset itself sets materialization.partition_by; the
-// default partitioned_by is then skipped, since athena.partitioned_by takes precedence over it.
-func mergeAthenaDefaults(target *AthenaConfig, defaults AthenaConfig, includeTableOptions, assetSetsPartitionBy bool) {
+func mergeAthenaDefaults(target *AthenaConfig, defaults AthenaConfig, includeTableOptions bool) {
 	applyStringDefault(&target.Location, defaults.Location)
 	applyStringDefault(&target.Workgroup, defaults.Workgroup)
 	if !includeTableOptions {
@@ -4052,9 +4047,6 @@ func mergeAthenaDefaults(target *AthenaConfig, defaults AthenaConfig, includeTab
 	applyStringDefault(&target.TableType, defaults.TableType)
 	applyStringDefault(&target.Format, defaults.Format)
 	applyStringDefault(&target.WriteCompression, defaults.WriteCompression)
-	if len(target.PartitionedBy) == 0 && len(defaults.PartitionedBy) > 0 && !assetSetsPartitionBy {
-		target.PartitionedBy = append([]string(nil), defaults.PartitionedBy...)
-	}
 	if len(target.BucketedBy) == 0 && len(defaults.BucketedBy) > 0 {
 		target.BucketedBy = append([]string(nil), defaults.BucketedBy...)
 	}

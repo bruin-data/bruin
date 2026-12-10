@@ -453,7 +453,6 @@ type athena struct {
 	TableType        string            `yaml:"table_type"`
 	Format           string            `yaml:"format"`
 	WriteCompression string            `yaml:"write_compression"`
-	PartitionedBy    []string          `yaml:"partitioned_by"`
 	BucketedBy       []string          `yaml:"bucketed_by"`
 	BucketCount      int               `yaml:"bucket_count"`
 	TableProperties  map[string]string `yaml:"table_properties"`
@@ -472,7 +471,6 @@ func (a athena) toConfig() AthenaConfig {
 		TableType:        a.TableType,
 		Format:           a.Format,
 		WriteCompression: a.WriteCompression,
-		PartitionedBy:    a.PartitionedBy,
 		BucketedBy:       a.BucketedBy,
 		BucketCount:      a.BucketCount,
 		TableProperties:  a.TableProperties,
