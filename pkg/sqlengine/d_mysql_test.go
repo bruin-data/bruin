@@ -13,6 +13,7 @@ func TestMySQLExecutableComments(t *testing.T) {
 		{"SELECT * FROM src /*!WHERE active=1*/ ORDER BY id", "SELECT * FROM src WHERE active = 1 ORDER BY id", true},
 		{"SELECT 1 /*! + 2 */ + 3", "SELECT 1 + 2 + 3", false},
 		{"/*! REPLACE INTO dst VALUES (1) */", "REPLACE INTO dst VALUES (1)", false},
+		{"REPLACE INTO dst SELECT 1 /*! + 2 */", "REPLACE INTO dst SELECT 1     + 2", false},
 		{"SELECT '/*! WHERE active=1 */'", "SELECT '/*! WHERE active=1 */'", false},
 		{"SELECT * FROM src /* ! WHERE active=1 */", "SELECT * FROM src /* ! WHERE active=1 */", false},
 		{"SELECT * FROM src /*!80000 WHERE active=1 */", "SELECT * FROM src /*!80000 WHERE active=1 */", true},

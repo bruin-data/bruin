@@ -121,6 +121,8 @@ func (t *tokenizerCore) scanMySQLExecutableComment() {
 		t.add0(TK_MYSQL_CONDITIONAL)
 		return
 	}
+	// A command spanning the comment captures both delimiters by source offset.
+	t.sql[start-3], t.sql[start-2], t.sql[start-1] = ' ', ' ', ' '
 	t.sql[end], t.sql[end+1] = ' ', ' '
 	// Command capture must read the edited rune buffer, not the original ASCII input.
 	t.ascii = false
