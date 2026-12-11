@@ -293,12 +293,32 @@ func extractTables(parsed *sqlengine.Expr) []*sqlengine.Expr {
 		if isCTEReference(table) {
 			continue
 		}
-		if isInlineFunctionName(table) || isOpenrowset(table) {
+		if isInlineFunctionName(table) || isOpenrowset(table) || isInArrayColumn(table) {
 			continue
 		}
 		refs = append(refs, table)
 	}
 	return refs
+}
+
+// ClickHouse IN a.b can also refer to an array column of a source named a.
+func isInArrayColumn(table *sqlengine.Expr) bool {
+	if table.ArgKey() != "field" || !table.Parent().IsA(sqlengine.KIn) {
+		return false
+	}
+	query := table.ParentSelect()
+	if query == nil {
+		return false
+	}
+	if from := query.ArgE("from_"); from != nil && from.This().AliasOrName() == table.DbName() {
+		return true
+	}
+	for _, join := range query.ArgL("joins") {
+		if join.This().AliasOrName() == table.DbName() {
+			return true
+		}
+	}
+	return false
 }
 
 // isCTEReference reports whether table is an unqualified name of a CTE defined by a query that
