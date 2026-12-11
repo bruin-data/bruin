@@ -445,7 +445,7 @@ func getMissingDependenciesForAsset(p Parser, asset *pipeline.Asset, pl *pipelin
 		return []string{}, nil //nolint:nilerr
 	}
 
-	renderedQ, err := renderer.Render(mergeMacrosWithQuery(asset.ExecutableFile.Content, pl.Macros))
+	renderedQ, err := RenderAssetQuery(renderer, pl, asset)
 	if err != nil {
 		return []string{}, errors.New("failed to render the query before parsing the SQL")
 	}
@@ -498,18 +498,20 @@ func getMissingDependenciesForAsset(p Parser, asset *pipeline.Asset, pl *pipelin
 	return missingDependencies, nil
 }
 
-func mergeMacrosWithQuery(query string, macros []pipeline.Macro) string {
-	if len(macros) == 0 {
-		return query
+// RenderAssetQuery applies the same pipeline macros to dependency and column analysis.
+func RenderAssetQuery(renderer jinja.RendererInterface, pl *pipeline.Pipeline, asset *pipeline.Asset) (string, error) {
+	query := asset.ExecutableFile.Content
+	if len(pl.Macros) == 0 {
+		return renderer.Render(query)
 	}
 
 	var b strings.Builder
-	for _, macro := range macros {
+	for _, macro := range pl.Macros {
 		b.WriteString(string(macro))
 		b.WriteString("\n")
 	}
 	b.WriteString("\n")
 	b.WriteString(query)
 
-	return b.String()
+	return renderer.Render(b.String())
 }
