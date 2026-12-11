@@ -484,6 +484,30 @@ func duckdbCustomizeGenerator(d *Dialect) {
 		return ""
 	}
 	H.aliasesSQL = duckdbAliasesSQL
+	H.selectSQL = func(g *Generator, e *Expr) string {
+		// DuckDB folds even quoted names. Quoting harder cannot preserve the
+		// binding of an outer reference to the second of two such columns.
+		items := e.Expressions()
+		for _, item := range items {
+			if item.MetaGet("case_sensitive_output") != true {
+				continue
+			}
+			seen := make(map[string]string, len(items))
+			for _, col := range items {
+				name := col.AliasOrName()
+				folded := strings.ToLower(name)
+				if col.MetaGet("case_sensitive_output") != true {
+					name = folded
+				}
+				if prev, ok := seen[folded]; ok && prev != name {
+					panic(&UnsupportedError{Msg: fmt.Sprintf("DuckDB cannot distinguish PostgreSQL columns %q and %q", prev, name)})
+				}
+				seen[folded] = name
+			}
+			break
+		}
+		return g.baseSelectSQL(e)
+	}
 	H.hexstringSQL = func(g *Generator, e *Expr, _ string) string {
 		// UNHEX('FF') correctly produces blob \xFF in DuckDB
 		return g.baseHexstringSQL(e, "UNHEX")

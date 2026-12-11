@@ -297,6 +297,21 @@ func customizePostgresParser(d *Dialect) {
 	}
 
 	P.h.parseFunctionParameter = postgresParseFunctionParameter
+	P.h.parseProjections = func(p *Parser) ([]*Expr, []*Expr) {
+		items, exclude := p.baseParseProjections()
+		if p.d.Name == "postgres" && len(items) > 1 {
+			for _, item := range items {
+				id := item.ArgE("alias")
+				if item.IsA(KColumn) {
+					id = item.This()
+				}
+				if id != nil && id.ArgB("quoted") && strings.ToLower(id.Name()) != id.Name() {
+					item.Meta()["case_sensitive_output"] = true
+				}
+			}
+		}
+		return items, exclude
+	}
 	P.h.parseUnique = postgresParseUnique
 	P.h.parseConvert = postgresParseConvert
 	P.h.parsePrimaryKey = postgresParsePrimaryKey
