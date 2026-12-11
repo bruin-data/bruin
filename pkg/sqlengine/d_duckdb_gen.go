@@ -1485,6 +1485,12 @@ func duckdbWithingroupSQL(g *Generator, e *Expr) string {
 // dispatched on TYPEOF: byte length for BLOBs, LENGTH otherwise.
 func duckdbLengthSQL(g *Generator, e *Expr) string {
 	arg := e.This()
+	if e.MetaGet("counts_string_bytes") == true {
+		if arg.IsA(KArray) || genDIsType(arg, DT_ARRAY) {
+			return g.fn("LENGTH", arg)
+		}
+		return g.fn("STRLEN", arg)
+	}
 
 	// Dialects like BQ and Snowflake also accept binary values as args, so
 	// DDB will attempt to infer the type or resort to case/when resolution

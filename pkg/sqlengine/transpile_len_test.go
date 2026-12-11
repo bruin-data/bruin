@@ -2,6 +2,15 @@ package sqlengine
 
 import "testing"
 
+func TestClickHouseLengthToDuckDB(t *testing.T) {
+	t.Parallel()
+	sql := "SELECT length('café'), lengthUTF8('café'), length(s), length([1, 2])"
+	want := "SELECT STRLEN('café'), LENGTH('café'), STRLEN(s), LENGTH([1, 2])"
+	if got := transpileOne(t, "clickhouse", "duckdb", sql); got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+}
+
 // TestTSQLLenTrailingSpaces checks that T-SQL's LEN, which does not count trailing spaces, keeps
 // that meaning in other dialects, and that a length counting them keeps it in T-SQL.
 func TestTSQLLenTrailingSpaces(t *testing.T) {

@@ -213,8 +213,11 @@ func customizeClickHouseParser(d *Dialect) {
 		"JSONEXTRACTRAW":    buildJSONExtractPath(KJSONExtract, false, true, ""),
 		"JSONEXTRACTSTRING": buildJSONExtractPath(KJSONExtractScalar, false, true, ""),
 		"LENGTH": func(args []*Expr, _ *Dialect) *Expr {
-			return New(KLength, "this", seqGet(args, 0), "binary", true)
+			e := New(KLength, "this", seqGet(args, 0), "binary", true)
+			e.Meta()["counts_string_bytes"] = true
+			return e
 		},
+		"LENGTHUTF8":    fromArgList(KLength),
 		"LIKE":          dialectBuildLike(KLike, false),
 		"L2Distance":    fromArgList(KEuclideanDistance),
 		"MAP":           func(args []*Expr, _ *Dialect) *Expr { return buildVarMap(args) },
