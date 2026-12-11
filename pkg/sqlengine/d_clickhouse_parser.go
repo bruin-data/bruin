@@ -1,10 +1,18 @@
 package sqlengine
 
-import "sync"
+import (
+	"strings"
+	"sync"
+)
+
+var clickhouseFormatSeconds = strings.NewReplacer("%%", "%%", "%s", "%S")
 
 func clickhouseBuildDatetimeFormat(kind Kind) FuncBuilder {
 	return func(args []*Expr, d *Dialect) *Expr {
 		expr := buildFormattedTime(kind, "", nil)(args, d)
+		if f := expr.ArgE("format"); kind == KTimeToStr && f.IsString() && strings.Contains(f.ThisS(), "%s") {
+			f.Set("this", clickhouseFormatSeconds.Replace(f.ThisS()))
+		}
 
 		timezone := seqGet(args, 2)
 		if timezone != nil {

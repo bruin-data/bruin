@@ -11,6 +11,7 @@ func TestClickHouseTimeFormatTranspile(t *testing.T) {
 	t.Parallel()
 	cases := []struct{ read, write, sql, want string }{
 		{"clickhouse", "duckdb", "SELECT formatDateTime(ts, '%Y-%m-%d %H:%i:%S')", "SELECT STRFTIME(ts, '%Y-%m-%d %H:%M:%S')"},
+		{"clickhouse", "duckdb", "SELECT formatDateTime(ts, '%Y-%m-%d %H:%i:%s %%s')", "SELECT STRFTIME(ts, '%Y-%m-%d %H:%M:%S %%s')"},
 		{"clickhouse", "duckdb", "SELECT formatDateTime(ts, '%M %W %%')", "SELECT STRFTIME(ts, '%B %A %%')"},
 		{"clickhouse", "bigquery", "SELECT formatDateTime(ts, '%H:%i')", "SELECT FORMAT_DATE('%H:%M', ts)"},
 		{"duckdb", "clickhouse", "SELECT STRFTIME(ts, '%H:%M %B %A')", "SELECT formatDateTime(ts, '%H:%i %M %W')"},
