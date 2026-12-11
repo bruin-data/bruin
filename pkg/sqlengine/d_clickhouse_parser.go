@@ -15,6 +15,25 @@ func clickhouseBuildDatetimeFormat(kind Kind) FuncBuilder {
 	}
 }
 
+func clickhouseBuildDayOfWeek(args []*Expr, _ *Dialect) *Expr {
+	if len(args) == 1 {
+		return New(KDayOfWeekIso, "this", args[0])
+	}
+	if len(args) == 2 && args[1].IsInt() {
+		switch args[1].Name() {
+		case "0":
+			return WithValidateArgs(New(KDayOfWeekIso, "this", args[0]), args[:1])
+		case "1":
+			day := New(KDayOfWeekIso, "this", args[0])
+			return WithValidateArgs(Paren(New(KSub, "this", day, "expression", LiteralInt(1))), args[:1])
+		case "2", "3":
+			return New(KDayOfWeek, "this", args[0], "zero_based", args[1].Name() == "2")
+		}
+	}
+	// Preserve dynamic modes and the overload with a time zone.
+	return New(KAnonymous, "this", "toDayOfWeek", "expressions", args)
+}
+
 func clickhouseBuildCountIf(args []*Expr, _ *Dialect) *Expr {
 	if len(args) == 1 {
 		return New(KCountIf, "this", seqGet(args, 0))
@@ -227,6 +246,7 @@ func customizeClickHouseParser(d *Dialect) {
 		"TIMESTAMPSUB":  buildDateDelta(KTimestampSub, nil, "", false),
 		"TIMESTAMP_ADD": buildDateDelta(KTimestampAdd, nil, "", false),
 		"TIMESTAMPADD":  buildDateDelta(KTimestampAdd, nil, "", false),
+		"TODAYOFWEEK":   clickhouseBuildDayOfWeek,
 		"TOMONDAY":      clickhouseBuildTimestampTrunc("WEEK"),
 		"UNIQ":          fromArgList(KApproxDistinct),
 		"MD5":           fromArgList(KMD5Digest),
