@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/path"
@@ -143,9 +144,17 @@ func TestChangedFilesFromBase(t *testing.T) {
 			require.NoError(t, cmd.Run(), "failed to run: %v", args)
 		}
 
+		names := []string{"müşteri.sql"}
+		if runtime.GOOS != "windows" { // Windows does not allow quotes in file names
+			names = append(names, `say "hi".sql`)
+		}
+
 		require.NoError(t, os.MkdirAll(filepath.Join(repoDir, "assets"), 0o755))
-		require.NoError(t, os.WriteFile(filepath.Join(repoDir, "assets", "müşteri.sql"), []byte("select 1"), 0o644))
-		require.NoError(t, os.WriteFile(filepath.Join(repoDir, "assets", `say "hi".sql`), []byte("select 2"), 0o644))
+		want := make([]string, 0, len(names))
+		for _, name := range names {
+			require.NoError(t, os.WriteFile(filepath.Join(repoDir, "assets", name), []byte("select 1"), 0o644))
+			want = append(want, "assets/"+name)
+		}
 		for _, args := range [][]string{
 			{"git", "add", "-A"},
 			{"git", "commit", "-m", "add assets"},
@@ -157,7 +166,7 @@ func TestChangedFilesFromBase(t *testing.T) {
 
 		files, err := ChangedFilesFromBase(repoDir, "main")
 		require.NoError(t, err)
-		assert.ElementsMatch(t, []string{"assets/müşteri.sql", `assets/say "hi".sql`}, files)
+		assert.ElementsMatch(t, want, files)
 	})
 
 	t.Run("returns error for invalid base branch", func(t *testing.T) {
