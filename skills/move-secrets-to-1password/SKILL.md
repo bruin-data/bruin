@@ -12,7 +12,7 @@ Use this skill when the user wants passwords, tokens or key files out of `.bruin
 ## Rules
 
 - Only use the Bruin CLI commands below. Never call `op` yourself, never write a script that does, and never edit `.bruin.yml` by hand. `move-to-vault` checks every move: it plans first, reads the new item back, and leaves `.bruin.yml` untouched if anything fails.
-- Never print secret values. Don't show the contents of `.bruin.yml`, and don't run `bruin connections list` before the move: it shows the values. Plans list setting names only.
+- Never print secret values. Don't show the contents of `.bruin.yml`, and don't run `bruin connections list`, even with `--as-written`: connections that weren't moved still hold their secrets in the file. Plans and move results list setting names and links only.
 - Show the plan and wait for the user's OK before moving anything.
 - Move everything in one command, not one command per connection. 1Password asks the user to approve access once per command.
 - Leave what the CLI keeps in `.bruin.yml` as it is, and tell the user why. Don't work around it, for example by replacing a token with a `${VAR}` reference.
@@ -40,11 +40,12 @@ Use this skill when the user wants passwords, tokens or key files out of `.bruin
 3. **Show the plan and ask.** For each connection: the new item, what moves, which key files get attached, what stays and why, and what is skipped and why. Then wait for the user's OK.
 4. **Move in one command.** Run the same command with `--yes` in place of `--dry-run`:
    - `bruin connections move-to-vault --env <env> --all --vault "<uri>" --yes -o json`
-   - The output is `{"moved": [...], "failed": [...], "skipped": [...]}`. Each moved connection has its `bruin_external_vault` and any `attached` key files; each failed one has its `error`. A failure doesn't stop the others, and a failed connection keeps its settings.
+   - With `--all` or several `--name`s, the output is `{"moved": [...], "failed": [...], "skipped": [...]}`. Each moved connection has its `bruin_external_vault` and any `attached` key files; each failed one has its `error`. A failure doesn't stop the others, and a failed connection keeps its settings.
+   - With a single `--name`, the output is `{"status": "success", "bruin_external_vault": "...", "attached": [...], "warnings": [...]}`, or `{"error": "..."}` if the move failed.
    - If a connection fails because it changed after its plan was shown, plan again and ask again.
 5. **Check the result.**
+   - Use the move results: they list each moved connection's link and attached key files.
    - Test each moved connection: `bruin connections test --env <env> --name <connection> -o json`. 1Password may ask for approval again.
-   - `bruin connections list -o json --as-written --env <env>` now shows the link in place of the moved settings.
 
 ## What Stays in `.bruin.yml`
 
@@ -56,7 +57,7 @@ The plan gives a reason for each. Tell the user, and leave them as they are:
 - Bruin's own settings, such as `max_concurrent_assets` and `use_cloud`.
 - Values with a YAML tag, and settings shared with other parts of the file through YAML anchors.
 
-Key files such as `service_account_file` or `private_key_path` don't stay: the file is attached to the item, and the connection stops reading the local file. Bruin doesn't delete it. Tell the user they can delete it once nothing else uses it.
+Key files such as `service_account_file` or `private_key_path` are usually attached to the item. A key file that can't be attached, for example one larger than 1 MiB, stays in `stays` with its reason. Only for files listed in a successful move's `attached`: the connection no longer reads the local file, and Bruin doesn't delete it. Tell the user they can delete those once nothing else uses them.
 
 ## Several Environments
 
