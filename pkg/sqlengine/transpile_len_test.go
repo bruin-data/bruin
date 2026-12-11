@@ -9,6 +9,11 @@ func TestClickHouseLengthToDuckDB(t *testing.T) {
 	if got := transpileOne(t, "clickhouse", "duckdb", sql); got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
+	sql = "SELECT length(arrayConcat([1],[2])), length(MD5('abc'))"
+	want = "SELECT LENGTH(LIST_CONCAT([1], [2])), OCTET_LENGTH(UNHEX(MD5('abc')))"
+	if got := transpileOne(t, "clickhouse", "duckdb", sql); got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
 }
 
 // TestTSQLLenTrailingSpaces checks that T-SQL's LEN, which does not count trailing spaces, keeps
