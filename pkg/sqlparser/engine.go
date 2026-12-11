@@ -310,11 +310,17 @@ func isInArrayColumn(table *sqlengine.Expr) bool {
 	if query == nil {
 		return false
 	}
-	if from := query.ArgE("from_"); from != nil && from.This().AliasOrName() == table.DbName() {
+	matches := func(source *sqlengine.Expr) bool {
+		if source.IsA(sqlengine.KFinal) {
+			source = source.This()
+		}
+		return source != nil && source.AliasOrName() == table.DbName()
+	}
+	if from := query.ArgE("from_"); from != nil && matches(from.This()) {
 		return true
 	}
 	for _, join := range query.ArgL("joins") {
-		if join.This().AliasOrName() == table.DbName() {
+		if matches(join.This()) {
 			return true
 		}
 	}

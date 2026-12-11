@@ -90,6 +90,7 @@ func TestUsedTablesContractPlatformFeatures(t *testing.T) {
 		{"global not in table", "clickhouse", "SELECT * FROM src WHERE id GLOBAL NOT IN `raw`.`allowed`", []string{"raw.allowed", "src"}},
 		{"in tuple", "clickhouse", "SELECT * FROM src WHERE id IN (1, 2)", []string{"src"}},
 		{"in array column", "clickhouse", "SELECT * FROM src AS s WHERE id IN s.allowed", []string{"src"}},
+		{"final array column", "clickhouse", "SELECT * FROM events FINAL WHERE id IN events.allowed", []string{"events"}},
 		{"in scalar alias", "clickhouse", "WITH [1,2] AS allowed SELECT * FROM src WHERE id IN allowed", []string{"src"}},
 		{"in subquery", "clickhouse", "SELECT * FROM src WHERE id IN (SELECT id FROM raw.allowed)", []string{"raw.allowed", "src"}},
 		{"remote function name", "clickhouse", "SELECT * FROM remote('host', 'db', 'events')", []string{"remote"}},
