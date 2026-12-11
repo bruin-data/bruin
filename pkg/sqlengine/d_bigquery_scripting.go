@@ -173,10 +173,18 @@ func bigqueryParseScriptStatement(p *Parser) *Expr {
 		condition := p.parseCondition()
 		var description *Expr
 		if p.match(TK_ALIAS) {
-			description = p.parseString()
-			if !description.IsString() && !description.IsA(KRawString) {
+			if !p.matchAnyNoAdvance(TK_STRING, TK_RAW_STRING) {
 				p.raiseError("Expected string literal after ASSERT ... AS", nil)
 			}
+			var text strings.Builder
+			for p.matchAnyNoAdvance(TK_STRING, TK_RAW_STRING) {
+				if description != nil && p.isConnected() {
+					p.raiseError("Adjacent string literals need to be separated by whitespace or comments", nil)
+				}
+				description = p.parseString()
+				text.WriteString(description.ThisS())
+			}
+			description = LiteralString(text.String())
 		}
 		return p.expression(New(KAssert, "this", condition, "description", description))
 	case p.matchTextSeq("RAISE"):

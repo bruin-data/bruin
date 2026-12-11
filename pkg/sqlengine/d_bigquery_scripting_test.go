@@ -16,6 +16,8 @@ func TestBigQueryScripting(t *testing.T) {
 		want   []string
 		tables []string
 	}{
+		{"ASSERT TRUE AS 'no ' 'rows'", []string{"ASSERT TRUE AS 'no rows'"}, nil},
+		{"BEGIN ASSERT TRUE AS 'no ' 'rows'; END", []string{"BEGIN ASSERT TRUE AS 'no rows'; END"}, nil},
 		{
 			"ASSERT EXISTS (SELECT 1 FROM raw.events) AS 'no rows';",
 			[]string{"ASSERT EXISTS(SELECT 1 FROM raw.events) AS 'no rows'"},
