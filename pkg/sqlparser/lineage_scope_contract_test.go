@@ -2,10 +2,45 @@
 package sqlparser
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+func diamondQuery(depth int) string {
+	var q strings.Builder
+	q.WriteString("WITH s0 AS (SELECT x AS a, y AS b FROM t)")
+	for i := range depth {
+		fmt.Fprintf(&q, ", s%d AS (SELECT DISTINCT a+b AS a, a-b AS b FROM s%d)", i+1, i)
+	}
+	fmt.Fprintf(&q, " SELECT a FROM s%d", depth)
+	return q.String()
+}
+
+func TestColumnLineageSharedBranches(t *testing.T) {
+	got, err := sharedSQLParser.ColumnLineage(diamondQuery(12), "postgres", Schema{"t": {"x": "int", "y": "int"}})
+	require.NoError(t, err)
+	require.Empty(t, got.Errors)
+	require.Equal(t, []ColumnLineage{{"a", []UpstreamColumn{{"x", "t"}, {"y", "t"}}, "INT"}}, got.Columns)
+}
+
+func BenchmarkColumnLineageDiamond(b *testing.B) {
+	p := newBenchParser(b)
+	schema := Schema{"t": {"x": "int", "y": "int"}}
+	for _, depth := range []int{16, 20} {
+		b.Run(fmt.Sprint(depth), func(b *testing.B) {
+			query := diamondQuery(depth)
+			for b.Loop() {
+				got, err := p.ColumnLineage(query, "postgres", schema)
+				if err != nil || len(got.Columns) != 1 {
+					b.Fatalf("lineage: %v, %v", got, err)
+				}
+			}
+		})
+	}
+}
 
 func TestSQLParserColumnLineageContractScopesAndDialectFeatures(t *testing.T) {
 	empty := []ColumnLineage{}
