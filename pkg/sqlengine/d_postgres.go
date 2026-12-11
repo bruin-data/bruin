@@ -167,6 +167,14 @@ func postgresBuildRound(args []*Expr, _ *Dialect) *Expr {
 
 func customizePostgresParser(d *Dialect) {
 	P := d.P
+	if d.Name == "postgres" {
+		P.TYPE_CONVERTERS[DT_DECIMAL] = func(t *Expr) *Expr {
+			if len(t.Expressions()) == 0 {
+				t.Meta()["unconstrained_numeric"] = true
+			}
+			return t
+		}
+	}
 
 	delete(P.PROPERTY_PARSERS, "INPUT")
 	P.PROPERTY_PARSERS["SET"] = noKwargsE(func(p *Parser) *Expr {
