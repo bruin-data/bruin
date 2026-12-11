@@ -15,6 +15,7 @@ func TestAddLimitEmptyClauses(t *testing.T) {
 		{"duckdb", "SELECT FROM raw.orders", false},
 		{"duckdb", "SELECT * FROM t GROUP BY", false},
 		{"duckdb", "SELECT * FROM t GROUP BY LIMIT 2", false},
+		{"duckdb", "SELECT count(*) FROM t GROUP BY DISTINCT LIMIT 2", false},
 		{"postgres", "SELECT * FROM t WHERE id IN ()", false},
 		{"postgres", "SELECT FROM raw.orders", true},
 		{"duckdb", "SELECT * FROM t WHERE id IN ()", true},
