@@ -42,6 +42,20 @@ func SetupSQLParser() error {
 	return nil
 }
 
+func TestColumnLineageKeepsPartialResults(t *testing.T) {
+	t.Parallel()
+	asset := &pipeline.Asset{
+		Name: "result", Type: pipeline.AssetTypeBigqueryQuery,
+		ExecutableFile: pipeline.ExecutableFile{Content: "SELECT 1 AS a, 2 AS b UNION ALL SELECT 3 AS c"},
+	}
+	pipe := &pipeline.Pipeline{Assets: []*pipeline.Asset{asset}}
+	issues := NewLineageExtractor(SQLParser).ColumnLineage(pipe, asset, map[string]bool{})
+	require.Len(t, issues.Issues, 1)
+	require.Contains(t, issues.Issues[0].Description, "Incomplete lineage for b")
+	require.Len(t, asset.Columns, 1)
+	require.Equal(t, "a", asset.Columns[0].Name)
+}
+
 func TestColumnLineageRepositoryTemplates(t *testing.T) {
 	t.Parallel()
 	extractor := NewLineageExtractor(SQLParser)

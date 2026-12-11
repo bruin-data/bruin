@@ -181,6 +181,10 @@ func (p *LineageExtractor) parseLineage(foundPipeline *pipeline.Pipeline, asset 
 		return nil, fmt.Errorf("failed to parse lineage: %w", err)
 	}
 
+	if err := p.processLineageColumns(foundPipeline, asset, lineage); err != nil {
+		return nil, fmt.Errorf("failed to process lineage: %w", err)
+	}
+
 	if len(lineage.Errors) > 0 {
 		return &LineageIssue{
 			Task:        asset,
@@ -189,10 +193,6 @@ func (p *LineageExtractor) parseLineage(foundPipeline *pipeline.Pipeline, asset 
 				asset.ExecutableFile.Content,
 			},
 		}, fmt.Errorf("failed to parse lineage: %s", strings.Join(lineage.Errors, ", "))
-	}
-
-	if err := p.processLineageColumns(foundPipeline, asset, lineage); err != nil {
-		return nil, fmt.Errorf("failed to process lineage: %w", err)
 	}
 
 	return nil, nil
