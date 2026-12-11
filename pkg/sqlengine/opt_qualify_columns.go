@@ -1172,7 +1172,7 @@ func qcQualifyPositionalColumn(scope *Scope, resolver *Resolver, column *Expr, c
 		if allowPartialQualification {
 			return true
 		}
-		panic(&OptimizeError{Msg: fmt.Sprintf("Positional reference $%d is out of range for source '%s'", positionValue, columnTable)})
+		panic(&OptimizeError{Msg: fmt.Sprintf("Positional reference $%d is out of range for source '%s'", positionValue, columnTable), ColumnIssue: "Unknown column"})
 	}
 
 	positionalName := positionalColumns[positionValue-1]

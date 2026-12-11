@@ -23,4 +23,9 @@ func TestColumnLineageQualificationDiagnostics(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, result.Errors)
 	require.Equal(t, []UpstreamColumn{{Table: "t", Column: "id"}}, result.Columns[0].Upstream)
+
+	result, err = sharedSQLParser.ColumnLineage("SELECT t.$2 AS value FROM t", "snowflake", schema)
+	require.NoError(t, err)
+	require.Len(t, result.Errors, 1)
+	require.Contains(t, result.Errors[0], "out of range")
 }
