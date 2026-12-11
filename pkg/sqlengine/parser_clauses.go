@@ -32,6 +32,7 @@ func (p *Parser) parseGroup(skipGroupByToken bool) *Expr {
 
 	// Keys are recorded in first-use order.
 	elements := &chunkCKwargs{}
+	start := p.index
 
 	if p.match(TK_ALL) {
 		elements.set("all", true)
@@ -83,6 +84,9 @@ func (p *Parser) parseGroup(skipGroupByToken bool) *Expr {
 		}
 	}
 
+	if p.d.Name == "duckdb" && p.index == start {
+		p.raiseError("Expected a grouping key after GROUP BY", nil)
+	}
 	return p.expressionC(New(KGroup, elements.kv()...), comments)
 }
 

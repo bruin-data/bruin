@@ -355,6 +355,9 @@ func (p *Parser) parseIn(this *Expr, alias bool) *Expr {
 	} else if p.matchAny(TK_L_PAREN, TK_L_BRACKET) {
 		matchedLParen := p.prev.Type == TK_L_PAREN
 		expressions := p.parseCSV(func() *Expr { return p.parseSelectOrExpression(alias) }, TK_COMMA)
+		if matchedLParen && len(expressions) == 0 && p.d.Name == "postgres" {
+			p.raiseError("Expected a value or subquery in IN list", nil)
+		}
 
 		if len(expressions) == 1 && expressions[0].IsA(KQuery) {
 			query := expressions[0]
