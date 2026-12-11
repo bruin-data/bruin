@@ -15,4 +15,7 @@ func TestClickHouseFormatZone(t *testing.T) {
 	if err != nil || got != want || len(g.Warnings()) != 1 {
 		t.Fatalf("got %s, warnings %v, error %v; want %s with a source zone warning", got, g.Warnings(), err, want)
 	}
+	if got := transpileOne(t, "clickhouse", "duckdb", "SELECT formatDateTime(now(), '%H:%i', 'UTC')"); got != "SELECT STRFTIME(TIMEZONE('UTC', NOW()), '%H:%M')" {
+		t.Errorf("unexpected conversion of an instant: %s", got)
+	}
 }
