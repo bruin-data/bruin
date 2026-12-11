@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
@@ -1051,7 +1052,7 @@ func BenchmarkMergeLineageColumns(b *testing.B) {
 	extractor := NewLineageExtractor(SQLParser)
 	pl := &pipeline.Pipeline{}
 	for _, width := range []int{1000, 4000} {
-		b.Run(fmt.Sprint(width), func(b *testing.B) {
+		b.Run(strconv.Itoa(width), func(b *testing.B) {
 			result := &sqlparser.Lineage{}
 			for i := range width {
 				result.Columns = append(result.Columns, sqlparser.ColumnLineage{Name: fmt.Sprintf("c%d", i), Type: "INT"})
