@@ -31,6 +31,11 @@ func TestSnowflakeScripting(t *testing.T) {
 			[]string{"s.next_table"},
 		},
 		{"EXECUTE IMMEDIATE 'SELECT * FROM s.t'", []string{"EXECUTE IMMEDIATE 'SELECT * FROM s.t'"}, []string{"s.t"}},
+		{
+			"EXECUTE IMMEDIATE 'SELECT * FROM s.t WHERE id = ?' USING (id)",
+			[]string{"EXECUTE IMMEDIATE 'SELECT * FROM s.t WHERE id = ?' USING (id)"},
+			[]string{"s.t"},
+		},
 		{"EXECUTE IMMEDIATE 'SELECT * FROM s.t' || suffix", []string{"EXECUTE IMMEDIATE 'SELECT * FROM s.t' || suffix"}, nil},
 		{"EXECUTE IMMEDIATE $stmt", []string{"EXECUTE IMMEDIATE $stmt"}, nil},
 		{

@@ -62,7 +62,11 @@ func customizeSnowflakeScripting(d *Dialect) {
 		if !e.ArgB("immediate") {
 			return g.baseExecuteSQL(e)
 		}
-		return "EXECUTE IMMEDIATE " + g.sql(e.This())
+		sql := "EXECUTE IMMEDIATE " + g.sql(e.This())
+		if len(e.Expressions()) > 0 {
+			sql += " USING (" + g.expressions(e, exprsOpts{flat: true}) + ")"
+		}
+		return sql
 	}
 	// Inside a block a bare BEGIN opens a nested block, so a transaction there is BEGIN TRANSACTION.
 	transactionSQL := G.h.transactionSQL
@@ -91,8 +95,13 @@ func customizeSnowflakeScripting(d *Dialect) {
 
 func snowflakeParseExecute(p *Parser) *Expr {
 	start := p.prev
-	if p.matchTextSeq("IMMEDIATE") && !p.next.ok() && (p.curr.Type == TK_RAW_STRING || p.curr.Type == TK_STRING) {
-		return p.expression(New(KExecute, "this", snowflakeQuotedSQL(p, p.parseString()), "immediate", true))
+	if p.matchTextSeq("IMMEDIATE") && (!p.next.ok() || p.next.Type == TK_USING) && p.matchAnyNoAdvance(TK_RAW_STRING, TK_STRING) {
+		body := snowflakeQuotedSQL(p, p.parseString())
+		var bindings []*Expr
+		if p.match(TK_USING) {
+			bindings = p.parseWrappedCSV(p.parseDisjunction, TK_COMMA, false)
+		}
+		return p.expression(New(KExecute, "this", body, "immediate", true, "expressions", bindings))
 	}
 	return p.parseAsCommand(start)
 }
