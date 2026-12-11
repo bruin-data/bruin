@@ -9,6 +9,9 @@ func TestPostgresNumericToDuckDB(t *testing.T) {
 	if got := transpileOne(t, "postgres", "duckdb", sql); got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
+	if got := transpileOne(t, "postgres", "duckdb", "SELECT 12345678901234567e0::numeric"); got != "SELECT CAST('12345678901234567e0' AS DECIMAL(17, 0))" {
+		t.Errorf("unexpected exponent cast: %s", got)
+	}
 	for _, query := range []string{"SELECT x::numeric", "SELECT 123456789012345678901234567890123456789::numeric"} {
 		e, err := MustDialect("postgres").ParseOne(query, nil)
 		if err != nil {

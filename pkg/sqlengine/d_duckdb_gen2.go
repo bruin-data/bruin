@@ -1277,7 +1277,16 @@ func duckdbCastSQL(g *Generator, e *Expr, prefix string) string {
 					return g.baseCastSQL(e, prefix)
 				}
 				if whole+scale <= 38 {
-					return fmt.Sprintf("%sCAST(%s AS DECIMAL(%d, %d))", prefix, g.sqlKey(e, "this"), whole+scale, scale)
+					input := g.sqlKey(e, "this")
+					// DuckDB reads an exponent literal as DOUBLE before the cast.
+					if !value.IsString() && strings.ContainsAny(value.ThisS(), "eE") {
+						digits := value.ThisS()
+						if e.This().Unnest().IsA(KNeg) {
+							digits = "-" + digits
+						}
+						input = g.sql(LiteralString(digits))
+					}
+					return fmt.Sprintf("%sCAST(%s AS DECIMAL(%d, %d))", prefix, input, whole+scale, scale)
 				}
 			}
 		}
