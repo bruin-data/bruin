@@ -54,6 +54,13 @@ func customizeBigQueryScripting(d *Dialect) {
 	G.methods[KLeave] = func(g *Generator, e *Expr) string { return strings.TrimSpace("LEAVE " + g.sqlKey(e, "this")) }
 	G.methods[KIterate] = func(g *Generator, e *Expr) string { return strings.TrimSpace("ITERATE " + g.sqlKey(e, "this")) }
 	G.methods[KReturn] = func(g *Generator, e *Expr) string { return strings.TrimSpace("RETURN " + g.sqlKey(e, "this")) }
+	G.methods[KAssert] = func(g *Generator, e *Expr) string {
+		sql := "ASSERT " + g.sql(e.This())
+		if description := e.ArgE("description"); description != nil {
+			sql += " AS " + g.sql(description)
+		}
+		return sql
+	}
 }
 
 // bigqueryStartsScriptStatement reports whether the statement at the current token is a
@@ -63,6 +70,8 @@ func bigqueryStartsScriptStatement(p *Parser) bool {
 		return true
 	}
 	switch upperText(p.curr) {
+	case "ASSERT":
+		return p.next.Type != TK_DOT && p.matchTextSeqNoAdvance("ASSERT")
 	case "CASE":
 		return bigqueryCaseIsStatement(p)
 	case "IF":
@@ -160,6 +169,16 @@ func bigqueryParseScriptStatement(p *Parser) *Expr {
 		return p.expression(New(KIterate, "this", bigqueryParseOptionalLabel(p)))
 	case p.matchTextSeq("RETURN"):
 		return p.expression(New(KReturn, "this", New(KVar, "this", "")))
+	case p.next.Type != TK_DOT && p.matchTextSeq("ASSERT"):
+		condition := p.parseCondition()
+		var description *Expr
+		if p.match(TK_ALIAS) {
+			description = p.parseString()
+			if !description.IsString() && !description.IsA(KRawString) {
+				p.raiseError("Expected string literal after ASSERT ... AS", nil)
+			}
+		}
+		return p.expression(New(KAssert, "this", condition, "description", description))
 	case p.matchTextSeq("RAISE"):
 		return p.parseAsCommand(p.prev)
 	case p.matchSet(bigqueryScriptCommands):
