@@ -14,7 +14,7 @@ To list all the connections in the `.bruin.yml` file, run the following command:
 bruin connections list
 ```
 
-The output will look like this. `FILLED FIELDS` lists the names of the fields that are set on each connection, never their values:
+The output will look like this. `FILLED FIELDS` lists the names of the fields that are set on each connection, never their values. `connections list` doesn't print JSON, since it would include secret values:
 
 ```plaintext
 Environment: default
@@ -38,7 +38,7 @@ Environment: someother
 With `--secrets-backend vault`, `aws`, `azure` or `gcp`, connections are listed directly from the secrets backend instead of `.bruin.yml`, so no local config file or git repository is required:
 
 ```bash
-bruin connections list --secrets-backend vault -o json
+bruin connections list --secrets-backend vault
 ```
 
 This uses the same settings as `bruin run` for that backend, and the credentials must be allowed to list secrets in addition to reading them:
@@ -53,30 +53,13 @@ For AWS, Azure and GCP, secrets that aren't in the Bruin secret format are skipp
 > [!NOTE]
 > The `doppler` backend doesn't support listing and returns an "unsupported" error for `connections list`.
 
-### Listing settings as written
-
-With `-o json`, connections show the values Bruin uses: `${VAR}` references are replaced, relative paths are made absolute, and the contents of a Snowflake or GCP key file are read in. A tool that shows connections for editing, and saves them back with `connections delete` and `connections add`, would then write those values into `.bruin.yml`.
-
-Add `--as-written` to get the settings as the file writes them instead:
-
-```bash
-bruin connections list -o json --env dev --as-written
-```
-
-```json
-{"dev":{"connections":{"postgres":[{"name":"pg","host":"db.internal","port":5432,"password":"${PG_PASSWORD}"}]}}}
-```
-
-Text settings keep the file's own text, such as `${VAR}` references and relative paths, and key files aren't read. Names, numbers and other settings that aren't text show their values. Without a config file, as with a secrets backend, the settings show as loaded.
-
 ### Flags
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
-| `--output`, `-o` | str | `plain` | Output format: `plain` or `json`. |
+| `--output`, `-o` | str | `plain` | Output format: `plain`. |
 | `--environment`, `-e`, `--env` | str | - | The environment to list connections for. |
 | `--config-file` | str | - | The path to the .bruin.yml file. |
-| `--as-written` | bool | `false` | With `-o json`, show text settings as the config file writes them, keeping `${VAR}` references and relative paths. See [Listing settings as written](#listing-settings-as-written). |
 | `--secrets-backend` | str | - | List connections from a secrets backend instead of `.bruin.yml`. Supported: `vault`, `aws`, `azure`, `gcp`. |
 
 ## Add Connection
