@@ -47,11 +47,12 @@ func duckdbCustomizeGenerator(d *Dialect) {
 		if err != nil || re.NumSubexp() > 1 || strings.ContainsAny(args[1].ThisS(), "?|{*") {
 			panic(&UnsupportedError{Msg: "DuckDB cannot preserve this regexp_matches capture pattern"})
 		}
-		matches := g.fn("REGEXP_EXTRACT_ALL", args[0], args[1], LiteralInt(re.NumSubexp()))
+		matches := g.fn("REGEXP_EXTRACT_ALL", args[0], args[1], LiteralInt(re.NumSubexp()), LiteralString("s"))
 		if !global {
 			matches = g.fn("LIST_SLICE", matches, LiteralInt(1), LiteralInt(1))
 		}
-		return g.fn("LIST_VALUE", g.fn("UNNEST", matches))
+		// Wrap before unnesting: shorter projections are padded with NULL, not [NULL].
+		return g.fn("UNNEST", g.fn("LIST_TRANSFORM", matches, "LAMBDA x: [x]"))
 	}
 	T[KApproxDistinct] = approxCountDistinctSQL
 	T[KBoolnot] = duckdbBoolnotSQL
