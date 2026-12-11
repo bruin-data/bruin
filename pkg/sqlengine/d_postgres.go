@@ -299,6 +299,13 @@ func customizePostgresParser(d *Dialect) {
 	P.h.parseFunctionParameter = postgresParseFunctionParameter
 	P.h.parseUnique = postgresParseUnique
 	P.h.parseConvert = postgresParseConvert
+	P.h.buildCast = func(p *Parser, strict bool, kv ...any) *Expr {
+		e := p.baseBuildCast(strict, kv...)
+		if p.d.Name == "postgres" && genDIsType(e, DT_CHAR, DT_VARCHAR) && len(e.ArgE("to").Expressions()) == 1 {
+			e.Meta()["bounded_text"] = true
+		}
+		return e
+	}
 	P.h.parsePrimaryKey = postgresParsePrimaryKey
 	P.h.parseGeneratedAsIdentity = postgresParseGeneratedAsIdentity
 	P.h.parseUserDefinedType = postgresParseUserDefinedType

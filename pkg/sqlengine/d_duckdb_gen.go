@@ -69,6 +69,18 @@ func duckdbCustomizeGenerator(d *Dialect) {
 	T[KBitwiseOr] = func(g *Generator, e *Expr) string { return duckdbBitwiseOp(g, e, "|") }
 	T[KBitwiseOrAgg] = duckdbBitwiseAggSQL
 	T[KBitwiseRightShift] = duckdbBitshiftSQL
+	T[KCast] = func(g *Generator, e *Expr) string {
+		if e.MetaGet("bounded_text") != true {
+			return g.castSQL(e, "")
+		}
+		// DuckDB ignores TEXT(n). RPAD also truncates overlong strings.
+		width := e.ArgE("to").Expressions()[0].This()
+		text := g.fn("CAST", g.sql(e.This())+" AS TEXT")
+		if genDIsType(e, DT_CHAR) {
+			return g.fn("RPAD", text, width, LiteralString(" "))
+		}
+		return g.fn("LEFT", text, width)
+	}
 	T[KBitwiseXorAgg] = duckdbBitwiseAggSQL
 	T[KCommentColumnConstraint] = noCommentColumnConstraintSQL
 	T[KCorr] = func(g *Generator, e *Expr) string { return duckdbCorrSQL(g, e) }
