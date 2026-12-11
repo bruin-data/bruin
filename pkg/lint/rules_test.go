@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"testing"
 	"time"
 
@@ -4394,7 +4395,7 @@ func BenchmarkUsedTableValidatorPipeline(b *testing.B) {
 	defer parser.Close()
 	rule := UsedTableValidatorRule{jinja.NewRendererWithYesterday("test", "test"), parser}
 	for _, size := range []int{1000, 4000} {
-		b.Run(fmt.Sprint(size), func(b *testing.B) {
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
 			pl := &pipeline.Pipeline{}
 			for i := range size {
 				pl.Assets = append(pl.Assets, &pipeline.Asset{
