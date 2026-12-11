@@ -277,6 +277,13 @@ func duckdbCustomizeParser(d *Dialect) {
 
 	P.RANGE_PARSERS[TK_DAMP] = binaryRangeParser(KArrayOverlaps, false)
 	P.RANGE_PARSERS[TK_TILDE] = duckdbParseTilde
+	P.RANGE_PARSERS[TK_IN] = func(p *Parser, this *Expr) *Expr {
+		// Unlike a tuple, a DuckDB list ignores NULL when no element matches.
+		if p.matchNoAdvance(TK_L_BRACKET) {
+			return p.expression(New(KIn, "this", this, "field", p.parseBracket(nil)))
+		}
+		return p.parseIn(this, false)
+	}
 
 	// TYPE_CONVERTERS is redefined (not merged with the parent's table).
 	P.TYPE_CONVERTERS = map[DType]typeConverterFn{
