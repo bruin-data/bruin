@@ -1,6 +1,7 @@
 package sqlparser
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -252,6 +253,11 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 		sqlengine.RuleQualify, sqlengine.RuleUnnestSubqueries, sqlengine.RuleMergeSubqueries, sqlengine.RuleAnnotateTypes,
 	}
 	optimized, oerr := sqlengine.OptimizeSafe(parsed, nested, d, rules)
+	diagnostics := []string{}
+	var qualification *sqlengine.OptimizeError
+	if errors.As(oerr, &qualification) && qualification.ColumnIssue != "" {
+		diagnostics = append(diagnostics, fmt.Sprintf("%s (inferred lineage is unverified): %s", qualification.ColumnIssue, oerr))
+	}
 	if oerr != nil {
 		base, _ := getDialect("")
 		optimized, oerr = sqlengine.OptimizeSafe(parsed, nested, base, nil)
@@ -398,7 +404,7 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 	for _, c := range nonSelected {
 		nonSelOut = append(nonSelOut, map[string]any{"name": c.Name, "upstream": c.Upstream})
 	}
-	return map[string]any{"columns": columnsOut, "non_selected_columns": nonSelOut, "errors": []string{}}, nil
+	return map[string]any{"columns": columnsOut, "non_selected_columns": nonSelOut, "errors": diagnostics}, nil
 }
 
 // unwrapWrittenQuery returns the query a CREATE ... AS, INSERT ... SELECT or MERGE statement

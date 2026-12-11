@@ -92,6 +92,10 @@ func QualifyColumns(expression *Expr, schema *MappingSchema, expandAliasRefs, ex
 // ValidateQualifyColumns panics with an OptimizeError if any columns aren't qualified. When sql is
 // not "", the message quotes it with the offending column highlighted.
 func ValidateQualifyColumns(expression *Expr, sql string) *Expr {
+	return validateQualifyColumns(expression, sql, nil)
+}
+
+func validateQualifyColumns(expression *Expr, sql string, schema *MappingSchema) *Expr {
 	var allUnqualifiedColumns []*Expr
 	for _, scope := range TraverseScope(expression) {
 		if scope.Expression.IsA(KSelect) {
@@ -114,7 +118,20 @@ func ValidateQualifyColumns(expression *Expr, sql string) *Expr {
 					errorMsg += "\n  " + formattedSQL
 				}
 
-				panic(&OptimizeError{Msg: errorMsg})
+				issue := "Unknown column"
+				if schema != nil && column.TableName() == "" {
+					resolver := NewResolver(scope, schema, false)
+					matches := 0
+					for _, source := range scope.SelectedSources().Keys() {
+						if containsStr(resolver.GetSourceColumns(source, false), column.Name()) {
+							matches++
+						}
+					}
+					if matches > 1 {
+						issue = "Ambiguous column"
+					}
+				}
+				panic(&OptimizeError{Msg: errorMsg, ColumnIssue: issue})
 			}
 
 			allUnqualifiedColumns = append(allUnqualifiedColumns, unqualifiedColumns...)
@@ -134,7 +151,7 @@ func ValidateQualifyColumns(expression *Expr, sql string) *Expr {
 			errorMsg += "\n  " + formattedSQL
 		}
 
-		panic(&OptimizeError{Msg: errorMsg})
+		panic(&OptimizeError{Msg: errorMsg, ColumnIssue: "Ambiguous column"})
 	}
 
 	return expression
@@ -975,7 +992,7 @@ func qcQualifyColumns(scope *Scope, resolver *Resolver, allowPartialQualificatio
 				len(sourceColumns) > 0 &&
 				!containsStr(sourceColumns, columnName) &&
 				!containsStr(sourceColumns, "*") {
-				panic(&OptimizeError{Msg: "Unknown column: " + columnName})
+				panic(&OptimizeError{Msg: "Unknown column: " + columnName, ColumnIssue: "Unknown column"})
 			}
 		}
 

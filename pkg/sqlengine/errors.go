@@ -45,7 +45,10 @@ type ValueError struct{ Msg string }
 
 func (e *ValueError) Error() string { return e.Msg }
 
-type OptimizeError struct{ Msg string }
+type OptimizeError struct {
+	Msg         string
+	ColumnIssue string
+}
 
 func (e *OptimizeError) Error() string { return e.Msg }
 
