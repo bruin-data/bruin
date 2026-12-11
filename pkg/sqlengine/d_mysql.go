@@ -122,6 +122,8 @@ func (t *tokenizerCore) scanMySQLExecutableComment() {
 		return
 	}
 	t.sql[end], t.sql[end+1] = ' ', ' '
+	// Command capture must read the edited rune buffer, not the original ASCII input.
+	t.ascii = false
 	t.peek = t.sql[start]
 }
 
@@ -134,7 +136,8 @@ func customizeMySQL(d *Dialect) {
 		body := strings.TrimSpace(strings.TrimLeft(p.curr.Text[3:], "0123456789"))
 		if len(body) >= 5 && strings.EqualFold(body[:5], "WHERE") {
 			p.advance(1)
-			return "where", VarExpr(" " + p.prev.Text)
+			guard := New(KCommand, "this", p.prev.Text, "conditional_where", true)
+			return "where", p.expression(New(KWhere, "this", guard))
 		}
 		return "", nil
 	}

@@ -12,10 +12,11 @@ func TestMySQLExecutableComments(t *testing.T) {
 		{"SELECT * FROM src /*! WHERE active=1 */", "SELECT * FROM src WHERE active = 1", true},
 		{"SELECT * FROM src /*!WHERE active=1*/ ORDER BY id", "SELECT * FROM src WHERE active = 1 ORDER BY id", true},
 		{"SELECT 1 /*! + 2 */ + 3", "SELECT 1 + 2 + 3", false},
+		{"/*! REPLACE INTO dst VALUES (1) */", "REPLACE INTO dst VALUES (1)", false},
 		{"SELECT '/*! WHERE active=1 */'", "SELECT '/*! WHERE active=1 */'", false},
 		{"SELECT * FROM src /* ! WHERE active=1 */", "SELECT * FROM src /* ! WHERE active=1 */", false},
-		{"SELECT * FROM src /*!80000 WHERE active=1 */", "SELECT * FROM src /*!80000 WHERE active=1 */", false},
-		{"SELECT * FROM src /*!100000 WHERE active=1 */ LIMIT 5", "SELECT * FROM src /*!100000 WHERE active=1 */ LIMIT 5", false},
+		{"SELECT * FROM src /*!80000 WHERE active=1 */", "SELECT * FROM src /*!80000 WHERE active=1 */", true},
+		{"SELECT * FROM src /*!100000 WHERE active=1 */ LIMIT 5", "SELECT * FROM src /*!100000 WHERE active=1 */ LIMIT 5", true},
 		{"SELECT /*!40101 SQL_NO_CACHE */ id FROM src", "SELECT /*!40101 SQL_NO_CACHE */ id FROM src", false},
 		{"/*!40101 SET @x=1 */", "/*!40101 SET @x=1 */", false},
 	} {
@@ -33,6 +34,14 @@ func TestMySQLExecutableComments(t *testing.T) {
 	}
 	if _, err := d.ParseOne("SELECT * FROM src /*! WHERE active=1", nil); err == nil {
 		t.Error("accepted unterminated executable comment")
+	}
+	guarded, err := d.ParseOne("SELECT * FROM src /*!80000 WHERE active=1 */", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appended := guarded.QueryWhere([]*Expr{VarExpr("visible")}, true, true)
+	if sql, err := d.Generate(appended, nil); err == nil {
+		t.Errorf("combined an opaque version guard with another predicate: %s", sql)
 	}
 	if e, err := MustDialect("postgres").ParseOne("SELECT * FROM src /*! WHERE active=1 */", nil); err != nil || e.Find(KWhere) != nil {
 		t.Errorf("expected an ordinary comment in PostgreSQL: %v", err)
