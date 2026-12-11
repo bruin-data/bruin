@@ -13,6 +13,7 @@ func TestTSQLTransactionBoundary(t *testing.T) {
 			{"BEGIN TRANSACTION", "INSERT INTO dst SELECT * FROM src"},
 			{"BEGIN TRANSACTION\n", "SELECT * FROM src"},
 			{"BEGIN TRANSACTION t1", "UPDATE dst SET x = 1"},
+			{"BEGIN TRANSACTION cache", "SELECT * FROM src"},
 			{"BEGIN TRANSACTION [INSERT]", "DELETE FROM dst"},
 			{"BEGIN TRANSACTION @n", "INSERT INTO dst SELECT * FROM src"},
 		} {

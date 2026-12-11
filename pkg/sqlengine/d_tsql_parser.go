@@ -734,8 +734,14 @@ func tsqlParseCommitOrRollback(p *Parser) *Expr {
 }
 
 func tsqlStartsStatement(p *Parser) bool {
-	return p.curr.Type != TK_END && (p.s.STATEMENT_PARSERS[p.curr.Type] != nil ||
-		p.curr.Type == TK_SELECT || p.curr.Type == TK_WITH || p.matchTextSeqNoAdvance("IF") || p.matchTextSeqNoAdvance("WHILE"))
+	// Other dialects' statement keywords (e.g. CACHE) can be transaction names.
+	switch p.curr.Type {
+	case TK_SELECT, TK_INSERT, TK_UPDATE, TK_DELETE, TK_MERGE, TK_WITH,
+		TK_BEGIN, TK_COMMIT, TK_ROLLBACK, TK_DECLARE, TK_SET, TK_EXECUTE, TK_COMMAND,
+		TK_CREATE, TK_ALTER, TK_DROP, TK_TRUNCATE, TK_GRANT, TK_REVOKE, TK_USE, TK_KILL:
+		return true
+	}
+	return p.matchTextSeqNoAdvance("IF") || p.matchTextSeqNoAdvance("WHILE")
 }
 
 // tsqlParseTransaction parses BEGIN TRAN[SACTION] and a BEGIN ... END block; any other BEGIN
