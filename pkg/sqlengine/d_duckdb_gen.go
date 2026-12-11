@@ -371,6 +371,15 @@ func duckdbCustomizeGenerator(d *Dialect) {
 	M[KTimestampLtzFromParts] = duckdbTimestampltzfrompartsSQL
 	M[KTimestampTzFromParts] = duckdbTimestamptzfrompartsSQL
 	M[KCountIf] = duckdbCountifSQL
+	M[KLike] = func(g *Generator, e *Expr) string {
+		if e.MetaGet("implicit_backslash_escape") == true {
+			like := e.Copy()
+			delete(like.Meta(), "implicit_backslash_escape")
+			return g.sql(New(KEscape, "this", like, "expression", LiteralString(`\`)))
+		}
+		return g.likeSQL(e, nil)
+	}
+	M[KILike] = M[KLike]
 	M[KLength] = duckdbLengthSQL
 	M[KBitLength] = duckdbBitlengthSQL
 	M[KCollation] = func(g *Generator, e *Expr) string {

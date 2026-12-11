@@ -256,6 +256,19 @@ func customizePostgresParser(d *Dialect) {
 	P.FUNCTION_PARSERS["JSON_VALUE"] = func(p *Parser) *Expr { return p.parseJsonValue(false) }
 
 	P.RANGE_PARSERS[TK_DAMP] = binaryRangeParser(KArrayOverlaps, false)
+	for _, token := range []TokenType{TK_LIKE, TK_ILIKE} {
+		parse := P.RANGE_PARSERS[token]
+		P.RANGE_PARSERS[token] = func(p *Parser, this *Expr) *Expr {
+			e := parse(p, this)
+			if p.d.Name == "postgres" && e.IsA(KLike, KILike) {
+				pattern := e.Expression()
+				if !pattern.IsString() || strings.Contains(pattern.ThisS(), `\`) {
+					e.Meta()["implicit_backslash_escape"] = true
+				}
+			}
+			return e
+		}
+	}
 	P.RANGE_PARSERS[TK_DAT] = func(p *Parser, this *Expr) *Expr {
 		return p.expression(New(KMatchAgainst, "this", p.parseBitwise(), "expressions", []*Expr{this}))
 	}
