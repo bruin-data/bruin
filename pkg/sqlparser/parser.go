@@ -432,11 +432,26 @@ func (s *SQLParser) IsSingleSelectQuery(sql string, dialect string) (bool, error
 }
 
 func (s *SQLParser) GetMissingDependenciesForAsset(asset *pipeline.Asset, pipeline *pipeline.Pipeline, renderer jinja.RendererInterface) ([]string, error) {
-	return getMissingDependenciesForAsset(s, asset, pipeline, renderer)
+	return NewDependencyChecker(s, pipeline).MissingDependencies(asset, renderer)
 }
 
-func getMissingDependenciesForAsset(p Parser, asset *pipeline.Asset, pl *pipeline.Pipeline, renderer jinja.RendererInterface) ([]string, error) {
-	if err := p.Start(); err != nil {
+// DependencyChecker shares the asset name index for one pipeline validation.
+type DependencyChecker struct {
+	parser     Parser
+	macros     []pipeline.Macro
+	assetNames map[string]bool
+}
+
+func NewDependencyChecker(p Parser, pl *pipeline.Pipeline) *DependencyChecker {
+	names := make(map[string]bool, len(pl.Assets))
+	for _, a := range pl.Assets {
+		names[strings.ToLower(a.Name)] = true
+	}
+	return &DependencyChecker{parser: p, macros: pl.Macros, assetNames: names}
+}
+
+func (c *DependencyChecker) MissingDependencies(asset *pipeline.Asset, renderer jinja.RendererInterface) ([]string, error) {
+	if err := c.parser.Start(); err != nil {
 		return []string{}, errors.Wrap(err, "failed to start sql parser")
 	}
 
@@ -445,23 +460,18 @@ func getMissingDependenciesForAsset(p Parser, asset *pipeline.Asset, pl *pipelin
 		return []string{}, nil //nolint:nilerr
 	}
 
-	renderedQ, err := renderer.Render(mergeMacrosWithQuery(asset.ExecutableFile.Content, pl.Macros))
+	renderedQ, err := renderer.Render(mergeMacrosWithQuery(asset.ExecutableFile.Content, c.macros))
 	if err != nil {
 		return []string{}, errors.New("failed to render the query before parsing the SQL")
 	}
 
-	tables, err := p.UsedTables(renderedQ, dialect)
+	tables, err := c.parser.UsedTables(renderedQ, dialect)
 	if err != nil {
 		return []string{}, errors.Wrap(err, "failed to get used tables")
 	}
 
 	if len(tables) == 0 && len(asset.Upstreams) == 0 {
 		return []string{}, nil
-	}
-
-	pipelineAssetNames := make(map[string]bool, len(pl.Assets))
-	for _, a := range pl.Assets {
-		pipelineAssetNames[strings.ToLower(a.Name)] = true
 	}
 
 	usedTableNameMap := make(map[string]string, len(tables))
@@ -488,7 +498,7 @@ func getMissingDependenciesForAsset(p Parser, asset *pipeline.Asset, pl *pipelin
 			continue
 		}
 
-		if _, ok := pipelineAssetNames[usedTable]; !ok {
+		if !c.assetNames[usedTable] {
 			continue
 		}
 

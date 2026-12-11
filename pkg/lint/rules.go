@@ -2719,10 +2719,17 @@ func (u UsedTableValidatorRule) GetSeverity() ValidatorSeverity {
 }
 
 func (u UsedTableValidatorRule) Validate(ctx context.Context, p *pipeline.Pipeline) ([]*Issue, error) {
-	return CallFuncForEveryAsset(u.ValidateAsset)(ctx, p)
+	checker := sqlparser.NewDependencyChecker(u.parser, p)
+	return CallFuncForEveryAsset(func(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
+		return u.validateAsset(ctx, p, asset, checker)
+	})(ctx, p)
 }
 
 func (u UsedTableValidatorRule) ValidateAsset(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
+	return u.validateAsset(ctx, p, asset, sqlparser.NewDependencyChecker(u.parser, p))
+}
+
+func (u UsedTableValidatorRule) validateAsset(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset, checker *sqlparser.DependencyChecker) ([]*Issue, error) {
 	issues := make([]*Issue, 0)
 
 	assetRenderer, err := u.renderer.CloneForAsset(ctx, p, asset)
@@ -2730,7 +2737,7 @@ func (u UsedTableValidatorRule) ValidateAsset(ctx context.Context, p *pipeline.P
 		return nil, err
 	}
 
-	missingDeps, err := u.parser.GetMissingDependenciesForAsset(asset, p, assetRenderer)
+	missingDeps, err := checker.MissingDependencies(asset, assetRenderer)
 	if err != nil {
 		issues = append(issues, &Issue{
 			Task:        asset,
