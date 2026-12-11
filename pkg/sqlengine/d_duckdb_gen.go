@@ -70,6 +70,16 @@ func duckdbCustomizeGenerator(d *Dialect) {
 	T[KBitwiseOrAgg] = duckdbBitwiseAggSQL
 	T[KBitwiseRightShift] = duckdbBitshiftSQL
 	T[KCast] = func(g *Generator, e *Expr) string {
+		if genDIsType(e, DT_TEXT, DT_VARCHAR) {
+			// PostgreSQL drops fixed-width padding on conversion back to text.
+			if src := e.This().Unnest(); genDIsType(src, DT_CHAR) && src.MetaGet("bounded_text") == true {
+				text := g.fn("RTRIM", src, LiteralString(" "))
+				if e.MetaGet("bounded_text") == true {
+					return g.fn("LEFT", text, e.ArgE("to").Expressions()[0].This())
+				}
+				return text
+			}
+		}
 		if e.MetaGet("bounded_text") != true {
 			return g.castSQL(e, "")
 		}
