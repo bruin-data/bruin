@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -974,7 +975,7 @@ func TestListConnections_VaultBackend(t *testing.T) {
 		},
 	}
 	require.NoError(t, app.Run(context.Background(),
-		[]string{"bruin", "--secrets-backend", "vault", "connections", "list", "-o", "json"}))
+		[]string{"bruin", "--secrets-backend", "vault", "connections", "list", "--dangerously-output-json"}))
 }
 
 //nolint:paralleltest // it sets PG_PASSWORD and replaces stdout.
@@ -1007,4 +1008,47 @@ environments:
 	})
 	require.NoError(t, err)
 	assert.Contains(t, out, `"password":"sup3r-s3cret"`, "without the flag, the output is unchanged")
+}
+
+//nolint:paralleltest // it replaces stdout.
+func TestListConnectionsJSONNeedsTheDangerousFlag(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), ".bruin.yml")
+	require.NoError(t, os.WriteFile(configPath, []byte(`default_environment: dev
+environments:
+  dev:
+    connections:
+      postgres:
+        - name: pg
+          host: db.internal
+          password: literal-pg-password
+`), 0o600))
+	list := func(args ...string) (string, error) {
+		app := &cli.Command{
+			Name:           "bruin",
+			Commands:       []*cli.Command{Connections()},
+			ExitErrHandler: func(context.Context, *cli.Command, error) {},
+		}
+		return captureStdout(t, func() error {
+			return app.Run(context.Background(), append([]string{"bruin", "connections", "list", "--config-file", configPath}, args...))
+		})
+	}
+
+	out, err := list("-o", "json")
+	require.Error(t, err)
+	assert.NotContains(t, out, "literal-pg-password")
+	assert.NotContains(t, out, "dangerously")
+
+	out, err = list()
+	require.NoError(t, err)
+	assert.NotContains(t, out, "literal-pg-password")
+
+	out, err = list("--dangerously-output-json")
+	require.NoError(t, err)
+	assert.Contains(t, out, `"password":"literal-pg-password"`)
+
+	var help bytes.Buffer
+	app := &cli.Command{Name: "bruin", Writer: &help, Commands: []*cli.Command{Connections()}}
+	require.NoError(t, app.Run(context.Background(), []string{"bruin", "connections", "list", "--help"}))
+	assert.NotContains(t, help.String(), "dangerously")
+	assert.NotContains(t, help.String(), "json")
 }

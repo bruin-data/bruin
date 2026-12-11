@@ -44,7 +44,12 @@ func ListConnections() *cli.Command {
 			&cli.StringFlag{
 				Name:    "output",
 				Aliases: []string{"o"},
-				Usage:   "the output type, possible values are: plain, json",
+				Usage:   "the output type, possible values are: plain",
+			},
+			// JSON output carries secret values, so it sits behind a hidden flag that agents exploring the CLI won't find.
+			&cli.BoolFlag{
+				Name:   "dangerously-output-json",
+				Hidden: true,
 			},
 			&cli.StringFlag{
 				Name:    "environment",
@@ -57,12 +62,22 @@ func ListConnections() *cli.Command {
 				Usage:   "the path to the .bruin.yml file",
 			},
 			&cli.BoolFlag{
-				Name:  "as-written",
-				Usage: "show text settings as the config file writes them, keeping ${VAR} references and relative paths, instead of the values they turn into",
+				Name:   "as-written",
+				Usage:  "show text settings as the config file writes them, keeping ${VAR} references and relative paths, instead of the values they turn into",
+				Hidden: true,
 			},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			r := ConnectionsCommand{}
+
+			output := c.String("output")
+			if output == "json" {
+				printErrorForOutput(output, errors.New("connections list does not print JSON, since it would include secret values; run it without -o to see each connection's type and which fields are set"))
+				return cli.Exit("", 1)
+			}
+			if c.Bool("dangerously-output-json") {
+				output = "json"
+			}
 
 			path := "."
 			if c.Args().Present() {
@@ -75,14 +90,14 @@ func ListConnections() *cli.Command {
 			if configFilePath == "" && secretsBackendFromContext(ctx) == "" {
 				repoRoot, err := git.FindRepoFromPath(path)
 				if err != nil {
-					printErrorForOutput(c.String("output"), errors2.Wrap(err, "failed to find the git repository root"))
+					printErrorForOutput(output, errors2.Wrap(err, "failed to find the git repository root"))
 					return cli.Exit("", 1)
 				}
 
 				configFilePath = path2.Join(repoRoot.Path, ".bruin.yml")
 			}
 
-			return r.ListConnections(ctx, path, c.String("output"), c.String("environment"), configFilePath, c.String("config-file") != "", c.Bool("as-written"))
+			return r.ListConnections(ctx, path, output, c.String("environment"), configFilePath, c.String("config-file") != "", c.Bool("as-written"))
 		},
 	}
 }
