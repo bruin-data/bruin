@@ -127,6 +127,11 @@ func (s *SQLParser) ColumnLineage(sql, dialect string, schema Schema) (*Lineage,
 	return &lineage, nil
 }
 
+// InvalidQueryError distinguishes render and syntax errors from incomplete dependency analysis.
+type InvalidQueryError struct{ error }
+
+func (e *InvalidQueryError) Unwrap() error { return e.error }
+
 func (s *SQLParser) UsedTables(sql, dialect string) ([]string, error) {
 	err := s.Start()
 	if err != nil {
@@ -136,7 +141,14 @@ func (s *SQLParser) UsedTables(sql, dialect string) ([]string, error) {
 	var tables tablesResponse
 	var sendErr, decodeErr error
 	if validUTF8(sql, dialect) {
-		decodeErr = s.callDirect(&tables, func() (any, error) { return getTables(sql, dialect), nil })
+		decodeErr = s.callDirect(&tables, func() (any, error) {
+			var names []string
+			names, err = queryTables(sql, dialect)
+			return map[string]any{"tables": names}, err
+		})
+		if err != nil {
+			return nil, err
+		}
 	} else {
 		sendErr, decodeErr = s.call("get-tables", map[string]interface{}{"query": sql, "dialect": dialect}, &tables)
 	}
@@ -447,7 +459,7 @@ func getMissingDependenciesForAsset(p Parser, asset *pipeline.Asset, pl *pipelin
 
 	renderedQ, err := renderer.Render(mergeMacrosWithQuery(asset.ExecutableFile.Content, pl.Macros))
 	if err != nil {
-		return []string{}, errors.New("failed to render the query before parsing the SQL")
+		return []string{}, &InvalidQueryError{errors.Wrap(err, "failed to render the query before parsing the SQL")}
 	}
 
 	tables, err := p.UsedTables(renderedQ, dialect)
