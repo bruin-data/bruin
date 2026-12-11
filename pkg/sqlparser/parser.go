@@ -504,6 +504,9 @@ func RenderAssetQuery(renderer jinja.RendererInterface, pl *pipeline.Pipeline, a
 	if len(pl.Macros) == 0 {
 		return renderer.Render(query)
 	}
+	if r, ok := renderer.(*jinja.Renderer); ok {
+		return r.WithPipelineMacros(pl).Render(query)
+	}
 
 	var b strings.Builder
 	for _, macro := range pl.Macros {

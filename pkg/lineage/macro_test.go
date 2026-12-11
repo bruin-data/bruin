@@ -11,7 +11,7 @@ import (
 func TestColumnLineagePipelineMacro(t *testing.T) {
 	t.Parallel()
 	asset := &pipeline.Asset{Name: "result", Type: pipeline.AssetTypeBigqueryQuery, ExecutableFile: pipeline.ExecutableFile{Content: "SELECT {{ my_id() }} AS answer"}}
-	pl := &pipeline.Pipeline{Assets: []*pipeline.Asset{asset}, Macros: []pipeline.Macro{"{% macro my_id() %}42{% endmacro %}"}}
+	pl := &pipeline.Pipeline{Assets: []*pipeline.Asset{asset}, Macros: []pipeline.Macro{"{% macro my_id() %}42{% endmacro %}helper-text"}}
 	_, err := SQLParser.GetMissingDependenciesForAsset(asset, pl, jinja.NewRendererWithYesterday("test", "test"))
 	require.NoError(t, err)
 	issues := NewLineageExtractor(SQLParser).ColumnLineage(pl, asset, map[string]bool{})
