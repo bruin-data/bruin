@@ -209,7 +209,11 @@ func duckdbCustomizeParser(d *Dialect) {
 	F["QUANTILE_CONT"] = fromArgList(KPercentileCont)
 	F["QUANTILE_DISC"] = fromArgList(KPercentileDisc)
 	F["RANGE"] = duckdbBuildGenerateSeries(true)
-	F["REGEXP_EXTRACT"] = buildRegexpExtract(KRegexpExtract)
+	F["REGEXP_EXTRACT"] = func(args []*Expr, d *Dialect) *Expr {
+		e := buildRegexpExtract(KRegexpExtract)(args, d)
+		e.Meta()["empty_on_miss"] = true
+		return e
+	}
 	F["REGEXP_EXTRACT_ALL"] = buildRegexpExtract(KRegexpExtractAll)
 	F["REGEXP_MATCHES"] = fromArgList(KRegexpLike)
 	F["REGEXP_REPLACE"] = func(args []*Expr, _ *Dialect) *Expr {
