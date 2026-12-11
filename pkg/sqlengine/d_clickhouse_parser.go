@@ -165,6 +165,13 @@ func customizeClickHouseParser(d *Dialect) {
 
 	delete(s.FUNCTIONS, "TRANSFORM")
 	delete(s.FUNCTIONS, "APPROX_TOP_SUM")
+	s.FUNCTIONS["ROUND"] = func(args []*Expr, d *Dialect) *Expr {
+		// Only floating-point inputs use banker's rounding, including at a given scale.
+		if isFloatValue(seqGet(args, 0)) {
+			return roundHalfEven(args, d)
+		}
+		return FromArgList(KRound, args)
+	}
 	s.FUNCTIONS["ROUNDBANKERS"] = roundHalfEven
 	regexpExtract := func(args []*Expr, _ *Dialect) *Expr {
 		return New(

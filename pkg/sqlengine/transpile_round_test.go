@@ -28,6 +28,8 @@ func TestRoundHalfEven(t *testing.T) {
 		{"duckdb", "spark", "SELECT ROUND_EVEN(x, 1), ROUND(x, 1)", "SELECT BROUND(x, 1), ROUND(x, 1)"},
 		{"spark", "duckdb", "SELECT BROUND(x), BROUND(x, 2)", "SELECT ROUND_EVEN(x, 0), ROUND_EVEN(x, 2)"},
 		{"clickhouse", "duckdb", "SELECT roundBankers(x)", "SELECT ROUND_EVEN(x, 0)"},
+		{"clickhouse", "postgres", "SELECT round(CAST(2.5 AS Float64)), round(CAST(-2.5 AS Float32)), round(CAST(2.5 AS Decimal(4, 1)))", "SELECT ROUND(CAST(2.5 AS DOUBLE PRECISION)), ROUND(CAST(-2.5 AS REAL)), ROUND(CAST(2.5 AS DECIMAL(4, 1)))"},
+		{"clickhouse", "duckdb", "SELECT round(CAST(x AS Float64), 1), round(x)", "SELECT ROUND_EVEN(CAST(x AS DOUBLE), 1), ROUND(x)"},
 		{"snowflake", "spark", "SELECT ROUND(x, 1, 'HALF_TO_EVEN')", "SELECT BROUND(x, 1)"},
 		{"snowflake", "bigquery", "SELECT ROUND(x, 1, 'HALF_TO_EVEN')", "SELECT ROUND(x, 1, 'ROUND_HALF_EVEN')"},
 		{"bigquery", "snowflake", "SELECT ROUND(CAST(x AS NUMERIC), 1, 'ROUND_HALF_EVEN')", "SELECT ROUND(CAST(x AS DECIMAL), 1, 'HALF_TO_EVEN')"},
