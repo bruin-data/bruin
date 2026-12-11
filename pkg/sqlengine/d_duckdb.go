@@ -66,7 +66,12 @@ func duckdbBuildArrayPrepend(args []*Expr, _ *Dialect) *Expr {
 }
 
 func duckdbBuildDateDiff(args []*Expr, _ *Dialect) *Expr {
-	return New(KDateDiff, "this", seqGet(args, 2), "expression", seqGet(args, 1), "unit", seqGet(args, 0))
+	diff := New(KDateDiff, "this", seqGet(args, 2), "expression", seqGet(args, 1), "unit", seqGet(args, 0))
+	// WEEK counts complete seven-day spans, not crossed Mondays.
+	if unit := diff.Text("unit"); unit != "" && !strings.EqualFold(unit, "week") {
+		diff.Set("date_part_boundary", true)
+	}
+	return diff
 }
 
 func duckdbBuildGenerateSeries(endExclusive bool) FuncBuilder {
