@@ -3,11 +3,16 @@ package sqlengine
 import (
 	"encoding/hex"
 	"math/big"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"unicode/utf8"
 )
+
+// Keep strftime directives intact and quote literal words so T followed by HH24
+// cannot be read as Postgres's ordinal suffix TH.
+var postgresFormatParts = regexp.MustCompile(`%%|%f_three|%-?[a-zA-Z]|[a-zA-Z]+|"`)
 
 func postgresBytesHex(s string) string {
 	var b []byte
@@ -473,6 +478,26 @@ func customizePostgresGenerator(d *Dialect) {
 	T[KTimestampSub] = postgresDateAddSQL("-")
 	T[KTimeStrToTime] = func(g *Generator, e *Expr) string { return timestrtotimeSQL(g, e, false) }
 	T[KTimeToStr] = func(g *Generator, e *Expr) string {
+		if f := e.ArgE("format"); f.IsString() {
+			if original, ok := f.MetaGet("to_char_template").(string); ok {
+				return g.fn("TO_CHAR", e.This(), LiteralString(original))
+			}
+			if f.MetaGet("strftime") == true {
+				template := postgresFormatParts.ReplaceAllStringFunc(f.ThisS(), func(part string) string {
+					if part == "%%" {
+						return "%"
+					}
+					if part == `"` {
+						return `\"`
+					}
+					if part[0] != '%' {
+						return `"` + part + `"`
+					}
+					return part
+				})
+				e.Set("format", LiteralString(template))
+			}
+		}
 		return g.fn("TO_CHAR", e.Arg("this"), postgresOptStr(g.formatTime(e, nil, nil)))
 	}
 	T[KToChar] = func(g *Generator, e *Expr) string {
