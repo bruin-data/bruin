@@ -33,6 +33,8 @@ Defaults to the current directory (".") if not provided.
 
 For supported SQL assets, template rendering failures and SQL syntax errors fail validation even with `--fast --exclude-warnings`. Missing dependencies and syntax the parser cannot classify remain warnings. Use `bruin render` to inspect the rendered SQL before fixing it.
 
+For CI that checks the exit code, use plain output. With `--output json`, validation reports critical issues as `"severity": "critical"` and exits 0 if it successfully produced the report. Check the JSON for critical issues before continuing.
+
 ### Variable Schema Warnings
 
 Pipeline validation checks [custom variable schemas and values](../variables/custom.md) as warnings, including with `--fast`. Each variable is checked independently, and values from `--var` or `--variant` are checked in place of the declared defaults. These warnings do not change the exit status or block `bruin run`. Missing variable defaults remain errors, as before.
