@@ -353,6 +353,12 @@ func customizePostgresGenerator(d *Dialect) {
 
 	T := G.TRANSFORMS
 	delete(T, KCommentColumnConstraint)
+	T[KTemporaryProperty] = func(_ *Generator, e *Expr) string {
+		if e.Text("this") == "LOCAL" {
+			return "LOCAL TEMPORARY"
+		}
+		return "TEMPORARY"
+	}
 
 	T[KAnyValue] = postgresVersionedAnyvalueSQL
 	T[KDayOfWeek] = dayOfWeekSQL(true, func(g *Generator, this *Expr) string {
