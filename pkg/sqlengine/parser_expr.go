@@ -599,7 +599,11 @@ func (p *Parser) parseFactor(percentSuffix bool) *Expr {
 	this := p.parseAtTimeZone(parseMethod())
 
 	// LIMIT and TABLESAMPLE can use % as a unit rather than an operator.
-	for !(percentSuffix && p.matchNoAdvance(TK_MOD)) && chunkDMatchKey(p, p.s.FACTOR) {
+	for chunkDMatchKey(p, p.s.FACTOR) {
+		if percentSuffix && p.prev.Type == TK_MOD && (!p.curr.ok() || p.matchAnyNoAdvance(TK_OFFSET, TK_R_PAREN, TK_COMMA, TK_MOD)) {
+			p.retreat(p.index - 1)
+			break
+		}
 		klass := p.s.FACTOR[p.prev.Type]
 		comments := p.prevComments
 		expression := parseMethod()

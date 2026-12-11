@@ -1262,7 +1262,10 @@ func (p *Parser) baseParseTableSample(asModifier bool) *Expr {
 		expressions = p.parseCSV(p.parsePrimary, TK_COMMA)
 	} else {
 		expressions = nil
-		if p.matchNoAdvance(TK_NUMBER) {
+		if p.matchPairNoAdvance(TK_NUMBER, TK_MOD) {
+			// In USING SAMPLE 10% (system, 377), the parentheses specify the method.
+			num = p.parseNumber()
+		} else if p.matchNoAdvance(TK_NUMBER) {
 			num = p.parseFactor(true)
 		} else {
 			num = p.parsePrimary()
