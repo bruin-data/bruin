@@ -736,6 +736,10 @@ func tsqlParseCommitOrRollback(p *Parser) *Expr {
 func tsqlStartsStatement(p *Parser) bool {
 	// Other dialects' statement keywords (e.g. CACHE) can be transaction names.
 	switch p.curr.Type {
+	case TK_COPY:
+		return p.d.Is("synapse") && p.next.Type == TK_INTO
+	case TK_RENAME:
+		return p.d.Is("synapse") && pyUpperEq(p.next.Text, "OBJECT")
 	case TK_SELECT, TK_INSERT, TK_UPDATE, TK_DELETE, TK_MERGE, TK_WITH,
 		TK_BEGIN, TK_COMMIT, TK_ROLLBACK, TK_DECLARE, TK_SET, TK_EXECUTE, TK_COMMAND,
 		TK_CREATE, TK_ALTER, TK_DROP, TK_TRUNCATE, TK_GRANT, TK_REVOKE, TK_USE, TK_KILL:
