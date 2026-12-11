@@ -440,7 +440,7 @@ func customizePostgresGenerator(d *Dialect) {
 		if e.MetaGet("empty_on_miss") != true || g.d.Name != "postgres" {
 			return g.functionFallbackSQL(e)
 		}
-		group := e.ArgE("group")
+		group := e.ArgE("group").Unnest()
 		if !group.IsInt() || e.ArgB("parameters") {
 			panic(&UnsupportedError{Msg: "Postgres REGEXP_SUBSTR requires a numeric capture group and compatible regex flags"})
 		}
