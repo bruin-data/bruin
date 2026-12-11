@@ -124,10 +124,11 @@ func (p *LineageExtractor) ColumnLineage(foundPipeline *pipeline.Pipeline, asset
 		}
 	}
 
-	// TODO: Currently we are ignoring non user errors, we should handle them
-	lineageError, _ := p.parseLineage(foundPipeline, asset, p.TableSchemaForUpstreams(foundPipeline, asset))
+	lineageError, err := p.parseLineage(foundPipeline, asset, p.TableSchemaForUpstreams(foundPipeline, asset))
 	if lineageError != nil {
 		issues.Issues = append(issues.Issues, lineageError)
+	} else if err != nil {
+		issues.Issues = append(issues.Issues, &LineageIssue{Task: asset, Description: err.Error()})
 	}
 
 	return &issues
