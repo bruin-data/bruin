@@ -12,7 +12,7 @@ import (
 
 // Keep strftime directives intact and quote literal words so T followed by HH24
 // cannot be read as Postgres's ordinal suffix TH.
-var postgresFormatParts = regexp.MustCompile(`%%|%f_three|%-?[a-zA-Z]|[a-zA-Z]+|"`)
+var postgresFormatParts = regexp.MustCompile(`%%|%f_three|%-?[a-zA-Z]|[a-zA-Z\\]+|"`)
 
 func postgresBytesHex(s string) string {
 	var b []byte
@@ -491,7 +491,7 @@ func customizePostgresGenerator(d *Dialect) {
 						return `\"`
 					}
 					if part[0] != '%' {
-						return `"` + part + `"`
+						return `"` + strings.ReplaceAll(part, `\`, `\\`) + `"`
 					}
 					return part
 				})

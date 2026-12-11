@@ -164,6 +164,11 @@ func customizeOracle(d *Dialect) {
 		return name + " TEMPORARY"
 	}
 	T[KTimeToStr] = func(g *Generator, e *Expr) string {
+		if f := e.ArgE("format"); f.IsString() {
+			if original, ok := f.MetaGet("to_char_template").(string); ok {
+				return g.fn("TO_CHAR", e.This(), LiteralString(original))
+			}
+		}
 		return g.fn("TO_CHAR", e.Arg("this"), oracleFormatTimeArg(g, e))
 	}
 	T[KToChar] = func(g *Generator, e *Expr) string { return g.functionFallbackSQL(e) }

@@ -13,6 +13,7 @@ func TestTimeFormatLiterals(t *testing.T) {
 		{"duckdb", "postgres", duck, pg},
 		{"postgres", "duckdb", pg, duck},
 		{"postgres", "postgres", pg, pg},
+		{"postgres", "oracle", pg, pg},
 	} {
 		if got := transpileOne(t, c.read, c.write, c.sql); got != c.want {
 			t.Errorf("got %s, want %s", got, c.want)
