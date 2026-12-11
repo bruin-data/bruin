@@ -3,6 +3,7 @@ package sqlparser
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -30,7 +31,7 @@ func BenchmarkColumnLineageDiamond(b *testing.B) {
 	p := newBenchParser(b)
 	schema := Schema{"t": {"x": "int", "y": "int"}}
 	for _, depth := range []int{16, 20} {
-		b.Run(fmt.Sprint(depth), func(b *testing.B) {
+		b.Run(strconv.Itoa(depth), func(b *testing.B) {
 			query := diamondQuery(depth)
 			for b.Loop() {
 				got, err := p.ColumnLineage(query, "postgres", schema)
