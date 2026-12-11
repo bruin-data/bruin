@@ -733,13 +733,18 @@ func tsqlParseCommitOrRollback(p *Parser) *Expr {
 	return p.expression(New(KCommit, "this", this, "durability", durability))
 }
 
+func tsqlStartsStatement(p *Parser) bool {
+	return p.curr.Type != TK_END && (p.s.STATEMENT_PARSERS[p.curr.Type] != nil ||
+		p.curr.Type == TK_SELECT || p.curr.Type == TK_WITH || p.matchTextSeqNoAdvance("IF") || p.matchTextSeqNoAdvance("WHILE"))
+}
+
 // tsqlParseTransaction parses BEGIN TRAN[SACTION] and a BEGIN ... END block; any other BEGIN
 // (TRY, CATCH, DISTRIBUTED TRANSACTION, a lone BEGIN) is kept as a Command.
 func tsqlParseTransaction(p *Parser) *Expr {
 	if p.matchTexts("TRAN", "TRANSACTION") {
 		// END or ELSE closes the enclosing block or IF; it is not the transaction's name.
 		var name *Expr
-		if p.curr.Type != TK_END && p.curr.Type != TK_ELSE {
+		if p.curr.Type != TK_END && p.curr.Type != TK_ELSE && !tsqlStartsStatement(p) {
 			name = p.parseIdVar(true, nil)
 		}
 		transaction := p.expression(New(KTransaction, "this", name))
