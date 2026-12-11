@@ -302,8 +302,8 @@ func customizePostgresParser(d *Dialect) {
 		if p.d.Name == "postgres" && len(items) > 1 {
 			for _, item := range items {
 				id := item.ArgE("alias")
-				if item.IsA(KColumn) {
-					id = item.This()
+				if column := item.Unnest(); column.IsA(KColumn) {
+					id = column.This()
 				}
 				if id != nil && id.ArgB("quoted") && strings.ToLower(id.Name()) != id.Name() {
 					item.Meta()["case_sensitive_output"] = true

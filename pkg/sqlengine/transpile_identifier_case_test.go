@@ -10,6 +10,7 @@ func TestPostgresCaseCollision(t *testing.T) {
 	for _, sql := range []string{
 		`SELECT id, "ID" FROM (SELECT 1 AS id, 2 AS "ID") t`,
 		`WITH t AS (SELECT 1 AS "ID", 2 AS id) SELECT * FROM t`,
+		`SELECT * FROM (SELECT a.id, (b."ID") FROM a CROSS JOIN b) t`,
 	} {
 		e, err := MustDialect("postgres").ParseOne(sql, nil)
 		if err != nil {
@@ -21,4 +22,5 @@ func TestPostgresCaseCollision(t *testing.T) {
 	}
 	transpileOne(t, "postgres", "duckdb", `SELECT a.id, b."ID" AS other FROM (SELECT 1 AS id) a CROSS JOIN (SELECT 2 AS "ID") b`)
 	transpileOne(t, "duckdb", "duckdb", `SELECT 1 AS id, 2 AS "ID"`)
+	transpileOne(t, "postgres", "duckdb", `SELECT 'id', 2 AS "ID"`)
 }
