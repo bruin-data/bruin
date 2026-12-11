@@ -494,10 +494,17 @@ func divIsIntQuotient(e *Expr) bool {
 	return e.IsA(KIntDiv) || (e.IsA(KDiv) && e.ArgB("typed") && divIsInt(e.Left()) && divIsInt(e.Right()))
 }
 
-// divIsInt reports whether e is an integer operand of division: an integer literal (also in
-// parentheses), an expression typed as an integer, or an integer quotient.
+// divIsInt infers integer operands without assuming types for unknown columns.
 func divIsInt(e *Expr) bool {
 	e = divUnparen(e)
+	switch e.kind {
+	case KCount:
+		return true
+	case KNeg:
+		return divIsInt(e.This())
+	case KAdd, KSub, KMul, KMod:
+		return divIsInt(e.Left()) && divIsInt(e.Right())
+	}
 	return e.IsInt() || genDIsTypeSet(e, DataType_INTEGER_TYPES) || divIsIntQuotient(e)
 }
 

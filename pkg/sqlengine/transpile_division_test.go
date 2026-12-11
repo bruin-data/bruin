@@ -18,6 +18,8 @@ func TestIntegerDivisionTranspile(t *testing.T) {
 		{"duckdb", "postgres", "SELECT 7 // 2", "SELECT DIV(7, 2)"},
 		{"duckdb", "mysql", "SELECT 7 // 2", "SELECT 7 DIV 2"},
 		// Division of integers in a dialect where it is integer division.
+		{"postgres", "duckdb", "SELECT COUNT(*) / 2 FROM (VALUES (1),(2),(3)) AS t(x)", "SELECT CAST(TRUNC(COUNT(*) / 2) AS BIGINT) FROM (VALUES (1), (2), (3)) AS t(x)"},
+		{"postgres", "duckdb", "SELECT (5+2) / 2, -(5*2-3) / 2, (5+2.5) / 2", "SELECT CAST(TRUNC((5 + 2) / 2) AS BIGINT), CAST(TRUNC(-(5 * 2 - 3) / 2) AS BIGINT), (5 + 2.5) / 2"},
 		{"postgres", "duckdb", "SELECT 7 / 2, -7 / 2", "SELECT CAST(TRUNC(7 / 2) AS BIGINT), CAST(TRUNC(-7 / 2) AS BIGINT)"},
 		{"postgres", "duckdb", "SELECT CAST(a AS INT) / CAST(b AS INT), CAST(a AS INT) / 2", "SELECT CAST(TRUNC(CAST(a AS INT) / CAST(b AS INT)) AS BIGINT), CAST(TRUNC(CAST(a AS INT) / 2) AS BIGINT)"},
 		{"tsql", "duckdb", "SELECT 7 / 2", "SELECT CAST(TRUNC(7 / 2) AS BIGINT)"},
