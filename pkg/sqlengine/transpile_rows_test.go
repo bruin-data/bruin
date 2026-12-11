@@ -11,7 +11,7 @@ import (
 
 // Run with uv installed: go test -tags=transpile_engines ./pkg/sqlengine -run TestTranspileRows -count=1
 // Keep multi-row examples deterministic. A successful reparse alone cannot
-// detect a different rounding overload, missing rows or NULL becoming ''.
+// detect a different rounding overload, missing rows or NULL becoming an empty string.
 func TestTranspileRows(t *testing.T) {
 	t.Parallel()
 	var input bytes.Buffer
