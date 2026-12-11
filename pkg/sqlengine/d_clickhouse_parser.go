@@ -9,6 +9,9 @@ func clickhouseBuildDatetimeFormat(kind Kind) FuncBuilder {
 		timezone := seqGet(args, 2)
 		if timezone != nil {
 			expr.Set("zone", timezone)
+			if kind == KTimeToStr {
+				expr.Meta()["clickhouse_timezone"] = true
+			}
 		}
 
 		return expr

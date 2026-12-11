@@ -225,6 +225,14 @@ func duckdbCustomizeGenerator(d *Dialect) {
 		return g.fn("EPOCH", CastExpr(e.This(), DT_TIMESTAMP, true, nil))
 	}
 	T[KTimeToStr] = func(g *Generator, e *Expr) string {
+		if zone := e.ArgE("zone"); zone != nil && e.MetaGet("clickhouse_timezone") == true {
+			instant := g.sql(e.This())
+			if !genDIsType(e.This(), DT_TIMESTAMPTZ) {
+				g.unsupported("ClickHouse source time zone is unknown; assuming UTC for formatDateTime")
+				instant = g.fn("TIMEZONE", LiteralString("UTC"), CastExpr(e.This(), DT_TIMESTAMP, true, nil))
+			}
+			return g.fn("STRFTIME", g.fn("TIMEZONE", zone, instant), duckdbOptStr(g.formatTime(e, nil, nil)))
+		}
 		return g.fn("STRFTIME", e.Arg("this"), duckdbOptStr(g.formatTime(e, nil, nil)))
 	}
 	T[KToBoolean] = duckdbToBooleanSQL
