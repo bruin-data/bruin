@@ -500,7 +500,7 @@ func divIsInt(e *Expr) bool {
 	switch e.kind {
 	case KCount:
 		return true
-	case KNeg:
+	case KNeg, KFilter, KWindow:
 		return divIsInt(e.This())
 	case KAdd, KSub, KMul, KMod:
 		return divIsInt(e.Left()) && divIsInt(e.Right())
