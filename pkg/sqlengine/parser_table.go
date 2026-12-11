@@ -1263,7 +1263,7 @@ func (p *Parser) baseParseTableSample(asModifier bool) *Expr {
 	} else {
 		expressions = nil
 		if p.matchNoAdvance(TK_NUMBER) {
-			num = p.parseFactor()
+			num = p.parseFactor(true)
 		} else {
 			num = p.parsePrimary()
 			if num == nil {

@@ -336,11 +336,9 @@ func (p *Parser) parseLimit(this *Expr, top bool, skipLimitToken bool) *Expr {
 				// consume the factor plus parse the percentage separately
 				index := p.index
 				expression = p.tryParseExpr(p.parseTerm, false)
-				if expression.IsA(KMod) {
+				if expression == nil || expression.IsA(KMod) {
 					p.retreat(index)
-					expression = p.parseFactor()
-				} else if expression == nil {
-					expression = p.parseFactor()
+					expression = p.parseFactor(true)
 				}
 			}
 		}

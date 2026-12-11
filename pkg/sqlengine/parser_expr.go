@@ -554,12 +554,12 @@ func (p *Parser) baseParseBitwise() *Expr {
 }
 
 func (p *Parser) parseTerm() *Expr {
-	this := p.parseFactor()
+	this := p.parseFactor(false)
 
 	for chunkDMatchKey(p, p.s.TERM) {
 		klass := p.s.TERM[p.prev.Type]
 		comments := p.prevComments
-		expression := p.parseFactor()
+		expression := p.parseFactor(false)
 
 		this = p.expressionC(New(klass, "this", this, "expression", expression), comments)
 
@@ -590,11 +590,12 @@ func normalizeCollate(collate *Expr) {
 // parseFactor parses left-associative FACTOR operators (*, /, DIV, ...) over parseFactorOperand
 // operands, the first with an optional AT TIME ZONE. A word operator such as DIV without an
 // operand after it is given back, since it may be an alias.
-func (p *Parser) parseFactor() *Expr {
+func (p *Parser) parseFactor(percentSuffix bool) *Expr {
 	parseMethod := p.parseFactorOperand
 	this := p.parseAtTimeZone(parseMethod())
 
-	for chunkDMatchKey(p, p.s.FACTOR) {
+	// LIMIT and TABLESAMPLE can use % as a unit rather than an operator.
+	for !(percentSuffix && p.matchNoAdvance(TK_MOD)) && chunkDMatchKey(p, p.s.FACTOR) {
 		klass := p.s.FACTOR[p.prev.Type]
 		comments := p.prevComments
 		expression := parseMethod()
