@@ -554,12 +554,16 @@ func (p *Parser) baseParseBitwise() *Expr {
 }
 
 func (p *Parser) parseTerm() *Expr {
-	this := p.parseFactor(false)
+	return p.parseTermWithPercentSuffix(false)
+}
+
+func (p *Parser) parseTermWithPercentSuffix(percentSuffix bool) *Expr {
+	this := p.parseFactor(percentSuffix)
 
 	for chunkDMatchKey(p, p.s.TERM) {
 		klass := p.s.TERM[p.prev.Type]
 		comments := p.prevComments
-		expression := p.parseFactor(false)
+		expression := p.parseFactor(percentSuffix)
 
 		this = p.expressionC(New(klass, "this", this, "expression", expression), comments)
 
