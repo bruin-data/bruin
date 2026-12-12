@@ -180,6 +180,9 @@ func customizeClickHouseParser(d *Dialect) {
 	for _, unit := range clickhouseTimestampTruncUnits {
 		s.FUNCTIONS["TOSTARTOF"+unit] = clickhouseBuildTimestampTrunc(unit)
 	}
+	// DAYOFWEEK and toDayOfWeek count Monday as 1 unless a mode says otherwise.
+	s.FUNCTIONS["DAYOFWEEK"] = clickhouseBuildDayOfWeek
+	s.FUNCTIONS["TODAYOFWEEK"] = clickhouseBuildDayOfWeek
 	for name, fn := range map[string]FuncBuilder{
 		"ANY":               fromArgList(KAnyValue),
 		"ARRAYCOMPACT":      fromArgList(KArrayCompact),
@@ -922,4 +925,32 @@ func clickhouseParseDetach(p *Parser) *Expr {
 		"permanent", permanent,
 		"sync", sync,
 	))
+}
+
+// clickhouseBuildDayOfWeek reads toDayOfWeek(d[, mode]) by its mode: 0 (the default) counts
+// Monday as 1, 1 counts Monday as 0, 2 counts Sunday as 0 and 3 counts Sunday as 1. A mode that
+// is not a literal, or a time zone argument, is kept as written.
+// https://clickhouse.com/docs/sql-reference/functions/date-time-functions#toDayOfWeek
+func clickhouseBuildDayOfWeek(args []*Expr, _ *Dialect) *Expr {
+	mode := "0"
+	if len(args) >= 2 {
+		if !args[1].IsInt() {
+			return New(KAnonymous, "this", "toDayOfWeek", "expressions", args)
+		}
+		mode = args[1].ThisS()
+	}
+	if len(args) == 0 || len(args) > 2 {
+		return New(KAnonymous, "this", "toDayOfWeek", "expressions", args)
+	}
+	switch mode {
+	case "0":
+		return New(KDayOfWeekIso, "this", args[0])
+	case "1":
+		return Paren(New(KSub, "this", New(KDayOfWeekIso, "this", args[0]), "expression", LiteralInt(1)))
+	case "2":
+		return New(KDayOfWeek, "this", args[0], "zero_based", true)
+	case "3":
+		return New(KDayOfWeek, "this", args[0])
+	}
+	return New(KAnonymous, "this", "toDayOfWeek", "expressions", args)
 }

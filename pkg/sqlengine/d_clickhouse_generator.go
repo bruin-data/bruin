@@ -521,6 +521,7 @@ func customizeClickHouseGenerator(d *Dialect) {
 		}
 		return g.fn("toDayOfWeek", e.This(), mode)
 	}
+	s.TRANSFORMS[KDayOfWeekIso] = func(g *Generator, e *Expr) string { return g.fn("toDayOfWeek", e.This()) }
 
 	// Renderers for kinds that only this dialect defines a method for
 	s.methods[KGroupConcat] = clickhouseGroupconcatSQL

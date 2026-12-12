@@ -153,17 +153,14 @@ func (n *duckDBBridge) transform(e *Expr) *Expr {
 		if out := n.normalizeExtract(e); out != nil {
 			return out
 		}
-	case e.IsA(KDayOfWeek) && e.This() != nil && dayOfWeekStartsSundayAtOne(n.src.Name):
-		return plusOne(e)
-	case e.IsA(KDayOfWeek) && e.This() != nil && n.src.Name == "clickhouse":
-		return New(KDayOfWeekIso, "this", e.This())
+	case e.IsA(KDayOfWeek) && (n.src.Name == "tsql" || n.src.Name == "fabric"):
+		// DATEPART(weekday) depends on the session's DATEFIRST setting.
+		if n.strict {
+			n.fail("unsupported expression: %s DATEPART(week/weekday) depends on DATEFIRST (Sunday by default) and cannot be faithfully represented in DuckDB", n.src.Name)
+		}
 	case e.IsA(KAnonymous) && weekdayStartsMondayAtZero(n.src.Name) && pyUpper(e.Name()) == "WEEKDAY" && len(e.Expressions()) == 1:
 		isoDow := New(KDayOfWeekIso, "this", New(KTsOrDsToDate, "this", e.Expressions()[0]))
 		return New(KParen, "this", New(KSub, "this", isoDow, "expression", LiteralInt(1)))
-	case e.IsA(KAnonymous) && isSparkFamily(n.src.Name) &&
-		(pyUpper(e.Name()) == "DATE_PART" || pyUpper(e.Name()) == "DATEPART") &&
-		len(e.Expressions()) == 2 && e.Expressions()[0].IsString() && isSparkDayOfWeekField(pyUpper(e.Expressions()[0].Name())):
-		return plusOne(e)
 	case e.IsA(KWeek) && e.This() != nil && isMySQLFamily(n.src.Name):
 		if mode := e.ArgE("mode"); mode != nil && mode.IsInt() && mode.ThisS() == "3" {
 			e.Set("mode", nil)
@@ -302,14 +299,26 @@ func (n *duckDBBridge) normalizeDiv(e *Expr) *Expr {
 }
 
 func (n *duckDBBridge) normalizeBigQueryDateTrunc(e *Expr) *Expr {
+	// The parser reads WEEK as WEEK(SUNDAY); older forms keep a bare WEEK.
 	unit := e.ArgE("unit")
-	if unit == nil || !unit.IsA(KVar, KLiteral) || pyUpper(unit.Name()) != "WEEK" {
+	day := ""
+	switch {
+	case unit == nil:
+		return nil
+	case unit.IsA(KVar, KLiteral) && pyUpper(unit.Name()) == "WEEK":
+		day = "SUNDAY"
+	case unit.IsA(KWeekStart) && unit.This() != nil:
+		day = pyUpper(unit.This().Name())
+	default:
 		return nil
 	}
 	if zone := e.ArgE("zone"); zone != nil {
 		localTS := New(KAtTimeZone, "this", e.This().Copy(), "zone", zone.Copy())
-		truncLocal := New(KDateTrunc, "this", localTS, "unit", New(KWeekStart, "this", VarExpr("SUNDAY")))
+		truncLocal := New(KDateTrunc, "this", localTS, "unit", New(KWeekStart, "this", VarExpr(day)))
 		return New(KAtTimeZone, "this", truncLocal, "zone", zone.Copy())
+	}
+	if day != "SUNDAY" {
+		return nil
 	}
 	if exprDType(e.This()) == DT_DATE {
 		e.Set("unit", New(KWeekStart, "this", VarExpr("SUNDAY")))
@@ -351,18 +360,12 @@ func (n *duckDBBridge) normalizeExtract(e *Expr) *Expr {
 	switch n.src.Name {
 	case "bigquery":
 		switch {
-		case unit == "DAYOFWEEK":
-			return plusOne(e)
 		case unit == "ISOWEEK":
 			e.Set("this", VarExpr("WEEK"))
 		case unit == "WEEK" || unitExpr.IsA(KWeekStart):
 			if n.strict {
 				n.fail("unsupported expression: BigQuery EXTRACT(WEEK) numbers weeks differently from DuckDB's ISO week; use EXTRACT(ISOWEEK) instead")
 			}
-		}
-	case "spark", "spark2", "databricks", "hive":
-		if unit == "DOW" || unit == "DAYOFWEEK" {
-			return plusOne(e)
 		}
 	case "mysql", "doris", "starrocks":
 		if unit == "WEEK" && n.strict {
