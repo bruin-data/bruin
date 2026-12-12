@@ -177,6 +177,12 @@ func customizePostgresParser(d *Dialect) {
 	}
 
 	delete(P.PROPERTY_PARSERS, "INPUT")
+	P.h.parseProperty = func(p *Parser) any {
+		if p.matchTextSeq("LOCAL", "TEMP") || p.matchTextSeq("LOCAL", "TEMPORARY") {
+			return p.expression(New(KTemporaryProperty, "this", "LOCAL"))
+		}
+		return p.baseParseProperty()
+	}
 	P.PROPERTY_PARSERS["SET"] = noKwargsE(func(p *Parser) *Expr {
 		return p.expression(New(KSetConfigProperty, "this", p.parseSet(false, false)))
 	})
