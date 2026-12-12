@@ -242,7 +242,25 @@ func customizePostgresParser(d *Dialect) {
 		return e
 	}
 	P.FUNCTIONS["REGEXP_REPLACE"] = postgresBuildRegexpReplace
-	P.FUNCTIONS["TO_CHAR"] = buildFormattedTime(KTimeToStr, "", nil)
+	P.FUNCTIONS["TO_CHAR"] = func(args []*Expr, d *Dialect) *Expr {
+		f := seqGet(args, 1)
+		if !f.IsString() || !strings.Contains(f.ThisS(), `"`) {
+			return buildFormattedTime(KTimeToStr, "", nil)(args, d)
+		}
+		// Quoted text is literal even when it spells a field like YYYY.
+		var b strings.Builder
+		for i, part := range strings.Split(f.ThisS(), `"`) {
+			if i%2 == 0 {
+				mapped, _ := formatTime(part, d.S.TIME_MAPPING, d.timeTrie)
+				b.WriteString(mapped)
+			} else {
+				b.WriteString(strings.ReplaceAll(part, "%", "%%"))
+			}
+		}
+		format := LiteralString(b.String())
+		format.Meta()["to_char_template"] = f.ThisS()
+		return New(KTimeToStr, "this", seqGet(args, 0), "format", format)
+	}
 	P.FUNCTIONS["TO_DATE"] = buildFormattedTime(KStrToDate, "", nil)
 	P.FUNCTIONS["TO_TIMESTAMP"] = postgresBuildToTimestamp
 	P.FUNCTIONS["UNNEST"] = fromArgList(KExplode)

@@ -234,7 +234,13 @@ func duckdbCustomizeParser(d *Dialect) {
 	F["SHA256"] = func(args []*Expr, _ *Dialect) *Expr {
 		return New(KSHA2, "this", seqGet(args, 0), "length", LiteralInt(256))
 	}
-	F["STRFTIME"] = buildFormattedTime(KTimeToStr, "", nil)
+	F["STRFTIME"] = func(args []*Expr, d *Dialect) *Expr {
+		e := buildFormattedTime(KTimeToStr, "", nil)(args, d)
+		if f := e.ArgE("format"); f.IsString() {
+			f.Meta()["strftime"] = true
+		}
+		return e
+	}
 	F["STRING_SPLIT"] = fromArgList(KSplit)
 	F["STRING_SPLIT_REGEX"] = fromArgList(KRegexpSplit)
 	F["STRING_TO_ARRAY"] = fromArgList(KSplit)

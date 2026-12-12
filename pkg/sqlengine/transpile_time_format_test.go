@@ -5,6 +5,24 @@ import (
 	"testing"
 )
 
+func TestTimeFormatLiterals(t *testing.T) {
+	t.Parallel()
+	pg := `SELECT TO_CHAR(ts, 'YYYY-MM-DD"T"HH24:MI:SS "YYYY"')`
+	duck := `SELECT STRFTIME(ts, '%Y-%m-%dT%H:%M:%S YYYY')`
+	for _, c := range []struct{ read, write, sql, want string }{
+		{"duckdb", "postgres", duck, pg},
+		{"postgres", "duckdb", pg, duck},
+		{"postgres", "postgres", pg, pg},
+		{"postgres", "oracle", pg, pg},
+		{"postgres", "oracle", `SELECT TO_CHAR(ts, 'SS.MS "MS"')`, `SELECT TO_CHAR(ts, 'SS.FF3 "MS"')`},
+		{"postgres", "oracle", `SELECT TO_CHAR(ts, 'WW SS.MS "week"')`, `SELECT TO_CHAR(ts, 'WW SS.FF3 "week"')`},
+	} {
+		if got := transpileOne(t, c.read, c.write, c.sql); got != c.want {
+			t.Errorf("got %s, want %s", got, c.want)
+		}
+	}
+}
+
 // TestClickHouseTimeFormatTranspile checks ClickHouse's own format codes: %i is the minute, %M the
 // month name and %W the weekday name, where strftime uses %M, %B and %A.
 func TestClickHouseTimeFormatTranspile(t *testing.T) {
