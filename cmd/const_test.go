@@ -541,3 +541,54 @@ func TestPythonImageMutatorRejectsUnknownImages(t *testing.T) {
 		require.Error(t, err, image)
 	}
 }
+
+func TestRenderAssetParamsMutatorRendersAthenaConfig(t *testing.T) {
+	t.Parallel()
+	sharedBuckets := []string{"{{ var.bucket_col }}"}
+	sharedProps := map[string]string{"vacuum_max_snapshot_age_seconds": "{{ var.max_age }}"}
+	asset := &pipeline.Asset{
+		Name:            "analytics.orders",
+		Type:            pipeline.AssetTypeAthenaQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable},
+		Athena: pipeline.AthenaConfig{
+			Location:         "s3://bucket/{{ var.env }}/orders",
+			TableType:        "{{ var.table_type }}",
+			Format:           "{{ var.format }}",
+			WriteCompression: "{{ var.codec }}",
+			Workgroup:        "{{ var.env }}_wg",
+			BucketedBy:       sharedBuckets,
+			TableProperties:  sharedProps,
+		},
+	}
+	p := &pipeline.Pipeline{
+		Name: "pipe",
+		Variables: pipeline.Variables{
+			"env":        map[string]any{"type": "string", "default": "prod"},
+			"table_type": map[string]any{"type": "string", "default": "hive"},
+			"format":     map[string]any{"type": "string", "default": "orc"},
+			"codec":      map[string]any{"type": "string", "default": "zstd"},
+			"bucket_col": map[string]any{"type": "string", "default": "user_id"},
+			"max_age":    map[string]any{"type": "string", "default": "86400"},
+		},
+	}
+
+	mutator := renderAssetParamsMutator(jinja.NewRenderer(jinja.Context{}))
+	runDate := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	ctx := context.WithValue(t.Context(), pipeline.RunConfigStartDate, runDate)
+	ctx = context.WithValue(ctx, pipeline.RunConfigEndDate, runDate)
+	ctx = context.WithValue(ctx, pipeline.RunConfigExecutionDate, runDate)
+	ctx = context.WithValue(ctx, pipeline.RunConfigRunID, "test-run-id")
+	_, err := mutator(ctx, asset, p)
+	require.NoError(t, err)
+
+	a := asset.Athena
+	assert.Equal(t, "s3://bucket/prod/orders", a.Location)
+	assert.Equal(t, "hive", a.TableType)
+	assert.Equal(t, "orc", a.Format)
+	assert.Equal(t, "zstd", a.WriteCompression)
+	assert.Equal(t, "prod_wg", a.Workgroup)
+	assert.Equal(t, []string{"user_id"}, a.BucketedBy)
+	assert.Equal(t, map[string]string{"vacuum_max_snapshot_age_seconds": "86400"}, a.TableProperties)
+	assert.Equal(t, []string{"{{ var.bucket_col }}"}, sharedBuckets, "shared bucket slices must not be mutated")
+	assert.Equal(t, map[string]string{"vacuum_max_snapshot_age_seconds": "{{ var.max_age }}"}, sharedProps, "shared property maps must not be mutated")
+}

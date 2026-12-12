@@ -18,9 +18,10 @@ import (
 )
 
 type DB struct {
-	conn   *sqlx.DB
-	config *Config
-	mutex  sync.Mutex
+	conn      *sqlx.DB
+	config    *Config
+	mutex     sync.Mutex
+	wgClients map[string]*DB
 }
 
 func NewDB(c *Config) *DB {
@@ -28,6 +29,27 @@ func NewDB(c *Config) *DB {
 		config: c,
 		mutex:  sync.Mutex{},
 	}
+}
+
+// ForWorkgroup returns a cached DB bound to the given Athena workgroup, cloning the base config.
+func (db *DB) ForWorkgroup(workgroup string) Client {
+	wg := strings.TrimSpace(workgroup)
+	if wg == "" || (db.config != nil && db.config.Workgroup == wg) {
+		return db
+	}
+	db.mutex.Lock()
+	defer db.mutex.Unlock()
+	if db.wgClients == nil {
+		db.wgClients = make(map[string]*DB)
+	}
+	if existing, ok := db.wgClients[wg]; ok {
+		return existing
+	}
+	cfgCopy := *db.config
+	cfgCopy.Workgroup = wg
+	cloned := NewDB(&cfgCopy)
+	db.wgClients[wg] = cloned
+	return cloned
 }
 
 func (db *DB) GetResultsLocation() string {

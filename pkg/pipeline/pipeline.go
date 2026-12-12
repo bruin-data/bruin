@@ -1393,16 +1393,31 @@ func (s SnowflakeConfig) IsZero() bool {
 }
 
 type AthenaConfig struct {
-	Location string `json:"location"`
+	Location         string            `json:"location,omitempty" yaml:"location,omitempty" mapstructure:"location"`
+	TableType        string            `json:"table_type,omitempty" yaml:"table_type,omitempty" mapstructure:"table_type"`
+	Format           string            `json:"format,omitempty" yaml:"format,omitempty" mapstructure:"format"`
+	WriteCompression string            `json:"write_compression,omitempty" yaml:"write_compression,omitempty" mapstructure:"write_compression"`
+	BucketedBy       []string          `json:"bucketed_by,omitempty" yaml:"bucketed_by,omitempty" mapstructure:"bucketed_by"`
+	BucketCount      int               `json:"bucket_count,omitempty" yaml:"bucket_count,omitempty" mapstructure:"bucket_count"`
+	TableProperties  map[string]string `json:"table_properties,omitempty" yaml:"table_properties,omitempty" mapstructure:"table_properties"`
+	Workgroup        string            `json:"workgroup,omitempty" yaml:"workgroup,omitempty" mapstructure:"workgroup"`
+	Optimize         *bool             `json:"optimize,omitempty" yaml:"optimize,omitempty" mapstructure:"optimize"`
+	Vacuum           *bool             `json:"vacuum,omitempty" yaml:"vacuum,omitempty" mapstructure:"vacuum"`
 }
 
 func (s AthenaConfig) MarshalJSON() ([]byte, error) {
-	if s.Location == "" {
+	if s.IsZero() {
 		return []byte("null"), nil
 	}
 
 	type Alias AthenaConfig
 	return json.Marshal(Alias(s))
+}
+
+func (s AthenaConfig) IsZero() bool {
+	return s.Location == "" && s.TableType == "" && s.Format == "" && s.WriteCompression == "" &&
+		len(s.BucketedBy) == 0 && s.BucketCount == 0 &&
+		len(s.TableProperties) == 0 && s.Workgroup == "" && s.Optimize == nil && s.Vacuum == nil
 }
 
 type BigQueryConfig struct {
@@ -3919,9 +3934,7 @@ func (b *Builder) SetupDefaultsFromPipeline(ctx context.Context, asset *Asset, f
 		asset.Hooks.Post = append([]Hook(nil), defaults.Hooks.Post...)
 	}
 	mergeSnowflakeDefaults(&asset.Snowflake, defaults.Snowflake)
-	if asset.Athena.Location == "" {
-		asset.Athena.Location = defaults.Athena.Location
-	}
+	mergeAthenaDefaults(&asset.Athena, defaults.Athena, asset.Materialization.Type != MaterializationTypeView)
 	mergeBigQueryDefaults(&asset.BigQuery, defaults.BigQuery)
 	if asset.Type == AssetTypeDatabricksQuery {
 		mergeDatabricksDefaults(asset, defaults.Databricks)
@@ -4021,6 +4034,34 @@ func mergeSnowflakeDefaults(target *SnowflakeConfig, defaults SnowflakeConfig) {
 	applyStringDefault(&target.RowAccessPolicy, defaults.RowAccessPolicy)
 	mergeStringMapDefaults(&target.Tags, defaults.Tags)
 	mergeStringSliceMapDefaults(&target.Grants, defaults.Grants)
+}
+
+// mergeAthenaDefaults applies pipeline-level Athena defaults. Location and workgroup apply to every
+// asset; table storage options only apply when includeTableOptions is set, since views reject them.
+func mergeAthenaDefaults(target *AthenaConfig, defaults AthenaConfig, includeTableOptions bool) {
+	applyStringDefault(&target.Location, defaults.Location)
+	applyStringDefault(&target.Workgroup, defaults.Workgroup)
+	if !includeTableOptions {
+		return
+	}
+	applyStringDefault(&target.TableType, defaults.TableType)
+	applyStringDefault(&target.Format, defaults.Format)
+	applyStringDefault(&target.WriteCompression, defaults.WriteCompression)
+	if len(target.BucketedBy) == 0 && len(defaults.BucketedBy) > 0 {
+		target.BucketedBy = append([]string(nil), defaults.BucketedBy...)
+	}
+	if target.BucketCount == 0 {
+		target.BucketCount = defaults.BucketCount
+	}
+	if target.Optimize == nil && defaults.Optimize != nil {
+		value := *defaults.Optimize
+		target.Optimize = &value
+	}
+	if target.Vacuum == nil && defaults.Vacuum != nil {
+		value := *defaults.Vacuum
+		target.Vacuum = &value
+	}
+	mergeStringMapDefaults(&target.TableProperties, defaults.TableProperties)
 }
 
 func mergeBigQueryDefaults(target *BigQueryConfig, defaults BigQueryConfig) {

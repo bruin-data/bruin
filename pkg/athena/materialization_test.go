@@ -846,7 +846,7 @@ func TestBuildSCD2ByColumnFullRefreshQuery(t *testing.T) {
 			fullRefresh: true,
 			query:       "SELECT id, name, price from source_table",
 			want: []string{
-				"CREATE TABLE __bruin_tmp_abcefghi WITH (table_type='ICEBERG', is_external=false, location='s3://bucket/__bruin_tmp_abcefghi', partitioning = ARRAY['category, id']) AS\n" +
+				"CREATE TABLE __bruin_tmp_abcefghi WITH (table_type='ICEBERG', is_external=false, location='s3://bucket/__bruin_tmp_abcefghi', partitioning = ARRAY['category', 'id']) AS\n" +
 					"SELECT src.id, src.name, src.price,\n" +
 					"CURRENT_TIMESTAMP AS _valid_from,\n" +
 					"with_timezone(TIMESTAMP '9999-12-31 23:59:59', 'UTC') AS _valid_until,\n" +
@@ -1304,7 +1304,7 @@ func TestBuildSCD2ByTimeFullRefreshQuery(t *testing.T) {
 			fullRefresh: true,
 			query:       "SELECT id, event_name, ts from source_table",
 			want: []string{
-				"CREATE TABLE __bruin_tmp_abcefghi WITH (table_type='ICEBERG', is_external=false, location='s3://bucket/__bruin_tmp_abcefghi', partitioning = ARRAY['category, id']) AS\n" +
+				"CREATE TABLE __bruin_tmp_abcefghi WITH (table_type='ICEBERG', is_external=false, location='s3://bucket/__bruin_tmp_abcefghi', partitioning = ARRAY['category', 'id']) AS\n" +
 					"SELECT src.id, src.event_name, src.ts,\n" +
 					"with_timezone(CAST(src.ts AS TIMESTAMP), 'UTC') AS _valid_from,\n" +
 					"with_timezone(TIMESTAMP '9999-12-31 23:59:59', 'UTC') AS _valid_until,\n" +
