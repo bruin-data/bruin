@@ -326,6 +326,10 @@ func (n *duckDBBridge) divisor(div, r *Expr) *Expr {
 		return r
 	}
 	isZero := New(KEQ, "this", r.Copy(), "expression", LiteralInt(0))
+	// A NULL dividend divides to NULL before the zero divisor is noticed.
+	if l := div.Left(); l != nil && !isNumberLiteral(l) {
+		isZero = AndExpr(isZero, New(KNot, "this", New(KIs, "this", l.Copy(), "expression", Null())))
+	}
 	fail := duckdbFunc("ERROR", LiteralString("division by zero"))
 	return typedLike(New(KCase, "ifs", []*Expr{New(KIf, "this", isZero, "true", fail)}, "default", r), r)
 }
@@ -582,10 +586,13 @@ func (n *duckDBBridge) projectUnnestStructs(sel *Expr, structs map[string]unnest
 		case proj.IsA(KColumn) && proj.This().IsA(KStar) && proj.Text("db") == "":
 			table := pyLower(proj.Text("table"))
 			if st, ok := structs[table]; ok && !sourceNames[table] {
-				star := New(KStar, "except_", []*Expr{
+				// Keep the star's own EXCEPT and REPLACE, adding the internal columns.
+				star := proj.This().Copy()
+				star.Set("except_", append(
+					star.ArgL("except_"),
 					New(KColumn, "this", ToIdentifier(st.hidden, nil), "table", ToIdentifier(st.table, nil)),
 					New(KColumn, "this", ToIdentifier(st.offset, nil), "table", ToIdentifier(st.table, nil)),
-				})
+				))
 				projs[i] = New(KColumn, "this", star, "table", ToIdentifier(st.table, nil))
 			} else if !ok {
 				for _, st := range structs {
@@ -728,6 +735,13 @@ func unwrapDistinct(e *Expr) *Expr {
 		return e.Expressions()[0]
 	}
 	return e
+}
+
+func isNumberLiteral(e *Expr) bool {
+	for e != nil && e.IsA(KParen, KNeg) {
+		e = e.This()
+	}
+	return e != nil && e.IsNumber()
 }
 
 func isNonZeroNumberLiteral(e *Expr) bool {

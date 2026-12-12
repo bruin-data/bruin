@@ -177,6 +177,18 @@ func TestBuildDuckDBQuery_DialectSemantics(t *testing.T) {
 			want:    []map[string]interface{}{{"a": 1, "b": 2, "o": 0}, {"a": 3, "b": 4, "o": 1}},
 		},
 		{
+			name:    "bigquery struct star over unnest with offset keeps except and replace",
+			dialect: "bigquery",
+			sql:     "SELECT s.* EXCEPT (b), o FROM UNNEST([STRUCT(1 AS a, 2 AS b, 3 AS c)]) AS s WITH OFFSET AS o",
+			want:    []map[string]interface{}{{"a": 1, "c": 3, "o": 0}},
+		},
+		{
+			name:    "bigquery struct star replace over unnest with offset",
+			dialect: "bigquery",
+			sql:     "SELECT s.* REPLACE (s.a * 10 AS a) FROM UNNEST([STRUCT(1 AS a, 2 AS b)]) AS s WITH OFFSET AS o",
+			want:    []map[string]interface{}{{"a": 10, "b": 2}},
+		},
+		{
 			name:    "snowflake array subscript shifted and object subscript preserved",
 			dialect: "snowflake",
 			sql:     "WITH s AS (SELECT id, i, ARRAY_CONSTRUCT(10, 20, 30) AS arr, OBJECT_CONSTRUCT('k', 'v') AS o FROM db.items) SELECT id, arr[i] AS a, arr[0] AS lit, o['k'] AS ok FROM s ORDER BY id",
@@ -282,4 +294,8 @@ func TestBuildDuckDBQuery_DivisionByZeroFailsLikeTheSource(t *testing.T) {
 	rows, err := run("mysql", "WITH t AS (SELECT 1 AS a, 0 AS b) SELECT a / b AS q FROM t")
 	require.NoError(t, err)
 	require.Equal(t, [][]interface{}{{nil}}, rows)
+
+	rows, err = run("postgres", "WITH t AS (SELECT CAST(NULL AS INTEGER) AS a, 0 AS b) SELECT a / b AS q, a % b AS m FROM t")
+	require.NoError(t, err)
+	require.Equal(t, [][]interface{}{{nil, nil}}, rows)
 }
