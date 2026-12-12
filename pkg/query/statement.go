@@ -8,12 +8,15 @@ import (
 
 func IsLikelyResultQuery(sql string) bool {
 	sql = StripLeadingSQLComments(sql)
-	upperSQL := strings.ToUpper(sql)
-	switch FirstSQLKeyword(sql) {
-	case "SELECT", "WITH", "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "PRAGMA":
+	trimmed := sql
+	for strings.HasPrefix(trimmed, "(") {
+		trimmed = StripLeadingSQLComments(trimmed[1:])
+	}
+	switch FirstSQLKeyword(trimmed) {
+	case "SELECT", "WITH", "VALUES", "TABLE", "FROM", "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "PRAGMA":
 		return true
 	default:
-		return containsSQLKeyword(upperSQL, "RETURNING")
+		return containsSQLKeyword(strings.ToUpper(sql), "RETURNING")
 	}
 }
 

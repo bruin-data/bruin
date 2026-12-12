@@ -1261,6 +1261,24 @@ type CustomCheck struct {
 	Notifications *Notifications  `json:"notifications,omitempty" yaml:"notifications,omitempty" mapstructure:"notifications"`
 }
 
+const (
+	UnitTestEngineWarehouse = "warehouse"
+	UnitTestEngineDuckDB    = "duckdb"
+)
+
+// ParseUnitTestEngine validates and normalizes a unit test engine name.
+// An empty value defaults to UnitTestEngineWarehouse.
+func ParseUnitTestEngine(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", UnitTestEngineWarehouse:
+		return UnitTestEngineWarehouse, nil
+	case UnitTestEngineDuckDB:
+		return UnitTestEngineDuckDB, nil
+	default:
+		return "", fmt.Errorf("invalid unit test engine %q (must be %q or %q)", raw, UnitTestEngineWarehouse, UnitTestEngineDuckDB)
+	}
+}
+
 // UnitTest pins an asset's transformation logic by running it against mocked
 // input rows and asserting the produced output, independent of production data.
 // Unlike quality checks (which validate real data after a run), a unit test
@@ -1269,6 +1287,7 @@ type CustomCheck struct {
 type UnitTest struct {
 	Name          string                 `json:"name" yaml:"name" mapstructure:"name"`
 	Description   string                 `json:"description,omitempty" yaml:"description,omitempty" mapstructure:"description"`
+	Engine        string                 `json:"engine,omitempty" yaml:"engine,omitempty" mapstructure:"engine"`
 	Inputs        []UnitTestInput        `json:"inputs,omitempty" yaml:"inputs,omitempty" mapstructure:"inputs"`
 	Fixtures      []string               `json:"fixtures,omitempty" yaml:"fixtures,omitempty" mapstructure:"fixtures"`
 	Variables     map[string]interface{} `json:"variables,omitempty" yaml:"variables,omitempty" mapstructure:"variables"`

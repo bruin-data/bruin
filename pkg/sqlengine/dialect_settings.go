@@ -684,7 +684,7 @@ func dialectSettings_doris() *DialectSettings {
 		IDENTIFIER_END:                                "`",
 		IDENTIFIER_ESCAPED_SEQUENCES:                  nil,
 		IDENTIFIER_START:                              "`",
-		INDEX_OFFSET:                                  0,
+		INDEX_OFFSET:                                  1,
 		INITCAP_DEFAULT_DELIMITER_CHARS:               " \t\n\r\x0c\x0b!\"#$%&'()*+,\\-./:;<=>?@\\[\\]^_`{|}~",
 		INITCAP_SUPPORTS_CUSTOM_DELIMITERS:            false,
 		INTERSECT_BINDS_TIGHTER_THAN_UNION_AND_EXCEPT: true,

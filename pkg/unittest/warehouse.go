@@ -1,7 +1,7 @@
-// Package unittest builds the SQL that runs a Bruin unit test on the asset's
-// configured connection. The tables the asset reads are replaced by inline
-// fixture CTEs, so the test runs as a single read-only SELECT that issues no
-// DDL and leaves no artifacts on the target.
+// Package unittest builds the SQL that runs a Bruin unit test against either
+// the asset's configured warehouse connection or a local in-memory DuckDB
+// instance. The tables the asset reads are replaced by inline fixture CTEs so
+// the test runs as a single read-only SELECT with no DDL and no artifacts.
 package unittest
 
 import (
@@ -15,10 +15,11 @@ import (
 	"time"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlengine"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
-// Rewriter is the subset of the SQL parser the warehouse builder needs.
+// Rewriter is the subset of the SQL parser the unit-test query builders need.
 // *sqlparser.SQLParser satisfies it.
 type Rewriter interface {
 	ExtractSelect(sql string, dialect string) (string, error)
@@ -27,6 +28,8 @@ type Rewriter interface {
 	PrependCTEs(sql string, dialect string, ctes []sqlparser.CTE) (string, error)
 	SelectFromCTE(sql string, dialect string, cteName string) (string, error)
 	FreezeTime(sql string, dialect string, executionTime string) (string, error)
+	FreezeTimeForDuckDB(sql string, executionTime string) (string, error)
+	TranspileStrict(sql string, sourceDialect string, targetDialect string) (string, error)
 }
 
 // fixtureCTE is the CTE that replaces one table the query reads: ref is the
@@ -40,34 +43,75 @@ type fixtureCTE struct {
 // BuildWarehouseQuery rewrites an asset's rendered SQL into a single read-only
 // SELECT that reads from inline fixture CTEs instead of real tables, so a unit
 // test can run on the configured warehouse with no DDL and no artifacts.
-//
-// Every table the query reads must be accounted for, or it would hit real data:
-// a mocked input becomes a fixture CTE built from its rows; an unmocked read
-// whose asset declares columns becomes an empty (zero-row) typed CTE; an
-// unmocked read with no declared columns is an error.
-//
-// To assert an intermediate CTE instead of the final output, derive its query
-// from this result with Rewriter.SelectFromCTE (WITH … SELECT * FROM <cte>) —
-// the fixtures are already injected, so it needs no separate build.
 func BuildWarehouseQuery(p Rewriter, dialect, renderedSQL string, test pipeline.UnitTest, schemas map[string][]pipeline.Column) (string, error) {
 	injected, err := buildInjected(p, dialect, renderedSQL, test, schemas)
 	if err != nil {
 		return "", err
 	}
-	return freezeIfRequested(p, dialect, injected, test)
-}
-
-// freezeIfRequested pins CURRENT_TIMESTAMP/DATE/TIME to the test's
-// execution_time when set, so a time-dependent assertion is deterministic.
-func freezeIfRequested(p Rewriter, dialect, sql string, test pipeline.UnitTest) (string, error) {
 	if test.ExecutionTime == "" {
-		return sql, nil
+		return injected, nil
 	}
-	frozen, err := p.FreezeTime(sql, dialect, test.ExecutionTime)
+	frozen, err := p.FreezeTime(injected, dialect, test.ExecutionTime)
 	if err != nil {
 		return "", fmt.Errorf("failed to freeze execution_time: %w", err)
 	}
 	return frozen, nil
+}
+
+// BuildDuckDBQuery rewrites an asset's rendered SQL (written in its source
+// dialect) into a single read-only DuckDB SELECT with inline fixture CTEs so
+// the unit test runs locally in DuckDB with no warehouse connection.
+func BuildDuckDBQuery(p Rewriter, dialect, renderedSQL string, test pipeline.UnitTest, schemas map[string][]pipeline.Column) (string, error) {
+	injected, err := buildInjected(p, dialect, renderedSQL, test, schemas)
+	if err != nil {
+		return "", err
+	}
+	if !strings.EqualFold(strings.TrimSpace(dialect), "duckdb") {
+		injected, err = p.TranspileStrict(injected, dialect, "duckdb")
+		if err != nil {
+			return "", fmt.Errorf("failed to transpile %s query to duckdb: %w", dialect, err)
+		}
+	}
+	if test.ExecutionTime == "" {
+		return injected, nil
+	}
+	execTime := test.ExecutionTime
+	if t, ok := ParseExecutionTimeUTC(execTime); ok {
+		execTime = t.Format("2006-01-02 15:04:05.999999")
+	}
+	frozen, err := p.FreezeTimeForDuckDB(injected, execTime)
+	if err != nil {
+		return "", fmt.Errorf("failed to freeze execution_time: %w", err)
+	}
+	return frozen, nil
+}
+
+// ParseExecutionTimeUTC parses a unit test execution_time string and returns it
+// normalized to UTC, so Jinja macros and frozen SQL clock functions share the
+// exact same UTC instant and calendar date.
+func ParseExecutionTimeUTC(raw string) (time.Time, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02T15:04Z07:00",
+		"2006-01-02 15:04:05.999999999Z07:00",
+		"2006-01-02 15:04:05Z07:00",
+		"2006-01-02 15:04Z07:00",
+		"2006-01-02T15:04:05.999999999",
+		"2006-01-02T15:04:05",
+		"2006-01-02 15:04:05.999999999",
+		"2006-01-02 15:04:05",
+		"2006-01-02",
+	} {
+		if t, err := time.Parse(layout, trimmed); err == nil {
+			return t.UTC(), true
+		}
+	}
+	return time.Time{}, false
 }
 
 // buildInjected produces the single read-only SELECT that reads from inline
@@ -120,7 +164,7 @@ func buildInjected(p Rewriter, dialect, renderedSQL string, test pipeline.UnitTe
 		}
 		cols, ok := normalizedSchemas[key]
 		if !ok {
-			return "", fmt.Errorf("the query reads %q which is not mocked and declares no columns; connection mode must substitute every read, so mock it in the test or add columns: to its asset", t)
+			return "", fmt.Errorf("the query reads %q which is not mocked and declares no columns; unit tests must substitute every read, so mock it in the test or add columns: to its asset", t)
 		}
 		body, err := emptySelect(cols)
 		if err != nil {
@@ -156,22 +200,26 @@ func buildInjected(p Rewriter, dialect, renderedSQL string, test pipeline.UnitTe
 	return p.PrependCTEs(rewritten, dialect, ctes)
 }
 
-// fixtureSelect builds the CTE body for a mocked input: each row is a SELECT and
-// they are combined with UNION ALL. The first SELECT carries the column names
-// (and, for declared columns, a CAST that pins the type rather than letting the
-// database infer it); a UNION ALL takes its column names and types from that
-// first branch, so later rows are positional. This portable shape avoids the
+// fixtureSelect builds the CTE body for a mocked input, written in the asset's
+// source dialect: each row is a SELECT and they are combined with UNION ALL. The
+// first SELECT carries the column names; a UNION ALL takes its column names from
+// that first branch, so later rows are positional. Declared columns are wrapped
+// in a CAST on every row, because DuckDB's UNION ALL widens mixed branch types
+// (such as DATE and VARCHAR) to VARCHAR. This shape avoids the
 // `VALUES … AS t(cols)` table-alias form, which BigQuery rejects.
 //
-// BigQuery cannot CAST a string to JSON and does not coerce string literals to
-// JSON across a UNION ALL, so declared JSON columns are built with PARSE_JSON
-// on every row there.
+// BigQuery cannot CAST a string to JSON, so declared JSON columns are built
+// with PARSE_JSON on every row there.
 func fixtureSelect(input pipeline.UnitTestInput, schema []pipeline.Column, dialect string) (string, error) {
 	if len(input.Rows) == 0 {
 		return "", fmt.Errorf("input %q has no rows", input.Asset)
 	}
 	cols := collectColumns(input.Rows)
 	declared := declaredTypes(schema)
+	preserveTZ := make(map[string]bool, len(cols))
+	for _, c := range cols {
+		preserveTZ[c] = preservesFixtureTimezone(dialect, declared[c])
+	}
 
 	// Column identifiers are emitted unquoted so they case-fold the same way the
 	// asset query's (conventionally unquoted) references do. Quoting would pin a
@@ -180,21 +228,19 @@ func fixtureSelect(input pipeline.UnitTestInput, schema []pipeline.Column, diale
 	for i, row := range input.Rows {
 		exprs := make([]string, len(cols))
 		for j, c := range cols {
-			lit := sqlLiteral(row[c], dialect, declared[c])
-			switch {
-			case row[c] != nil && isBigQueryJSON(dialect, declared[c]):
-				lit = "PARSE_JSON(" + bigQueryStringLiteral(jsonText(row[c])) + ")"
-				if i == 0 {
-					lit += " AS " + c
+			var expr string
+			if row[c] != nil && isBigQueryJSON(dialect, declared[c]) {
+				expr = "PARSE_JSON(" + bigQueryStringLiteral(jsonText(row[c])) + ")"
+			} else {
+				expr = sqlLiteral(row[c], preserveTZ[c])
+				if declared[c] != "" {
+					expr = fmt.Sprintf("CAST(%s AS %s)", expr, declared[c])
 				}
-				exprs[j] = lit
-			case i != 0:
-				exprs[j] = lit // names/types come from the first SELECT
-			case declared[c] != "":
-				exprs[j] = fmt.Sprintf("CAST(%s AS %s) AS %s", lit, declared[c], c)
-			default:
-				exprs[j] = fmt.Sprintf("%s AS %s", lit, c)
 			}
+			if i == 0 {
+				expr += " AS " + c
+			}
+			exprs[j] = expr
 		}
 		selects[i] = "SELECT " + strings.Join(exprs, ", ")
 	}
@@ -303,7 +349,7 @@ func normalizeName(s string) string {
 }
 
 // sqlLiteral renders a fixture value as a SQL literal.
-func sqlLiteral(v interface{}, dialect, typ string) string {
+func sqlLiteral(v interface{}, preserveTZ bool) string {
 	switch val := v.(type) {
 	case nil:
 		return "NULL"
@@ -318,6 +364,12 @@ func sqlLiteral(v interface{}, dialect, typ string) string {
 		return strconv.FormatInt(int64(val), 10)
 	case int64:
 		return strconv.FormatInt(val, 10)
+	case uint:
+		return strconv.FormatUint(uint64(val), 10)
+	case uint32:
+		return strconv.FormatUint(uint64(val), 10)
+	case uint64:
+		return strconv.FormatUint(val, 10)
 	case float32:
 		return floatLiteral(float64(val))
 	case float64:
@@ -325,7 +377,7 @@ func sqlLiteral(v interface{}, dialect, typ string) string {
 	case time.Time:
 		return quoteStringLiteral(formatTimeLiteral(val))
 	case pipeline.FixtureTimestamp:
-		if val.HasTimezone() && dialect == "duckdb" && (typ == "" || strings.EqualFold(typ, "TIMESTAMPTZ") || strings.EqualFold(typ, "TIMESTAMP WITH TIME ZONE")) {
+		if val.HasTimezone() && preserveTZ {
 			return quoteStringLiteral(val.Format(time.RFC3339Nano))
 		}
 		return quoteStringLiteral(formatTimeLiteral(val.Time))
@@ -359,4 +411,16 @@ func formatTimeLiteral(t time.Time) string {
 
 func quoteStringLiteral(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
+// preservesFixtureTimezone reports whether a fixture timestamp's UTC offset must
+// be kept: when the column's declared type, read in the asset's dialect, becomes
+// DuckDB TIMESTAMPTZ (such as Snowflake TIMESTAMP_TZ/LTZ, T-SQL DATETIMEOFFSET,
+// or BigQuery and Spark TIMESTAMP), or when a DuckDB asset declares no type and
+// leaves the interpretation to the query. Other columns get the wall-clock time.
+func preservesFixtureTimezone(dialect, typ string) bool {
+	if typ == "" {
+		return dialect == "duckdb"
+	}
+	return sqlengine.IsTimestampTZType(dialect, typ)
 }

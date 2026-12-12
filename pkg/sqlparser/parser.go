@@ -10,6 +10,7 @@ import (
 
 	"github.com/bruin-data/bruin/pkg/jinja"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlengine"
 	"github.com/pkg/errors"
 )
 
@@ -382,6 +383,44 @@ func (s *SQLParser) FreezeTime(sql string, dialect string, executionTime string)
 		"dialect":        dialect,
 		"execution_time": executionTime,
 	})
+}
+
+// FreezeTimeForDuckDB behaves like FreezeTime for DuckDB queries, freezing
+// CURRENT_TIMESTAMP / NOW() as UTC TIMESTAMPTZ literals and LOCALTIMESTAMP /
+// LOCALTIME as naive UTC wall-clock literals.
+func (s *SQLParser) FreezeTimeForDuckDB(sql string, executionTime string) (string, error) {
+	return s.sendQueryCommand("freeze-time", map[string]interface{}{
+		"query":          sql,
+		"dialect":        "duckdb",
+		"execution_time": executionTime,
+		"tz_aware":       true,
+	})
+}
+
+// Transpile parses sql in sourceDialect and renders it in targetDialect
+// through the shared AST, joining multiple statements with "; ".
+func (s *SQLParser) Transpile(sql string, sourceDialect string, targetDialect string) (string, error) {
+	return s.transpile(sql, sourceDialect, targetDialect, nil)
+}
+
+// TranspileStrict behaves like Transpile, but fails with an error whenever the
+// target dialect flags an unsupported construct instead of warning and falling back.
+func (s *SQLParser) TranspileStrict(sql string, sourceDialect string, targetDialect string) (string, error) {
+	raise := sqlengine.ErrorLevelRaise
+	return s.transpile(sql, sourceDialect, targetDialect, &sqlengine.TranspileOptions{
+		Generate: &sqlengine.GenerateOptions{UnsupportedLevel: &raise},
+	})
+}
+
+func (s *SQLParser) transpile(sql, sourceDialect, targetDialect string, opts *sqlengine.TranspileOptions) (string, error) {
+	if err := s.Start(); err != nil {
+		return "", errors.Wrap(err, "failed to start sql parser")
+	}
+	stmts, err := sqlengine.Transpile(sql, sourceDialect, targetDialect, opts)
+	if err != nil {
+		return "", err
+	}
+	return strings.Join(stmts, "; "), nil
 }
 
 // CTE is a named common table expression to prepend to a query. The JSON tags

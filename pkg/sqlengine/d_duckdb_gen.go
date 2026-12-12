@@ -1381,16 +1381,33 @@ func duckdbJoinSQL(g *Generator, e *Expr) string {
 	if !e.ArgB("using") &&
 		!e.ArgB("on") &&
 		!e.ArgB("nearest") &&
-		e.MethodText() == "" &&
-		(kind == "" || kind == "INNER" || kind == "OUTER") {
-		// Some dialects support `LEFT/INNER JOIN UNNEST(...)` without an explicit ON clause
-		// DuckDB doesn't, but we can just add a dummy ON clause that is always true
-		if e.This().IsA(KUnnest) {
-			return g.baseJoinSQL(e.JoinOn([]*Expr{Boolean(true)}, true, true))
+		e.MethodText() == "" {
+		// T-SQL CROSS APPLY / OUTER APPLY parse as KLateral with cross_apply.
+		// DuckDB requires CROSS JOIN LATERAL or LEFT JOIN LATERAL ... ON TRUE.
+		if lateral := e.This(); lateral.IsA(KLateral) {
+			if crossApply, ok := lateral.Arg("cross_apply").(bool); ok {
+				lateral.Set("cross_apply", nil)
+				if crossApply {
+					e.Set("kind", "CROSS")
+					e.Set("side", nil)
+				} else {
+					e.Set("side", "LEFT")
+					e.Set("kind", nil)
+					return g.baseJoinSQL(e.JoinOn([]*Expr{Boolean(true)}, true, true))
+				}
+				return g.baseJoinSQL(e)
+			}
 		}
+		if kind == "" || kind == "INNER" || kind == "OUTER" {
+			// Some dialects support `LEFT/INNER JOIN UNNEST(...)` without an explicit ON clause
+			// DuckDB doesn't, but we can just add a dummy ON clause that is always true
+			if e.This().IsA(KUnnest) {
+				return g.baseJoinSQL(e.JoinOn([]*Expr{Boolean(true)}, true, true))
+			}
 
-		e.Set("side", nil)
-		e.Set("kind", nil)
+			e.Set("side", nil)
+			e.Set("kind", nil)
+		}
 	}
 
 	return g.baseJoinSQL(e)

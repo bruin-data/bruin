@@ -65,6 +65,14 @@ func customizeDoris(d *Dialect) {
 	P.FUNCTIONS["DATE_ADD"] = buildDateDeltaWithInterval(KDateAdd, "DAY")
 	P.FUNCTIONS["DATE_SUB"] = buildDateDeltaWithInterval(KDateSub, "DAY")
 	P.FUNCTIONS["DATE_TRUNC"] = dorisBuildDateTrunc
+	// ELEMENT_AT is 1-based, like a subscript, and NULL for a position outside the array.
+	// https://doris.apache.org/docs/sql-manual/sql-functions/array-functions/element-at
+	P.FUNCTIONS["ELEMENT_AT"] = func(args []*Expr, _ *Dialect) *Expr {
+		return New(
+			KBracket,
+			"this", seqGet(args, 0), "expressions", []*Expr{seqGet(args, 1)}, "offset", 1, "safe", true,
+		)
+	}
 	P.FUNCTIONS["L2_DISTANCE"] = fromArgList(KEuclideanDistance)
 	P.FUNCTIONS["MONTHS_ADD"] = fromArgList(KAddMonths)
 	P.FUNCTIONS["REGEXP"] = fromArgList(KRegexpLike)

@@ -744,6 +744,7 @@ name: analytics.report
 type: duckdb.sql
 unit_tests:
   - name: with_cte_and_frozen_time
+    engine: duckdb
     execution_time: "2023-01-01 12:05:03"
     inputs:
       - asset: analytics.orders
@@ -764,11 +765,21 @@ unit_tests:
 	require.Len(t, got.UnitTests, 1)
 
 	ut := got.UnitTests[0]
+	require.Equal(t, pipeline.UnitTestEngineDuckDB, ut.Engine)
 	require.Equal(t, "2023-01-01 12:05:03", ut.ExecutionTime)
 	require.Contains(t, ut.Expected.CTEs, "paid")
 	require.Equal(t, "exact", ut.Expected.CTEs["paid"].Match)
 	require.Len(t, ut.Expected.CTEs["paid"].Rows, 1)
 	require.EqualValues(t, 1, ut.Expected.CTEs["paid"].Rows[0]["id"])
+
+	gotEngine, err := pipeline.ParseUnitTestEngine("")
+	require.NoError(t, err)
+	require.Equal(t, pipeline.UnitTestEngineWarehouse, gotEngine)
+	gotEngine, err = pipeline.ParseUnitTestEngine("DUCKDB")
+	require.NoError(t, err)
+	require.Equal(t, pipeline.UnitTestEngineDuckDB, gotEngine)
+	_, err = pipeline.ParseUnitTestEngine("sqlite")
+	require.Error(t, err)
 }
 
 func TestPipelineFixturesParsing(t *testing.T) {
@@ -807,6 +818,7 @@ name: analytics.daily_revenue
 type: duckdb.sql
 unit_tests:
   - name: row_count_is_one
+    engine: duckdb
     fixtures: [base_orders]
     execution_time: "2023-01-01 12:05:03"
     inputs:
