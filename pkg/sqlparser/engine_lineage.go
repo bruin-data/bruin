@@ -286,16 +286,10 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 		return true
 	}()
 
-	byColumn := map[string]*sqlengine.LineageNode{}
-	names := map[string]bool{}
-	unique := true
-	for _, c := range cols {
-		if names[c.name] {
-			unique = false
-		}
-		names[c.name] = true
-	}
-	if unique && schemaOK {
+	// Like LineageColumn, LineageAll resolves repeated names to the first
+	// projection. Keep each output's own type and position in cols below.
+	var byColumn map[string]*sqlengine.LineageNode
+	if schemaOK {
 		_, nodes, lerr := sqlengine.LineageAll(optimized, sqlengine.LineageOptions{
 			Schema: lineageSchema, Dialect: d, Scope: scope, TrimSelects: false, Copy: false,
 		})
