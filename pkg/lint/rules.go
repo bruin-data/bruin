@@ -2714,7 +2714,7 @@ func (u UsedTableValidatorRule) IsFast() bool {
 }
 
 func (u UsedTableValidatorRule) GetApplicableLevels() []Level {
-	return []Level{LevelAsset}
+	return []Level{LevelPipeline, LevelAsset}
 }
 
 func (u UsedTableValidatorRule) GetSeverity() ValidatorSeverity {
@@ -2722,10 +2722,31 @@ func (u UsedTableValidatorRule) GetSeverity() ValidatorSeverity {
 }
 
 func (u UsedTableValidatorRule) Validate(ctx context.Context, p *pipeline.Pipeline) ([]*Issue, error) {
-	return CallFuncForEveryAsset(u.ValidateAsset)(ctx, p)
+	checker := sqlparser.NewDependencyChecker(u.parser, p)
+	assets, ok := ctx.Value(AssetsToValidateKey).([]*pipeline.Asset)
+	if !ok {
+		assets = p.Assets
+	}
+	excludeTag, _ := ctx.Value(excludeTagKey).(string)
+	issues := make([]*Issue, 0)
+	for _, asset := range assets {
+		if ContainsTag(asset.Tags, excludeTag) {
+			continue
+		}
+		found, err := u.validateAsset(ctx, p, asset, checker)
+		if err != nil {
+			return issues, err
+		}
+		issues = append(issues, found...)
+	}
+	return issues, nil
 }
 
 func (u UsedTableValidatorRule) ValidateAsset(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
+	return u.validateAsset(ctx, p, asset, sqlparser.NewDependencyChecker(u.parser, p))
+}
+
+func (u UsedTableValidatorRule) validateAsset(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset, checker *sqlparser.DependencyChecker) ([]*Issue, error) {
 	issues := make([]*Issue, 0)
 
 	assetRenderer, err := u.renderer.CloneForAsset(ctx, p, asset)
@@ -2733,7 +2754,7 @@ func (u UsedTableValidatorRule) ValidateAsset(ctx context.Context, p *pipeline.P
 		return nil, err
 	}
 
-	missingDeps, err := u.parser.GetMissingDependenciesForAsset(asset, p, assetRenderer)
+	missingDeps, err := checker.MissingDependencies(asset, assetRenderer)
 	var invalid *sqlparser.InvalidQueryError
 	if errors.As(err, &invalid) {
 		return []*Issue{{Task: asset, Description: ansiEscape.ReplaceAllString(invalid.Error(), "")}}, nil
