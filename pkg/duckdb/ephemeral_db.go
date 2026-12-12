@@ -8,6 +8,7 @@ import (
 	"database/sql/driver"
 	"fmt"
 	"maps"
+	"math"
 	"reflect"
 	"regexp"
 	"slices"
@@ -33,6 +34,7 @@ type EphemeralConnection struct {
 }
 
 func NewEphemeralConnection(c DuckDBConfig) (*EphemeralConnection, error) {
+	c = unwrapConfig(c)
 	ensure := EnsureADBCDriverInstalled
 	if cfg, ok := c.(Config); ok && cfg.usesDuckDB2Driver() {
 		ensure = EnsureQuackADBCDriverInstalled
@@ -169,11 +171,9 @@ func (e *EphemeralConnection) openADBC(ctx context.Context, sqlStr string) (adbc
 			if ok && reflect.DeepEqual(db.config, e.config) {
 				conn, err := db.Open(ctx)
 				if err == nil {
-					// Attachments and secrets are database-wide, but USE is
-					// session-local and must be applied on each fresh session.
-					if cfg, ok := e.config.(Config); ok && cfg.HasLakehouse() {
-						err = execADBCStatement(ctx, conn, "USE "+cfg.GetLakehouseAlias())
-					}
+					// Attachments and secrets are database-wide, but USE and
+					// TimeZone are session-local and must be applied on each fresh session.
+					err = e.setupSessionADBC(ctx, conn)
 				}
 				if err != nil {
 					if conn != nil {
@@ -293,7 +293,37 @@ func (e *EphemeralConnection) createADBC(ctx context.Context) (adbc.Database, ad
 		return nil, nil, err
 	}
 
+	if err := e.applyTimeZoneADBC(ctx, conn); err != nil {
+		conn.Close()
+		adb.Close()
+		return nil, nil, err
+	}
+
 	return adb, conn, nil
+}
+
+func (e *EphemeralConnection) setupSessionADBC(ctx context.Context, conn adbc.Connection) error {
+	cfg, ok := e.config.(Config)
+	if !ok {
+		return nil
+	}
+	if cfg.HasLakehouse() {
+		if err := execADBCStatement(ctx, conn, "USE "+cfg.GetLakehouseAlias()); err != nil {
+			return err
+		}
+	}
+	return e.applyTimeZoneADBC(ctx, conn)
+}
+
+func (e *EphemeralConnection) applyTimeZoneADBC(ctx context.Context, conn adbc.Connection) error {
+	cfg, ok := e.config.(Config)
+	if !ok || cfg.TimeZone == "" {
+		return nil
+	}
+	if err := execADBCStatement(ctx, conn, "SET TimeZone = "+quoteSQLStringLiteral(cfg.TimeZone)); err != nil {
+		return fmt.Errorf("failed to set DuckDB TimeZone %q: %w", cfg.TimeZone, err)
+	}
+	return nil
 }
 
 // driverPath returns the manifest for the driver this connection needs: Quack
@@ -607,7 +637,11 @@ func extractArrowValue(col arrow.Array, i int) any {
 	case *array.Uint32:
 		return int64(arr.Value(i))
 	case *array.Uint64:
-		return int64(arr.Value(i)) //nolint:gosec // overflow is acceptable; returning raw uint64 causes silent zeroing in convertAssign
+		v := arr.Value(i)
+		if v <= math.MaxInt64 {
+			return int64(v)
+		}
+		return v
 	case *array.Float32:
 		return float64(arr.Value(i))
 	case *array.Float64:
@@ -892,6 +926,11 @@ func convertAssign(dest, src any) error {
 			*d = int(i)
 		} else if i, ok := src.(int); ok {
 			*d = i
+		} else if u, ok := src.(uint64); ok {
+			if u > math.MaxInt {
+				return fmt.Errorf("cannot assign uint64(%d) to *int: value overflows int", u)
+			}
+			*d = int(u)
 		}
 		return nil
 	case *int64:
@@ -899,8 +938,29 @@ func convertAssign(dest, src any) error {
 			*d = 0
 		} else if i, ok := src.(int64); ok {
 			*d = i
+		} else if u, ok := src.(uint64); ok {
+			if u > math.MaxInt64 {
+				return fmt.Errorf("cannot assign uint64(%d) to *int64: value overflows int64", u)
+			}
+			*d = int64(u)
 		}
 		return nil
+	case *uint64:
+		if src == nil {
+			*d = 0
+			return nil
+		}
+		if u, ok := src.(uint64); ok {
+			*d = u
+			return nil
+		}
+		if i, ok := src.(int64); ok {
+			if i < 0 {
+				return fmt.Errorf("cannot assign int64(%d) to *uint64: negative value", i)
+			}
+			*d = uint64(i)
+			return nil
+		}
 	case *float64:
 		if src == nil {
 			*d = 0
@@ -936,6 +996,11 @@ func convertAssign(dest, src any) error {
 			*d = sql.NullInt64{}
 		} else if i, ok := src.(int64); ok {
 			*d = sql.NullInt64{Int64: i, Valid: true}
+		} else if u, ok := src.(uint64); ok {
+			if u > math.MaxInt64 {
+				return fmt.Errorf("cannot assign uint64(%d) to *sql.NullInt64: value overflows int64", u)
+			}
+			*d = sql.NullInt64{Int64: int64(u), Valid: true}
 		}
 		return nil
 	case *sql.NullFloat64:
@@ -992,6 +1057,9 @@ func (e *EphemeralConnection) databaseOptions() map[string]string {
 	if cfg, ok := e.config.(Config); ok {
 		if cfg.ReadOnly {
 			opts["access_mode"] = "read_only"
+		}
+		if cfg.DisableExternalAccess {
+			opts["enable_external_access"] = "false"
 		}
 		maps.Copy(opts, cfg.resourceOptions())
 	}

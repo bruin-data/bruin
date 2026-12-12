@@ -10,6 +10,7 @@ import (
 
 	"github.com/bruin-data/bruin/pkg/config"
 	"github.com/bruin-data/bruin/pkg/date"
+	duck "github.com/bruin-data/bruin/pkg/duckdb"
 	"github.com/bruin-data/bruin/pkg/git"
 	"github.com/bruin-data/bruin/pkg/jinja"
 	"github.com/bruin-data/bruin/pkg/path"
@@ -23,14 +24,14 @@ import (
 
 // UnitTest runs unit tests for SQL assets. The path may point at a single asset
 // or a whole pipeline (in which case every asset that defines unit_tests is
-// tested). Each test is compiled to a single read-only query that injects the
-// mocked inputs as inline CTEs, run against the asset's configured connection
-// (no DDL, no artifacts on the target), and its output is compared to the
-// expectation.
+// tested). Each test injects mocked inputs as inline CTEs and runs as a single
+// read-only SELECT either against the asset's configured warehouse connection
+// (engine: warehouse, the default) or locally in an isolated in-memory DuckDB
+// instance via SQL transpilation (engine: duckdb).
 func UnitTest() *cli.Command {
 	return &cli.Command{
 		Name:                      "unit-test",
-		Usage:                     "run unit tests for SQL assets against their configured connection",
+		Usage:                     "run unit tests for SQL assets against their warehouse or locally in DuckDB",
 		ArgsUsage:                 "[path to an asset or a pipeline]",
 		DisableSliceFlagSeparator: true,
 		Flags: []cli.Flag{
@@ -42,13 +43,27 @@ func UnitTest() *cli.Command {
 			},
 			&cli.StringFlag{
 				Name:  "environment",
-				Usage: "the environment to use when resolving the asset's connection",
+				Usage: "the environment to use when resolving connections for warehouse-engine tests",
+			},
+			&cli.StringFlag{
+				Name:  "engine",
+				Usage: "override the execution engine for all tests (warehouse or duckdb)",
 			},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			inputPath := c.Args().Get(0)
 			if inputPath == "" {
 				inputPath = "."
+			}
+
+			engineOverride := ""
+			if raw := strings.TrimSpace(c.String("engine")); raw != "" {
+				parsed, err := pipeline.ParseUnitTestEngine(raw)
+				if err != nil {
+					printError(err, "", "Invalid --engine flag:")
+					return cli.Exit("", 1)
+				}
+				engineOverride = parsed
 			}
 
 			if vars := c.StringSlice("var"); len(vars) > 0 {
@@ -90,19 +105,18 @@ func UnitTest() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			manager, err := resolveConnectionManager(ctx, inputPath, c.String("environment"))
-			if err != nil {
-				printError(err, "", "Failed to resolve the asset connections:")
-				return cli.Exit("", 1)
+			runner := &unitTestRunner{
+				parser:         parser,
+				inputPath:      inputPath,
+				environment:    c.String("environment"),
+				engineOverride: engineOverride,
+				startDate:      startDate,
+				endDate:        endDate,
 			}
-
-			// Built once so that assets sharing a connection also share the
-			// clients derived from it.
-			connectionResolver := newAssetConnectionResolver(manager)
+			defer runner.Close()
 
 			passed, failed := 0, 0
 			for _, target := range targets {
-				// Macros are per-pipeline, so load them for each pipeline tested.
 				macroContent, err := jinja.LoadMacros(pipelineBuilderFs, target.pipeline.MacrosPath)
 				if err != nil {
 					printError(err, "", "Failed to load macros:")
@@ -110,7 +124,7 @@ func UnitTest() *cli.Command {
 				}
 				schemas := assetColumnSchemas(target.pipeline)
 				for _, asset := range target.assets {
-					p, f := runAssetUnitTests(ctx, parser, connectionResolver, target.pipeline, asset, startDate, endDate, macroContent, schemas)
+					p, f := runner.runAsset(ctx, target.pipeline, asset, macroContent, schemas)
 					passed += p
 					failed += f
 				}
@@ -125,68 +139,233 @@ func UnitTest() *cli.Command {
 	}
 }
 
+// unitTestRunner holds shared execution state for a unit-test run and lazily
+// initializes either the local DuckDB sandbox or the warehouse connection
+// manager only when a test actually uses that engine.
+type unitTestRunner struct {
+	parser         unittest.Rewriter
+	inputPath      string
+	environment    string
+	engineOverride string
+	startDate      time.Time
+	endDate        time.Time
+
+	duckClient  *duck.Client
+	connections *assetConnectionResolver
+}
+
+func (r *unitTestRunner) Close() {
+	if r.duckClient != nil {
+		r.duckClient.Close()
+	}
+}
+
+func (r *unitTestRunner) localDuckDB() (*duck.Client, error) {
+	if r.duckClient == nil {
+		client, err := duck.NewUnitTestClient()
+		if err != nil {
+			return nil, fmt.Errorf("failed to initialize local DuckDB for unit tests: %w", err)
+		}
+		r.duckClient = client
+	}
+	return r.duckClient, nil
+}
+
+func (r *unitTestRunner) warehouseQuerier(ctx context.Context, pl *pipeline.Pipeline, asset *pipeline.Asset) (schemaQuerier, error) {
+	if r.connections == nil {
+		manager, err := resolveConnectionManager(ctx, r.inputPath, r.environment)
+		if err != nil {
+			return nil, fmt.Errorf("failed to resolve asset connections: %w", err)
+		}
+		r.connections = newAssetConnectionResolver(manager)
+	}
+	connName, err := pl.GetConnectionNameForAsset(asset)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve connection: %w", err)
+	}
+	conn, err := r.connections.Resolve(ctx, asset.Type, connName)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve connection %q: %w", connName, err)
+	}
+	querier, ok := conn.(schemaQuerier)
+	if !ok {
+		return nil, fmt.Errorf("connection %q is missing or cannot run queries", connName)
+	}
+	return querier, nil
+}
+
+func (r *unitTestRunner) resolveEngine(test pipeline.UnitTest) (string, error) {
+	if r.engineOverride != "" {
+		return r.engineOverride, nil
+	}
+	return pipeline.ParseUnitTestEngine(test.Engine)
+}
+
+func (r *unitTestRunner) runAsset(ctx context.Context, pl *pipeline.Pipeline, asset *pipeline.Asset, macroContent string, schemas map[string][]pipeline.Column) (passed, failed int) {
+	if len(asset.UnitTests) == 0 {
+		return 0, 0
+	}
+
+	dialect, err := sqlparser.AssetTypeToDialect(asset.Type)
+	if err != nil {
+		errorPrinter.Printf("ERROR  %s — unit tests are only supported for SQL assets (type %q)\n", asset.Name, asset.Type)
+		return 0, len(asset.UnitTests)
+	}
+
+	for _, test := range asset.UnitTests {
+		result, err := r.evaluate(ctx, dialect, pl, asset, test, macroContent, schemas)
+		if reportUnitTestResult(asset.Name, test.Name, result, err) {
+			passed++
+		} else {
+			failed++
+		}
+	}
+	return passed, failed
+}
+
+func (r *unitTestRunner) evaluate(ctx context.Context, dialect string, pl *pipeline.Pipeline, asset *pipeline.Asset, test pipeline.UnitTest, macroContent string, schemas map[string][]pipeline.Column) (*unittest.UnitTestResult, error) {
+	engine, err := r.resolveEngine(test)
+	if err != nil {
+		return nil, err
+	}
+
+	inputs, err := unittest.ResolveFixtures(pl.Fixtures, test)
+	if err != nil {
+		return nil, err
+	}
+	test.Inputs = inputs
+
+	renderedSQL, err := renderAssetSQLForTest(ctx, pl, asset, r.startDate, r.endDate, macroContent, test)
+	if err != nil {
+		return nil, fmt.Errorf("failed to render: %w", err)
+	}
+
+	var (
+		querier     schemaQuerier
+		baseSQL     string
+		execDialect string
+	)
+	if engine == pipeline.UnitTestEngineDuckDB {
+		querier, err = r.localDuckDB()
+		if err != nil {
+			return nil, err
+		}
+		baseSQL, err = unittest.BuildDuckDBQuery(r.parser, dialect, renderedSQL, test, schemas)
+		if err != nil {
+			return nil, err
+		}
+		execDialect = "duckdb"
+	} else {
+		querier, err = r.warehouseQuerier(ctx, pl, asset)
+		if err != nil {
+			return nil, err
+		}
+		baseSQL, err = unittest.BuildWarehouseQuery(r.parser, dialect, renderedSQL, test, schemas)
+		if err != nil {
+			return nil, err
+		}
+		execDialect = dialect
+	}
+
+	var failures []string
+
+	// Final output, skipped only when the test asserts CTEs but no final rows/count.
+	if assertsFinalOutput(test.Expected) {
+		qr, err := querier.SelectWithSchema(ctx, &query.Query{Query: baseSQL})
+		if err != nil {
+			return nil, err
+		}
+		if res := unittest.CompareResult(test.Expected, qr.Columns, qr.Rows); !res.Passed {
+			failures = append(failures, "final output: "+res.Message)
+		}
+	}
+
+	// Intermediate CTE assertions, in a stable order.
+	for _, name := range sortedCTENames(test.Expected.CTEs) {
+		cteSQL, err := r.parser.SelectFromCTE(baseSQL, execDialect, name)
+		if err != nil {
+			return nil, fmt.Errorf("cte %q: %w", name, err)
+		}
+		qr, err := querier.SelectWithSchema(ctx, &query.Query{Query: cteSQL})
+		if err != nil {
+			return nil, fmt.Errorf("cte %q: %w", name, err)
+		}
+		cteExp := test.Expected.CTEs[name]
+		expected := pipeline.UnitTestExpected{
+			Rows:  cteExp.Rows,
+			Count: cteExp.Count,
+			Match: cteExp.Match,
+			Order: cteExp.Order,
+		}
+		if res := unittest.CompareResult(expected, qr.Columns, qr.Rows); !res.Passed {
+			failures = append(failures, fmt.Sprintf("cte %q: %s", name, res.Message))
+		}
+	}
+
+	if len(failures) > 0 {
+		return &unittest.UnitTestResult{Message: strings.Join(failures, "\n")}, nil
+	}
+	return &unittest.UnitTestResult{Passed: true}, nil
+}
+
 // unitTestTarget is a built pipeline and the assets within it to test.
 type unitTestTarget struct {
 	pipeline *pipeline.Pipeline
 	assets   []*pipeline.Asset
 }
 
-// collectUnitTestTargets resolves what to test from the given path. A single
-// asset path yields just that asset within its pipeline; any directory yields
-// every pipeline found beneath it (each with all of its assets), mirroring how
-// `bruin validate` fans out over a repo.
+// collectUnitTestTargets resolves inputPath to the pipelines and assets to run
+// unit tests for. A path pointing at a single asset tests only that asset; a
+// directory path discovers every pipeline beneath it (matching `bruin validate`).
 func collectUnitTestTargets(ctx context.Context, inputPath string) ([]unitTestTarget, error) {
-	if isPathReferencingAsset(inputPath) {
-		root, err := path.GetPipelineRootFromTask(inputPath, PipelineDefinitionFiles)
+	if !isPathReferencingAsset(inputPath) {
+		pipelinePaths, err := path.GetPipelinePaths(inputPath, PipelineDefinitionFiles)
 		if err != nil {
-			return nil, fmt.Errorf("failed to find the pipeline for %q: %w", inputPath, err)
+			return nil, err
 		}
-		pl, err := DefaultPipelineBuilder.CreatePipelineFromPath(ctx, root, pipeline.WithMutate())
-		if err != nil {
-			return nil, fmt.Errorf("failed to build the pipeline: %w", err)
+		if len(pipelinePaths) == 0 {
+			return nil, fmt.Errorf("no pipelines found under %q", inputPath)
 		}
-		asset := pl.GetAssetByPath(inputPath)
-		if asset == nil {
-			return nil, fmt.Errorf("could not find an asset at %q within pipeline %q", inputPath, pl.Name)
+		targets := make([]unitTestTarget, 0, len(pipelinePaths))
+		for _, p := range pipelinePaths {
+			pl, err := DefaultPipelineBuilder.CreatePipelineFromPath(ctx, p, pipeline.WithMutate())
+			if err != nil {
+				return nil, fmt.Errorf("failed to build pipeline %q: %w", p, err)
+			}
+			targets = append(targets, unitTestTarget{pipeline: pl, assets: pl.Assets})
 		}
-		return []unitTestTarget{{pipeline: pl, assets: []*pipeline.Asset{asset}}}, nil
+		return targets, nil
 	}
 
-	pipelinePaths, err := path.GetPipelinePaths(inputPath, PipelineDefinitionFiles)
+	pipelinePath, err := path.GetPipelineRootFromTask(inputPath, PipelineDefinitionFiles)
 	if err != nil {
-		return nil, fmt.Errorf("failed to find pipelines under %q: %w", inputPath, err)
+		return nil, fmt.Errorf("failed to find the pipeline this asset belongs to: %w", err)
 	}
-	targets := make([]unitTestTarget, 0, len(pipelinePaths))
-	for _, pp := range pipelinePaths {
-		pl, err := DefaultPipelineBuilder.CreatePipelineFromPath(ctx, pp, pipeline.WithMutate())
-		if err != nil {
-			return nil, fmt.Errorf("failed to build the pipeline at %q: %w", pp, err)
-		}
-		targets = append(targets, unitTestTarget{pipeline: pl, assets: pl.Assets})
+	pl, err := DefaultPipelineBuilder.CreatePipelineFromPath(ctx, pipelinePath, pipeline.WithMutate())
+	if err != nil {
+		return nil, fmt.Errorf("failed to build the pipeline: %w", err)
 	}
-	return targets, nil
+	asset := pl.GetAssetByPath(inputPath)
+	if asset == nil {
+		return nil, fmt.Errorf("failed to find asset at %q", inputPath)
+	}
+	return []unitTestTarget{{pipeline: pl, assets: []*pipeline.Asset{asset}}}, nil
 }
 
 func anyPipelineHasUnitTests(targets []unitTestTarget) bool {
-	for _, t := range targets {
-		if anyUnitTests(t.assets) {
-			return true
+	for _, target := range targets {
+		for _, a := range target.assets {
+			if len(a.UnitTests) > 0 {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-func anyUnitTests(assets []*pipeline.Asset) bool {
-	for _, a := range assets {
-		if len(a.UnitTests) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
-// assetColumnSchemas maps each asset name to its declared columns, so a unit
-// test mocking that asset can build a typed fixture from the declaration.
+// assetColumnSchemas indexes each asset's declared columns by name so the unit
+// test builder can cast mocked inputs and synthesize zero-row stubs for
+// unmocked upstream reads.
 func assetColumnSchemas(pl *pipeline.Pipeline) map[string][]pipeline.Column {
 	out := make(map[string][]pipeline.Column, len(pl.Assets))
 	for _, a := range pl.Assets {
@@ -198,7 +377,7 @@ func assetColumnSchemas(pl *pipeline.Pipeline) map[string][]pipeline.Column {
 }
 
 // resolveConnectionManager loads the project config and builds the connection
-// manager used to resolve a SQL asset's connection.
+// manager used to resolve a SQL asset's connection for warehouse-engine tests.
 func resolveConnectionManager(ctx context.Context, pipelinePath, env string) (config.ConnectionAndDetailsGetter, error) {
 	repoRoot, err := git.FindRepoFromPath(pipelinePath)
 	if err != nil {
@@ -221,105 +400,6 @@ func resolveConnectionManager(ctx context.Context, pipelinePath, env string) (co
 		return nil, errs[0]
 	}
 	return manager, nil
-}
-
-// runAssetUnitTests runs an asset's unit tests against its configured connection.
-// Each test is compiled to a single read-only CTE-injected query (no DDL, no
-// artifacts on the target), run via the connection, and compared. Returns
-// pass/fail counts.
-func runAssetUnitTests(ctx context.Context, parser unittest.Rewriter, connections *assetConnectionResolver, pl *pipeline.Pipeline, asset *pipeline.Asset, startDate, endDate time.Time, macroContent string, schemas map[string][]pipeline.Column) (passed, failed int) {
-	if len(asset.UnitTests) == 0 {
-		return 0, 0
-	}
-
-	dialect, err := sqlparser.AssetTypeToDialect(asset.Type)
-	if err != nil {
-		errorPrinter.Printf("ERROR  %s — unit tests are only supported for SQL assets (type %q)\n", asset.Name, asset.Type)
-		return 0, len(asset.UnitTests)
-	}
-
-	connName, err := pl.GetConnectionNameForAsset(asset)
-	if err != nil {
-		errorPrinter.Printf("ERROR  %s — failed to resolve the connection: %v\n", asset.Name, err)
-		return 0, len(asset.UnitTests)
-	}
-	connection, err := connections.Resolve(ctx, asset.Type, connName)
-	if err != nil {
-		errorPrinter.Printf("ERROR  %s — failed to resolve connection %q: %v\n", asset.Name, connName, err)
-		return 0, len(asset.UnitTests)
-	}
-	querier, ok := connection.(schemaQuerier)
-	if !ok {
-		errorPrinter.Printf("ERROR  %s — connection %q is missing or cannot run queries\n", asset.Name, connName)
-		return 0, len(asset.UnitTests)
-	}
-
-	for _, test := range asset.UnitTests {
-		result, err := evaluateUnitTest(ctx, parser, querier, dialect, pl, asset, test, startDate, endDate, macroContent, schemas)
-		if reportUnitTestResult(asset.Name, test.Name, result, err) {
-			passed++
-		} else {
-			failed++
-		}
-	}
-	return passed, failed
-}
-
-// evaluateUnitTest runs one unit test against the connection. It asserts the
-// asset's final output and the output of each CTE under expected.ctes, each as a
-// read-only CTE-injected SELECT (no DDL). It returns a combined result that
-// passes only if every assertion holds, or a setup error (resolve/render/build).
-func evaluateUnitTest(ctx context.Context, parser unittest.Rewriter, querier schemaQuerier, dialect string, pl *pipeline.Pipeline, asset *pipeline.Asset, test pipeline.UnitTest, startDate, endDate time.Time, macroContent string, schemas map[string][]pipeline.Column) (*unittest.UnitTestResult, error) {
-	inputs, err := unittest.ResolveFixtures(pl.Fixtures, test)
-	if err != nil {
-		return nil, err
-	}
-	test.Inputs = inputs
-
-	renderedSQL, err := renderAssetSQLForTest(ctx, pl, asset, startDate, endDate, macroContent, test)
-	if err != nil {
-		return nil, fmt.Errorf("failed to render: %w", err)
-	}
-
-	// Build the fixture-injected query once; the final-output check runs it, and
-	// each CTE assertion derives `SELECT * FROM <cte>` from it (no re-injection).
-	baseSQL, err := unittest.BuildWarehouseQuery(parser, dialect, renderedSQL, test, schemas)
-	if err != nil {
-		return nil, err
-	}
-
-	var failures []string
-
-	// Final output, skipped only when the test asserts CTEs but no final rows/count.
-	if assertsFinalOutput(test.Expected) {
-		qr, err := querier.SelectWithSchema(ctx, &query.Query{Query: baseSQL})
-		if err != nil {
-			return nil, err
-		}
-		if r := unittest.CompareResult(test.Expected, qr.Columns, qr.Rows); !r.Passed {
-			failures = append(failures, "final output: "+r.Message)
-		}
-	}
-
-	// Intermediate CTE assertions, in a stable order.
-	for _, name := range sortedCTENames(test.Expected.CTEs) {
-		cteSQL, err := parser.SelectFromCTE(baseSQL, dialect, name)
-		if err != nil {
-			return nil, fmt.Errorf("cte %q: %w", name, err)
-		}
-		qr, err := querier.SelectWithSchema(ctx, &query.Query{Query: cteSQL})
-		if err != nil {
-			return nil, fmt.Errorf("cte %q: %w", name, err)
-		}
-		if r := unittest.CompareCTEResult(test.Expected.CTEs[name], qr.Columns, qr.Rows); !r.Passed {
-			failures = append(failures, fmt.Sprintf("cte %q: %s", name, r.Message))
-		}
-	}
-
-	if len(failures) > 0 {
-		return &unittest.UnitTestResult{Message: strings.Join(failures, "\n")}, nil
-	}
-	return &unittest.UnitTestResult{Passed: true}, nil
 }
 
 // assertsFinalOutput reports whether the test pins the asset's final output. A
@@ -359,22 +439,23 @@ func reportUnitTestResult(assetName, testName string, result *unittest.UnitTestR
 // renderAssetSQLForTest renders the asset SQL with Jinja (macros + dates and any
 // per-test variable overrides), returning the single rendered statement.
 func renderAssetSQLForTest(ctx context.Context, pl *pipeline.Pipeline, asset *pipeline.Asset, startDate, endDate time.Time, macroContent string, test pipeline.UnitTest) (string, error) {
-	// Test-level variables override the pipeline's for this render only. The
-	// renderer reads variables from pl.Variables (via CloneForAsset), so swap in
-	// a merged copy and restore the original afterwards rather than mutating the
-	// shared pipeline's variables in place.
+	// Test-level variables override the pipeline's for this render only.
 	if len(test.Variables) > 0 {
 		original := pl.Variables
 		pl.Variables = mergeVariables(original, test.Variables)
 		defer func() { pl.Variables = original }()
 	}
 
-	// A test-level execution_time also pins the run's execution date for Jinja,
-	// so date macros line up with the frozen SQL clock; otherwise use the default.
+	// A test-level execution_time also pins the run's execution date for Jinja
+	// in UTC, matching the frozen SQL clock; otherwise use the default.
 	execDate := defaultExecutionDate
 	if test.ExecutionTime != "" {
-		if t, err := date.ParseTime(test.ExecutionTime); err == nil {
+		if t, ok := unittest.ParseExecutionTimeUTC(test.ExecutionTime); ok {
 			execDate = t
+		} else if t, err := date.ParseTime(test.ExecutionTime); err == nil {
+			execDate = t.UTC()
+		} else {
+			return "", fmt.Errorf("invalid execution_time %q", test.ExecutionTime)
 		}
 	}
 

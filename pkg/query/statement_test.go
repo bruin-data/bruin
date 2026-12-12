@@ -25,6 +25,31 @@ func TestIsLikelyResultQuery(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "parenthesized select returns result",
+			sql:  "(SELECT 1 AS id)",
+			want: true,
+		},
+		{
+			name: "nested parenthesized union with leading comment returns result",
+			sql:  "((/* comment */ SELECT 1) UNION ALL (SELECT 2))",
+			want: true,
+		},
+		{
+			name: "values query returns result",
+			sql:  "VALUES (1, 'a'), (2, 'b')",
+			want: true,
+		},
+		{
+			name: "from-first query returns result",
+			sql:  "FROM users SELECT id",
+			want: true,
+		},
+		{
+			name: "table query returns result",
+			sql:  "TABLE users",
+			want: true,
+		},
+		{
 			name: "insert returning returns result",
 			sql:  "INSERT INTO users (id) VALUES (1) RETURNING id",
 			want: true,

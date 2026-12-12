@@ -3,6 +3,7 @@ package sqlparser
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/bruin-data/bruin/pkg/sqlengine"
 )
@@ -378,7 +379,7 @@ func selectCTE(query, dialectName, cteName string) map[string]any {
 	return map[string]any{"query": out}
 }
 
-func freezeTime(query, dialectName, executionTime string) map[string]any {
+func freezeTime(query, dialectName, executionTime string, tzAware bool) map[string]any {
 	if executionTime == "" {
 		return map[string]any{"error": "execution_time is required"}
 	}
@@ -386,7 +387,11 @@ func freezeTime(query, dialectName, executionTime string) map[string]any {
 	if errResp != nil {
 		return errResp
 	}
-	pieces := strings.Split(strings.ReplaceAll(executionTime, "T", " "), " ")
+	normalizedTime := executionTime
+	if tzAware {
+		normalizedTime = normalizeExecutionTimeUTC(executionTime)
+	}
+	pieces := strings.Split(strings.ReplaceAll(normalizedTime, "T", " "), " ")
 	datePart := pieces[0]
 	timePart := "00:00:00"
 	if len(pieces) > 1 {
@@ -394,11 +399,16 @@ func freezeTime(query, dialectName, executionTime string) map[string]any {
 	}
 	frozen := parsed.Transform(func(n *sqlengine.Expr) *sqlengine.Expr {
 		switch {
-		case n.IsA(sqlengine.KCurrentTimestamp):
+		case tzAware && n.IsA(sqlengine.KLocaltimestamp):
+			return sqlengine.CastToType(sqlengine.LiteralString(datePart+" "+timePart), "TIMESTAMP")
+		case n.IsA(sqlengine.KCurrentTimestamp) || (tzAware && isCurrentTimestampFunc(n)):
+			if tzAware {
+				return sqlengine.CastToType(sqlengine.LiteralString(datePart+" "+timePart+"+00"), "TIMESTAMPTZ")
+			}
 			return sqlengine.CastToType(sqlengine.LiteralString(executionTime), "TIMESTAMP")
 		case n.IsA(sqlengine.KCurrentDate):
 			return sqlengine.CastToType(sqlengine.LiteralString(datePart), "DATE")
-		case n.IsA(sqlengine.KCurrentTime):
+		case n.IsA(sqlengine.KCurrentTime) || (tzAware && n.IsA(sqlengine.KLocaltime)):
 			return sqlengine.CastToType(sqlengine.LiteralString(timePart), "TIME")
 		}
 		return n
@@ -408,6 +418,37 @@ func freezeTime(query, dialectName, executionTime string) map[string]any {
 		return map[string]any{"error": err.Error()}
 	}
 	return map[string]any{"query": out}
+}
+
+// isCurrentTimestampFunc reports whether n is a zero-argument DuckDB function
+// call that returns the current timestamp but the parser keeps as an anonymous
+// function, such as NOW() (which MySQL NOW() and ClickHouse now() transpile to).
+func isCurrentTimestampFunc(n *sqlengine.Expr) bool {
+	if !n.IsA(sqlengine.KAnonymous) || len(n.Expressions()) != 0 {
+		return false
+	}
+	switch strings.ToUpper(n.Name()) {
+	case "NOW", "GET_CURRENT_TIMESTAMP", "TRANSACTION_TIMESTAMP":
+		return true
+	}
+	return false
+}
+
+func normalizeExecutionTimeUTC(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02T15:04Z07:00",
+		"2006-01-02 15:04:05.999999999Z07:00",
+		"2006-01-02 15:04:05Z07:00",
+		"2006-01-02 15:04Z07:00",
+	} {
+		if t, err := time.Parse(layout, trimmed); err == nil {
+			return t.UTC().Format("2006-01-02 15:04:05.999999")
+		}
+	}
+	return trimmed
 }
 
 func addCTEs(query, dialectName string, ctesAny any) map[string]any {

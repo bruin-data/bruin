@@ -1,0 +1,650 @@
+package sqlengine
+
+import (
+	"fmt"
+	"strconv"
+)
+
+// normalizeForDuckDBTranspile adjusts source-dialect AST constructs whose
+// semantics would otherwise silently change when executed in DuckDB.
+func normalizeForDuckDBTranspile(stmt *Expr, src *Dialect, strict bool) (*Expr, error) {
+	// Mark non-literal brackets in 1-based dialects before AnnotateTypes runs:
+	// the parser only subtracted 1 from constant integer subscripts, so column
+	// subscripts are still 1-based and must not be shifted again by DuckDB.
+	if src.S.INDEX_OFFSET == 1 {
+		for e := range stmt.DFS(nil) {
+			if e.IsA(KBracket) && !e.ArgB("json_access") && e.Arg("offset") == nil && len(e.Expressions()) == 1 {
+				if idx := e.Expressions()[0]; idx != nil && !idx.IsA(KSlice) && !isConstIntExpr(idx) {
+					e.Set("offset", 1)
+				}
+			}
+		}
+	}
+
+	// Annotate expression types once (resolving unqualified CTE/subquery columns)
+	// so integer division, array subscript shifting, DATE_TRUNC, and truncating
+	// casts reuse the engine's canonical TypeAnnotator instead of re-implementing it.
+	AnnotateTypes(stmt, AnnotateOptions{Dialect: src, ResolveUnqualified: true})
+
+	n := &duckDBBridge{
+		src:       src,
+		strict:    strict,
+		bqDecimal: buildDefaultDecimalType(38, 9),
+	}
+
+	if src.Name == "bigquery" {
+		for sel := range stmt.DFS(nil) {
+			if sel.IsA(KSelect) {
+				n.rewriteBigQueryUnnests(sel)
+			}
+		}
+	}
+
+	out := transformBottomUp(stmt, n.transform)
+	if n.firstErr != nil {
+		return nil, n.firstErr
+	}
+	// Clear transient TypeAnnotator tags before generation so the target
+	// generator behaves identically to standard AST transpilation (for example,
+	// avoiding spurious warnings like EXTRACT from TIMESTAMPTZ).
+	for node := range out.DFS(nil) {
+		node.SetType(nil)
+	}
+	parenthesizeBitwiseOperands(out, src)
+	return out, nil
+}
+
+// transformBottomUp transforms children before parents so replacing a node
+// never skips transforming its operands (e.g. 9 / 2 / 2 or COUNTIF(a / 2 > 0)).
+func transformBottomUp(e *Expr, fn func(*Expr) *Expr) *Expr {
+	if e == nil {
+		return nil
+	}
+	for i := 0; i < len(e.args); i++ {
+		k := e.args[i].key
+		switch v := e.args[i].val.(type) {
+		case *Expr:
+			if nv := transformBottomUp(v, fn); nv != v {
+				e.Set(k, nv)
+			}
+		case []*Expr:
+			for j, item := range v {
+				if nv := transformBottomUp(item, fn); nv != item {
+					e.SetIndex(k, nv, j, true)
+				}
+			}
+		}
+	}
+	return fn(e)
+}
+
+type duckDBBridge struct {
+	src         *Dialect
+	strict      bool
+	bqDecimal   func(*Expr) *Expr
+	unnestCount int
+	firstErr    error
+}
+
+func (n *duckDBBridge) fail(format string, args ...any) {
+	if n.firstErr == nil {
+		n.firstErr = fmt.Errorf(format, args...)
+	}
+}
+
+func (n *duckDBBridge) transform(e *Expr) *Expr {
+	if e == nil || n.firstErr != nil {
+		return e
+	}
+
+	switch {
+	case n.src.Name == "bigquery" && e.IsA(KDataType) && e.IsTypeOf(DT_DECIMAL) && len(e.Expressions()) == 0:
+		// BigQuery NUMERIC is DECIMAL(38, 9); DuckDB bare DECIMAL is (18, 3).
+		return n.bqDecimal(e)
+	case (n.src.Name == "tsql" || n.src.Name == "fabric") && e.IsA(KDataType) && e.IsTypeOf(DT_FLOAT):
+		// SQL Server FLOAT is FLOAT(53) (DOUBLE); FLOAT(1..24) is 4-byte REAL.
+		if prec, ok := dataTypePrecision(e); ok && prec <= 24 {
+			return NewDataType(DT_FLOAT)
+		}
+		return NewDataType(DT_DOUBLE)
+	case n.src.Name == "clickhouse" && e.IsA(KDataType) && e.IsTypeOf(DT_LOWCARDINALITY, DT_DATETIME, DT_DATETIME64):
+		if out := n.clickHouseDataType(e); out != nil {
+			return out
+		}
+	case n.src.Name == "bigquery" && e.IsA(KDateTrunc):
+		if out := n.normalizeBigQueryDateTrunc(e); out != nil {
+			return out
+		}
+	case n.src.Name == "bigquery" && e.IsA(KRegexpExtract) && e.This() != nil:
+		// BigQuery REGEXP_EXTRACT returns NULL on no match; DuckDB returns ''.
+		if occ := e.ArgE("occurrence"); occ == nil || (occ.IsInt() && occ.ThisS() == "1") {
+			all := e.Copy()
+			all.kind = KRegexpExtractAll
+			all.Set("occurrence", nil)
+			return New(KAnonymous, "this", "ARRAY_EXTRACT", "expressions", []*Expr{all, LiteralInt(1)})
+		}
+	case n.src.Name == "bigquery" && e.IsA(KArrayAgg, KGroupConcat) && e.This().IsA(KLimit) && e.This().This() != nil:
+		return rewriteBigQueryAggLimit(e)
+	case (isSparkFamily(n.src.Name) || n.src.Name == "clickhouse") && e.Is(KQuantile) && e.This() != nil && e.ArgE("quantile") != nil:
+		// Spark PERCENTILE and ClickHouse quantile/median interpolate; DuckDB QUANTILE is discrete.
+		out := New(KAnonymous, "this", "QUANTILE_CONT", "expressions", []*Expr{e.This(), e.ArgE("quantile")})
+		out.SetTypeD(DT_DOUBLE)
+		return out
+	case (n.src.Name == "bigquery" || n.src.Name == "clickhouse") && e.IsA(KCountIf) && e.This() != nil && !e.This().IsA(KDistinct):
+		// BigQuery COUNTIF and ClickHouse countIf return 0 on empty inputs; DuckDB COUNT_IF returns NULL.
+		return New(KFilter,
+			"this", New(KCount, "this", New(KStar)),
+			"expression", New(KWhere, "this", e.This().Copy()))
+	case (n.src.Name == "tsql" || n.src.Name == "fabric") && e.IsA(KLength) && e.This() != nil:
+		// T-SQL LEN excludes trailing spaces; DuckDB LENGTH includes them.
+		return New(KLength, "this", New(KTrim,
+			"this", e.This().Copy(),
+			"expression", LiteralString(" "),
+			"position", "TRAILING"))
+	case n.src.Name == "bigquery" && e.IsA(KSubstring) && e.This() != nil && e.ArgE("start") != nil:
+		return rewriteBigQuerySubstring(e)
+	case e.IsA(KBracket) && !e.ArgB("json_access") && len(e.Expressions()) == 1:
+		return n.normalizeBracket(e)
+	case e.IsA(KDiv) && e.Left() != nil && e.Right() != nil:
+		return n.normalizeDiv(e)
+	case truncatesFractionalToInt(n.src.Name) && e.IsA(KCast, KTryCast, KConvert):
+		return rewriteTruncatingIntCast(e)
+	case e.IsA(KExtract) && e.This() != nil && e.Expression() != nil:
+		if out := n.normalizeExtract(e); out != nil {
+			return out
+		}
+	case e.IsA(KDayOfWeek) && e.This() != nil && dayOfWeekStartsSundayAtOne(n.src.Name):
+		return plusOne(e)
+	case e.IsA(KDayOfWeek) && e.This() != nil && n.src.Name == "clickhouse":
+		return New(KDayOfWeekIso, "this", e.This())
+	case e.IsA(KAnonymous) && weekdayStartsMondayAtZero(n.src.Name) && pyUpper(e.Name()) == "WEEKDAY" && len(e.Expressions()) == 1:
+		isoDow := New(KDayOfWeekIso, "this", New(KTsOrDsToDate, "this", e.Expressions()[0]))
+		return New(KParen, "this", New(KSub, "this", isoDow, "expression", LiteralInt(1)))
+	case e.IsA(KAnonymous) && isSparkFamily(n.src.Name) &&
+		(pyUpper(e.Name()) == "DATE_PART" || pyUpper(e.Name()) == "DATEPART") &&
+		len(e.Expressions()) == 2 && e.Expressions()[0].IsString() && isSparkDayOfWeekField(pyUpper(e.Expressions()[0].Name())):
+		return plusOne(e)
+	case e.IsA(KWeek) && e.This() != nil && isMySQLFamily(n.src.Name):
+		if mode := e.ArgE("mode"); mode != nil && mode.IsInt() && mode.ThisS() == "3" {
+			e.Set("mode", nil)
+		} else if n.strict {
+			n.fail("unsupported expression: %s WEEK() without mode 3 numbers weeks differently from DuckDB's ISO week; use WEEKOFYEAR() or WEEK(d, 3)", n.src.Name)
+		}
+	case e.IsA(KAnonymous) && isMySQLFamily(n.src.Name) && pyUpper(e.Name()) == "YEARWEEK" && len(e.Expressions()) >= 1:
+		if args := e.Expressions(); len(args) == 2 && args[1].IsInt() && args[1].ThisS() == "3" {
+			return New(KAnonymous, "this", "YEARWEEK", "expressions", []*Expr{New(KTsOrDsToDate, "this", args[0])})
+		}
+		if n.strict {
+			n.fail("unsupported expression: %s YEARWEEK() without mode 3 numbers weeks differently from DuckDB's ISO week; use YEARWEEK(d, 3)", n.src.Name)
+		}
+	case (n.src.Name == "tsql" || n.src.Name == "fabric") && e.IsA(KDateDiff) && isTSQLWeekUnit(unitName(e.ArgE("unit"))):
+		if n.strict {
+			n.fail("unsupported expression: %s DATEDIFF(week) counts week boundaries starting on Sunday, whereas DuckDB weeks start on Monday", n.src.Name)
+		}
+	case (n.src.Name == "tsql" || n.src.Name == "fabric") && e.IsA(KDateTrunc, KTimestampTrunc) && isTSQLWeekUnit(unitName(e.ArgE("unit"))):
+		if n.strict {
+			n.fail("unsupported expression: %s DATETRUNC(week) depends on DATEFIRST (Sunday by default) and cannot be faithfully represented in DuckDB", n.src.Name)
+		}
+	}
+
+	return e
+}
+
+func (n *duckDBBridge) normalizeBracket(e *Expr) *Expr {
+	idx := e.Expressions()[0]
+	if idx == nil || idx.IsA(KSlice) {
+		return e
+	}
+	explicitZero := false
+	switch v := e.Arg("offset").(type) {
+	case int:
+		explicitZero = v == 0
+	case bool:
+		explicitZero = !v
+	}
+	if explicitZero {
+		if !isConstIntExpr(idx) {
+			e.SetIndex("expressions", New(KAdd, "this", idx, "expression", LiteralInt(1)), 0, true)
+			e.Set("offset", 1)
+		}
+		return e
+	}
+	if n.src.S.INDEX_OFFSET == 0 && e.Arg("offset") == nil {
+		if exprDType(e.This()) != DT_ARRAY {
+			// Avoid shifting map/JSON/untyped subscripts like obj['k'] or u[i].
+			e.Set("offset", 1)
+			return e
+		}
+		if DataType_INTEGER_TYPES.Has(exprDType(idx)) && !isConstIntExpr(idx) {
+			e.SetIndex("expressions", New(KAdd, "this", idx, "expression", LiteralInt(1)), 0, true)
+			e.Set("offset", 1)
+		}
+	}
+	return e
+}
+
+func isConstIntExpr(e *Expr) bool {
+	return DataType_INTEGER_TYPES.Has(annotateTypes(e.Copy(), MustDialect("duckdb")).Type().DTypeOf())
+}
+
+func (n *duckDBBridge) normalizeDiv(e *Expr) *Expr {
+	l, r := e.Left(), e.Right()
+	if n.src.S.TYPED_DIVISION && e.ArgB("typed") &&
+		DataType_INTEGER_TYPES.Has(exprDType(l)) && DataType_INTEGER_TYPES.Has(exprDType(r)) {
+		if e.ArgB("safe") && !isNonZeroNumberLiteral(r) {
+			r = New(KNullif, "this", r, "expression", LiteralInt(0))
+		}
+		out := New(KIntDiv, "this", l, "expression", r)
+		out.SetTypeD(DT_BIGINT)
+		return out
+	}
+	if e.ArgB("safe") && n.src.Name != "clickhouse" && !isNonZeroNumberLiteral(r) {
+		e.Set("expression", New(KNullif, "this", r, "expression", LiteralInt(0)))
+	}
+	return e
+}
+
+func (n *duckDBBridge) normalizeBigQueryDateTrunc(e *Expr) *Expr {
+	unit := e.ArgE("unit")
+	if unit == nil || !unit.IsA(KVar, KLiteral) || pyUpper(unit.Name()) != "WEEK" {
+		return nil
+	}
+	if zone := e.ArgE("zone"); zone != nil {
+		localTS := New(KAtTimeZone, "this", e.This().Copy(), "zone", zone.Copy())
+		truncLocal := New(KDateTrunc, "this", localTS, "unit", New(KWeekStart, "this", VarExpr("SUNDAY")))
+		return New(KAtTimeZone, "this", truncLocal, "zone", zone.Copy())
+	}
+	if exprDType(e.This()) == DT_DATE {
+		e.Set("unit", New(KWeekStart, "this", VarExpr("SUNDAY")))
+		return e
+	}
+	return buildSundayTimestampWeekTrunc(e.This().Copy())
+}
+
+func (n *duckDBBridge) clickHouseDataType(e *Expr) *Expr {
+	if e.IsTypeOf(DT_LOWCARDINALITY) {
+		if inner := e.Expressions(); len(inner) == 1 && inner[0].IsA(KDataType) {
+			return n.transform(inner[0])
+		}
+		return nil
+	}
+	if zone, ok := clickHouseTimeZone(e); ok {
+		switch pyUpper(zone) {
+		case "UTC", "ETC/UTC", "GMT", "ETC/GMT", "UCT", "ZULU", "UNIVERSAL":
+		default:
+			if n.strict {
+				n.fail("unsupported type: ClickHouse DateTime in time zone %q reads and displays values in that zone, whereas DuckDB uses UTC; use a UTC column type", zone)
+				return e
+			}
+		}
+		return NewDataType(DT_TIMESTAMPTZ)
+	}
+	if e.IsTypeOf(DT_DATETIME64) {
+		if prec, ok := dataTypePrecision(e); ok && prec > 6 {
+			return NewDataType(DT_TIMESTAMP_NS)
+		}
+		return NewDataType(DT_TIMESTAMP)
+	}
+	return nil
+}
+
+func (n *duckDBBridge) normalizeExtract(e *Expr) *Expr {
+	unitExpr := e.This()
+	unit := unitName(unitExpr)
+	switch n.src.Name {
+	case "bigquery":
+		switch {
+		case unit == "DAYOFWEEK":
+			return plusOne(e)
+		case unit == "ISOWEEK":
+			e.Set("this", VarExpr("WEEK"))
+		case unit == "WEEK" || unitExpr.IsA(KWeekStart):
+			if n.strict {
+				n.fail("unsupported expression: BigQuery EXTRACT(WEEK) numbers weeks differently from DuckDB's ISO week; use EXTRACT(ISOWEEK) instead")
+			}
+		}
+	case "spark", "spark2", "databricks", "hive":
+		if unit == "DOW" || unit == "DAYOFWEEK" {
+			return plusOne(e)
+		}
+	case "mysql", "doris", "starrocks":
+		if unit == "WEEK" && n.strict {
+			n.fail("unsupported expression: %s EXTRACT(WEEK) numbers weeks differently from DuckDB's ISO week; use WEEKOFYEAR() or WEEK(d, 3)", n.src.Name)
+		}
+	case "trino", "presto", "athena":
+		if unit == "DOW" || unit == "DAY_OF_WEEK" {
+			return New(KDayOfWeekIso, "this", e.Expression())
+		}
+	case "tsql", "fabric":
+		if isTSQLWeekUnit(unit) || unit == "DAYOFWEEK" || unit == "WEEKDAY" || unit == "DW" || unit == "W" {
+			if n.strict {
+				n.fail("unsupported expression: %s DATEPART(week/weekday) depends on DATEFIRST (Sunday by default) and cannot be faithfully represented in DuckDB", n.src.Name)
+			}
+		}
+	}
+	return nil
+}
+
+// rewriteBigQueryUnnests names each UNNEST source of sel and qualifies sel's
+// unqualified references to its element and offset columns. An UNNEST WITH
+// OFFSET becomes a 0-based subquery instead of DuckDB's 1-based WITH ORDINALITY.
+func (n *duckDBBridge) rewriteBigQueryUnnests(sel *Expr) {
+	owner := map[string]string{}
+	projAliases := map[string]bool{}
+	for _, proj := range sel.Selects() {
+		if proj.IsA(KAlias) {
+			projAliases[pyLower(proj.AliasOrName())] = true
+		}
+	}
+	sourceNames := map[string]bool{}
+	for _, src := range append([]*Expr{sel.ArgE("from_").This()}, joinRelations(sel)...) {
+		if src != nil && !src.IsA(KUnnest) {
+			sourceNames[pyLower(src.AliasOrName())] = true
+		}
+	}
+	qualify := func(root *Expr, skipProjAliases bool) {
+		if root == nil || len(owner) == 0 {
+			return
+		}
+		for x := range root.DFS(func(x *Expr) bool { return x != root && x.IsA(KSelect, KSubquery, KLambda, KUnnest) }) {
+			if !x.IsA(KColumn) || x.This().IsA(KStar) {
+				continue
+			}
+			switch {
+			case x.Text("table") == "":
+				name := pyLower(x.Name())
+				if tbl, ok := owner[name]; ok && !(skipProjAliases && projAliases[name]) {
+					x.Set("table", ToIdentifier(tbl, nil))
+				}
+			case x.Text("catalog") == "":
+				headKey, nextKey := "table", "db"
+				if x.Text("db") != "" {
+					headKey, nextKey = "db", "catalog"
+				}
+				head := pyLower(x.Text(headKey))
+				if tbl, ok := owner[head]; ok && !sourceNames[head] {
+					x.Set(nextKey, ToIdentifier(tbl, nil))
+				}
+			}
+		}
+	}
+	rewrite := func(src *Expr) *Expr {
+		if !src.IsA(KUnnest) {
+			return nil
+		}
+		for _, arg := range src.Expressions() {
+			qualify(arg, false)
+		}
+		alias := src.ArgE("alias")
+		if alias == nil || alias.Name() != "" || len(alias.ArgL("columns")) != 1 {
+			return nil
+		}
+		offset, _ := src.Arg("offset").(*Expr)
+		if offset == nil && src.ArgB("explode_array") {
+			return nil
+		}
+		name := fmt.Sprintf("__bruin_unnest%d", n.unnestCount)
+		n.unnestCount++
+		elem := alias.ArgL("columns")[0]
+		owner[pyLower(elem.Name())] = name
+		if offset == nil {
+			alias.Set("this", ToIdentifier(name, nil))
+			return nil
+		}
+		owner[pyLower(offset.Name())] = name
+		inner := New(KUnnest, "expressions", src.Expressions(), "offset", true,
+			"alias", New(KTableAlias, "this", ToIdentifier("__bruin_u", nil), "columns", []*Expr{elem.Copy(), offset.Copy()}))
+		innerCol := func(id *Expr) *Expr {
+			return New(KColumn, "this", id.Copy(), "table", ToIdentifier("__bruin_u", nil))
+		}
+		sub := SelectExpr(
+			New(KAlias, "this", innerCol(elem), "alias", elem.Copy()),
+			New(KAlias, "this", New(KSub, "this", innerCol(offset), "expression", LiteralInt(1)), "alias", offset.Copy()),
+		).SelectFrom(inner, false)
+		return sub.QuerySubquery(name, false)
+	}
+	if from := sel.ArgE("from_"); from != nil {
+		if out := rewrite(from.This()); out != nil {
+			from.Set("this", out)
+		}
+	}
+	for _, join := range sel.ArgL("joins") {
+		if out := rewrite(join.This()); out != nil {
+			join.Set("this", out)
+			if join.SideText() != "" && join.ArgE("on") == nil && len(join.ArgL("using")) == 0 {
+				join.Set("on", New(KBoolean, "this", true))
+			}
+		}
+	}
+	if len(owner) == 0 {
+		return
+	}
+	for _, proj := range sel.Selects() {
+		qualify(proj, false)
+	}
+	for _, join := range sel.ArgL("joins") {
+		qualify(join.ArgE("on"), false)
+	}
+	qualify(sel.ArgE("where"), false)
+	for _, key := range []string{"group", "having", "qualify", "order"} {
+		qualify(sel.ArgE(key), true)
+	}
+}
+
+func rewriteBigQueryAggLimit(e *Expr) *Expr {
+	lim := e.This()
+	slice := func(list *Expr) *Expr {
+		return New(KAnonymous, "this", "LIST_SLICE", "expressions", []*Expr{list, LiteralInt(1), lim.Expression()})
+	}
+	if e.IsA(KArrayAgg) {
+		agg := e.Copy()
+		agg.Set("this", lim.This())
+		return slice(agg)
+	}
+	value := unwrapDistinct(lim.This())
+	if value.IsA(KOrder) {
+		value = unwrapDistinct(value.This())
+	}
+	agg := New(KFilter,
+		"this", New(KArrayAgg, "this", lim.This()),
+		"expression", New(KWhere, "this", New(KNot, "this", New(KIs, "this", value.Copy(), "expression", New(KNull)))))
+	sep := e.ArgE("separator")
+	if sep == nil {
+		sep = LiteralString(",")
+	}
+	return New(KAnonymous, "this", "ARRAY_TO_STRING", "expressions", []*Expr{slice(agg), sep})
+}
+
+func rewriteBigQuerySubstring(e *Expr) *Expr {
+	start := e.ArgE("start")
+	positiveLiteral := start.IsA(KLiteral) && start.IsInt()
+	switch {
+	case positiveLiteral && start.ThisS() == "0":
+		e.Set("start", LiteralInt(1))
+	case !positiveLiteral:
+		offLeft := New(
+			KOr,
+			"this", New(KEQ, "this", start.Copy(), "expression", LiteralInt(0)),
+			"expression", New(KLT, "this", start.Copy(), "expression", New(KNeg, "this", New(KLength, "this", e.This().Copy()))),
+		)
+		e.Set("start", New(KCase, "ifs", []*Expr{New(KIf, "this", offLeft, "true", LiteralInt(1))}, "default", start))
+	}
+	return e
+}
+
+func rewriteTruncatingIntCast(e *Expr) *Expr {
+	to, valueKey := castTarget(e)
+	value := e.ArgE(valueKey)
+	if to == nil || value == nil || !DataType_INTEGER_TYPES.Has(to.DTypeOf()) {
+		return e
+	}
+	if !DataType_REAL_TYPES.Has(exprDType(value)) {
+		return e
+	}
+	e.Set(valueKey, New(KAnonymous, "this", "TRUNC", "expressions", []*Expr{value}))
+	return e
+}
+
+var duckDBBitwiseOps = []Kind{KBitwiseAnd, KBitwiseOr, KBitwiseXor, KBitwiseLeftShift, KBitwiseRightShift, KBitwiseNot}
+
+// parenthesizeBitwiseOperands wraps bitwise operations that are operands of another
+// operator because DuckDB binds &, |, <<, >> and prefix ~ looser than arithmetic.
+func parenthesizeBitwiseOperands(root *Expr, src *Dialect) {
+	if root == nil {
+		return
+	}
+	postgresNot := src != nil && src.Is("postgres")
+	var wrap []*Expr
+	for node := range root.DFS(nil) {
+		parent := node.Parent()
+		if parent == nil || parent.IsA(KParen) {
+			continue
+		}
+		if postgresNot && node.IsA(KBitwiseNot) {
+			continue
+		}
+		if (node.IsA(duckDBBitwiseOps...) && parent.IsA(KBinary, KUnary, KPredicate)) ||
+			(parent.IsA(KBitwiseNot) && node.IsA(KBinary, KPredicate)) {
+			wrap = append(wrap, node)
+		}
+	}
+	for _, node := range wrap {
+		paren := New(KParen)
+		node.Replace(paren)
+		paren.Set("this", node)
+	}
+}
+
+func buildSundayTimestampWeekTrunc(ts *Expr) *Expr {
+	plusOne := New(KInterval, "this", LiteralString("1"), "unit", VarExpr("DAY"))
+	minusOne := New(KInterval, "this", LiteralString("-1"), "unit", VarExpr("DAY"))
+	trunc := New(KDateTrunc, "unit", LiteralString("WEEK"), "this", New(KDateAdd, "this", ts, "expression", plusOne))
+	return New(KDateAdd, "this", trunc, "expression", minusOne)
+}
+
+func clickHouseTimeZone(dt *Expr) (string, bool) {
+	if dt == nil || !dt.IsA(KDataType) || !dt.IsTypeOf(DT_DATETIME, DT_DATETIME64) {
+		return "", false
+	}
+	for _, p := range dt.Expressions() {
+		if p.IsA(KDataTypeParam) {
+			p = p.This()
+		}
+		if p != nil && p.IsString() {
+			return p.ThisS(), true
+		}
+	}
+	return "", false
+}
+
+func exprDType(e *Expr) DType {
+	if e == nil || e.Type() == nil {
+		return DT_UNKNOWN
+	}
+	return e.Type().DTypeOf()
+}
+
+func castTarget(e *Expr) (*Expr, string) {
+	if e.IsA(KConvert) {
+		return e.This(), "expression"
+	}
+	return e.ArgE("to"), "this"
+}
+
+func unwrapDistinct(e *Expr) *Expr {
+	if e != nil && e.IsA(KDistinct) && len(e.Expressions()) == 1 {
+		return e.Expressions()[0]
+	}
+	return e
+}
+
+func isNonZeroNumberLiteral(e *Expr) bool {
+	for e != nil && e.IsA(KParen) {
+		e = e.This()
+	}
+	if e != nil && e.IsA(KNeg) {
+		e = e.This()
+	}
+	if e == nil || !e.IsNumber() {
+		return false
+	}
+	f, err := strconv.ParseFloat(e.ThisS(), 64)
+	return err == nil && f != 0
+}
+
+func dataTypePrecision(dt *Expr) (int, bool) {
+	if dt == nil || len(dt.Expressions()) == 0 {
+		return 0, false
+	}
+	p := dt.Expressions()[0]
+	if p.IsA(KDataTypeParam) {
+		p = p.This()
+	}
+	if p == nil || !p.IsInt() {
+		return 0, false
+	}
+	v, err := strconv.ParseInt(p.ThisS(), 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return int(v), true
+}
+
+func joinRelations(sel *Expr) []*Expr {
+	var out []*Expr
+	for _, join := range sel.ArgL("joins") {
+		out = append(out, join.This())
+	}
+	return out
+}
+
+func unitName(u *Expr) string {
+	if u == nil || !u.IsA(KVar, KLiteral, KIdentifier, KColumn) {
+		return ""
+	}
+	return pyUpper(u.Name())
+}
+
+func plusOne(e *Expr) *Expr {
+	return New(KParen, "this", New(KAdd, "this", e, "expression", LiteralInt(1)))
+}
+
+func isTSQLWeekUnit(unit string) bool {
+	return unit == "WEEK" || unit == "WK" || unit == "WW"
+}
+
+func isMySQLFamily(dialectName string) bool {
+	switch dialectName {
+	case "mysql", "doris", "starrocks":
+		return true
+	}
+	return false
+}
+
+func isSparkFamily(dialectName string) bool {
+	switch dialectName {
+	case "spark", "spark2", "databricks", "hive":
+		return true
+	}
+	return false
+}
+
+func isSparkDayOfWeekField(field string) bool {
+	return field == "DOW" || field == "DAYOFWEEK"
+}
+
+func dayOfWeekStartsSundayAtOne(dialectName string) bool {
+	return isMySQLFamily(dialectName) || isSparkFamily(dialectName)
+}
+
+func weekdayStartsMondayAtZero(dialectName string) bool {
+	return isMySQLFamily(dialectName) || (isSparkFamily(dialectName) && dialectName != "hive")
+}
+
+func truncatesFractionalToInt(dialectName string) bool {
+	switch dialectName {
+	case "tsql", "fabric", "clickhouse":
+		return true
+	}
+	return isSparkFamily(dialectName)
+}

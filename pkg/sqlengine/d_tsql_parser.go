@@ -813,6 +813,9 @@ func tsqlParseConvert(p *Parser, strict bool, safe bool) *Expr {
 		convert.Set("safe", true)
 	} else {
 		convert.Set("safe", nil)
+		if strict {
+			convert.Set("strict", true)
+		}
 	}
 	return convert
 }

@@ -70,6 +70,8 @@ type Config struct {
 	TempDirectory          string
 	MaxTempDirectorySize   string
 	PreserveInsertionOrder *bool
+	TimeZone               string
+	DisableExternalAccess  bool
 }
 
 // resourceOptions returns the DuckDB configuration options for the configured
