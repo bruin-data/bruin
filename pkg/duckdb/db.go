@@ -205,6 +205,7 @@ func (w *sqlxWrapper) QueryRowContext(ctx context.Context, query string, args ..
 	return w.db.QueryRowContext(ctx, query, args...)
 }
 
+//nolint:ireturn // returns the caller's config, dereferenced when it is a pointer
 func unwrapConfig(c DuckDBConfig) DuckDBConfig {
 	if cfgPtr, ok := c.(*Config); ok && cfgPtr != nil {
 		return *cfgPtr

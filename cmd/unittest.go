@@ -246,7 +246,7 @@ func (r *unitTestRunner) evaluate(ctx context.Context, dialect string, pl *pipel
 		execDialect string
 	)
 	if engine == pipeline.UnitTestEngineDuckDB {
-		querier, err = r.localDuckDB()
+		querier, err = r.localDuckDB() //nolint:contextcheck // the in-memory DuckDB client takes no context to open
 		if err != nil {
 			return nil, err
 		}

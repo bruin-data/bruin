@@ -171,6 +171,12 @@ func TestBuildDuckDBQuery_DialectSemantics(t *testing.T) {
 			want:    []map[string]interface{}{{"wk_len": 10, "safe_wk_len": 10}},
 		},
 		{
+			name:    "bigquery select star over unnest of structs with offset",
+			dialect: "bigquery",
+			sql:     "SELECT * FROM UNNEST([STRUCT(1 AS a, 2 AS b), STRUCT(3 AS a, 4 AS b)]) AS s WITH OFFSET AS o ORDER BY o",
+			want:    []map[string]interface{}{{"a": 1, "b": 2, "o": 0}, {"a": 3, "b": 4, "o": 1}},
+		},
+		{
 			name:    "snowflake array subscript shifted and object subscript preserved",
 			dialect: "snowflake",
 			sql:     "WITH s AS (SELECT id, i, ARRAY_CONSTRUCT(10, 20, 30) AS arr, OBJECT_CONSTRUCT('k', 'v') AS o FROM db.items) SELECT id, arr[i] AS a, arr[0] AS lit, o['k'] AS ok FROM s ORDER BY id",
@@ -239,4 +245,41 @@ func TestBuildDuckDBQuery_BigQueryOffsetOutOfBoundsFails(t *testing.T) {
 		_, err = client.SelectWithSchema(context.Background(), &query.Query{Query: duckSQL})
 		require.ErrorContains(t, err, "out of bounds", "generated DuckDB SQL: %s", duckSQL)
 	}
+}
+
+func TestBuildDuckDBQuery_DivisionByZeroFailsLikeTheSource(t *testing.T) {
+	t.Parallel()
+
+	parser, err := sqlparser.NewSQLParser(false)
+	require.NoError(t, err)
+	require.NoError(t, parser.Start())
+	t.Cleanup(func() { require.NoError(t, parser.Close()) })
+
+	client, err := duck.NewUnitTestClient()
+	require.NoError(t, err)
+	t.Cleanup(client.Close)
+
+	run := func(dialect, sql string) ([][]interface{}, error) {
+		duckSQL, err := unittest.BuildDuckDBQuery(parser, dialect, sql, pipeline.UnitTest{}, nil)
+		require.NoError(t, err)
+		res, err := client.SelectWithSchema(context.Background(), &query.Query{Query: duckSQL})
+		if err != nil {
+			return nil, err
+		}
+		return res.Rows, nil
+	}
+
+	for _, tc := range []struct{ dialect, sql string }{
+		{"postgres", "WITH t AS (SELECT 1 AS a, 0 AS b) SELECT a / b AS q FROM t"},
+		{"postgres", "WITH t AS (SELECT 1.5 AS a, 0 AS b) SELECT a / b AS q FROM t"},
+		{"bigquery", "WITH t AS (SELECT 1 AS a, 0 AS b) SELECT DIV(a, b) AS q FROM t"},
+		{"snowflake", "WITH t AS (SELECT 1 AS a, 0 AS b) SELECT a % b AS q FROM t"},
+	} {
+		_, err := run(tc.dialect, tc.sql)
+		require.ErrorContains(t, err, "division by zero", "%s: %s", tc.dialect, tc.sql)
+	}
+
+	rows, err := run("mysql", "WITH t AS (SELECT 1 AS a, 0 AS b) SELECT a / b AS q FROM t")
+	require.NoError(t, err)
+	require.Equal(t, [][]interface{}{{nil}}, rows)
 }

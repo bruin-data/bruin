@@ -12,6 +12,7 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
+//nolint:paralleltest // urfave/cli mutates package-level flags during Command.Run.
 func TestUnitTestEnginesAndDuckDBTranspilation(t *testing.T) {
 	origExiter := cli.OsExiter
 	var exitCode int
@@ -20,7 +21,7 @@ func TestUnitTestEnginesAndDuckDBTranspilation(t *testing.T) {
 
 	// urfave/cli/v3 mutates package-level flags (startDateFlag, endDateFlag,
 	// cli.HelpFlag) during Command.Run, so these CLI subtests run sequentially.
-	t.Run("runs engine: duckdb tests locally without bruin.yml", func(t *testing.T) {
+	t.Run("runs engine: duckdb tests locally without bruin.yml", func(t *testing.T) { //nolint:paralleltest // runs sequentially, see above
 		exitCode = 0
 		dir := t.TempDir()
 		require.NoError(t, os.MkdirAll(filepath.Join(dir, ".git"), 0o755))
@@ -103,7 +104,7 @@ SELECT 40 / 25 AS q
 		require.Equal(t, 0, exitCode)
 	})
 
-	t.Run("default engine is warehouse and --engine duckdb overrides it", func(t *testing.T) {
+	t.Run("default engine is warehouse and --engine duckdb overrides it", func(t *testing.T) { //nolint:paralleltest // runs sequentially, see above
 		dir := t.TempDir()
 		require.NoError(t, os.MkdirAll(filepath.Join(dir, ".git"), 0o755))
 		assetsDir := filepath.Join(dir, "assets")
@@ -143,14 +144,14 @@ SELECT id FROM raw.items
 		require.Equal(t, 0, exitCode)
 	})
 
-	t.Run("rejects invalid --engine flag", func(t *testing.T) {
+	t.Run("rejects invalid --engine flag", func(t *testing.T) { //nolint:paralleltest // runs sequentially, see above
 		exitCode = 0
 		err := UnitTest().Run(t.Context(), []string{"unit-test", "--engine", "invalid", t.TempDir()})
 		require.Error(t, err)
 		require.Equal(t, 1, exitCode)
 	})
 
-	t.Run("fails when assertion does not match", func(t *testing.T) {
+	t.Run("fails when assertion does not match", func(t *testing.T) { //nolint:paralleltest // runs sequentially, see above
 		exitCode = 0
 		dir := t.TempDir()
 		require.NoError(t, os.MkdirAll(filepath.Join(dir, ".git"), 0o755))
