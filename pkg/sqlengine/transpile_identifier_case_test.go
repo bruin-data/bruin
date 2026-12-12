@@ -11,6 +11,8 @@ func TestPostgresCaseCollision(t *testing.T) {
 		`SELECT id, "ID" FROM (SELECT 1 AS id, 2 AS "ID") t`,
 		`WITH t AS (SELECT 1 AS "ID", 2 AS id) SELECT * FROM t`,
 		`SELECT * FROM (SELECT a.id, (b."ID") FROM a CROSS JOIN b) t`,
+		`SELECT t.id FROM (SELECT CAST(a.id AS INTEGER), b."ID" FROM (SELECT 1 AS id) a CROSS JOIN (SELECT 2 AS "ID") b) t`,
+		`SELECT * FROM (SELECT a.id, (b."ID")::int FROM a CROSS JOIN b) t`,
 	} {
 		e, err := MustDialect("postgres").ParseOne(sql, nil)
 		if err != nil {

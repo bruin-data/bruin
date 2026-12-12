@@ -494,11 +494,11 @@ func duckdbCustomizeGenerator(d *Dialect) {
 			}
 			seen := make(map[string]string, len(items))
 			for _, projection := range items {
-				col := projection.Unnest()
-				if !col.IsA(KAlias, KColumn) {
+				id := postgresOutputIdentifier(projection)
+				if id == nil {
 					continue
 				}
-				name := col.AliasOrName()
+				name := id.Name()
 				folded := strings.ToLower(name)
 				if projection.MetaGet("case_sensitive_output") != true {
 					name = folded

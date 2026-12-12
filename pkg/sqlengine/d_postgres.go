@@ -165,6 +165,17 @@ func postgresBuildRound(args []*Expr, _ *Dialect) *Expr {
 	return round
 }
 
+// Bare casts and parentheses preserve a PostgreSQL column's output name.
+func postgresOutputIdentifier(item *Expr) *Expr {
+	for item.IsA(KCast, KParen) {
+		item = item.This()
+	}
+	if item.IsA(KColumn) {
+		return item.This()
+	}
+	return item.ArgE("alias")
+}
+
 func customizePostgresParser(d *Dialect) {
 	P := d.P
 
@@ -301,10 +312,7 @@ func customizePostgresParser(d *Dialect) {
 		items, exclude := p.baseParseProjections()
 		if p.d.Name == "postgres" && len(items) > 1 {
 			for _, item := range items {
-				id := item.ArgE("alias")
-				if column := item.Unnest(); column.IsA(KColumn) {
-					id = column.This()
-				}
+				id := postgresOutputIdentifier(item)
 				if id != nil && id.ArgB("quoted") && strings.ToLower(id.Name()) != id.Name() {
 					item.Meta()["case_sensitive_output"] = true
 				}
