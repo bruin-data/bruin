@@ -492,6 +492,7 @@ type taskDefinition struct {
 	Athena                athena              `yaml:"athena"`
 	BigQuery              BigQueryConfig      `yaml:"bigquery"`
 	Databricks            DatabricksConfig    `yaml:"databricks"`
+	DuckDB                DuckDBConfig        `yaml:"duckdb"`
 	ClickHouse            ClickHouseConfig    `yaml:"clickhouse"`
 	Doris                 doris               `yaml:"doris"`
 	StarRocks             StarRocksConfig     `yaml:"starrocks"`
@@ -702,6 +703,7 @@ func taskDefinitionToAsset(definition taskDefinition) (*Asset, error) {
 		Athena:          AthenaConfig{Location: definition.Athena.QueryResultsPath},
 		BigQuery:        definition.BigQuery,
 		Databricks:      definition.Databricks,
+		DuckDB:          definition.DuckDB,
 		ClickHouse:      definition.ClickHouse,
 		Doris: DorisConfig{
 			TableModel:    definition.Doris.TableModel,

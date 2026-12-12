@@ -8,6 +8,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/ansisql"
 	"github.com/bruin-data/bruin/pkg/config"
 	"github.com/bruin-data/bruin/pkg/connection"
+	duck "github.com/bruin-data/bruin/pkg/duckdb"
 	"github.com/bruin-data/bruin/pkg/executor"
 	"github.com/bruin-data/bruin/pkg/ingestr"
 	"github.com/bruin-data/bruin/pkg/pipeline"
@@ -47,9 +48,10 @@ func TestSetupExecutorsRoutesInferenceChecksToTheWarehouse(t *testing.T) { //nol
 	assert.IsType(t, &ingestr.IngestrMetadataPushOperator{}, inferenceExecutors[scheduler.TaskInstanceTypeMetadataPush])
 
 	// The user-set postgres destination is replaced by the connection's DuckDB, whose check runners are real.
+	// DuckDB checks are wrapped so they run with the asset's duckdb session setup.
 	duckExecutors := executors[pipeline.AssetTypeDuckDBQuery]
-	assert.IsType(t, &ansisql.ColumnCheckOperator{}, duckExecutors[scheduler.TaskInstanceTypeColumnCheck])
-	assert.IsType(t, &ansisql.CustomCheckOperator{}, duckExecutors[scheduler.TaskInstanceTypeCustomCheck])
+	assert.IsType(t, &ansisql.ColumnCheckOperator{}, unwrapDuckDBSession(duckExecutors[scheduler.TaskInstanceTypeColumnCheck]))
+	assert.IsType(t, &ansisql.CustomCheckOperator{}, unwrapDuckDBSession(duckExecutors[scheduler.TaskInstanceTypeCustomCheck]))
 }
 
 // Not parallel: SetupExecutors mutates the shared executor.DefaultExecutorsV2.
@@ -106,6 +108,14 @@ func TestSetupExecutorsRunsChecksOnSourceAssets(t *testing.T) { //nolint:paralle
 		require.NoError(t, err, assetType)
 
 		assert.NotEqual(t, executor.NoOpOperator{}, executors[assetType][scheduler.TaskInstanceTypeColumnCheck], assetType)
-		assert.IsType(t, &ansisql.CustomCheckOperator{}, executors[assetType][scheduler.TaskInstanceTypeCustomCheck], assetType)
+		assert.IsType(t, &ansisql.CustomCheckOperator{}, unwrapDuckDBSession(executors[assetType][scheduler.TaskInstanceTypeCustomCheck]), assetType)
 	}
+}
+
+// unwrapDuckDBSession returns the check operator inside a duck.AssetSessionOperator.
+func unwrapDuckDBSession(op any) any {
+	if wrapped, ok := op.(*duck.AssetSessionOperator); ok {
+		return wrapped.Unwrap()
+	}
+	return op
 }
