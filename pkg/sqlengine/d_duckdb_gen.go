@@ -69,6 +69,28 @@ func duckdbCustomizeGenerator(d *Dialect) {
 	T[KBitwiseOr] = func(g *Generator, e *Expr) string { return duckdbBitwiseOp(g, e, "|") }
 	T[KBitwiseOrAgg] = duckdbBitwiseAggSQL
 	T[KBitwiseRightShift] = duckdbBitshiftSQL
+	T[KCast] = func(g *Generator, e *Expr) string {
+		if genDIsType(e, DT_TEXT, DT_VARCHAR) {
+			// PostgreSQL drops fixed-width padding on conversion back to text.
+			if src := e.This().Unnest(); genDIsType(src, DT_CHAR) && src.MetaGet("bounded_text") == true {
+				text := g.fn("RTRIM", src, LiteralString(" "))
+				if e.MetaGet("bounded_text") == true {
+					return g.fn("LEFT", text, e.ArgE("to").Expressions()[0].This())
+				}
+				return text
+			}
+		}
+		if e.MetaGet("bounded_text") != true {
+			return g.castSQL(e, "")
+		}
+		// DuckDB ignores TEXT(n). RPAD also truncates overlong strings.
+		width := e.ArgE("to").Expressions()[0].This()
+		text := g.fn("CAST", g.sql(e.This())+" AS TEXT")
+		if genDIsType(e, DT_CHAR) {
+			return g.fn("RPAD", text, width, LiteralString(" "))
+		}
+		return g.fn("LEFT", text, width)
+	}
 	T[KBitwiseXorAgg] = duckdbBitwiseAggSQL
 	T[KCommentColumnConstraint] = noCommentColumnConstraintSQL
 	T[KCorr] = func(g *Generator, e *Expr) string { return duckdbCorrSQL(g, e) }
