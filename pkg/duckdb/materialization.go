@@ -29,7 +29,7 @@ var matMap = pipeline.AssetMaterializationMap{
 		pipeline.MaterializationStrategyAppend:             buildAppendQuery,
 		pipeline.MaterializationStrategyCreateReplace:      buildCreateReplaceQuery,
 		pipeline.MaterializationStrategyDeleteInsert:       buildIncrementalQuery,
-		pipeline.MaterializationStrategyTruncateInsert:     ansisql.BuildTruncateInsertQuery,
+		pipeline.MaterializationStrategyTruncateInsert:     buildTruncateInsertQuery,
 		pipeline.MaterializationStrategyMerge:              buildMergeQuery,
 		pipeline.MaterializationStrategyTimeInterval:       buildTimeIntervalQuery,
 		pipeline.MaterializationStrategyDDL:                buildDDLQuery,
@@ -82,8 +82,26 @@ func viewMaterializer(asset *pipeline.Asset, query string) (string, error) {
 	return fmt.Sprintf("CREATE OR REPLACE VIEW %s AS\n%s", asset.Name, query), nil
 }
 
+// insertByName matches the query's columns to the table's by name, so reordered columns land in
+// the right place. The subquery renames duplicate names (id, id) to id, id_1 like CREATE TABLE AS.
+func insertByName(table, query string) string {
+	query = strings.TrimSuffix(strings.TrimSpace(query), ";")
+	return fmt.Sprintf("INSERT INTO %s BY NAME\nSELECT * FROM (\n%s\n)", table, query)
+}
+
 func buildAppendQuery(asset *pipeline.Asset, query string) (string, error) {
-	return fmt.Sprintf("INSERT INTO %s %s", asset.Name, query), nil
+	return insertByName(asset.Name, query), nil
+}
+
+func buildTruncateInsertQuery(asset *pipeline.Asset, query string) (string, error) {
+	queries := []string{
+		"BEGIN TRANSACTION",
+		"TRUNCATE TABLE " + asset.Name,
+		insertByName(asset.Name, query),
+		"COMMIT",
+	}
+
+	return strings.Join(queries, ";\n") + ";", nil
 }
 
 func buildIncrementalQuery(task *pipeline.Asset, query string) (string, error) {
@@ -100,7 +118,7 @@ func buildIncrementalQuery(task *pipeline.Asset, query string) (string, error) {
 		"BEGIN TRANSACTION",
 		fmt.Sprintf("CREATE TEMP TABLE %s AS %s", tempTableName, strings.TrimSuffix(query, ";")),
 		ansisql.BuildIncrementalDelete(task.Name, fmt.Sprintf("%s in (SELECT DISTINCT %s FROM %s)", mat.IncrementalKey, mat.IncrementalKey, tempTableName), mat.IncrementalPredicate),
-		fmt.Sprintf("INSERT INTO %s SELECT * FROM %s", task.Name, tempTableName),
+		fmt.Sprintf("INSERT INTO %s BY NAME SELECT * FROM %s", task.Name, tempTableName),
 		"DROP TABLE IF EXISTS " + tempTableName,
 		"COMMIT",
 	}
@@ -221,9 +239,7 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 			asset.Materialization.IncrementalKey,
 			startVar,
 			endVar),
-		fmt.Sprintf(`INSERT INTO %s %s`,
-			asset.Name,
-			strings.TrimSuffix(query, ";")),
+		insertByName(asset.Name, query),
 		"COMMIT",
 	}
 

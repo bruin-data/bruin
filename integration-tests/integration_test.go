@@ -869,7 +869,7 @@ func TestIndividualTasks(t *testing.T) {
 					// render does not connect to the database, so only the asset's own
 					// table is prefixed; sp_raw is left as is.
 					Contains: []string{
-						`INSERT INTO test_sp_mart.report_append SELECT a.src FROM sp_raw.dev_and_prod AS a WHERE NOT EXISTS(SELECT 1 FROM test_sp_mart.report_append)`,
+						`INSERT INTO test_sp_mart.report_append BY NAME SELECT * FROM (SELECT a.src FROM sp_raw.dev_and_prod AS a WHERE NOT EXISTS(SELECT 1 FROM test_sp_mart.report_append))`,
 					},
 				},
 				Asserts: []func(*e2e.Task) error{
@@ -2238,6 +2238,89 @@ func TestIndividualTasks(t *testing.T) {
 			}
 		})
 	}
+}
+
+// duckDBColumnOrderWorkflow checks that every incremental DuckDB strategy writes by column
+// name: reordered SELECT columns land in the right column, a column dropped from the SELECT
+// is kept and filled with NULL, and a column the table doesn't have fails without changes.
+func duckDBColumnOrderWorkflow(binary, currentFolder string) e2e.Workflow {
+	pipelineDir := filepath.Join(currentFolder, "test-pipelines/duckdb-column-order")
+	expectation := func(name string) string {
+		return filepath.Join(pipelineDir, "expectations", name+".csv")
+	}
+	queries := map[string]string{
+		"append":          "SELECT id, city, country FROM co.append ORDER BY id;",
+		"delete_insert":   "SELECT id, city, country FROM co.delete_insert ORDER BY id;",
+		"time_interval":   "SELECT CAST(dt AS VARCHAR) AS dt, city, country FROM co.time_interval ORDER BY dt;",
+		"truncate_insert": "SELECT id, city, country FROM co.truncate_insert ORDER BY id;",
+		"merge":           "SELECT id, city, country FROM co.merge ORDER BY id;",
+		"scd2":            "SELECT id, city, country, _is_current FROM co.scd2 ORDER BY id, _valid_from;",
+		"duplicate_names": "SELECT id, id_1, city FROM co.duplicate_names ORDER BY id;",
+	}
+
+	useAssets := func(version string) e2e.Task {
+		return e2e.Task{
+			Name:       "column-order: use " + version + " assets",
+			Command:    "bash",
+			Args:       []string{"-c", "rm -rf assets && cp -r resources/" + version + " assets"},
+			WorkingDir: pipelineDir,
+			Expected:   e2e.Output{ExitCode: 0},
+			Asserts:    []func(*e2e.Task) error{e2e.AssertByExitCode},
+		}
+	}
+	run := func(version, date string, exitCode int) e2e.Task {
+		return e2e.Task{
+			Name:     "column-order: run " + version,
+			Command:  binary,
+			Args:     []string{"run", "--start-date", date, "--end-date", date, pipelineDir},
+			Expected: e2e.Output{ExitCode: exitCode},
+			Asserts:  []func(*e2e.Task) error{e2e.AssertByExitCode},
+		}
+	}
+	check := func(version, table, csvName string) e2e.Task {
+		return e2e.Task{
+			Name:    "column-order: " + version + " " + table,
+			Command: binary,
+			Args:    []string{"query", "--connection", "duckdb-column-order", "--query", queries[table], "--output", "csv"},
+			Expected: e2e.Output{
+				ExitCode: 0,
+				CSVFile:  expectation(csvName),
+			},
+			Asserts: []func(*e2e.Task) error{e2e.AssertByExitCode, e2e.AssertByCSV},
+		}
+	}
+
+	allTables := []string{"append", "delete_insert", "time_interval", "truncate_insert", "merge", "scd2", "duplicate_names"}
+	positionalTables := []string{"append", "delete_insert", "time_interval", "truncate_insert"}
+
+	// The first run creates every table from its SELECT, with no --full-refresh needed.
+	steps := make([]e2e.Task, 0, 3*len(allTables)+20)
+	steps = append(steps, useAssets("v1_initial"), run("v1_initial", "2024-01-01", 0))
+	for _, table := range allTables {
+		steps = append(steps, check("v1", table, "v1_"+table))
+	}
+
+	// The SELECT lists the same columns in a different order; values must not be swapped.
+	// duplicate_names repeats id from a join and must still match the table's id, id_1.
+	steps = append(steps, useAssets("v2_reordered"), run("v2_reordered", "2024-01-02", 0))
+	for _, table := range allTables {
+		steps = append(steps, check("v2", table, "v2_"+table))
+	}
+
+	// country is no longer selected: the column stays and new rows get NULL.
+	steps = append(steps, useAssets("v3_removed_column"), run("v3_removed_column", "2024-01-03", 0))
+	for _, table := range positionalTables {
+		steps = append(steps, check("v3", table, "v3_"+table))
+	}
+
+	// A column the table doesn't have fails the run and leaves the tables as they were. The run
+	// date and ids match existing rows, so a delete that wasn't rolled back would show up.
+	steps = append(steps, useAssets("v4_unknown_column"), run("v4_unknown_column", "2024-01-03", 1))
+	for _, table := range positionalTables {
+		steps = append(steps, check("v4", table, "v3_"+table))
+	}
+
+	return e2e.Workflow{Name: "duckdb_column_order", Steps: steps}
 }
 
 //nolint:paralleltest
@@ -3974,6 +4057,10 @@ func TestWorkflowTasks(t *testing.T) {
 					},
 				},
 			},
+		},
+		{
+			name:     "duckdb_column_order",
+			workflow: duckDBColumnOrderWorkflow(binary, currentFolder),
 		},
 		{
 			name: "duckdb_append_materialization",

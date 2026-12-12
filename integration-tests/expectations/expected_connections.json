@@ -41,6 +41,10 @@
         {
           "name": "duckdb-date-validation",
           "path": "duckdb-files/date-validation.db"
+        },
+        {
+          "name": "duckdb-column-order",
+          "path": "duckdb-files/column-order.db"
         }
       ],
       "chess": [
@@ -104,6 +108,10 @@
           {
             "name": "duckdb-date-validation",
             "path": "duckdb-files/date-validation.db"
+          },
+          {
+            "name": "duckdb-column-order",
+            "path": "duckdb-files/column-order.db"
           }
         ],
         "chess": [

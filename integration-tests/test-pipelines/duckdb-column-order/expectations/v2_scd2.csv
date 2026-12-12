@@ -1,0 +1,4 @@
+id,city,country,_is_current
+1,Paris,France,false
+1,Nice,France,true
+2,Berlin,Germany,true
