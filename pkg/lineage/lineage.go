@@ -165,7 +165,7 @@ func (p *LineageExtractor) parseLineage(foundPipeline *pipeline.Pipeline, asset 
 			renderer = renderer.WithRepositoryRoot(repo.Path)
 		}
 	}
-	query, err := renderer.Render(asset.ExecutableFile.Content)
+	query, err := sqlparser.RenderAssetQuery(renderer, foundPipeline, asset)
 	if err != nil {
 		return &LineageIssue{
 			Task:        asset,

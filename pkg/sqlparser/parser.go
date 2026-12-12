@@ -450,7 +450,7 @@ func (s *SQLParser) GetMissingDependenciesForAsset(asset *pipeline.Asset, pipeli
 // DependencyChecker shares the asset name index for one pipeline validation.
 type DependencyChecker struct {
 	parser     Parser
-	macros     []pipeline.Macro
+	pipeline   *pipeline.Pipeline
 	assetNames map[string]bool
 }
 
@@ -459,7 +459,7 @@ func NewDependencyChecker(p Parser, pl *pipeline.Pipeline) *DependencyChecker {
 	for _, a := range pl.Assets {
 		names[strings.ToLower(a.Name)] = true
 	}
-	return &DependencyChecker{parser: p, macros: pl.Macros, assetNames: names}
+	return &DependencyChecker{parser: p, pipeline: pl, assetNames: names}
 }
 
 func (c *DependencyChecker) MissingDependencies(asset *pipeline.Asset, renderer jinja.RendererInterface) ([]string, error) {
@@ -472,7 +472,7 @@ func (c *DependencyChecker) MissingDependencies(asset *pipeline.Asset, renderer 
 		return []string{}, nil //nolint:nilerr
 	}
 
-	renderedQ, err := renderer.Render(mergeMacrosWithQuery(asset.ExecutableFile.Content, c.macros))
+	renderedQ, err := RenderAssetQuery(renderer, c.pipeline, asset)
 	if err != nil {
 		return []string{}, &InvalidQueryError{errors.Wrap(err, "failed to render the query before parsing the SQL")}
 	}
@@ -520,18 +520,23 @@ func (c *DependencyChecker) MissingDependencies(asset *pipeline.Asset, renderer 
 	return missingDependencies, nil
 }
 
-func mergeMacrosWithQuery(query string, macros []pipeline.Macro) string {
-	if len(macros) == 0 {
-		return query
+// RenderAssetQuery applies the same pipeline macros to dependency and column analysis.
+func RenderAssetQuery(renderer jinja.RendererInterface, pl *pipeline.Pipeline, asset *pipeline.Asset) (string, error) {
+	query := asset.ExecutableFile.Content
+	if len(pl.Macros) == 0 {
+		return renderer.Render(query)
+	}
+	if r, ok := renderer.(*jinja.Renderer); ok {
+		return r.WithPipelineMacros(pl).Render(query)
 	}
 
 	var b strings.Builder
-	for _, macro := range macros {
+	for _, macro := range pl.Macros {
 		b.WriteString(string(macro))
 		b.WriteString("\n")
 	}
 	b.WriteString("\n")
 	b.WriteString(query)
 
-	return b.String()
+	return renderer.Render(b.String())
 }
