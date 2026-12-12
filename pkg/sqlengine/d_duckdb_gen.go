@@ -28,6 +28,35 @@ func duckdbCustomizeGenerator(d *Dialect) {
 
 	T := G.TRANSFORMS
 	T[KAnyValue] = duckdbAnyvalueSQL
+	T[KAnonymous] = func(g *Generator, e *Expr) string {
+		if e.MetaGet("set_returning_matches") != true {
+			return g.anonymousSQL(e)
+		}
+		// DuckDB's namesake returns a boolean. Expand matches instead, so a
+		// miss (including NULL input) produces no row rather than a false row.
+		args := e.Expressions()
+		parent := e.Parent()
+		if parent.IsA(KAlias) {
+			parent = parent.Parent()
+		}
+		global := len(args) == 3 && args[2].IsString() && args[2].ThisS() == "g"
+		if !parent.IsA(KSelect) || (len(args) != 2 && !global) || !args[1].IsString() {
+			panic(&UnsupportedError{Msg: "DuckDB requires a projected regexp_matches with a literal pattern and optional 'g' flag"})
+		}
+		re, err := regexp.Compile(args[1].ThisS())
+		if err != nil || re.NumSubexp() > 1 || strings.ContainsAny(args[1].ThisS(), "?|{*") {
+			panic(&UnsupportedError{Msg: "DuckDB cannot preserve this regexp_matches capture pattern"})
+		}
+		matches := g.fn("REGEXP_EXTRACT_ALL", args[0], args[1], LiteralInt(re.NumSubexp()), LiteralString("s"))
+		if !global {
+			matches = g.fn("LIST_SLICE", matches, LiteralInt(1), LiteralInt(1))
+		}
+		// Wrap before unnesting: shorter projections are padded with NULL, not [NULL].
+		x := ToIdentifier("x", nil)
+		array := New(KArray, "expressions", []*Expr{x.Copy()})
+		wrap := New(KLambda, "this", array, "expressions", []*Expr{x})
+		return g.fn("UNNEST", g.fn("LIST_TRANSFORM", matches, wrap))
+	}
 	T[KApproxDistinct] = approxCountDistinctSQL
 	T[KBoolnot] = duckdbBoolnotSQL
 	T[KBooland] = duckdbBoolandSQL

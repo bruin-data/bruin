@@ -223,6 +223,13 @@ func customizePostgresParser(d *Dialect) {
 	P.FUNCTIONS["MAKE_TIME"] = fromArgList(KTimeFromParts)
 	P.FUNCTIONS["MAKE_TIMESTAMP"] = fromArgList(KTimestampFromParts)
 	P.FUNCTIONS["NOW"] = fromArgList(KCurrentTimestamp)
+	P.FUNCTIONS["REGEXP_MATCHES"] = func(args []*Expr, d *Dialect) *Expr {
+		e := New(KAnonymous, "this", "REGEXP_MATCHES", "expressions", args)
+		if d.Name == "postgres" {
+			e.Meta()["set_returning_matches"] = true
+		}
+		return e
+	}
 	P.FUNCTIONS["REGEXP_REPLACE"] = postgresBuildRegexpReplace
 	P.FUNCTIONS["TO_CHAR"] = buildFormattedTime(KTimeToStr, "", nil)
 	P.FUNCTIONS["TO_DATE"] = buildFormattedTime(KStrToDate, "", nil)
