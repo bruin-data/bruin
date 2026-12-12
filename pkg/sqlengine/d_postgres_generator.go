@@ -442,6 +442,23 @@ func customizePostgresGenerator(d *Dialect) {
 		return g.arraysizeSQL(e)
 	}
 	T[KRegexpLike] = func(g *Generator, e *Expr) string { return g.binary(e, "~") }
+	T[KRegexpExtract] = func(g *Generator, e *Expr) string {
+		if e.MetaGet("empty_on_miss") != true || g.d.Name != "postgres" {
+			return g.functionFallbackSQL(e)
+		}
+		group := e.ArgE("group").Unnest()
+		if !group.IsInt() || e.ArgB("parameters") {
+			panic(&UnsupportedError{Msg: "Postgres REGEXP_SUBSTR requires a numeric capture group and compatible regex flags"})
+		}
+		// REGEXP_SUBSTR returns NULL for both a miss and a NULL input. Only
+		// the former is an empty string in DuckDB.
+		s, pattern := g.sql(e.This()), g.sql(e.Expression())
+		match := g.fn("REGEXP_SUBSTR", s, pattern)
+		if group.Name() != "0" {
+			match = g.fn("REGEXP_SUBSTR", s, pattern, LiteralInt(1), LiteralInt(1), LiteralString(""), group)
+		}
+		return "CASE WHEN (" + s + ") IS NULL OR (" + pattern + ") IS NULL THEN NULL ELSE COALESCE(" + match + ", '') END"
+	}
 	T[KRegexpILike] = func(g *Generator, e *Expr) string { return g.binary(e, "~*") }
 	T[KRegexpReplace] = func(g *Generator, e *Expr) string {
 		return g.fn(
