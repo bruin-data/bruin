@@ -331,12 +331,13 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 				}
 				ll = n
 			}
-			var leaves []*sqlengine.LineageNode
-			findLeafNodes(ll, &leaves)
 			type pair struct{ column, table string }
 			seen := map[pair]bool{}
 			var cl []pair
-			for _, ds := range leaves {
+			for _, ds := range ll.Walk() {
+				if len(ds.Downstream) != 0 {
+					continue
+				}
 				func() {
 					defer func() { _ = recover() }()
 					this := ds.Expression.This()
@@ -781,16 +782,6 @@ func containsUpstream(ups []UpstreamColumn, u UpstreamColumn) bool {
 
 func sortUpstreamByColumnLower(u []UpstreamColumn) {
 	sort.SliceStable(u, func(i, j int) bool { return pyLower(u[i].Column) < pyLower(u[j].Column) })
-}
-
-func findLeafNodes(n *sqlengine.LineageNode, out *[]*sqlengine.LineageNode) {
-	if len(n.Downstream) == 0 {
-		*out = append(*out, n)
-		return
-	}
-	for _, c := range n.Downstream {
-		findLeafNodes(c, out)
-	}
 }
 
 type selectedCol struct {
