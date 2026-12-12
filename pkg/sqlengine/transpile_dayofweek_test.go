@@ -7,6 +7,8 @@ import "testing"
 func TestDayOfWeekNumbering(t *testing.T) {
 	t.Parallel()
 	cases := []struct{ read, write, sql, want string }{
+		{"clickhouse", "duckdb", "SELECT toDayOfWeek(d), toDayOfWeek(d, 0), toDayOfWeek(d, 1)", "SELECT ISODOW(d), ISODOW(d), (ISODOW(d) - 1)"},
+		{"clickhouse", "duckdb", "SELECT toDayOfWeek(d, 2), toDayOfWeek(d, 3)", "SELECT DAYOFWEEK(d), (DAYOFWEEK(d) + 1)"},
 		// Sunday is 1 in the source.
 		{"mysql", "duckdb", "SELECT DAYOFWEEK(d)", "SELECT (DAYOFWEEK(CAST(d AS DATE)) + 1)"},
 		{"mysql", "postgres", "SELECT DAYOFWEEK(d)", "SELECT (EXTRACT(DOW FROM CAST(d AS DATE)) + 1)"},
