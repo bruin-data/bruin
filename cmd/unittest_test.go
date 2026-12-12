@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli/v3"
 )
@@ -182,4 +183,22 @@ SELECT id FROM raw.items
 		require.Error(t, err)
 		require.Equal(t, 1, exitCode)
 	})
+}
+
+func TestParseTestExecutionTimeFollowsEngineClock(t *testing.T) {
+	t.Parallel()
+
+	const raw = "2024-01-01T00:30:00+02:00"
+
+	warehouse, err := parseTestExecutionTime(raw, pipeline.UnitTestEngineWarehouse)
+	require.NoError(t, err)
+	require.Equal(t, "2024-01-01", warehouse.Format("2006-01-02"))
+
+	duck, err := parseTestExecutionTime(raw, pipeline.UnitTestEngineDuckDB)
+	require.NoError(t, err)
+	require.Equal(t, "2023-12-31", duck.Format("2006-01-02"))
+	require.True(t, warehouse.Equal(duck))
+
+	_, err = parseTestExecutionTime("not a time", pipeline.UnitTestEngineWarehouse)
+	require.Error(t, err)
 }

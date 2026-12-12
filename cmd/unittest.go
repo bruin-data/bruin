@@ -235,7 +235,7 @@ func (r *unitTestRunner) evaluate(ctx context.Context, dialect string, pl *pipel
 	}
 	test.Inputs = inputs
 
-	renderedSQL, err := renderAssetSQLForTest(ctx, pl, asset, r.startDate, r.endDate, macroContent, test)
+	renderedSQL, err := renderAssetSQLForTest(ctx, pl, asset, r.startDate, r.endDate, macroContent, test, engine)
 	if err != nil {
 		return nil, fmt.Errorf("failed to render: %w", err)
 	}
@@ -438,7 +438,7 @@ func reportUnitTestResult(assetName, testName string, result *unittest.UnitTestR
 
 // renderAssetSQLForTest renders the asset SQL with Jinja (macros + dates and any
 // per-test variable overrides), returning the single rendered statement.
-func renderAssetSQLForTest(ctx context.Context, pl *pipeline.Pipeline, asset *pipeline.Asset, startDate, endDate time.Time, macroContent string, test pipeline.UnitTest) (string, error) {
+func renderAssetSQLForTest(ctx context.Context, pl *pipeline.Pipeline, asset *pipeline.Asset, startDate, endDate time.Time, macroContent string, test pipeline.UnitTest, engine string) (string, error) {
 	// Test-level variables override the pipeline's for this render only.
 	if len(test.Variables) > 0 {
 		original := pl.Variables
@@ -447,16 +447,16 @@ func renderAssetSQLForTest(ctx context.Context, pl *pipeline.Pipeline, asset *pi
 	}
 
 	// A test-level execution_time also pins the run's execution date for Jinja
-	// in UTC, matching the frozen SQL clock; otherwise use the default.
+	// so it matches the frozen SQL clock; otherwise use the default. The DuckDB
+	// engine freezes the clock in UTC, while the warehouse engine freezes it
+	// with the offset as written, so the Jinja date follows the same choice.
 	execDate := defaultExecutionDate
 	if test.ExecutionTime != "" {
-		if t, ok := unittest.ParseExecutionTimeUTC(test.ExecutionTime); ok {
-			execDate = t
-		} else if t, err := date.ParseTime(test.ExecutionTime); err == nil {
-			execDate = t.UTC()
-		} else {
-			return "", fmt.Errorf("invalid execution_time %q", test.ExecutionTime)
+		t, err := parseTestExecutionTime(test.ExecutionTime, engine)
+		if err != nil {
+			return "", err
 		}
+		execDate = t
 	}
 
 	runCtx := context.WithValue(ctx, pipeline.RunConfigStartDate, startDate)
@@ -500,4 +500,26 @@ func mergeVariables(base pipeline.Variables, overrides map[string]any) pipeline.
 		merged[k] = entry
 	}
 	return merged
+}
+
+// parseTestExecutionTime parses a test's execution_time for the Jinja render:
+// normalized to UTC for the DuckDB engine, kept in its written offset for the
+// warehouse engine.
+func parseTestExecutionTime(raw, engine string) (time.Time, error) {
+	if engine == pipeline.UnitTestEngineDuckDB {
+		if t, ok := unittest.ParseExecutionTimeUTC(raw); ok {
+			return t, nil
+		}
+		if t, err := date.ParseTime(raw); err == nil {
+			return t.UTC(), nil
+		}
+		return time.Time{}, fmt.Errorf("invalid execution_time %q", raw)
+	}
+	if t, err := date.ParseTime(raw); err == nil {
+		return t, nil
+	}
+	if t, ok := unittest.ParseExecutionTimeUTC(raw); ok {
+		return t, nil
+	}
+	return time.Time{}, fmt.Errorf("invalid execution_time %q", raw)
 }

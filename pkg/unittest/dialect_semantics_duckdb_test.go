@@ -159,6 +159,12 @@ func TestBuildDuckDBQuery_DialectSemantics(t *testing.T) {
 			},
 		},
 		{
+			name:    "bigquery safe subscripts return null out of bounds",
+			dialect: "bigquery",
+			sql:     "WITH t AS (SELECT [10, 20, 30] AS arr) SELECT arr[SAFE_OFFSET(-2)] AS neg, arr[SAFE_OFFSET(3)] AS past, arr[SAFE_ORDINAL(0)] AS zero, arr[SAFE_OFFSET(2)] AS last FROM t",
+			want:    []map[string]interface{}{{"neg": nil, "past": nil, "zero": nil, "last": 30}},
+		},
+		{
 			name:    "snowflake array subscript shifted and object subscript preserved",
 			dialect: "snowflake",
 			sql:     "WITH s AS (SELECT id, i, ARRAY_CONSTRUCT(10, 20, 30) AS arr, OBJECT_CONSTRUCT('k', 'v') AS o FROM db.items) SELECT id, arr[i] AS a, arr[0] AS lit, o['k'] AS ok FROM s ORDER BY id",
@@ -202,5 +208,29 @@ func TestBuildDuckDBQuery_DialectSemantics(t *testing.T) {
 			cmp := unittest.CompareResult(test.Expected, res.Columns, res.Rows)
 			require.True(t, cmp.Passed, "%s\ngenerated DuckDB SQL: %s", cmp.Message, duckSQL)
 		})
+	}
+}
+
+func TestBuildDuckDBQuery_BigQueryOffsetOutOfBoundsFails(t *testing.T) {
+	t.Parallel()
+
+	parser, err := sqlparser.NewSQLParser(false)
+	require.NoError(t, err)
+	require.NoError(t, parser.Start())
+	t.Cleanup(func() { require.NoError(t, parser.Close()) })
+
+	client, err := duck.NewUnitTestClient()
+	require.NoError(t, err)
+	t.Cleanup(client.Close)
+
+	for _, sql := range []string{
+		"WITH t AS (SELECT [10, 20, 30] AS arr) SELECT arr[OFFSET(3)] AS v FROM t",
+		"WITH t AS (SELECT [10, 20, 30] AS arr, -1 AS i) SELECT arr[OFFSET(i)] AS v FROM t",
+		"WITH t AS (SELECT [10, 20, 30] AS arr) SELECT arr[ORDINAL(0)] AS v FROM t",
+	} {
+		duckSQL, err := unittest.BuildDuckDBQuery(parser, "bigquery", sql, pipeline.UnitTest{}, nil)
+		require.NoError(t, err)
+		_, err = client.SelectWithSchema(context.Background(), &query.Query{Query: duckSQL})
+		require.ErrorContains(t, err, "out of bounds", "generated DuckDB SQL: %s", duckSQL)
 	}
 }

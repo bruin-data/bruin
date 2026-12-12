@@ -195,6 +195,28 @@ func (n *duckDBBridge) normalizeBracket(e *Expr) *Expr {
 	if idx == nil || idx.IsA(KSlice) {
 		return e
 	}
+	// BigQuery array subscripts are bounds-checked: OFFSET/ORDINAL (and a bare
+	// subscript on a typed array) fail out of range, SAFE_* return NULL. DuckDB
+	// returns NULL instead and counts negative indexes from the end, so capture
+	// the source index and base before shifting it.
+	bqBase, bqChecked := -1, false
+	if n.src.Name == "bigquery" {
+		switch v := e.Arg("offset").(type) {
+		case int:
+			bqBase, bqChecked = v, true
+		case nil:
+			bqBase, bqChecked = 0, exprDType(e.This()) == DT_ARRAY
+		}
+	}
+	srcIdx := idx.Copy()
+	out := n.shiftBracket(e, idx)
+	if !bqChecked {
+		return out
+	}
+	return bigQueryBoundsChecked(out, srcIdx, bqBase, e.ArgB("safe"))
+}
+
+func (n *duckDBBridge) shiftBracket(e, idx *Expr) *Expr {
 	explicitZero := false
 	switch v := e.Arg("offset").(type) {
 	case int:
@@ -221,6 +243,34 @@ func (n *duckDBBridge) normalizeBracket(e *Expr) *Expr {
 		}
 	}
 	return e
+}
+
+// bigQueryBoundsChecked wraps a translated BigQuery subscript so an index below
+// base yields NULL (SAFE_*) or an error, and an index past the end errors for
+// non-safe access (DuckDB already returns NULL there, matching SAFE_*).
+func bigQueryBoundsChecked(bracket, srcIdx *Expr, base int, safe bool) *Expr {
+	var tooLow *Expr
+	if n, err := strconv.Atoi(srcIdx.ThisS()); !srcIdx.IsInt() || err != nil || n < base {
+		tooLow = New(KLT, "this", srcIdx.Copy(), "expression", LiteralInt(base))
+	}
+	if safe {
+		if tooLow == nil {
+			return bracket
+		}
+		return New(KCase, "ifs", []*Expr{New(KIf, "this", tooLow, "true", Null())}, "default", bracket)
+	}
+	var tooHigh *Expr
+	size := New(KArraySize, "this", bracket.This().Copy())
+	if base == 0 {
+		tooHigh = New(KGTE, "this", srcIdx.Copy(), "expression", size)
+	} else {
+		tooHigh = New(KGT, "this", srcIdx.Copy(), "expression", size)
+	}
+	if tooLow != nil {
+		tooHigh = OrExpr(tooLow, tooHigh)
+	}
+	fail := duckdbFunc("ERROR", LiteralString("Array index is out of bounds"))
+	return New(KCase, "ifs", []*Expr{New(KIf, "this", tooHigh, "true", fail)}, "default", bracket)
 }
 
 func isConstIntExpr(e *Expr) bool {
