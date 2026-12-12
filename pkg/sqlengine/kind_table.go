@@ -1070,9 +1070,10 @@ const (
 	KIterate                             Kind = 1063
 	KOptionsProperty                     Kind = 1064
 	KSplitToTable                        Kind = 1065
+	KAssert                              Kind = 1066
 )
 
-const numKinds = 1066
+const numKinds = 1067
 
 var kindInfos = [numKinds]kindInfo{
 	KAIAgg:                               {name: "AIAgg", key: "aiagg", mro: []Kind{KAIAgg, KExpression, KAggFunc, KFunc, KCondition, KExpr}, args: []argSpec{{"this", true}, {"expression", true}}, flags: 0, sqlNames: []string{"AI_AGG"}},
@@ -2140,6 +2141,7 @@ var kindInfos = [numKinds]kindInfo{
 	KLeave:                               {name: "Leave", key: "leave", mro: []Kind{KLeave, KExpression, KExpr}, args: []argSpec{{"this", true}}, flags: 0, sqlNames: []string{}},
 	KIterate:                             {name: "Iterate", key: "iterate", mro: []Kind{KIterate, KExpression, KExpr}, args: []argSpec{{"this", true}}, flags: 0, sqlNames: []string{}},
 	KOptionsProperty:                     {name: "OptionsProperty", key: "optionsproperty", mro: []Kind{KOptionsProperty, KProperty, KExpression, KExpr}, args: []argSpec{{"expressions", true}}, flags: 0, sqlNames: []string{}},
+	KAssert:                              {name: "Assert", key: "assert", mro: []Kind{KAssert, KExpression, KExpr}, args: []argSpec{{"this", true}, {"description", false}}},
 }
 
 var kindByKey = map[string]Kind{
@@ -3207,6 +3209,7 @@ var kindByKey = map[string]Kind{
 	"leave":                               KLeave,
 	"iterate":                             KIterate,
 	"optionsproperty":                     KOptionsProperty,
+	"assert":                              KAssert,
 }
 
 // FUNCTION_BY_NAME maps each SQL function name (uppercase, including aliases) to its function

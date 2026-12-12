@@ -39,6 +39,7 @@ func baseGeneratorMethods() map[Kind]GenFunc {
 		KArrayAgg:                            func(g *Generator, e *Expr) string { return g.arrayaggSQL(e) },
 		KArrayAny:                            func(g *Generator, e *Expr) string { return g.arrayanySQL(e) },
 		KArraySize:                           func(g *Generator, e *Expr) string { return g.arraysizeSQL(e) },
+		KAssert:                              unsupportedSyntaxSQL("Unsupported ASSERT statement syntax"),
 		KAtIndex:                             func(g *Generator, e *Expr) string { return g.atindexSQL(e) },
 		KAttach:                              func(g *Generator, e *Expr) string { return g.attachSQL(e) },
 		KAttachOption:                        func(g *Generator, e *Expr) string { return g.attachoptionSQL(e) },
