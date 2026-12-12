@@ -721,23 +721,29 @@ func (g *Generator) opExpressions(op string, e *Expr, flat bool) string {
 	return g.seg(op) + s + exprsSQL
 }
 
-// binary renders a chain of same-kind binary nodes iteratively (deep chains do not recurse),
-// with op between operands and any operator comments. Only nodes negated like e join the chain,
+// binary renders same-kind chains and mixed + / - chains iteratively. Parentheses still
+// render through g.sql. Only nodes negated like e join the chain,
 // except in an IS / IS NOT chain, where each non-boolean test keeps its own negation.
 func (g *Generator) binary(e *Expr, op string) string {
 	var sqls []string
 	stack := []any{e}
 	binaryType := e.kind
+	additive := binaryType == KAdd || binaryType == KSub
 	isIs := binaryType == KIs && (op == "IS" || op == "IS NOT")
 	negate := e.ArgB("negate")
 	for len(stack) > 0 {
 		node := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		// A nested node of the same kind joins the chain only when it renders the same operator
-		if n, ok := node.(*Expr); ok && n != nil && n.kind == binaryType &&
+		if n, ok := node.(*Expr); ok && n != nil &&
+			(n.kind == binaryType || additive && (n.kind == KAdd || n.kind == KSub)) &&
 			(n == e || (isIs && !n.Expression().IsA(KBoolean)) || n.ArgB("negate") == negate) {
 			if opFunc := n.Arg("operator"); truthy(opFunc) {
 				op = "OPERATOR(" + g.sql(opFunc) + ")"
+			} else if additive {
+				op = "+"
+				if n.kind == KSub {
+					op = "-"
+				}
 			} else if isIs {
 				op = "IS"
 				if n.ArgB("negate") {

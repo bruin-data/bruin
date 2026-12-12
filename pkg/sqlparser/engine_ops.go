@@ -87,6 +87,9 @@ func replaceTableReferences(query, dialectName string, mappingAny any) (any, err
 			return nil, &pyError{"'NoneType' object has no attribute 'find_all'"}
 		}
 		for tableNode := range pq.FindAll(sqlengine.KTable) {
+			if isInArrayColumn(tableNode) {
+				continue
+			}
 			if mappingIsNil {
 				return nil, &pyError{"'NoneType' object has no attribute 'items'"}
 			}
@@ -120,7 +123,7 @@ func replaceTableReferences(query, dialectName string, mappingAny any) (any, err
 				} else if dst.schema == nil {
 					tableNode.Set("catalog", nil)
 				}
-				if tableNode.Alias() == "" && *src.table != *dst.table {
+				if tableNode.Alias() == "" && *src.table != *dst.table && !tableNode.Parent().IsA(sqlengine.KIn) {
 					tableNode.Set("alias", *src.table)
 				}
 			}

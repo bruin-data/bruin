@@ -7,6 +7,8 @@ import "testing"
 func TestSynapse(t *testing.T) {
 	t.Parallel()
 	cases := []struct{ sql, want string }{
+		{"BEGIN TRAN COPY INTO dbo.dst FROM 'https://example.com/data.csv'", "BEGIN TRANSACTION; COPY INTO dbo.dst FROM 'https://example.com/data.csv'"},
+		{"BEGIN TRAN RENAME OBJECT dbo.dst TO next_dst", "BEGIN TRANSACTION; RENAME OBJECT dbo.dst TO next_dst"},
 		// The default CTAS of a dedicated pool failed to parse under T-SQL.
 		{"CREATE TABLE dbo.t WITH (DISTRIBUTION = HASH(a), CLUSTERED COLUMNSTORE INDEX) AS SELECT * FROM dbo.s", "CREATE TABLE dbo.t WITH (DISTRIBUTION=HASH(a), CLUSTERED COLUMNSTORE INDEX) AS SELECT * FROM dbo.s"},
 		// T-SQL writes CTAS as SELECT ... INTO, which drops the options.

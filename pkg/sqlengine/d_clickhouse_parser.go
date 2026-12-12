@@ -213,8 +213,11 @@ func customizeClickHouseParser(d *Dialect) {
 		"JSONEXTRACTRAW":    buildJSONExtractPath(KJSONExtract, false, true, ""),
 		"JSONEXTRACTSTRING": buildJSONExtractPath(KJSONExtractScalar, false, true, ""),
 		"LENGTH": func(args []*Expr, _ *Dialect) *Expr {
-			return New(KLength, "this", seqGet(args, 0), "binary", true)
+			e := New(KLength, "this", seqGet(args, 0), "binary", true)
+			e.Meta()["counts_string_bytes"] = true
+			return e
 		},
+		"LENGTHUTF8":    fromArgList(KLength),
 		"LIKE":          dialectBuildLike(KLike, false),
 		"L2Distance":    fromArgList(KEuclideanDistance),
 		"MAP":           func(args []*Expr, _ *Dialect) *Expr { return buildVarMap(args) },
@@ -280,7 +283,8 @@ func customizeClickHouseParser(d *Dialect) {
 
 	delete(s.NO_PAREN_FUNCTION_PARSERS, "ANY")
 
-	s.RANGE_PARSERS[TK_GLOBAL] = func(p *Parser, this *Expr) *Expr { return clickhouseParseGlobalIn(p, this) }
+	s.RANGE_PARSERS[TK_IN] = clickhouseParseIn
+	s.RANGE_PARSERS[TK_GLOBAL] = clickhouseParseGlobalIn
 
 	delete(s.COLUMN_OPERATORS, TK_PLACEHOLDER)
 	s.COLUMN_OPERATORS[TK_DOTCARET] = func(p *Parser, this, field *Expr) *Expr {
@@ -489,6 +493,17 @@ func clickhouseParseBracket(p *Parser, this *Expr) *Expr {
 	return bracket
 }
 
+// ClickHouse accepts IN db.table as shorthand for IN (SELECT * FROM db.table).
+// An unqualified name can be an array column or a scalar WITH alias.
+func clickhouseParseIn(p *Parser, this *Expr) *Expr {
+	in := p.parseIn(this, false)
+	field := in.ArgE("field")
+	if field.IsA(KColumn) && field.This().IsA(KIdentifier) && field.ArgE("table") != nil && field.ArgE("db") == nil {
+		in.Set("field", p.expression(New(KTable, "this", field.This(), "db", field.ArgE("table"))))
+	}
+	return in
+}
+
 // clickhouseParseGlobalIn parses the [NOT] IN that follows GLOBAL into an In flagged is_global.
 // When no IN follows, it rewinds to GLOBAL and returns nil, so GLOBAL can start a join.
 func clickhouseParseGlobalIn(p *Parser, this *Expr) *Expr {
@@ -499,7 +514,7 @@ func clickhouseParseGlobalIn(p *Parser, this *Expr) *Expr {
 		return nil
 	}
 
-	inExpr := p.parseIn(this, false)
+	inExpr := clickhouseParseIn(p, this)
 	inExpr.Set("is_global", true)
 	if isNegated {
 		return p.expression(New(KNot, "this", inExpr))
