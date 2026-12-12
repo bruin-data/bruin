@@ -85,6 +85,18 @@ type Lineage struct {
 	Errors             []string        `json:"errors"`
 }
 
+const partialLineagePrefix = "Incomplete lineage for "
+
+// CanApplyColumns permits per-column omissions, but not unverified qualification guesses.
+func (l *Lineage) CanApplyColumns() bool {
+	for _, issue := range l.Errors {
+		if !strings.HasPrefix(issue, partialLineagePrefix) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *SQLParser) ColumnLineage(sql, dialect string, schema Schema) (*Lineage, error) {
 	if len(sql) > s.MaxQueryLength {
 		return &Lineage{

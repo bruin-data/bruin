@@ -275,19 +275,20 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 
 	cols, cerr := extractColumns(optimized)
 	if cerr != nil {
-		return map[string]any{"columns": []any{}, "non_selected_columns": []any{}, "errors": []string{}}, nil //nolint:nilerr // an empty result, not a command error
+		return lineageError("Failed to extract columns: " + cerr.Error()), nil //nolint:nilerr // reported in the response
 	}
 
+	recordFailure := func(stage string) {
+		if r := recover(); r != nil {
+			diagnostics = append(diagnostics, fmt.Sprintf(partialLineagePrefix+"%s: %v", stage, r))
+		}
+	}
 	scope := sqlengine.BuildScope(optimized)
 	// Lineage uses a MappingSchema built from the raw (flat) schema; if it can't be built, no
 	// column gets lineage.
 	var lineageSchema *sqlengine.MappingSchema
 	schemaOK := func() (ok bool) {
-		defer func() {
-			if recover() != nil {
-				ok = false
-			}
-		}()
+		defer recordFailure("schema")
 		lineageSchema = sqlengine.NewMappingSchema(flatSchemaMap(schema), nil, d, true, nil)
 		return true
 	}()
@@ -317,7 +318,7 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 	for i, col := range cols {
 		outputName := outputNames[i]
 		func() {
-			defer func() { _ = recover() }()
+			defer recordFailure(outputName)
 			ll := byColumn[col.name]
 			if ll == nil {
 				if !schemaOK {
@@ -327,6 +328,7 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 					Schema: lineageSchema, Dialect: d, Scope: scope, TrimSelects: false, Copy: false,
 				})
 				if lerr != nil {
+					diagnostics = append(diagnostics, fmt.Sprintf(partialLineagePrefix+"%s: %v", outputName, lerr))
 					return
 				}
 				ll = n
@@ -339,7 +341,7 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 					continue
 				}
 				func() {
-					defer func() { _ = recover() }()
+					defer recordFailure(outputName)
 					this := ds.Expression.This()
 					if this.IsA(sqlengine.KLiteral) || this.IsA(sqlengine.KAnonymous) {
 						return
@@ -370,7 +372,7 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 
 	nonSelected := []lineageCol{}
 	func() {
-		defer func() { _ = recover() }()
+		defer recordFailure("non-selected columns")
 		byName := map[string]int{}
 		for _, c := range extractNonSelectedColumns(optimized) {
 			idx, ok := byName[c.name]

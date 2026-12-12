@@ -704,11 +704,12 @@ func TestSQLParserColumnLineageContractBoundaryAndInvalidInputs(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, &Lineage{Columns: []ColumnLineage{}, NonSelectedColumns: []ColumnLineage{}, Errors: []string{"query is too long skipping column lineage analysis"}}, overBoundary)
 
-	// nil serializes to null. The lineage command fails before producing a lineage response;
-	// its singular "error" field is ignored, so the result is the zero value, not a Go error.
-	nilSchema, err := sharedSQLParser.ColumnLineage("SELECT 1 AS one", "postgres", nil)
-	require.NoError(t, err)
-	require.Equal(t, &Lineage{}, nilSchema)
+	// A nil schema fails before analysis on both the direct and JSON paths.
+	for _, sql := range []string{"SELECT 1 AS one", "SELECT '\xff' AS one"} {
+		nilSchema, err := sharedSQLParser.ColumnLineage(sql, "postgres", nil)
+		require.ErrorContains(t, err, "not iterable")
+		require.Nil(t, nilSchema)
+	}
 	emptySchema, err := sharedSQLParser.ColumnLineage("SELECT 1 AS one", "postgres", Schema{})
 	require.NoError(t, err)
 	require.Equal(t, &Lineage{Columns: []ColumnLineage{{"one", []UpstreamColumn{}, "INT"}}, NonSelectedColumns: []ColumnLineage{}, Errors: []string{}}, emptySchema)

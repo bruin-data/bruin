@@ -125,10 +125,11 @@ func (p *LineageExtractor) ColumnLineage(foundPipeline *pipeline.Pipeline, asset
 		}
 	}
 
-	// TODO: Currently we are ignoring non user errors, we should handle them
-	lineageError, _ := p.parseLineage(foundPipeline, asset, p.TableSchemaForUpstreams(foundPipeline, asset))
+	lineageError, err := p.parseLineage(foundPipeline, asset, p.TableSchemaForUpstreams(foundPipeline, asset))
 	if lineageError != nil {
 		issues.Issues = append(issues.Issues, lineageError)
+	} else if err != nil {
+		issues.Issues = append(issues.Issues, &LineageIssue{Task: asset, Description: err.Error()})
 	}
 
 	return &issues
@@ -181,6 +182,12 @@ func (p *LineageExtractor) parseLineage(foundPipeline *pipeline.Pipeline, asset 
 		return nil, fmt.Errorf("failed to parse lineage: %w", err)
 	}
 
+	if lineage.CanApplyColumns() {
+		if err := p.processLineageColumns(foundPipeline, asset, lineage); err != nil {
+			return nil, fmt.Errorf("failed to process lineage: %w", err)
+		}
+	}
+
 	if len(lineage.Errors) > 0 {
 		return &LineageIssue{
 			Task:        asset,
@@ -189,10 +196,6 @@ func (p *LineageExtractor) parseLineage(foundPipeline *pipeline.Pipeline, asset 
 				asset.ExecutableFile.Content,
 			},
 		}, fmt.Errorf("failed to parse lineage: %s", strings.Join(lineage.Errors, ", "))
-	}
-
-	if err := p.processLineageColumns(foundPipeline, asset, lineage); err != nil {
-		return nil, fmt.Errorf("failed to process lineage: %w", err)
 	}
 
 	return nil, nil
