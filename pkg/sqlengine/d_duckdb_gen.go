@@ -52,7 +52,10 @@ func duckdbCustomizeGenerator(d *Dialect) {
 			matches = g.fn("LIST_SLICE", matches, LiteralInt(1), LiteralInt(1))
 		}
 		// Wrap before unnesting: shorter projections are padded with NULL, not [NULL].
-		return g.fn("UNNEST", g.fn("LIST_TRANSFORM", matches, "LAMBDA x: [x]"))
+		x := ToIdentifier("x", nil)
+		array := New(KArray, "expressions", []*Expr{x.Copy()})
+		wrap := New(KLambda, "this", array, "expressions", []*Expr{x})
+		return g.fn("UNNEST", g.fn("LIST_TRANSFORM", matches, wrap))
 	}
 	T[KApproxDistinct] = approxCountDistinctSQL
 	T[KBoolnot] = duckdbBoolnotSQL
