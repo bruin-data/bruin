@@ -194,6 +194,30 @@ func TestSQLParserNonSelectedLineageContractAllDialects(t *testing.T) {
 	}
 }
 
+func BenchmarkColumnLineageAliases(b *testing.B) {
+	p := newBenchParser(b)
+	schema := Schema{"t": {"x": "int"}}
+	projections := make([]string, 1000)
+	for i := range projections {
+		projections[i] = fmt.Sprintf("x+%d AS c%d", i, i)
+	}
+	query := "SELECT " + strings.Join(projections, ",") + " FROM t"
+	for _, name := range []string{"unique", "duplicate"} {
+		b.Run(name, func(b *testing.B) {
+			sql := query
+			if name == "duplicate" {
+				sql = strings.Replace(query, "AS c1,", "AS c0,", 1)
+			}
+			for b.Loop() {
+				got, err := p.ColumnLineage(sql, "postgres", schema)
+				if err != nil || len(got.Columns) != len(projections) {
+					b.Fatalf("lineage: %v, %v", got, err)
+				}
+			}
+		})
+	}
+}
+
 func TestSQLParserColumnLineageProjectionContracts(t *testing.T) {
 	cases := []struct {
 		name, dialect, query string
@@ -204,6 +228,7 @@ func TestSQLParserColumnLineageProjectionContracts(t *testing.T) {
 		// Duplicate output names use the FIRST expression's upstream for both
 		// outputs, but retain each expression's independently inferred type.
 		{"duplicate aliases", "postgres", "SELECT a AS x, b AS x FROM t", Schema{"t": {"a": "int", "b": "varchar"}}, []ColumnLineage{{"x", uc("a", "t"), "INT"}, {"x", uc("a", "t"), "VARCHAR"}}, nil},
+		{"nonadjacent duplicate aliases", "postgres", "SELECT a AS x, b AS y, b AS x FROM t", Schema{"t": {"a": "int", "b": "varchar"}}, []ColumnLineage{{"x", uc("a", "t"), "INT"}, {"x", uc("a", "t"), "VARCHAR"}, {"y", uc("b", "t"), "VARCHAR"}}, nil},
 		{"missing schema infers unknown type", "postgres", "SELECT missing AS x FROM t", Schema{}, []ColumnLineage{{"x", uc("missing", "t"), "UNKNOWN"}}, nil},
 		{"star without schema stays star", "postgres", "SELECT * FROM t", Schema{}, []ColumnLineage{{"*", uc("*", "t"), "UNKNOWN"}}, nil},
 		{"star expands and sorts names", "postgres", "SELECT t.* FROM t", Schema{"t": {"z": "bigint", "a": "boolean"}}, []ColumnLineage{{"a", uc("a", "t"), "BOOLEAN"}, {"z", uc("z", "t"), "BIGINT"}}, nil},

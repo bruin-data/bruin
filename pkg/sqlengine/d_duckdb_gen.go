@@ -69,6 +69,28 @@ func duckdbCustomizeGenerator(d *Dialect) {
 	T[KBitwiseOr] = func(g *Generator, e *Expr) string { return duckdbBitwiseOp(g, e, "|") }
 	T[KBitwiseOrAgg] = duckdbBitwiseAggSQL
 	T[KBitwiseRightShift] = duckdbBitshiftSQL
+	T[KCast] = func(g *Generator, e *Expr) string {
+		if genDIsType(e, DT_TEXT, DT_VARCHAR) {
+			// PostgreSQL drops fixed-width padding on conversion back to text.
+			if src := e.This().Unnest(); genDIsType(src, DT_CHAR) && src.MetaGet("bounded_text") == true {
+				text := g.fn("RTRIM", src, LiteralString(" "))
+				if e.MetaGet("bounded_text") == true {
+					return g.fn("LEFT", text, e.ArgE("to").Expressions()[0].This())
+				}
+				return text
+			}
+		}
+		if e.MetaGet("bounded_text") != true {
+			return g.castSQL(e, "")
+		}
+		// DuckDB ignores TEXT(n). RPAD also truncates overlong strings.
+		width := e.ArgE("to").Expressions()[0].This()
+		text := g.fn("CAST", g.sql(e.This())+" AS TEXT")
+		if genDIsType(e, DT_CHAR) {
+			return g.fn("RPAD", text, width, LiteralString(" "))
+		}
+		return g.fn("LEFT", text, width)
+	}
 	T[KBitwiseXorAgg] = duckdbBitwiseAggSQL
 	T[KCommentColumnConstraint] = noCommentColumnConstraintSQL
 	T[KCorr] = func(g *Generator, e *Expr) string { return duckdbCorrSQL(g, e) }
@@ -371,6 +393,15 @@ func duckdbCustomizeGenerator(d *Dialect) {
 	M[KTimestampLtzFromParts] = duckdbTimestampltzfrompartsSQL
 	M[KTimestampTzFromParts] = duckdbTimestamptzfrompartsSQL
 	M[KCountIf] = duckdbCountifSQL
+	M[KLike] = func(g *Generator, e *Expr) string {
+		if e.MetaGet("implicit_backslash_escape") == true {
+			like := e.Copy()
+			delete(like.Meta(), "implicit_backslash_escape")
+			return g.sql(New(KEscape, "this", like, "expression", LiteralString(`\`)))
+		}
+		return g.likeSQL(e, nil)
+	}
+	M[KILike] = M[KLike]
 	M[KLength] = duckdbLengthSQL
 	M[KBitLength] = duckdbBitlengthSQL
 	M[KCollation] = func(g *Generator, e *Expr) string {
@@ -489,6 +520,7 @@ func duckdbCustomizeGenerator(d *Dialect) {
 		return g.baseHexstringSQL(e, "UNHEX")
 	}
 	H.trimSQL = duckdbTrimSQL
+	H.castSQL = duckdbCastSQL
 	H.trycastSQL = duckdbTrycastSQL
 	H.bitwisenotSQL = duckdbBitwisenotSQL
 	H.notSQL = duckdbNotSQL
@@ -1485,6 +1517,10 @@ func duckdbWithingroupSQL(g *Generator, e *Expr) string {
 // dispatched on TYPEOF: byte length for BLOBs, LENGTH otherwise.
 func duckdbLengthSQL(g *Generator, e *Expr) string {
 	arg := e.This()
+	bytes := e.MetaGet("counts_string_bytes") == true
+	if bytes && arg.IsString() {
+		return g.fn("STRLEN", arg)
+	}
 
 	// Dialects like BQ and Snowflake also accept binary values as args, so
 	// DDB will attempt to infer the type or resort to case/when resolution
@@ -1494,6 +1530,17 @@ func duckdbLengthSQL(g *Generator, e *Expr) string {
 
 	if arg.Type() == nil {
 		arg = annotateTypes(arg, g.d)
+	}
+
+	if bytes {
+		switch {
+		case arg.IsA(KArray, KArrayConcat) || genDIsType(arg, DT_ARRAY):
+			return g.fn("LENGTH", arg)
+		case arg.IsA(KMD5Digest) || genDIsType(arg, DT_BINARY, DT_VARBINARY):
+			return g.fn("OCTET_LENGTH", arg)
+		default:
+			return g.fn("STRLEN", arg)
+		}
 	}
 
 	if duckdbIsType(arg, DataType_TEXT_TYPES.Items()...) {

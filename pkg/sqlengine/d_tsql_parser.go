@@ -733,13 +733,28 @@ func tsqlParseCommitOrRollback(p *Parser) *Expr {
 	return p.expression(New(KCommit, "this", this, "durability", durability))
 }
 
+func tsqlStartsStatement(p *Parser) bool {
+	// Other dialects' statement keywords (e.g. CACHE) can be transaction names.
+	switch p.curr.Type {
+	case TK_COPY:
+		return p.d.Is("synapse") && p.next.Type == TK_INTO
+	case TK_RENAME:
+		return p.d.Is("synapse") && pyUpperEq(p.next.Text, "OBJECT")
+	case TK_SELECT, TK_INSERT, TK_UPDATE, TK_DELETE, TK_MERGE, TK_WITH,
+		TK_BEGIN, TK_COMMIT, TK_ROLLBACK, TK_DECLARE, TK_SET, TK_EXECUTE, TK_COMMAND,
+		TK_CREATE, TK_ALTER, TK_DROP, TK_TRUNCATE, TK_GRANT, TK_REVOKE, TK_USE, TK_KILL:
+		return true
+	}
+	return p.matchTextSeqNoAdvance("IF") || p.matchTextSeqNoAdvance("WHILE")
+}
+
 // tsqlParseTransaction parses BEGIN TRAN[SACTION] and a BEGIN ... END block; any other BEGIN
 // (TRY, CATCH, DISTRIBUTED TRANSACTION, a lone BEGIN) is kept as a Command.
 func tsqlParseTransaction(p *Parser) *Expr {
 	if p.matchTexts("TRAN", "TRANSACTION") {
 		// END or ELSE closes the enclosing block or IF; it is not the transaction's name.
 		var name *Expr
-		if p.curr.Type != TK_END && p.curr.Type != TK_ELSE {
+		if p.curr.Type != TK_END && p.curr.Type != TK_ELSE && !tsqlStartsStatement(p) {
 			name = p.parseIdVar(true, nil)
 		}
 		transaction := p.expression(New(KTransaction, "this", name))
@@ -1096,7 +1111,6 @@ func tsqlParseCommand(p *Parser) *Expr {
 func tsqlCommand(p *Parser, start *Token) *Expr {
 	text := []rune(p.findSQL(start, p.prev))
 	size := min(len([]rune(start.Text)), len(text))
-	p.warnUnsupported()
 	command := New(KCommand, "this", string(text[:size]), "expression", string(text[size:]))
 	// The command's text stops at its last token, so keep the comments after its first token,
 	// such as PRINT 'x' -- note.

@@ -54,6 +54,7 @@ func TestRenameTablesContractPlatformFeatures(t *testing.T) {
 		mapping              map[string]string
 		want                 string
 	}{
+		{"in lookup", "clickhouse", "SELECT * FROM src WHERE id IN raw.allowed", map[string]string{"raw.allowed": "test_allowed"}, "SELECT * FROM src WHERE id IN test_allowed"},
 		{"qualified columns collapse to leaf", "postgres", "SELECT prod.raw.orders.amount, raw.orders.id FROM prod.raw.orders", map[string]string{"prod.raw.orders": "fixture"}, "SELECT orders.amount, orders.id FROM fixture AS orders"},
 		{"cte references are not exempt", "postgres", "WITH orders AS (SELECT * FROM raw.orders) SELECT * FROM orders", map[string]string{"orders": "fixture"}, "WITH orders AS (SELECT * FROM fixture AS orders) SELECT * FROM fixture AS orders"},
 		// BigQuery quoted paths currently lose the destination schema. This is

@@ -9,6 +9,17 @@ import "strings"
 
 func customizeSnowflakeScripting(d *Dialect) {
 	P := d.P
+	// Keep the literal separate from IMMEDIATE and any runtime concatenation.
+	d.T.COMMANDS = d.T.COMMANDS.Without(TK_EXECUTE)
+	d.tok = newTokenizerConfig(d.T, d.S)
+	P.STATEMENT_PARSERS[TK_EXECUTE] = snowflakeParseExecute
+	P.h.parseBlock = func(p *Parser) *Expr {
+		// A quoted procedure body ends here, not at the end of the batch.
+		if !p.next.ok() && (p.curr.Type == TK_RAW_STRING || p.curr.Type == TK_STRING) {
+			return p.parseString()
+		}
+		return p.baseParseBlock()
+	}
 	P.h.parseRoutineStatement = snowflakeParseScriptStatement
 	// BEGIN alone, BEGIN TRANSACTION, BEGIN WORK and BEGIN NAME n start a transaction; any other
 	// BEGIN starts a block.
@@ -47,6 +58,16 @@ func customizeSnowflakeScripting(d *Dialect) {
 		return intoSQL(g, e)
 	}
 	G.methods[KBlock] = snowflakeBlockSQL
+	G.h.executeSQL = func(g *Generator, e *Expr) string {
+		if !e.ArgB("immediate") {
+			return g.baseExecuteSQL(e)
+		}
+		sql := "EXECUTE IMMEDIATE " + g.sql(e.This())
+		if len(e.Expressions()) > 0 {
+			sql += " USING (" + g.expressions(e, exprsOpts{flat: true}) + ")"
+		}
+		return sql
+	}
 	// Inside a block a bare BEGIN opens a nested block, so a transaction there is BEGIN TRANSACTION.
 	transactionSQL := G.h.transactionSQL
 	G.h.transactionSQL = func(g *Generator, e *Expr) string {
@@ -70,6 +91,38 @@ func customizeSnowflakeScripting(d *Dialect) {
 	command := G.methods[KCommand]
 	G.methods[KCommand] = func(g *Generator, e *Expr) string { return strings.TrimRight(command(g, e), " ") }
 	G.methods[KReturn] = func(g *Generator, e *Expr) string { return strings.TrimSpace("RETURN " + g.sqlKey(e, "this")) }
+}
+
+func snowflakeParseExecute(p *Parser) *Expr {
+	start := p.prev
+	if p.matchTextSeq("IMMEDIATE") && (!p.next.ok() || p.next.Type == TK_USING) && p.matchAnyNoAdvance(TK_RAW_STRING, TK_STRING) {
+		body := snowflakeQuotedSQL(p, p.parseString())
+		var bindings []*Expr
+		if p.match(TK_USING) {
+			bindings = p.parseWrappedCSV(p.parseDisjunction, TK_COMMA, false)
+		}
+		return p.expression(New(KExecute, "this", body, "immediate", true, "expressions", bindings))
+	}
+	return p.parseAsCommand(start)
+}
+
+func snowflakeQuotedSQL(p *Parser, literal *Expr) *Expr {
+	// Reuse the statement parser, including BEGIN/END handling. Leave bodies we
+	// cannot parse intact instead of emitting a partially parsed statement.
+	sql := literal.Text("this")
+	tokens, err := p.d.Tokenize(sql)
+	if err != nil {
+		return literal
+	}
+	inner := p.d.pooledParser(nil)
+	defer releaseParser(inner)
+	inner.depth, inner.maxNodes = p.depth, p.maxNodes
+	statements, err := inner.ParseTokens(tokens, sql)
+	p.nodeCount += inner.nodeCount
+	if err != nil || len(statements) != 1 || statements[0] == nil {
+		return literal
+	}
+	return p.expression(New(KBlock, "expressions", statements, "quoted", true, "dollar", literal.IsA(KRawString)))
 }
 
 // snowflakeParseScriptStatement parses one statement of a block: a scripting statement, or else
@@ -116,10 +169,10 @@ func snowflakeParseScriptStatement(p *Parser) *Expr {
 	case p.matchTexts("OPEN", "CLOSE", "RAISE") || p.match(TK_FETCH):
 		// Cursor and exception statements name cursors and exceptions, not tables.
 		return p.parseAsCommand(p.prev)
-	case p.match(TK_EXECUTE) || p.match(TK_COMMAND):
+	case p.match(TK_COMMAND):
 		// The tokenizer gathers a command's text only at the start of the script or after a
 		// semicolon, so after THEN or DO the command takes its tokens to the end of the
-		// statement: EXECUTE IMMEDIATE 'SELECT 1', CALL a.p(1).
+		// statement: CALL a.p(1).
 		return p.parseAsCommand(p.prev)
 	}
 	return p.parseStatement()
@@ -302,6 +355,17 @@ func snowflakeParseBlockBody(p *Parser, declare *Expr) *Expr {
 
 // snowflakeBlockSQL writes a block with its DECLARE section and EXCEPTION handlers.
 func snowflakeBlockSQL(g *Generator, e *Expr) string {
+	if e.ArgB("quoted") {
+		stmt := e.Expressions()[0]
+		sql := g.sql(stmt)
+		if stmt.IsA(KBlock) {
+			sql += ";"
+		}
+		if e.ArgB("dollar") && !strings.Contains(sql, "$$") {
+			return "$$ " + sql + " $$"
+		}
+		return g.sql(LiteralString(sql))
+	}
 	declare := e.ArgE("declare")
 	handlers := e.ArgL("exception")
 	if declare == nil && len(handlers) == 0 {
