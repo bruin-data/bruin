@@ -34,6 +34,10 @@ func TestAddLimitContract(t *testing.T) {
 		limit                      int
 	}{
 		{"replace existing", "SELECT id FROM t LIMIT 99", "duckdb", "SELECT id FROM t LIMIT 3", 3},
+		// DuckDB returns row 2 for the list, but no rows for the tuple.
+		{"list with null", "SELECT * FROM (VALUES (1),(2)) t(id) WHERE id NOT IN [1,NULL]", "duckdb", "SELECT * FROM (VALUES (1), (2)) AS t(id) WHERE NOT id IN [1, NULL] LIMIT 10", 10},
+		{"tuple with null", "SELECT * FROM (VALUES (1),(2)) t(id) WHERE id NOT IN (1,NULL)", "duckdb", "SELECT * FROM (VALUES (1), (2)) AS t(id) WHERE NOT id IN (1, NULL) LIMIT 10", 10},
+		{"empty list", "SELECT 1 IN []", "duckdb", "SELECT 1 IN [] LIMIT 10", 10},
 		{"union outer not branch", "SELECT 1 AS n UNION ALL SELECT 2 AS n LIMIT 9", "postgres", "SELECT 1 AS n UNION ALL SELECT 2 AS n LIMIT 4", 4},
 		{"subquery outer not inner", "SELECT * FROM (SELECT * FROM t LIMIT 8) AS x", "duckdb", "SELECT * FROM (SELECT * FROM t LIMIT 8) AS x LIMIT 2", 2},
 		{"zero", "SELECT * FROM t", "mysql", "SELECT * FROM t LIMIT 0", 0},
