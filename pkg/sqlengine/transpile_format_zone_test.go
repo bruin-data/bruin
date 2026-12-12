@@ -2,6 +2,25 @@ package sqlengine
 
 import "testing"
 
+func TestClickHouseFormatOffset(t *testing.T) {
+	t.Parallel()
+	e, err := MustDialect("clickhouse").ParseOne("SELECT formatDateTime(now(), '%z %Z', 'Asia/Tokyo')", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, level := range []ErrorLevel{ErrorLevelWarn, ErrorLevelIgnore, ErrorLevelRaise} {
+		g := MustDialect("duckdb").NewGenerator(&GenerateOptions{UnsupportedLevel: &level})
+		sql, err := g.Generate(e, true)
+		if level == ErrorLevelRaise {
+			if err == nil {
+				t.Error("expected unsupported offset error")
+			}
+		} else if err != nil || sql == "" || level == ErrorLevelWarn && len(g.Warnings()) != 1 {
+			t.Errorf("level %v: got %s, warnings %v, error %v", level, sql, g.Warnings(), err)
+		}
+	}
+}
+
 func TestClickHouseFormatZone(t *testing.T) {
 	t.Parallel()
 	sql := "SELECT formatDateTime(TIMESTAMP '2024-03-03 01:02:03','%H:%i','Asia/Tokyo')"

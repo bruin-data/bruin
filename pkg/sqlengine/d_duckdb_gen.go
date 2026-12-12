@@ -228,7 +228,7 @@ func duckdbCustomizeGenerator(d *Dialect) {
 		if zone := e.ArgE("zone"); zone != nil && e.MetaGet("clickhouse_timezone") == true {
 			format := strings.ReplaceAll(e.Text("format"), "%%", "")
 			if strings.Contains(format, "%z") || strings.Contains(format, "%Z") {
-				panic(&UnsupportedError{Msg: "DuckDB cannot retain the zone offset after converting to local time"})
+				g.unsupported("DuckDB cannot retain the zone offset after converting to local time")
 			}
 			value := e.This().Unnest()
 			now := value.IsA(KCurrentTimestamp) || value.IsA(KAnonymous) && strings.EqualFold(value.Name(), "now")
