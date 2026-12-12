@@ -59,6 +59,7 @@ type tokenizerConfig struct {
 	commands                         TokenSet
 	commandPrefixTokens              TokenSet
 	nestedComments                   bool
+	mysqlExecutableComments          bool
 	hintStart                        string
 	tokensPrecedingHint              TokenSet
 	hasBitStrings                    bool
@@ -716,6 +717,10 @@ func (t *tokenizerCore) scanComment(commentStart string) bool {
 	commentEnd, ok := t.comments2(commentStart)
 	if !ok {
 		return false
+	}
+	if t.mysqlExecutableComments && commentStart == "/*" && t.chars(3) == "/*!" {
+		t.scanMySQLExecutableComment()
+		return true
 	}
 	commentStartLine := t.line
 	commentStartSize := len([]rune(commentStart))
