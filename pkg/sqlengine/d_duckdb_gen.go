@@ -489,6 +489,7 @@ func duckdbCustomizeGenerator(d *Dialect) {
 		return g.baseHexstringSQL(e, "UNHEX")
 	}
 	H.trimSQL = duckdbTrimSQL
+	H.castSQL = duckdbCastSQL
 	H.trycastSQL = duckdbTrycastSQL
 	H.bitwisenotSQL = duckdbBitwisenotSQL
 	H.notSQL = duckdbNotSQL
