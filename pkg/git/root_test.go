@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/path"
@@ -127,6 +128,45 @@ func TestChangedFilesFromBase(t *testing.T) {
 		files, err := ChangedFilesFromBase(repoDir, "main")
 		require.NoError(t, err)
 		assert.Equal(t, []string{"new.txt"}, files)
+	})
+
+	t.Run("returns non-ASCII file names unquoted", func(t *testing.T) {
+		t.Parallel()
+		repoDir := setupTempGitRepo(t)
+
+		// core.quotePath is on by default, set it here so a global config does not change the test.
+		for _, args := range [][]string{
+			{"git", "config", "core.quotePath", "true"},
+			{"git", "checkout", "-b", "feature"},
+		} {
+			cmd := exec.Command(args[0], args[1:]...)
+			cmd.Dir = repoDir
+			require.NoError(t, cmd.Run(), "failed to run: %v", args)
+		}
+
+		names := []string{"müşteri.sql"}
+		if runtime.GOOS != "windows" { // Windows does not allow quotes in file names
+			names = append(names, `say "hi".sql`)
+		}
+
+		require.NoError(t, os.MkdirAll(filepath.Join(repoDir, "assets"), 0o755))
+		want := make([]string, 0, len(names))
+		for _, name := range names {
+			require.NoError(t, os.WriteFile(filepath.Join(repoDir, "assets", name), []byte("select 1"), 0o644))
+			want = append(want, "assets/"+name)
+		}
+		for _, args := range [][]string{
+			{"git", "add", "-A"},
+			{"git", "commit", "-m", "add assets"},
+		} {
+			cmd := exec.Command(args[0], args[1:]...)
+			cmd.Dir = repoDir
+			require.NoError(t, cmd.Run(), "failed to run: %v", args)
+		}
+
+		files, err := ChangedFilesFromBase(repoDir, "main")
+		require.NoError(t, err)
+		assert.ElementsMatch(t, want, files)
 	})
 
 	t.Run("returns error for invalid base branch", func(t *testing.T) {
