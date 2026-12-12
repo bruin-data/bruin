@@ -169,10 +169,16 @@ func customizeOracle(d *Dialect) {
 		if f := e.ArgE("format"); f.IsString() {
 			if original, ok := f.MetaGet("to_char_template").(string); ok {
 				pg := MustDialect("postgres")
+				// Keep fields such as WW verbatim when Oracle has no inverse mapping.
+				fields := make(map[string]string)
+				for field, token := range pg.S.TIME_MAPPING {
+					if target, ok := g.d.S.INVERSE_TIME_MAPPING[token]; ok {
+						fields[field] = target
+					}
+				}
 				parts := strings.Split(original, `"`)
 				for i := 0; i < len(parts); i += 2 {
-					fields, _ := formatTime(parts[i], pg.S.TIME_MAPPING, pg.timeTrie)
-					parts[i], _ = formatTime(fields, g.d.S.INVERSE_TIME_MAPPING, g.d.inverseTimeTrie)
+					parts[i], _ = formatTime(parts[i], fields, pg.timeTrie)
 				}
 				return g.fn("TO_CHAR", e.This(), LiteralString(strings.Join(parts, `"`)))
 			}

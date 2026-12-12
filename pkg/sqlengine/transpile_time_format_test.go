@@ -15,6 +15,7 @@ func TestTimeFormatLiterals(t *testing.T) {
 		{"postgres", "postgres", pg, pg},
 		{"postgres", "oracle", pg, pg},
 		{"postgres", "oracle", `SELECT TO_CHAR(ts, 'SS.MS "MS"')`, `SELECT TO_CHAR(ts, 'SS.FF3 "MS"')`},
+		{"postgres", "oracle", `SELECT TO_CHAR(ts, 'WW SS.MS "week"')`, `SELECT TO_CHAR(ts, 'WW SS.FF3 "week"')`},
 	} {
 		if got := transpileOne(t, c.read, c.write, c.sql); got != c.want {
 			t.Errorf("got %s, want %s", got, c.want)
