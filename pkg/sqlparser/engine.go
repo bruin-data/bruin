@@ -293,12 +293,38 @@ func extractTables(parsed *sqlengine.Expr) []*sqlengine.Expr {
 		if isCTEReference(table) {
 			continue
 		}
-		if isInlineFunctionName(table) || isOpenrowset(table) {
+		if isInlineFunctionName(table) || isOpenrowset(table) || isInArrayColumn(table) {
 			continue
 		}
 		refs = append(refs, table)
 	}
 	return refs
+}
+
+// ClickHouse IN a.b can also refer to an array column of a source named a.
+func isInArrayColumn(table *sqlengine.Expr) bool {
+	if table.ArgKey() != "field" || !table.Parent().IsA(sqlengine.KIn) {
+		return false
+	}
+	query := table.ParentSelect()
+	if query == nil {
+		return false
+	}
+	matches := func(source *sqlengine.Expr) bool {
+		if source.IsA(sqlengine.KFinal) {
+			source = source.This()
+		}
+		return source != nil && source.AliasOrName() == table.DbName()
+	}
+	if from := query.ArgE("from_"); from != nil && matches(from.This()) {
+		return true
+	}
+	for _, join := range query.ArgL("joins") {
+		if matches(join.This()) {
+			return true
+		}
+	}
+	return false
 }
 
 // isCTEReference reports whether table is an unqualified name of a CTE defined by a query that
@@ -418,15 +444,7 @@ func sortedUnique(names []string) []string {
 	return out
 }
 
-func getTablesTSQL(query, dialect string) map[string]any {
-	d, err := getDialect(dialect)
-	if err != nil {
-		return map[string]any{"tables": []string{}, "error": err.Error()}
-	}
-	parsed, err := d.Parse(query, nil)
-	if err != nil {
-		return map[string]any{"tables": []string{}, "error": err.Error()}
-	}
+func getTablesTSQL(parsed []*sqlengine.Expr) []string {
 	var tables []*sqlengine.Expr
 	currentDatabase := ""
 	for _, stmt := range parsed {
@@ -449,22 +467,35 @@ func getTablesTSQL(query, dialect string) map[string]any {
 			names = append(names, getTableName(t))
 		}
 	}
-	return map[string]any{"tables": sortedUnique(names)}
+	return sortedUnique(names)
 }
 
-// getTables returns the sorted, deduplicated names of the tables a query references. For T-SQL,
-// names are resolved against the database selected by USE statements.
 func getTables(query, dialect string) map[string]any {
-	if dialect == "tsql" || dialect == "synapse" {
-		return getTablesTSQL(query, dialect)
-	}
-	d, err := getDialect(dialect)
+	names, err := queryTables(query, dialect)
 	if err != nil {
 		return map[string]any{"tables": []string{}, "error": err.Error()}
+	}
+	return map[string]any{"tables": names}
+}
+
+// queryTables preserves typed errors for the in-process caller before command serialization.
+func queryTables(query, dialect string) ([]string, error) {
+	d, err := getDialect(dialect)
+	if err != nil {
+		return nil, err
 	}
 	parsed, err := d.Parse(query, nil)
 	if err != nil {
-		return map[string]any{"tables": []string{}, "error": err.Error()}
+		// A leftover token can be dialect syntax the parser doesn't implement.
+		var pe *sqlengine.ParseError
+		var te *sqlengine.TokenError
+		if errors.As(err, &te) || (errors.As(err, &pe) && len(pe.Errors) > 0 && pe.Errors[0].Description != "Invalid expression / Unexpected token") {
+			return nil, &InvalidQueryError{err}
+		}
+		return nil, err
+	}
+	if dialect == "tsql" || dialect == "synapse" {
+		return getTablesTSQL(parsed), nil
 	}
 	var names []string
 	for _, stmt := range parsed {
@@ -475,7 +506,7 @@ func getTables(query, dialect string) map[string]any {
 			names = append(names, getTableName(t))
 		}
 	}
-	return map[string]any{"tables": sortedUnique(names)}
+	return sortedUnique(names), nil
 }
 
 // mergeParts joins the identifier (and anonymous function name) parts of a table with dots.

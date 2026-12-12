@@ -492,6 +492,11 @@ func connectionDatabase(conn any) string {
 	return ""
 }
 
+type lineageIssueSummary struct {
+	Asset string `json:"name"`
+	Error string `json:"error"`
+}
+
 func (r *ParseCommand) ParsePipeline(ctx context.Context, assetPath string, lineage bool, slimResponse bool, variantName string) error {
 	// defer RecoverFromPanic()
 	var lineageWg conc.WaitGroup
@@ -550,15 +555,16 @@ func (r *ParseCommand) ParsePipeline(ctx context.Context, assetPath string, line
 		return cli.Exit("", 1)
 	}
 
+	type pipelineResponse struct {
+		*pipeline.Pipeline
+		LineageIssues     []lineageIssueSummary `json:"lineage_issues,omitempty"`
+		LineageIncomplete bool                  `json:"lineage_incomplete,omitempty"`
+	}
+	response := pipelineResponse{Pipeline: foundPipeline}
 	if lineage {
 		panics := lineageWg.WaitAndRecover()
 		if panics != nil {
 			return cli.Exit("", 1)
-		}
-
-		issues := &lineagepackage.LineageError{
-			Issues:   make([]*lineagepackage.LineageIssue, 0),
-			Pipeline: foundPipeline,
 		}
 
 		defer sqlParser.Close()
@@ -568,15 +574,18 @@ func (r *ParseCommand) ParsePipeline(ctx context.Context, assetPath string, line
 		for _, asset := range foundPipeline.Assets {
 			errIssues := lineage.ColumnLineage(foundPipeline, asset, processedAssets)
 			if errIssues != nil {
-				issues.Issues = append(issues.Issues, errIssues.Issues...)
+				for _, issue := range errIssues.Issues {
+					response.LineageIssues = append(response.LineageIssues, lineageIssueSummary{Asset: issue.Task.Name, Error: issue.Description})
+				}
 			}
 		}
+		response.LineageIncomplete = len(response.LineageIssues) > 0
 	}
 
 	foundPipeline.WipeContentOfAssets()
 
 	if !slimResponse {
-		js, err := json.Marshal(foundPipeline)
+		js, err := json.Marshal(response)
 		if err != nil {
 			printErrorJSON(err)
 			return cli.Exit("", 1)
@@ -596,13 +605,13 @@ func (r *ParseCommand) ParsePipeline(ctx context.Context, assetPath string, line
 	}
 
 	type pipelineSummary struct {
-		*pipeline.Pipeline
+		pipelineResponse
 		Assets []*assetSummary `json:"assets"`
 	}
 
 	ps := pipelineSummary{
-		Pipeline: foundPipeline,
-		Assets:   make([]*assetSummary, len(foundPipeline.Assets)),
+		pipelineResponse: response,
+		Assets:           make([]*assetSummary, len(foundPipeline.Assets)),
 	}
 
 	for i, asset := range foundPipeline.Assets {
@@ -744,11 +753,6 @@ func (r *ParseCommand) Run(ctx context.Context, assetPath string, lineage bool, 
 			printErrorJSON(err)
 			return cli.Exit("", 1)
 		}
-	}
-
-	type lineageIssueSummary struct {
-		Asset string `json:"name"`
-		Error string `json:"error"`
 	}
 
 	lineageIssues := make([]*lineageIssueSummary, 0)

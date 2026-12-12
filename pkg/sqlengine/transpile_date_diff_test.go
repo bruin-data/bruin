@@ -10,6 +10,9 @@ func TestDateDiffBoundariesToPostgres(t *testing.T) {
 		return "CAST(EXTRACT(days FROM (DATE_TRUNC('WEEK', CAST(" + a + " AS TIMESTAMP)" + shift + ") - DATE_TRUNC('WEEK', CAST(" + b + " AS TIMESTAMP)" + shift + "))) / 7 AS BIGINT)"
 	}
 	cases := []struct{ read, sql, want string }{
+		{"duckdb", "SELECT DATE_DIFF('month', a, b)", "SELECT CAST(EXTRACT(year FROM AGE(DATE_TRUNC('MONTH', CAST(b AS TIMESTAMP)), DATE_TRUNC('MONTH', CAST(a AS TIMESTAMP)))) * 12 + EXTRACT(month FROM AGE(DATE_TRUNC('MONTH', CAST(b AS TIMESTAMP)), DATE_TRUNC('MONTH', CAST(a AS TIMESTAMP)))) AS BIGINT)"},
+		{"duckdb", "SELECT DATEDIFF('hour', a, b)", "SELECT CAST(EXTRACT(epoch FROM DATE_TRUNC('HOUR', CAST(b AS TIMESTAMP)) - DATE_TRUNC('HOUR', CAST(a AS TIMESTAMP))) / 3600 AS BIGINT)"},
+		{"duckdb", "SELECT DATE_DIFF('week', a, b)", "SELECT CAST(EXTRACT(days FROM (CAST(b AS TIMESTAMP) - CAST(a AS TIMESTAMP))) / 7 AS BIGINT)"},
 		{"bigquery", "SELECT DATE_DIFF(a, b, WEEK)", "SELECT " + weekDiff("a", "b", " + INTERVAL '1 DAY'")},
 		{"bigquery", "SELECT DATE_DIFF(a, b, ISOWEEK)", "SELECT " + weekDiff("a", "b", "")},
 		{"bigquery", "SELECT DATE_DIFF(a, b, WEEK(MONDAY))", "SELECT " + weekDiff("a", "b", "")},

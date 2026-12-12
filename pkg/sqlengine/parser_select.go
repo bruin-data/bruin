@@ -350,8 +350,14 @@ func (p *Parser) parseSelectQuery(nested bool, table bool, parseSubqueryAlias bo
 		}
 
 		operationModifiers := []*Expr{}
-		for p.curr.ok() && p.matchTextSet(p.s.OPERATION_MODIFIERS) {
-			operationModifiers = append(operationModifiers, VarExpr(upperText(p.prev)))
+		for p.curr.ok() {
+			if p.match(TK_MYSQL_CONDITIONAL) {
+				operationModifiers = append(operationModifiers, VarExpr(p.prev.Text))
+			} else if p.matchTextSet(p.s.OPERATION_MODIFIERS) {
+				operationModifiers = append(operationModifiers, VarExpr(upperText(p.prev)))
+			} else {
+				break
+			}
 		}
 
 		limit := p.parseLimit(nil, true, false)

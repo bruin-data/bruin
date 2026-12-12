@@ -11,6 +11,7 @@ func TestClickHouseTimeFormatTranspile(t *testing.T) {
 	t.Parallel()
 	cases := []struct{ read, write, sql, want string }{
 		{"clickhouse", "duckdb", "SELECT formatDateTime(ts, '%Y-%m-%d %H:%i:%S')", "SELECT STRFTIME(ts, '%Y-%m-%d %H:%M:%S')"},
+		{"clickhouse", "duckdb", "SELECT formatDateTime(ts, '%Y-%m-%d %H:%i:%s %%s')", "SELECT STRFTIME(ts, '%Y-%m-%d %H:%M:%S %%s')"},
 		{"clickhouse", "duckdb", "SELECT formatDateTime(ts, '%M %W %%')", "SELECT STRFTIME(ts, '%B %A %%')"},
 		{"clickhouse", "bigquery", "SELECT formatDateTime(ts, '%H:%i')", "SELECT FORMAT_DATE('%H:%M', ts)"},
 		{"duckdb", "clickhouse", "SELECT STRFTIME(ts, '%H:%M %B %A')", "SELECT formatDateTime(ts, '%H:%i %M %W')"},
@@ -71,6 +72,8 @@ func TestMillisecondFormatTranspile(t *testing.T) {
 		{"databricks", "bigquery", "SELECT DATE_FORMAT(ts, 'HH:mm:ss.SSS')", "SELECT FORMAT_DATE('%H:%M:%E3S', CAST(ts AS DATETIME))"},
 		{"databricks", "bigquery", "SELECT DATE_FORMAT(ts, 'ss.SSS')", "SELECT FORMAT_DATE('%E3S', CAST(ts AS DATETIME))"},
 		{"postgres", "duckdb", "SELECT TO_CHAR(ts, 'HH24:MI:SS.MS')", "SELECT STRFTIME(ts, '%H:%M:%S.%g')"},
+		{"duckdb", "postgres", "SELECT STRFTIME(ts, '%S.%g')", "SELECT TO_CHAR(ts, 'SS.MS')"},
+		{"duckdb", "duckdb", "SELECT STRFTIME(ts, '%S.%g %%g')", "SELECT STRFTIME(ts, '%S.%g %%g')"},
 		{"postgres", "duckdb", "SELECT TO_CHAR(ts, 'HH24:mi:ss.ms')", "SELECT STRFTIME(ts, '%H:%M:%S.%g')"},
 		{"bigquery", "duckdb", "SELECT FORMAT_TIMESTAMP('%H:%M:%E3S', ts)", "SELECT STRFTIME(CAST(ts AS TIMESTAMP), '%H:%M:%S.%g')"},
 		{"tsql", "duckdb", "SELECT FORMAT(ts, 'HH:mm:ss.fff')", "SELECT STRFTIME(ts, '%H:%M:%S.%g')"},
