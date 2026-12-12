@@ -83,6 +83,9 @@ func (p *Parser) parseGroup(skipGroupByToken bool) *Expr {
 		}
 	}
 
+	if p.d.Name == "duckdb" && elements.get("all") != true && len(elements.list("expressions")) == 0 {
+		p.raiseError("Expected a grouping key after GROUP BY", nil)
+	}
 	return p.expressionC(New(KGroup, elements.kv()...), comments)
 }
 

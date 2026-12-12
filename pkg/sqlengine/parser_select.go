@@ -381,6 +381,7 @@ func (p *Parser) parseSelectQuery(nested bool, table bool, parseSubqueryAlias bo
 		}
 
 		projections, exclude := p.parseProjections()
+		projectionEnd := p.curr
 		var excludeArg any
 		if exclude != nil {
 			excludeArg = exclude
@@ -410,6 +411,9 @@ func (p *Parser) parseSelectQuery(nested bool, table bool, parseSubqueryAlias bo
 
 		if from == nil {
 			from = p.parseFrom(false, false, false)
+		}
+		if len(projections) == 0 && p.d.Name == "duckdb" {
+			p.raiseError("Expected a projection after SELECT", projectionEnd)
 		}
 
 		if from != nil {
