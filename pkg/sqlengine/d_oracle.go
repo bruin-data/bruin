@@ -1,5 +1,7 @@
 package sqlengine
 
+import "strings"
+
 func init() { registerCustomizer("oracle", customizeOracle) }
 
 func customizeOracle(d *Dialect) {
@@ -166,7 +168,13 @@ func customizeOracle(d *Dialect) {
 	T[KTimeToStr] = func(g *Generator, e *Expr) string {
 		if f := e.ArgE("format"); f.IsString() {
 			if original, ok := f.MetaGet("to_char_template").(string); ok {
-				return g.fn("TO_CHAR", e.This(), LiteralString(original))
+				pg := MustDialect("postgres")
+				parts := strings.Split(original, `"`)
+				for i := 0; i < len(parts); i += 2 {
+					fields, _ := formatTime(parts[i], pg.S.TIME_MAPPING, pg.timeTrie)
+					parts[i], _ = formatTime(fields, g.d.S.INVERSE_TIME_MAPPING, g.d.inverseTimeTrie)
+				}
+				return g.fn("TO_CHAR", e.This(), LiteralString(strings.Join(parts, `"`)))
 			}
 		}
 		return g.fn("TO_CHAR", e.Arg("this"), oracleFormatTimeArg(g, e))
