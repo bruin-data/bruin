@@ -4364,12 +4364,55 @@ func (m *mockSQLParser) Close() error {
 	return args.Error(0)
 }
 
+func TestOfflineSQLValidation(t *testing.T) {
+	t.Parallel()
+	parser, err := sqlparser.NewSQLParser(false)
+	require.NoError(t, err)
+	defer parser.Close()
+	p := &pipeline.Pipeline{Assets: []*pipeline.Asset{{Name: "raw.orders"}}}
+	for name, query := range map[string]string{
+		"broken":   "{% for i in [1,2,3] %}SELECT {{ i }} AS id UNION ALL {% endfor %}SELECT 4 AS id WHERE",
+		"template": "SELECT {{ missing_fn() }} AS answer",
+		"quote":    "SELECT 'unterminated",
+		"valid":    "SELECT * FROM raw.orders",
+	} {
+		p.Assets = append(p.Assets, &pipeline.Asset{Name: name, Type: pipeline.AssetTypeBigqueryQuery, ExecutableFile: pipeline.ExecutableFile{Content: query}})
+	}
+	for _, exclude := range []bool{false, true} {
+		rules, err := GetRules(afero.NewMemMapFs(), nil, exclude, parser, false)
+		require.NoError(t, err)
+		var checks []Rule
+		for _, rule := range rules {
+			if rule.IsFast() && (rule.Name() == "sql-syntax" || rule.Name() == "used-tables") {
+				checks = append(checks, rule)
+			}
+		}
+		result, err := RunLintRulesOnPipeline(t.Context(), p, checks, parser)
+		require.NoError(t, err)
+		got := map[string]string{}
+		for rule, issues := range result.Issues {
+			for _, issue := range issues {
+				got[issue.Task.Name] = issue.Description
+				if issue.Task.Name == "valid" {
+					assert.Equal(t, ValidatorSeverityWarning, rule.GetSeverity())
+				} else {
+					assert.Equal(t, ValidatorSeverityCritical, rule.GetSeverity())
+				}
+			}
+		}
+		assert.Contains(t, got["broken"], "WHERE")
+		assert.Contains(t, got["template"], "missing_fn")
+		assert.Contains(t, got["quote"], "Error tokenizing")
+		assert.Equal(t, !exclude, got["valid"] != "")
+	}
+}
+
 func TestUsedTableValidatorPipelineNames(t *testing.T) {
 	t.Parallel()
 	parser, err := sqlparser.NewSQLParser(false)
 	require.NoError(t, err)
 	defer parser.Close()
-	rule := UsedTableValidatorRule{jinja.NewRendererWithYesterday("test", "test"), parser}
+	rule := UsedTableValidatorRule{renderer: jinja.NewRendererWithYesterday("test", "test"), parser: parser}
 	query := &pipeline.Asset{Name: "report", Type: pipeline.AssetTypeDuckDBQuery, ExecutableFile: pipeline.ExecutableFile{Content: "SELECT * FROM raw.events"}}
 	source := &pipeline.Asset{Name: "RAW.Events"}
 	pl := &pipeline.Pipeline{Assets: []*pipeline.Asset{query, source}}
@@ -4393,7 +4436,7 @@ func BenchmarkUsedTableValidatorPipeline(b *testing.B) {
 	parser, err := sqlparser.NewSQLParser(false)
 	require.NoError(b, err)
 	defer parser.Close()
-	rule := UsedTableValidatorRule{jinja.NewRendererWithYesterday("test", "test"), parser}
+	rule := UsedTableValidatorRule{renderer: jinja.NewRendererWithYesterday("test", "test"), parser: parser}
 	for _, size := range []int{1000, 4000} {
 		b.Run(strconv.Itoa(size), func(b *testing.B) {
 			pl := &pipeline.Pipeline{}
@@ -4510,7 +4553,7 @@ func TestUsedTableValidatorRule_ValidateAsset(t *testing.T) {
 				tt.setup(parser)
 			}
 
-			u := UsedTableValidatorRule{jinja.NewRendererWithYesterday("test", "test"), parser}
+			u := UsedTableValidatorRule{renderer: jinja.NewRendererWithYesterday("test", "test"), parser: parser}
 			got, err := u.ValidateAsset(t.Context(), pp, tt.asset)
 			if !tt.wantErr(t, err) {
 				return
