@@ -803,7 +803,7 @@ func TestExternalVaultRejectsTwoLabelsForOneSetting(t *testing.T) {
 	})
 	_, err := loadWithVault(t, vaultConfig, vault).ExternalVaultConnection(t.Context(), "my_pg")
 
-	require.ErrorContains(t, err, "the fields 'Password' and 'password' both set 'password'")
+	require.ErrorContains(t, err, "the field 'Password' and the field 'password' both set 'password'")
 	assert.NotContains(t, err.Error(), "first")
 	assert.NotContains(t, err.Error(), "second")
 }
@@ -1009,16 +1009,15 @@ environments:
 		"op://Private/my":   {"ssl_key_path": "/etc/client.key"},
 		"op://Private/duck": {"path": "/home/me/other.db"},
 		"op://Private/dbx":  {"path": "/sql/1.0/warehouses/abc"},
-		"op://Private/ath":  {"profile": "default", "query_results_path": "s3://elsewhere/"},
 		"op://Private/ora":  {"wallet": "/home/me/prod-wallet"},
 		"op://Private/ice":  {"path": "/home/me/catalog.db"},
 	})
 	cfg := loadWithVault(t, config, vault)
 
-	for _, name := range []string{"gcp", "gcs", "sf", "my", "duck", "ath", "ora"} {
+	for _, name := range []string{"gcp", "gcs", "sf", "my", "duck", "ora"} {
 		_, err := cfg.ExternalVaultConnection(t.Context(), name)
-		require.ErrorContains(t, err, "on this machine", name)
-		for _, value := range []string{"id_ed25519", "credentials", "key.p8", "client.key", "other.db", "elsewhere", "prod-wallet"} {
+		require.ErrorContains(t, err, "is a path on this machine", name)
+		for _, value := range []string{"id_ed25519", "credentials", "key.p8", "client.key", "other.db", "prod-wallet"} {
 			assert.NotContains(t, err.Error(), value)
 		}
 	}
@@ -1032,7 +1031,7 @@ environments:
 	assert.Empty(t, iceberg.SelectedEnvironment.Connections.Iceberg[0].Catalog.Path, "nested settings can't come from an item")
 }
 
-func TestExternalVaultRefusesSecuritySettingsFromTheItem(t *testing.T) {
+func TestExternalVaultReadsLoginAndSecuritySettingsFromTheItem(t *testing.T) {
 	t.Parallel()
 
 	config := `
@@ -1042,13 +1041,31 @@ environments:
       postgres:
         - name: pg
           bruin_external_vault: op://Private/pg
+      google_cloud_platform:
+        - name: gcp
+          bruin_external_vault: op://Private/gcp
+      athena:
+        - name: ath
+          bruin_external_vault: op://Private/ath
 `
-	vault, _ := fakeVaults(map[string]map[string]string{"op://Private/pg": {"password": "s3cret", "ssl_mode": "disable"}})
+	vault, _ := fakeVaults(map[string]map[string]string{
+		"op://Private/pg":  {"password": "s3cret", "ssl_mode": "verify-full"},
+		"op://Private/gcp": {"project_id": "analytics", "use_application_default_credentials": "true"},
+		"op://Private/ath": {"profile": "analytics", "query_results_path": "s3://acme-results/"},
+	})
 	cfg := loadWithVault(t, config, vault)
 
-	_, err := cfg.ExternalVaultConnection(t.Context(), "pg")
-	require.ErrorContains(t, err, "'ssl_mode' can't be read from op://Private/pg because it controls how the connection is secured")
-	assert.NotContains(t, err.Error(), "s3cret")
+	pg, err := cfg.ExternalVaultConnection(t.Context(), "pg")
+	require.NoError(t, err)
+	assert.Equal(t, "verify-full", pg.SelectedEnvironment.Connections.Postgres[0].SslMode)
+
+	gcp, err := cfg.ExternalVaultConnection(t.Context(), "gcp")
+	require.NoError(t, err)
+	assert.True(t, gcp.SelectedEnvironment.Connections.GoogleCloudPlatform[0].UseApplicationDefaultCredentials)
+
+	ath, err := cfg.ExternalVaultConnection(t.Context(), "ath")
+	require.NoError(t, err)
+	assert.Equal(t, "analytics", ath.SelectedEnvironment.Connections.AthenaConnection[0].Profile)
 }
 
 func TestExternalVaultRefusesALinkedBruinCloudConnection(t *testing.T) {

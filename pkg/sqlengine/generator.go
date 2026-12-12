@@ -1,7 +1,9 @@
 package sqlengine
 
 import (
+	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -25,6 +27,9 @@ type GeneratorSettings struct {
 	AFTER_HAVING_MODIFIER_TRANSFORMS      map[string]GenFunc
 	AFTER_HAVING_MODIFIER_TRANSFORMS_KEYS []string
 	UNICODE_SUBSTITUTE                    func(g *Generator, match string) string
+	// PROCEDURE_BEGIN_WITHOUT_AS writes CREATE PROCEDURE p() BEGIN ... END without AS before
+	// the body, as BigQuery requires.
+	PROCEDURE_BEGIN_WITHOUT_AS bool
 
 	h generatorHooks
 }
@@ -40,6 +45,29 @@ func (s *GeneratorSettings) buildDispatch() {
 		if _, ok := s.dispatch[k]; !ok && f != nil {
 			s.dispatch[k] = f
 		}
+	}
+	for _, k := range []Kind{KDayOfWeek, KDayOfWeekIso} {
+		s.dispatch[k] = keepExtractSQL(s.dispatch[k])
+	}
+}
+
+// keepExtractSQL writes a function parsed from EXTRACT back as EXTRACT when the dialect reads that
+// part name as the same function, so a day of the week keeps its syntax unless its numbering
+// changes.
+func keepExtractSQL(f GenFunc) GenFunc {
+	return func(g *Generator, e *Expr) string {
+		if part, ok := e.MetaGet("extract_part").(*Expr); ok && part != nil && g.d != nil && g.d.P != nil {
+			// Only a part the dialect names itself: its looser aliases may not be valid in its EXTRACT.
+			if build := g.d.P.EXTRACT_FUNCTIONS[pyUpper(part.Name())]; build != nil {
+				if r := build([]*Expr{e.This()}, g.d); r.kind == e.kind && r.ArgB("zero_based") == e.ArgB("zero_based") {
+					return g.sql(New(KExtract, "this", part.Copy(), "expression", e.This()))
+				}
+			}
+		}
+		if f == nil {
+			return g.functionFallbackSQL(e)
+		}
+		return f(g, e)
 	}
 }
 
@@ -57,6 +85,9 @@ type GenerateOptions struct {
 	LeadingComma       bool
 	MaxTextWidth       int
 	NoComments         bool
+	// Verify re-parses the generated SQL with the target dialect and reports it, like an
+	// unsupported feature, when it does not parse or parses only as an opaque Command.
+	Verify bool
 }
 
 // Generator renders expression trees as SQL text for one dialect.
@@ -75,8 +106,14 @@ type Generator struct {
 	leadingComma       bool
 	maxTextWidth       int
 	comments           bool
+	verify             bool
+	// verifyDialect parses the output for verify when it is not the generator's own dialect, as
+	// for Athena, which writes SQL with a Trino or Hive generator.
+	verifyDialect *Dialect
 
 	unsupportedMessages []string
+
+	depth int // nesting of sqlFull calls, bounded by maxGenerateDepth
 
 	escapedQuoteEnd               string
 	escapedByteQuoteEnd           string
@@ -122,6 +159,7 @@ func (d *Dialect) NewGenerator(opts *GenerateOptions) *Generator {
 			g.maxTextWidth = opts.MaxTextWidth
 		}
 		g.comments = !opts.NoComments
+		g.verify = opts.Verify
 	}
 	g.normalizeFunctions = d.S.NORMALIZE_FUNCTIONS
 	if opts != nil && opts.NormalizeFunctions != nil {
@@ -176,10 +214,25 @@ func (g *Generator) Generate(e *Expr, copy bool) (out string, err error) {
 			}
 		}
 	}()
+	g.depth = 0
 	return g.generate(e, copy), nil
 }
 
+// maxGenerateDepth bounds generator recursion, so a rewrite that keeps re-entering itself becomes an
+// error instead of a Go stack overflow, which recover cannot catch and which kills the process.
+// Parsed trees stay far below it: the parser stops at maxParseDepth, and the deepest statement it
+// accepts generates at a depth of about 2,000.
+const maxGenerateDepth = 10000
+
 func (g *Generator) generate(e *Expr, copy bool) string { return g.s.h.generate(g, e, copy) }
+
+// Warnings returns the unsupported-feature messages of the last Generate: what the target
+// dialect could not express, so the SQL it returned is approximated or incomplete. Under
+// ErrorLevelWarn, the default, they are also sent to Logger; ErrorLevelRaise returns them as the
+// error instead, and ErrorLevelImmediate fails on the first one.
+func (g *Generator) Warnings() []string {
+	return slices.Clone(g.unsupportedMessages)
+}
 
 func (g *Generator) baseGenerate(e *Expr, copy bool) string {
 	if copy {
@@ -194,9 +247,12 @@ func (g *Generator) baseGenerate(e *Expr, copy bool) string {
 	if g.unsupportedLevel == ErrorLevelIgnore {
 		return sql
 	}
+	if g.verify {
+		g.verifyOutput(e, sql)
+	}
 	if g.unsupportedLevel == ErrorLevelWarn {
 		for _, m := range g.unsupportedMessages {
-			_ = m // Warnings are not logged; the messages are dropped.
+			Logger(m)
 		}
 	} else if g.unsupportedLevel == ErrorLevelRaise && len(g.unsupportedMessages) > 0 {
 		errs := make([]error, len(g.unsupportedMessages))
@@ -206,6 +262,34 @@ func (g *Generator) baseGenerate(e *Expr, copy bool) string {
 		panic(&UnsupportedError{Msg: concatMessages(errs, g.maxUnsupported)})
 	}
 	return sql
+}
+
+// verifyOutput reports sql when the target dialect cannot parse it, or parses it only as an
+// opaque Command although e is a parsed statement. Either means the SQL is not valid there.
+func (g *Generator) verifyOutput(e *Expr, sql string) {
+	d := g.d
+	if g.verifyDialect != nil {
+		d = g.verifyDialect
+	}
+	stmts, err := d.Parse(sql, nil)
+	if err != nil {
+		reason := err.Error()
+		var pe *ParseError
+		if errors.As(err, &pe) && len(pe.Errors) > 0 {
+			reason = fmt.Sprintf("%s (line %d, column %d)", pe.Errors[0].Description, pe.Errors[0].Line, pe.Errors[0].Col)
+		}
+		g.unsupported(fmt.Sprintf("The generated SQL does not parse as %s: %s", d.ClassName, reason))
+		return
+	}
+	if e.IsA(KCommand) {
+		return
+	}
+	for _, s := range stmts {
+		if s != nil && s.IsA(KCommand) {
+			g.unsupported(fmt.Sprintf("The generated SQL parses as %s only as an unparsed command", d.ClassName))
+			return
+		}
+	}
 }
 
 // preprocess moves nested CTEs to the top level and ensures boolean conditions where the dialect
@@ -397,6 +481,10 @@ func (g *Generator) sqlFull(x any, key string, comment bool) string {
 			}
 			return ""
 		}
+		g.depth++
+		if g.depth > maxGenerateDepth {
+			panic(&ValueError{Msg: "maximum recursion depth exceeded"})
+		}
 		var sql string
 		if handler := g.s.dispatch[v.kind]; handler != nil {
 			sql = handler(g, v)
@@ -407,6 +495,7 @@ func (g *Generator) sqlFull(x any, key string, comment bool) string {
 		} else {
 			panic(&ValueError{Msg: "Unsupported expression type " + v.kind.Name()})
 		}
+		g.depth--
 		if g.comments && comment {
 			return g.maybeComment(sql, v)
 		}

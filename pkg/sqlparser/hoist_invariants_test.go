@@ -56,7 +56,7 @@ func checkHoistDeclaresListInvariants(t *testing.T, queries []string, dialect st
 	// A stable partition: declarations first, each group in its original order.
 	var declares, rest []string
 	for _, q := range queries {
-		if isDeclareStatement(pyStrip(q), normalizeDialect(dialect)) {
+		if isDeclareStatement(pyStrip(q), dialect) {
 			declares = append(declares, q)
 		} else {
 			rest = append(rest, q)

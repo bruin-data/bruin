@@ -200,6 +200,49 @@ func TestVariantSet_Validate_TypeChecking(t *testing.T) {
 	})
 }
 
+func TestPipeline_MaterializeVariant_KeepsDatabricksRunTimeExpressions(t *testing.T) {
+	t.Parallel()
+
+	replaceWhere := "dt >= '{{ start_date }}'"
+	pl := &pipeline.Pipeline{
+		Name: "pipe",
+		Variables: pipeline.Variables{
+			"root": map[string]any{"type": "string", "default": "s3://default"},
+		},
+		Variants: pipeline.VariantSet{"client1": {"root": "s3://client1"}},
+		DefaultValues: &pipeline.DefaultValues{
+			Databricks: pipeline.DatabricksConfig{
+				LocationRoot: "{{ var.root }}/tables",
+				ReplaceWhere: replaceWhere,
+			},
+		},
+		Assets: []*pipeline.Asset{{
+			Name: "analytics.orders",
+			Type: pipeline.AssetTypeDatabricksQuery,
+			Databricks: pipeline.DatabricksConfig{
+				LocationRoot: "{{ var.root }}/orders",
+				ReplaceWhere: replaceWhere,
+			},
+		}},
+	}
+
+	// fakeRender fails on any template it cannot resolve, like the build-time variant
+	// renderer does for `{{ start_date }}`.
+	require.NoError(t, pl.MaterializeVariant("client1", makeFakeRenderer))
+
+	assert.Equal(t, "s3://client1/tables", pl.DefaultValues.Databricks.LocationRoot)
+	assert.Equal(t, replaceWhere, pl.DefaultValues.Databricks.ReplaceWhere)
+	assert.Equal(t, "s3://client1/orders", pl.Assets[0].Databricks.LocationRoot)
+	assert.Equal(t, replaceWhere, pl.Assets[0].Databricks.ReplaceWhere)
+
+	// The run-time renderer resolves it later.
+	cfg := pl.Assets[0].Databricks
+	require.NoError(t, pipeline.RenderDatabricksConfig(func(in string) (string, error) {
+		return strings.ReplaceAll(in, "{{ start_date }}", "2024-01-01"), nil
+	}, "analytics.orders", &cfg))
+	assert.Equal(t, "dt >= '2024-01-01'", cfg.ReplaceWhere)
+}
+
 func TestPipeline_MaterializeVariant(t *testing.T) {
 	t.Parallel()
 
@@ -463,6 +506,10 @@ func TestVariantVisitorCoversStringFields(t *testing.T) {
 		// Rendered at execution time with the full Jinja context.
 		"Pipeline.Assets[].Materialization.IncrementalPredicate":      true,
 		"Pipeline.DefaultValues.Materialization.IncrementalPredicate": true,
+		// Databricks replace_where is a SQL predicate that can reference {{ start_date }};
+		// it is rendered at run time by RenderDatabricksConfig.
+		"Pipeline.Assets[].Databricks.ReplaceWhere":      true,
+		"Pipeline.DefaultValues.Databricks.ReplaceWhere": true,
 
 		// Enum-typed strings on Asset.
 		"Pipeline.Assets[].Materialization.Type":                 true,
@@ -578,6 +625,42 @@ func buildFullyPopulatedPipelineForVisitorTest() *pipeline.Pipeline {
 			Post: []pipeline.Hook{{Query: "q"}},
 		},
 		Metadata: map[string]string{"k": "v"},
+		Snowflake: pipeline.SnowflakeConfig{
+			Warehouse:       "wh",
+			ExternalVolume:  "vol",
+			BaseLocation:    "loc",
+			QueryTag:        "tag",
+			TargetLag:       "1 hour",
+			RefreshMode:     "AUTO",
+			Initialize:      "ON_CREATE",
+			RowAccessPolicy: "my_policy ON (id)",
+			Tags:            map[string]string{"cost_center": "eng"},
+			Grants:          map[string][]string{"SELECT": {"ANALYST_ROLE"}},
+		},
+		BigQuery: pipeline.BigQueryConfig{
+			StorageURI:              "gs://bucket/path",
+			CloudResourceConnection: "us.conn",
+			KMSKeyName:              "projects/p/locations/l/keyRings/r/cryptoKeys/k",
+			FriendlyName:            "friendly",
+			MaxStaleness:            "INTERVAL 1 HOUR",
+			Priority:                "batch",
+			Labels:                  map[string]string{"env": "prod"},
+			JobLabels:               map[string]string{"team": "data"},
+			Grants:                  map[string][]string{"roles/bigquery.dataViewer": {"group:analysts@example.com"}},
+		},
+		Databricks: pipeline.DatabricksConfig{
+			FileFormat:        "delta",
+			Location:          "s3://bucket/table",
+			LocationRoot:      "s3://bucket/root",
+			LiquidClusteredBy: []string{"id"},
+			BucketedBy:        []string{"id"},
+			ZOrder:            []string{"ts"},
+			TblProperties:     map[string]string{"delta.autoOptimize.optimizeWrite": "true"},
+			Tags:              map[string]string{"env": "prod"},
+			ReplaceWhere:      "dt >= '2026-01-01'",
+			Schedule:          &pipeline.DatabricksSchedule{Cron: "0 0 * * * ?", Timezone: "UTC", Every: "1 HOUR"},
+			Grants:            map[string][]string{"SELECT": {"analysts"}},
+		},
 		ClickHouse: pipeline.ClickHouseConfig{
 			Engine:     "ReplacingMergeTree(version)",
 			OrderBy:    []string{"id"},
@@ -597,10 +680,20 @@ func buildFullyPopulatedPipelineForVisitorTest() *pipeline.Pipeline {
 			Properties:    map[string]string{"replication_num": "1"},
 		},
 		StarRocks: pipeline.StarRocksConfig{
-			TableModel: "primary_key",
-			Keys:       []string{"id"},
-			OrderBy:    []string{"id"},
-			Properties: map[string]string{"replication_num": "1"},
+			Engine:          "OLAP",
+			TableModel:      "primary_key",
+			Keys:            []string{"id"},
+			DistributedBy:   []string{"id"},
+			DistributedType: "hash",
+			PartitionType:   "RANGE",
+			OrderBy:         []string{"id"},
+			Aggregations:    map[string]string{"amount": "SUM"},
+			Indexes: []pipeline.StarRocksIndex{
+				{Name: "idx_status", Columns: []string{"status"}, Type: "BITMAP", Properties: map[string]string{"gram_num": "2"}, Comment: "status idx"},
+			},
+			RefreshMethod: "ASYNC",
+			Properties:    map[string]string{"replication_num": "1"},
+			Grants:        map[string][]string{"SELECT": {"analyst"}},
 		},
 		Routing: &pipeline.RoutingConfig{EgressGateway: "gw"},
 	}
@@ -645,9 +738,44 @@ func buildFullyPopulatedPipelineForVisitorTest() *pipeline.Pipeline {
 				Pre:  []pipeline.Hook{{Query: "q"}},
 				Post: []pipeline.Hook{{Query: "q"}},
 			},
-			Metadata:  map[string]string{"k": "v"},
-			Snowflake: pipeline.SnowflakeConfig{Warehouse: "wh"},
-			Athena:    pipeline.AthenaConfig{Location: "loc"},
+			Metadata: map[string]string{"k": "v"},
+			Snowflake: pipeline.SnowflakeConfig{
+				Warehouse:       "wh",
+				ExternalVolume:  "vol",
+				BaseLocation:    "loc",
+				QueryTag:        "tag",
+				TargetLag:       "1 hour",
+				RefreshMode:     "AUTO",
+				Initialize:      "ON_CREATE",
+				RowAccessPolicy: "my_policy ON (id)",
+				Tags:            map[string]string{"cost_center": "eng"},
+				Grants:          map[string][]string{"SELECT": {"ANALYST_ROLE"}},
+			},
+			Athena: pipeline.AthenaConfig{Location: "loc"},
+			BigQuery: pipeline.BigQueryConfig{
+				StorageURI:              "gs://bucket/path",
+				CloudResourceConnection: "us.conn",
+				KMSKeyName:              "projects/p/locations/l/keyRings/r/cryptoKeys/k",
+				FriendlyName:            "friendly",
+				MaxStaleness:            "INTERVAL 1 HOUR",
+				Priority:                "batch",
+				Labels:                  map[string]string{"env": "prod"},
+				JobLabels:               map[string]string{"team": "data"},
+				Grants:                  map[string][]string{"roles/bigquery.dataViewer": {"group:analysts@example.com"}},
+			},
+			Databricks: pipeline.DatabricksConfig{
+				FileFormat:        "delta",
+				Location:          "s3://bucket/table",
+				LocationRoot:      "s3://bucket/root",
+				LiquidClusteredBy: []string{"id"},
+				BucketedBy:        []string{"id"},
+				ZOrder:            []string{"ts"},
+				TblProperties:     map[string]string{"delta.autoOptimize.optimizeWrite": "true"},
+				Tags:              map[string]string{"env": "prod"},
+				ReplaceWhere:      "dt >= '2026-01-01'",
+				Schedule:          &pipeline.DatabricksSchedule{Cron: "0 0 * * * ?", Timezone: "UTC", Every: "1 HOUR"},
+				Grants:            map[string][]string{"SELECT": {"analysts"}},
+			},
 			ClickHouse: pipeline.ClickHouseConfig{
 				Engine:     "ReplacingMergeTree(version)",
 				OrderBy:    []string{"id"},
@@ -667,10 +795,20 @@ func buildFullyPopulatedPipelineForVisitorTest() *pipeline.Pipeline {
 				Properties:    map[string]string{"replication_num": "1"},
 			},
 			StarRocks: pipeline.StarRocksConfig{
-				TableModel: "primary_key",
-				Keys:       []string{"id"},
-				OrderBy:    []string{"id"},
-				Properties: map[string]string{"replication_num": "1"},
+				Engine:          "OLAP",
+				TableModel:      "primary_key",
+				Keys:            []string{"id"},
+				DistributedBy:   []string{"id"},
+				DistributedType: "hash",
+				PartitionType:   "RANGE",
+				OrderBy:         []string{"id"},
+				Aggregations:    map[string]string{"amount": "SUM"},
+				Indexes: []pipeline.StarRocksIndex{
+					{Name: "idx_status", Columns: []string{"status"}, Type: "BITMAP", Properties: map[string]string{"gram_num": "2"}, Comment: "status idx"},
+				},
+				RefreshMethod: "ASYNC",
+				Properties:    map[string]string{"replication_num": "1"},
+				Grants:        map[string][]string{"SELECT": {"analyst"}},
 			},
 			Routing: &pipeline.RoutingConfig{EgressGateway: "gw"},
 			Notifications: &pipeline.Notifications{

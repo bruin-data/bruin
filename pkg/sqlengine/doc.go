@@ -3,10 +3,10 @@
 // optimizer rules (qualify, type annotation, simplification, subquery unnesting/merging, ...) and
 // column lineage.
 //
-// Supported dialects: the base dialect (""), athena, bigquery, clickhouse, databricks, doris,
+// Supported dialects: the base dialect (""), athena, bigquery, clickhouse, databricks, doris, dremio,
 // duckdb, fabric, hive, mysql, oracle, postgres, presto, redshift, snowflake, spark, spark2,
-// sqlite, starrocks, trino and tsql. Dialect-specific behavior lives in d_<dialect>*.go and
-// typing_<dialect>.go; the per-dialect settings tables are in *_settings.go.
+// sqlite, starrocks, synapse, trino, tsql and vertica. Dialect-specific behavior lives in
+// d_<dialect>*.go and typing_<dialect>.go; the per-dialect settings tables are in *_settings.go.
 //
 // Errors: entry points return ParseError, TokenError, ValueError, OptimizeError, SchemaError or
 // UnsupportedError values.

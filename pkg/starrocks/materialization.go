@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -18,13 +19,31 @@ const (
 	starRocksTableModelDuplicateKey = "duplicate_key"
 	starRocksTableModelUniqueKey    = "unique_key"
 	starRocksTableModelPrimaryKey   = "primary_key"
+	starRocksTableModelAggregateKey = "aggregate_key"
 )
 
 func NewMaterializer(fullRefresh bool) *pipeline.Materializer {
 	return &pipeline.Materializer{
-		MaterializationMap: matMap,
+		MaterializationMap: newMaterializationMap(fullRefresh),
 		FullRefresh:        fullRefresh,
 	}
+}
+
+// newMaterializationMap returns the materializers for a run. A materialized view
+// is only rebuilt on a full refresh, so its materializer needs to know whether
+// the run requested one.
+func newMaterializationMap(fullRefresh bool) pipeline.AssetMaterializationMap {
+	mats := make(pipeline.AssetMaterializationMap, len(matMap))
+	for materializationType, strategies := range matMap {
+		mats[materializationType] = make(map[pipeline.MaterializationStrategy]pipeline.MaterializerFunc, len(strategies))
+		for strategy, fn := range strategies {
+			mats[materializationType][strategy] = fn
+		}
+	}
+	mats[pipeline.MaterializationTypeMaterializedView][pipeline.MaterializationStrategyNone] = func(asset *pipeline.Asset, query string) (string, error) {
+		return materializedViewMaterializer(asset, query, asset.FullRefreshEnabled(fullRefresh))
+	}
+	return mats
 }
 
 var matMap = pipeline.AssetMaterializationMap{
@@ -37,6 +56,18 @@ var matMap = pipeline.AssetMaterializationMap{
 		pipeline.MaterializationStrategyDDL:           errorMaterializer,
 		pipeline.MaterializationStrategySCD2ByColumn:  errorMaterializer,
 		pipeline.MaterializationStrategySCD2ByTime:    errorMaterializer,
+	},
+	pipeline.MaterializationTypeMaterializedView: {
+		pipeline.MaterializationStrategyNone:           errorMaterializer, // replaced in newMaterializationMap
+		pipeline.MaterializationStrategyAppend:         errorMaterializer,
+		pipeline.MaterializationStrategyCreateReplace:  errorMaterializer,
+		pipeline.MaterializationStrategyDeleteInsert:   errorMaterializer,
+		pipeline.MaterializationStrategyTruncateInsert: errorMaterializer,
+		pipeline.MaterializationStrategyMerge:          errorMaterializer,
+		pipeline.MaterializationStrategyTimeInterval:   errorMaterializer,
+		pipeline.MaterializationStrategyDDL:            errorMaterializer,
+		pipeline.MaterializationStrategySCD2ByColumn:   errorMaterializer,
+		pipeline.MaterializationStrategySCD2ByTime:     errorMaterializer,
 	},
 	pipeline.MaterializationTypeTable: {
 		pipeline.MaterializationStrategyNone:           buildCreateReplaceQuery,
@@ -61,22 +92,323 @@ func errorMaterializer(asset *pipeline.Asset, _ string) (string, error) {
 	)
 }
 
+// ValidateTableOptions validates StarRocks-specific asset configuration options so `bruin validate`
+// and `bruin run` agree on which configurations are supported.
+func ValidateTableOptions(asset *pipeline.Asset) error {
+	if asset.StarRocks.IsZero() {
+		return nil
+	}
+
+	cfg := asset.StarRocks
+	if cfg.Buckets < 0 {
+		return errors.New("starrocks buckets must be greater than zero")
+	}
+	if err := validateColumnNames("starrocks.keys", cfg.Keys); err != nil {
+		return err
+	}
+	if err := validateColumnNames("starrocks.distributed_by", cfg.DistributedBy); err != nil {
+		return err
+	}
+	if err := validateColumnNames("starrocks.order_by", cfg.OrderBy); err != nil {
+		return err
+	}
+	if dt := strings.TrimSpace(cfg.DistributedType); dt != "" {
+		switch strings.ToLower(dt) {
+		case "hash", "random":
+		default:
+			return fmt.Errorf("starrocks.distributed_type must be 'hash' or 'random', got %q", cfg.DistributedType)
+		}
+		if strings.EqualFold(dt, "random") && len(cfg.DistributedBy) > 0 {
+			return errors.New("starrocks.distributed_type 'random' cannot be combined with starrocks.distributed_by")
+		}
+	}
+	if pt := strings.TrimSpace(cfg.PartitionType); pt != "" {
+		switch strings.ToUpper(pt) {
+		case "RANGE", "LIST", "EXPR":
+		default:
+			return fmt.Errorf("starrocks.partition_type must be 'RANGE', 'LIST', or 'EXPR', got %q", cfg.PartitionType)
+		}
+	}
+	if err := validateStarRocksIndexes(cfg.Indexes); err != nil {
+		return err
+	}
+	if err := validateStarRocksAggregationMethods(cfg.Aggregations); err != nil {
+		return err
+	}
+	if _, err := buildStarRocksGrantStatements(asset, "TABLE"); err != nil {
+		return err
+	}
+
+	switch asset.Materialization.Type {
+	case pipeline.MaterializationTypeView:
+		if cfg.Engine != "" || cfg.TableModel != "" || len(cfg.Keys) > 0 ||
+			len(cfg.DistributedBy) > 0 || cfg.DistributedType != "" || cfg.Buckets != 0 ||
+			cfg.PartitionType != "" || len(cfg.OrderBy) > 0 ||
+			len(cfg.Aggregations) > 0 || len(cfg.Indexes) > 0 || cfg.RefreshMethod != "" ||
+			cfg.DynamicOverwrite != nil {
+			return errors.New("table and materialized view options under starrocks are not supported for views")
+		}
+	case pipeline.MaterializationTypeMaterializedView:
+		if cfg.Engine != "" || cfg.TableModel != "" || len(cfg.Keys) > 0 || len(cfg.OrderBy) > 0 ||
+			len(cfg.Aggregations) > 0 || len(cfg.Indexes) > 0 || cfg.DynamicOverwrite != nil {
+			return errors.New("starrocks table-only options (engine, table_model, keys, order_by, aggregations, indexes, dynamic_overwrite) are not supported for materialized views")
+		}
+	case pipeline.MaterializationTypeTable:
+		if strings.TrimSpace(cfg.RefreshMethod) != "" {
+			return errors.New("starrocks.refresh_method is only supported for materialized_view assets")
+		}
+		model, err := starRocksTableModel(asset)
+		if err != nil {
+			return err
+		}
+		if len(cfg.Aggregations) > 0 && model != starRocksTableModelAggregateKey {
+			return fmt.Errorf("starrocks.aggregations is only supported with table_model %q", starRocksTableModelAggregateKey)
+		}
+		if len(cfg.Indexes) > 0 && len(asset.Columns) == 0 {
+			return errors.New("starrocks.indexes requires typed `columns`: a table created from the query cannot declare indexes")
+		}
+		if model == starRocksTableModelAggregateKey && len(asset.Columns) > 0 {
+			if err := validateStarRocksAggregations(asset, declaredKeyColumns(asset, model)); err != nil {
+				return err
+			}
+		}
+	default:
+	}
+
+	return nil
+}
+
+// starRocksAggregationMethods are the aggregation methods StarRocks accepts for
+// the value columns of an aggregate key table.
+var starRocksAggregationMethods = map[string]bool{
+	"SUM":                 true,
+	"MAX":                 true,
+	"MIN":                 true,
+	"REPLACE":             true,
+	"REPLACE_IF_NOT_NULL": true,
+	"HLL_UNION":           true,
+	"BITMAP_UNION":        true,
+	"PERCENTILE_UNION":    true,
+}
+
+func validateStarRocksAggregationMethods(aggregations map[string]string) error {
+	columns := make([]string, 0, len(aggregations))
+	for column := range aggregations {
+		columns = append(columns, column)
+	}
+	sort.Strings(columns)
+	for _, column := range columns {
+		if strings.TrimSpace(column) == "" {
+			return errors.New("starrocks.aggregations column names cannot be empty")
+		}
+		method := strings.ToUpper(strings.TrimSpace(aggregations[column]))
+		if !starRocksAggregationMethods[method] {
+			return fmt.Errorf("starrocks.aggregations[%q] has unsupported method %q: expected one of SUM, MAX, MIN, REPLACE, REPLACE_IF_NOT_NULL, HLL_UNION, BITMAP_UNION, PERCENTILE_UNION", column, aggregations[column])
+		}
+	}
+	return nil
+}
+
+// validateStarRocksAggregations checks that every value column of an aggregate
+// key table has an aggregation method, because StarRocks rejects the table
+// otherwise, and that methods are only set on declared value columns.
+func validateStarRocksAggregations(asset *pipeline.Asset, keyColumns []string) error {
+	if err := validateStarRocksAggregationMethods(asset.StarRocks.Aggregations); err != nil {
+		return err
+	}
+	keys := columnSet(keyColumns)
+	declared := columnSet(asset.ColumnNames())
+	columns := make([]string, 0, len(asset.StarRocks.Aggregations))
+	for column := range asset.StarRocks.Aggregations {
+		columns = append(columns, column)
+	}
+	sort.Strings(columns)
+	for _, column := range columns {
+		if !declared[column] {
+			return fmt.Errorf("starrocks.aggregations column %q is not one of the asset's `columns`", column)
+		}
+		if keys[column] {
+			return fmt.Errorf("starrocks.aggregations column %q is a key column; only value columns take an aggregation method", column)
+		}
+	}
+	for _, col := range asset.Columns {
+		if keys[col.Name] {
+			continue
+		}
+		if _, ok := asset.StarRocks.Aggregations[col.Name]; !ok {
+			return fmt.Errorf("starrocks table_model %q requires an aggregation method for value column %q in `starrocks.aggregations` (e.g. SUM, MAX, MIN, REPLACE)", starRocksTableModelAggregateKey, col.Name)
+		}
+	}
+	return nil
+}
+
+func validateStarRocksIndexes(indexes []pipeline.StarRocksIndex) error {
+	seen := make(map[string]bool, len(indexes))
+	for i, idx := range indexes {
+		name := strings.TrimSpace(idx.Name)
+		if name == "" {
+			return fmt.Errorf("starrocks.indexes[%d].name is required", i)
+		}
+		if seen[name] {
+			return fmt.Errorf("duplicate StarRocks index name %q", name)
+		}
+		seen[name] = true
+		if len(idx.Columns) == 0 {
+			return fmt.Errorf("starrocks.indexes[%d].columns must not be empty", i)
+		}
+		if err := validateColumnNames("starrocks.indexes.columns", idx.Columns); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func formatStarRocksIndexDefinition(idx pipeline.StarRocksIndex) string {
+	indexType := strings.ToUpper(strings.TrimSpace(idx.Type))
+	if indexType == "" {
+		indexType = "BITMAP"
+	}
+	def := fmt.Sprintf("INDEX %s (%s) USING %s", quoteColumnName(idx.Name), strings.Join(quoteColumnNames(idx.Columns), ", "), indexType)
+	if len(idx.Properties) > 0 {
+		keys := make([]string, 0, len(idx.Properties))
+		for k := range idx.Properties {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		pairs := make([]string, 0, len(keys))
+		for _, k := range keys {
+			pairs = append(pairs, fmt.Sprintf("\"%s\" = \"%s\"", escapeStarRocksProperty(k), escapeStarRocksProperty(idx.Properties[k])))
+		}
+		def += fmt.Sprintf(" (%s)", strings.Join(pairs, ", "))
+	}
+	if comment := strings.TrimSpace(idx.Comment); comment != "" {
+		def += fmt.Sprintf(" COMMENT '%s'", strings.ReplaceAll(comment, "'", "''"))
+	}
+	return def
+}
+
+func buildStarRocksGrantStatements(asset *pipeline.Asset, objectType string) ([]string, error) {
+	if len(asset.StarRocks.Grants) == 0 {
+		return nil, nil
+	}
+	privs := make([]string, 0, len(asset.StarRocks.Grants))
+	for priv := range asset.StarRocks.Grants {
+		if strings.TrimSpace(priv) == "" {
+			return nil, errors.New("starrocks.grants privilege must not be empty")
+		}
+		privs = append(privs, priv)
+	}
+	sort.Strings(privs)
+
+	statements := make([]string, 0, len(privs))
+	for _, priv := range privs {
+		roles := asset.StarRocks.Grants[priv]
+		if len(roles) == 0 {
+			return nil, fmt.Errorf("starrocks.grants[%q] must specify at least one role", priv)
+		}
+		for _, role := range roles {
+			r := strings.TrimSpace(role)
+			if r == "" {
+				return nil, fmt.Errorf("starrocks.grants[%q] contains an empty role", priv)
+			}
+			statements = append(statements, fmt.Sprintf("GRANT %s ON %s %s TO ROLE %s", strings.ToUpper(strings.TrimSpace(priv)), objectType, quoteIdentifier(asset.Name), r))
+		}
+	}
+	return statements, nil
+}
+
+func appendStarRocksGrants(stmt string, grants []string) string {
+	if len(grants) == 0 {
+		return stmt
+	}
+	return stmt + "\n" + strings.Join(grants, ";\n") + ";"
+}
+
 func viewMaterializer(asset *pipeline.Asset, query string) (string, error) {
-	return fmt.Sprintf(
+	if err := ValidateTableOptions(asset); err != nil {
+		return "", err
+	}
+	grants, err := buildStarRocksGrantStatements(asset, "VIEW")
+	if err != nil {
+		return "", err
+	}
+	stmt := fmt.Sprintf(
 		"DROP VIEW IF EXISTS %s;\nCREATE VIEW %s AS\n%s;",
 		quoteIdentifier(asset.Name),
 		quoteIdentifier(asset.Name),
 		strings.TrimSuffix(strings.TrimSpace(query), ";"),
-	), nil
+	)
+	return appendStarRocksGrants(stmt, grants), nil
+}
+
+// materializedViewMaterializer creates the materialized view when it is missing
+// and refreshes it synchronously, so downstream assets read fresh data and a
+// manual or deferred view is never left empty. The view is only dropped and
+// rebuilt on a full refresh, which keeps its data on normal runs; a change to
+// its query or layout therefore needs a full refresh to take effect.
+func materializedViewMaterializer(asset *pipeline.Asset, query string, fullRefresh bool) (string, error) {
+	if err := ValidateTableOptions(asset); err != nil {
+		return "", err
+	}
+	var layout strings.Builder
+	if partClause := buildStarRocksPartitionClause(asset); partClause != "" {
+		layout.WriteString(partClause)
+		layout.WriteByte('\n')
+	}
+	if distClause := buildStarRocksDistributionClause(asset, nil); distClause != "" {
+		layout.WriteString(distClause)
+		layout.WriteByte('\n')
+	}
+	refreshMethod := strings.TrimSpace(asset.StarRocks.RefreshMethod)
+	if refreshMethod == "" {
+		refreshMethod = "MANUAL"
+	}
+	fmt.Fprintf(&layout, "REFRESH %s\n", refreshMethod)
+	if len(asset.StarRocks.Properties) > 0 {
+		fmt.Fprintf(&layout, "PROPERTIES (%s)\n", buildStarRocksPropertiesWithDefaults(asset.StarRocks.Properties, false))
+	}
+
+	grants, err := buildStarRocksGrantStatements(asset, "MATERIALIZED VIEW")
+	if err != nil {
+		return "", err
+	}
+	createPrefix := "CREATE MATERIALIZED VIEW IF NOT EXISTS "
+	dropStatement := ""
+	if fullRefresh {
+		createPrefix = "CREATE MATERIALIZED VIEW "
+		dropStatement = fmt.Sprintf("DROP MATERIALIZED VIEW IF EXISTS %s;\n", quoteIdentifier(asset.Name))
+	}
+	stmt := fmt.Sprintf(
+		"%s%s%s\n%sAS\n%s;\nREFRESH MATERIALIZED VIEW %s WITH SYNC MODE;",
+		dropStatement,
+		createPrefix,
+		quoteIdentifier(asset.Name),
+		layout.String(),
+		strings.TrimSuffix(strings.TrimSpace(query), ";"),
+		quoteIdentifier(asset.Name),
+	)
+	return appendStarRocksGrants(stmt, grants), nil
+}
+
+// withTableGrants appends the asset's configured grants to the statements of a
+// table strategy. Grants are applied on every run, not only when the table is
+// created, so a role added to an existing table gets access on its next run.
+// The delete+insert swap also replaces the table object, which needs them again.
+func withTableGrants(asset *pipeline.Asset, stmt string) (string, error) {
+	grants, err := buildStarRocksGrantStatements(asset, "TABLE")
+	if err != nil {
+		return "", err
+	}
+	return appendStarRocksGrants(stmt, grants), nil
 }
 
 func buildAppendQuery(asset *pipeline.Asset, query string) (string, error) {
-	return fmt.Sprintf(
+	return withTableGrants(asset, fmt.Sprintf(
 		"INSERT INTO %s%s %s;",
 		quoteIdentifier(asset.Name),
 		typedTableInsertColumns(asset),
 		strings.TrimSuffix(strings.TrimSpace(query), ";"),
-	), nil
+	))
 }
 
 func buildIncrementalQuery(asset *pipeline.Asset, query string) (string, error) {
@@ -149,7 +481,7 @@ SELECT * FROM %s`,
 		"DROP TABLE IF EXISTS " + quoteIdentifier(newRowsTable),
 	}
 
-	return strings.Join(queries, ";\n") + ";", nil
+	return withTableGrants(asset, strings.Join(queries, ";\n")+";")
 }
 
 // buildTruncateInsertQuery replaces the table's rows with INSERT OVERWRITE,
@@ -157,16 +489,46 @@ SELECT * FROM %s`,
 // missing table is created by the first run, which uses create+replace. When
 // that creates the table from typed columns, the insert names them, because
 // such a table puts its key columns first.
+//
+// `starrocks.dynamic_overwrite` is not rendered here: a session variable set by
+// one statement would leak through the shared connection pool to other assets.
+// The operator sets it on a dedicated connection for the INSERT OVERWRITE alone;
+// see insertOverwriteSessionVariables.
 func buildTruncateInsertQuery(asset *pipeline.Asset, query string) (string, error) {
-	return fmt.Sprintf(
+	return withTableGrants(asset, fmt.Sprintf(
 		"INSERT OVERWRITE %s%s %s;",
 		quoteIdentifier(asset.Name),
 		typedTableInsertColumns(asset),
 		strings.TrimSuffix(strings.TrimSpace(query), ";"),
-	), nil
+	))
+}
+
+// insertOverwriteSessionVariables returns the session variables a statement of
+// the asset must run with. Only an INSERT OVERWRITE into a table whose asset
+// sets `starrocks.dynamic_overwrite` needs any; an explicit false is sent too, so
+// the statement does not pick up a server or user default of true.
+var insertOverwritePattern = regexp.MustCompile(`(?i)\bINSERT\s+OVERWRITE\b`)
+
+func insertOverwriteSessionVariables(asset *pipeline.Asset, statement string) []string {
+	if asset.Materialization.Type != pipeline.MaterializationTypeTable || asset.StarRocks.DynamicOverwrite == nil {
+		return nil
+	}
+	// StarRocks runs the asset as one script, so hooks can precede the INSERT OVERWRITE;
+	// the whole script then runs on the dedicated connection that carries the setting.
+	if !insertOverwritePattern.MatchString(statement) {
+		return nil
+	}
+	return []string{fmt.Sprintf("SET dynamic_overwrite = %t", *asset.StarRocks.DynamicOverwrite)}
 }
 
 func buildCreateReplaceQuery(asset *pipeline.Asset, query string) (string, error) {
+	if err := ValidateTableOptions(asset); err != nil {
+		return "", err
+	}
+	grants, err := buildStarRocksGrantStatements(asset, "TABLE")
+	if err != nil {
+		return "", err
+	}
 	trimmedQuery := strings.TrimSuffix(strings.TrimSpace(query), ";")
 	if createsTypedTable(asset) {
 		createTable, err := buildCreateTableStatement(asset, false)
@@ -174,7 +536,7 @@ func buildCreateReplaceQuery(asset *pipeline.Asset, query string) (string, error
 			return "", err
 		}
 
-		return fmt.Sprintf(
+		stmt := fmt.Sprintf(
 			`DROP TABLE IF EXISTS %s;
 %s;
 INSERT INTO %s (%s)
@@ -184,7 +546,8 @@ INSERT INTO %s (%s)
 			quoteIdentifier(asset.Name),
 			strings.Join(quoteColumnNames(asset.ColumnNames()), ", "),
 			trimmedQuery,
-		), nil
+		)
+		return appendStarRocksGrants(stmt, grants), nil
 	}
 
 	layout, err := buildQueryTableLayout(asset)
@@ -192,7 +555,7 @@ INSERT INTO %s (%s)
 		return "", err
 	}
 
-	return fmt.Sprintf(
+	stmt := fmt.Sprintf(
 		`DROP TABLE IF EXISTS %s;
 CREATE TABLE %s
 %sAS
@@ -201,7 +564,8 @@ CREATE TABLE %s
 		quoteIdentifier(asset.Name),
 		layout,
 		trimmedQuery,
-	), nil
+	)
+	return appendStarRocksGrants(stmt, grants), nil
 }
 
 // buildMergeQuery upserts into a StarRocks PRIMARY KEY table. StarRocks has no
@@ -227,7 +591,7 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 		return "", err
 	}
 
-	return fmt.Sprintf(
+	return withTableGrants(asset, fmt.Sprintf(
 		`%s;
 INSERT INTO %s (%s)
 %s;`,
@@ -235,7 +599,7 @@ INSERT INTO %s (%s)
 		quoteIdentifier(asset.Name),
 		strings.Join(quoteColumnNames(asset.ColumnNames()), ", "),
 		strings.TrimSuffix(strings.TrimSpace(query), ";"),
-	), nil
+	))
 }
 
 func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error) {
@@ -279,16 +643,23 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 		),
 	}
 
-	return strings.Join(queries, ";\n") + ";", nil
+	return withTableGrants(asset, strings.Join(queries, ";\n")+";")
 }
 
 func buildDDLQuery(asset *pipeline.Asset, _ string) (string, error) {
+	if err := ValidateTableOptions(asset); err != nil {
+		return "", err
+	}
 	statement, err := buildCreateTableStatement(asset, true)
 	if err != nil {
 		return "", err
 	}
+	grants, err := buildStarRocksGrantStatements(asset, "TABLE")
+	if err != nil {
+		return "", err
+	}
 
-	return statement + ";", nil
+	return appendStarRocksGrants(statement+";", grants), nil
 }
 
 // createsTypedTable reports whether create+replace creates the table from the
@@ -312,12 +683,17 @@ func typedTableInsertColumns(asset *pipeline.Asset) string {
 
 func requiresTypedCreateTable(asset *pipeline.Asset) bool {
 	return asset.Materialization.Strategy == pipeline.MaterializationStrategyMerge ||
+		strings.TrimSpace(asset.StarRocks.Engine) != "" ||
 		strings.TrimSpace(asset.StarRocks.TableModel) != "" ||
 		len(asset.StarRocks.Keys) > 0 ||
+		len(asset.StarRocks.DistributedBy) > 0 ||
+		strings.TrimSpace(asset.StarRocks.DistributedType) != "" ||
 		len(asset.Materialization.ClusterBy) > 0 ||
+		strings.TrimSpace(asset.StarRocks.PartitionType) != "" ||
 		strings.TrimSpace(asset.Materialization.PartitionBy) != "" ||
 		asset.StarRocks.Buckets != 0 ||
-		len(asset.StarRocks.OrderBy) > 0
+		len(asset.StarRocks.OrderBy) > 0 ||
+		len(asset.StarRocks.Indexes) > 0
 }
 
 func validateMergeAsset(asset *pipeline.Asset) error {
@@ -349,6 +725,13 @@ func buildCreateTableStatement(asset *pipeline.Asset, ifNotExists bool) (string,
 	if err != nil {
 		return "", err
 	}
+	if model == starRocksTableModelAggregateKey {
+		if err := validateStarRocksAggregations(asset, keyColumns); err != nil {
+			return "", err
+		}
+	} else if len(asset.StarRocks.Aggregations) > 0 {
+		return "", fmt.Errorf("starrocks.aggregations is only supported with table_model %q", starRocksTableModelAggregateKey)
+	}
 	layout, err := buildTableLayout(asset, model, keyColumns)
 	if err != nil {
 		return "", err
@@ -356,9 +739,16 @@ func buildCreateTableStatement(asset *pipeline.Asset, ifNotExists bool) (string,
 
 	keyColumnSet := columnSet(keyColumns)
 	orderedColumns := starRocksColumnOrder(asset, keyColumns)
-	columnDefs := make([]string, 0, len(orderedColumns))
+	columnDefs := make([]string, 0, len(orderedColumns)+len(asset.StarRocks.Indexes))
 	for _, col := range orderedColumns {
-		columnDefs = append(columnDefs, starRocksColumnDefinition(col, model, keyColumnSet[col.Name]))
+		aggregation := ""
+		if model == starRocksTableModelAggregateKey && !keyColumnSet[col.Name] {
+			aggregation = strings.ToUpper(strings.TrimSpace(asset.StarRocks.Aggregations[col.Name]))
+		}
+		columnDefs = append(columnDefs, starRocksColumnDefinition(col, model, keyColumnSet[col.Name], aggregation))
+	}
+	for _, idx := range asset.StarRocks.Indexes {
+		columnDefs = append(columnDefs, formatStarRocksIndexDefinition(idx))
 	}
 
 	createPrefix := "CREATE TABLE "
@@ -384,8 +774,8 @@ func buildQueryTableLayout(asset *pipeline.Asset) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if model == starRocksTableModelUniqueKey {
-		return "", fmt.Errorf("starrocks table_model %q requires typed `columns`: StarRocks cannot create unique key tables from a query", model)
+	if model == starRocksTableModelUniqueKey || model == starRocksTableModelAggregateKey {
+		return "", fmt.Errorf("starrocks table_model %q requires typed `columns`: StarRocks cannot create %s tables from a query", model, strings.ReplaceAll(model, "_", " "))
 	}
 
 	keyColumns := declaredKeyColumns(asset, model)
@@ -396,11 +786,104 @@ func buildQueryTableLayout(asset *pipeline.Asset) (string, error) {
 	return buildTableLayout(asset, model, keyColumns)
 }
 
+func buildStarRocksPartitionClause(asset *pipeline.Asset) string {
+	partitionBy := strings.TrimSpace(asset.Materialization.PartitionBy)
+	if partitionBy == "" {
+		return ""
+	}
+	exprs := splitTopLevelExpressions(partitionBy)
+	if len(exprs) == 0 {
+		return ""
+	}
+	joined := strings.Join(exprs, ", ")
+	pt := strings.ToUpper(strings.TrimSpace(asset.StarRocks.PartitionType))
+	switch pt {
+	case "RANGE", "LIST":
+		return fmt.Sprintf("PARTITION BY %s(%s)", pt, joined)
+	default:
+		if len(exprs) == 1 {
+			return "PARTITION BY " + starRocksPartitionExpression(exprs[0])
+		}
+		return "PARTITION BY (" + joined + ")"
+	}
+}
+
+// splitTopLevelExpressions splits a comma-separated list of SQL expressions while
+// ignoring commas nested inside parentheses or quotes.
+func splitTopLevelExpressions(raw string) []string {
+	var parts []string
+	var cur strings.Builder
+	depth := 0
+	var quote rune
+	for _, r := range raw {
+		switch {
+		case quote != 0:
+			cur.WriteRune(r)
+			if r == quote {
+				quote = 0
+			}
+		case r == '\'' || r == '`' || r == '"':
+			quote = r
+			cur.WriteRune(r)
+		case r == '(':
+			depth++
+			cur.WriteRune(r)
+		case r == ')':
+			if depth > 0 {
+				depth--
+			}
+			cur.WriteRune(r)
+		case r == ',' && depth == 0:
+			if part := strings.TrimSpace(cur.String()); part != "" {
+				parts = append(parts, part)
+			}
+			cur.Reset()
+		default:
+			cur.WriteRune(r)
+		}
+	}
+	if part := strings.TrimSpace(cur.String()); part != "" {
+		parts = append(parts, part)
+	}
+	return parts
+}
+
+func buildStarRocksDistributionClause(asset *pipeline.Asset, keyColumns []string) string {
+	buckets := ""
+	if asset.StarRocks.Buckets > 0 {
+		buckets = fmt.Sprintf(" BUCKETS %d", asset.StarRocks.Buckets)
+	}
+
+	if strings.EqualFold(strings.TrimSpace(asset.StarRocks.DistributedType), "random") {
+		return "DISTRIBUTED BY RANDOM" + buckets
+	}
+
+	distributedBy := asset.StarRocks.DistributedBy
+	if len(distributedBy) == 0 {
+		distributedBy = asset.Materialization.ClusterBy
+	}
+	if len(distributedBy) == 0 {
+		distributedBy = keyColumns
+	}
+
+	switch {
+	case len(distributedBy) > 0:
+		return fmt.Sprintf("DISTRIBUTED BY HASH(%s)%s", strings.Join(quoteColumnNames(distributedBy), ", "), buckets)
+	case buckets != "":
+		return "DISTRIBUTED BY RANDOM" + buckets
+	default:
+		return ""
+	}
+}
+
 // buildTableLayout renders the clauses that follow the column list of a
-// CREATE TABLE statement: the key, partitioning, distribution, sort key and
+// CREATE TABLE statement: engine, key, partitioning, distribution, sort key and
 // properties, each on its own line. The key clause is left out when keyColumns is empty.
 func buildTableLayout(asset *pipeline.Asset, model string, keyColumns []string) (string, error) {
 	if err := validateColumnNames("starrocks.keys", keyColumns); err != nil {
+		return "", err
+	}
+	if err := validateColumnNames("starrocks.distributed_by", asset.StarRocks.DistributedBy); err != nil {
 		return "", err
 	}
 	if err := validateColumnNames("cluster_by", asset.Materialization.ClusterBy); err != nil {
@@ -414,29 +897,19 @@ func buildTableLayout(asset *pipeline.Asset, model string, keyColumns []string) 
 	}
 
 	var layout strings.Builder
+	if engine := strings.TrimSpace(asset.StarRocks.Engine); engine != "" {
+		fmt.Fprintf(&layout, "ENGINE = %s\n", engine)
+	}
 	if len(keyColumns) > 0 {
 		fmt.Fprintf(&layout, "%s(%s)\n", starRocksKeyClause(model), strings.Join(quoteColumnNames(keyColumns), ", "))
 	}
-	if partitionBy := strings.TrimSpace(asset.Materialization.PartitionBy); partitionBy != "" {
-		fmt.Fprintf(&layout, "PARTITION BY %s\n", starRocksPartitionExpression(partitionBy))
+	if partClause := buildStarRocksPartitionClause(asset); partClause != "" {
+		layout.WriteString(partClause)
+		layout.WriteByte('\n')
 	}
-
-	// The hash distribution comes from the materialization's `cluster_by`, the
-	// same notion of how rows are laid out used on the other platforms, and
-	// falls back to the key columns.
-	distributedBy := asset.Materialization.ClusterBy
-	if len(distributedBy) == 0 {
-		distributedBy = keyColumns
-	}
-	buckets := ""
-	if asset.StarRocks.Buckets > 0 {
-		buckets = fmt.Sprintf(" BUCKETS %d", asset.StarRocks.Buckets)
-	}
-	switch {
-	case len(distributedBy) > 0:
-		fmt.Fprintf(&layout, "DISTRIBUTED BY HASH(%s)%s\n", strings.Join(quoteColumnNames(distributedBy), ", "), buckets)
-	case buckets != "":
-		fmt.Fprintf(&layout, "DISTRIBUTED BY RANDOM%s\n", buckets)
+	if distClause := buildStarRocksDistributionClause(asset, keyColumns); distClause != "" {
+		layout.WriteString(distClause)
+		layout.WriteByte('\n')
 	}
 
 	// The sort key defaults to the table key; `order_by` sets it separately,
@@ -475,6 +948,8 @@ func starRocksKeyClause(model string) string {
 		return "UNIQUE KEY"
 	case starRocksTableModelPrimaryKey:
 		return "PRIMARY KEY"
+	case starRocksTableModelAggregateKey:
+		return "AGGREGATE KEY"
 	default:
 		return "DUPLICATE KEY"
 	}
@@ -490,9 +965,9 @@ func starRocksTableModel(asset *pipeline.Asset) (string, error) {
 	}
 
 	switch configured {
-	case starRocksTableModelDuplicateKey, starRocksTableModelUniqueKey, starRocksTableModelPrimaryKey:
+	case starRocksTableModelDuplicateKey, starRocksTableModelUniqueKey, starRocksTableModelPrimaryKey, starRocksTableModelAggregateKey:
 	default:
-		return "", fmt.Errorf("unsupported StarRocks table_model %q: expected %q, %q or %q", asset.StarRocks.TableModel, starRocksTableModelDuplicateKey, starRocksTableModelUniqueKey, starRocksTableModelPrimaryKey)
+		return "", fmt.Errorf("unsupported StarRocks table_model %q: expected %q, %q, %q or %q", asset.StarRocks.TableModel, starRocksTableModelDuplicateKey, starRocksTableModelUniqueKey, starRocksTableModelPrimaryKey, starRocksTableModelAggregateKey)
 	}
 
 	if asset.Materialization.Strategy == pipeline.MaterializationStrategyMerge && configured != starRocksTableModelPrimaryKey {
@@ -513,16 +988,18 @@ func normalizeStarRocksTableModel(model string) string {
 		return starRocksTableModelUniqueKey
 	case "primary":
 		return starRocksTableModelPrimaryKey
+	case "aggregate":
+		return starRocksTableModelAggregateKey
 	default:
 		return normalized
 	}
 }
 
 // modelUsesPrimaryKeyColumns reports whether the model keys off the columns
-// flagged with `primary_key: true` (unique and primary key models) rather than
-// defaulting to the first column (duplicate key model).
+// flagged with `primary_key: true` (unique, primary, and aggregate key models)
+// rather than defaulting to the first column (duplicate key model).
 func modelUsesPrimaryKeyColumns(model string) bool {
-	return model == starRocksTableModelUniqueKey || model == starRocksTableModelPrimaryKey
+	return model == starRocksTableModelUniqueKey || model == starRocksTableModelPrimaryKey || model == starRocksTableModelAggregateKey
 }
 
 func validateColumnDefinitions(asset *pipeline.Asset, model string) error {
@@ -548,6 +1025,13 @@ func validateColumnDefinitions(asset *pipeline.Asset, model string) error {
 	for _, column := range asset.StarRocks.OrderBy {
 		if !declared[column] {
 			return fmt.Errorf("starrocks order_by column %q is not one of the asset's `columns`", column)
+		}
+	}
+	for _, idx := range asset.StarRocks.Indexes {
+		for _, column := range idx.Columns {
+			if !declared[column] {
+				return fmt.Errorf("starrocks index %q column %q is not one of the asset's `columns`", idx.Name, column)
+			}
 		}
 	}
 
@@ -608,14 +1092,17 @@ func starRocksKeyColumns(asset *pipeline.Asset, model string) ([]string, error) 
 	return []string{asset.Columns[0].Name}, nil
 }
 
-func starRocksColumnDefinition(col pipeline.Column, model string, isKeyColumn bool) string {
-	columnType := col.Type
+func starRocksColumnDefinition(col pipeline.Column, model string, isKeyColumn bool, aggregation string) string {
+	columnType := col.SQLType()
 	if isKeyColumn && strings.EqualFold(strings.TrimSpace(columnType), "STRING") {
 		columnType = "VARCHAR(65533)"
 	}
 
 	definition := fmt.Sprintf("%s %s", quoteColumnName(col.Name), columnType)
-	if isKeyColumn && modelUsesPrimaryKeyColumns(model) {
+	if aggregation != "" {
+		definition += " " + aggregation
+	}
+	if isKeyColumn && (model == starRocksTableModelUniqueKey || model == starRocksTableModelPrimaryKey) {
 		definition += " NOT NULL"
 	} else if col.Nullable.Value != nil && !*col.Nullable.Value {
 		definition += " NOT NULL"
@@ -630,10 +1117,15 @@ func starRocksColumnDefinition(col pipeline.Column, model string, isKeyColumn bo
 }
 
 func buildStarRocksProperties(asset *pipeline.Asset) string {
-	properties := map[string]string{
-		"replication_num": "1",
+	return buildStarRocksPropertiesWithDefaults(asset.StarRocks.Properties, true)
+}
+
+func buildStarRocksPropertiesWithDefaults(configured map[string]string, includeDefaultReplication bool) string {
+	properties := make(map[string]string, len(configured)+1)
+	if includeDefaultReplication {
+		properties["replication_num"] = "1"
 	}
-	for key, value := range asset.StarRocks.Properties {
+	for key, value := range configured {
 		properties[key] = value
 	}
 

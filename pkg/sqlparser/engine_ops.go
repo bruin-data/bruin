@@ -149,7 +149,7 @@ func replaceTableReferences(query, dialectName string, mappingAny any) (any, err
 			}
 		}
 
-		if dialectName == "tsql" {
+		if dialectName == "tsql" || dialectName == "synapse" {
 			preserveTSQLInferredAliasCase(pq)
 		}
 	}
@@ -220,7 +220,6 @@ func preserveTSQLInferredAliasCase(q *sqlengine.Expr) {
 // ---------------------------------------------------------------------------
 
 func addLimit(query string, limit int, dialectName string) (any, error) {
-	dialectName = normalizeDialect(dialectName)
 	d, err := getDialect(dialectName)
 	if err != nil {
 		return map[string]any{"error": "cannot parse query"}, nil //nolint:nilerr // reported in the response's error field
@@ -244,7 +243,6 @@ func addLimit(query string, limit int, dialectName string) (any, error) {
 }
 
 func isSingleSelectQuery(query, dialectName string) map[string]any {
-	dialectName = normalizeDialect(dialectName)
 	if pyStrip(query) == "" {
 		return map[string]any{"is_single_select": false, "error": "cannot parse query"}
 	}
@@ -270,7 +268,6 @@ func isSingleSelectQuery(query, dialectName string) map[string]any {
 // ---------------------------------------------------------------------------
 
 func parseOneForUnitTest(query, dialectName string) (*sqlengine.Dialect, *sqlengine.Expr, map[string]any) {
-	dialectName = normalizeDialect(dialectName)
 	if pyStrip(query) == "" {
 		return nil, nil, map[string]any{"error": "cannot parse query"}
 	}
@@ -328,7 +325,7 @@ func extractSelect(query, dialectName string) map[string]any {
 	if inner.Find(writeKinds...) != nil {
 		return map[string]any{"error": "asset contains a write statement and cannot be unit tested read-only"}
 	}
-	if normalizeDialect(dialectName) == "fabric" {
+	if dialectName == "fabric" {
 		preserveFabricDerivedColumnCase(inner)
 	}
 	out, err := d.GenerateOwned(inner, nil)
@@ -508,7 +505,6 @@ func checkReadOnlyQuery(query, dialectName string, blocked blockedFunctions) map
 	if strings.Contains(query, "\x00") {
 		return map[string]any{"is_read_only": false, "error": ""}
 	}
-	dialectName = normalizeDialect(dialectName)
 	d, err := getDialect(dialectName)
 	if err != nil {
 		return map[string]any{"is_read_only": false, "error": err.Error()}

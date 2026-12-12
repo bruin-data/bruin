@@ -32,11 +32,17 @@ func init() {
 		{"duckdb", "DuckDB", "", nil, dialectSettings_duckdb, tokenizerSettings_duckdb, parserSettings_duckdb, generatorSettings_duckdb},
 		{"tsql", "TSQL", "", nil, dialectSettings_tsql, tokenizerSettings_tsql, parserSettings_tsql, generatorSettings_tsql},
 		{"fabric", "Fabric", "tsql", []string{"tsql"}, dialectSettings_fabric, tokenizerSettings_fabric, parserSettings_fabric, generatorSettings_fabric},
+		// Synapse has no generated tables of its own: it is T-SQL plus the customizer in d_synapse.go.
+		{"synapse", "Synapse", "tsql", []string{"tsql"}, dialectSettings_tsql, tokenizerSettings_tsql, parserSettings_tsql, generatorSettings_tsql},
 		{"oracle", "Oracle", "", nil, dialectSettings_oracle, tokenizerSettings_oracle, parserSettings_oracle, generatorSettings_oracle},
 		{"postgres", "Postgres", "", nil, dialectSettings_postgres, tokenizerSettings_postgres, parserSettings_postgres, generatorSettings_postgres},
 		{"redshift", "Redshift", "postgres", []string{"postgres"}, dialectSettings_redshift, tokenizerSettings_redshift, parserSettings_redshift, generatorSettings_redshift},
+		// Vertica has no generated tables of its own: it is Postgres plus the customizer in d_vertica.go.
+		{"vertica", "Vertica", "postgres", []string{"postgres"}, dialectSettings_postgres, tokenizerSettings_postgres, parserSettings_postgres, generatorSettings_postgres},
 		{"presto", "Presto", "", nil, dialectSettings_presto, tokenizerSettings_presto, parserSettings_presto, generatorSettings_presto},
 		{"trino", "Trino", "presto", []string{"presto"}, dialectSettings_trino, tokenizerSettings_trino, parserSettings_trino, generatorSettings_trino},
+		// Dremio has no generated tables of its own: it is Trino plus the customizer in d_dremio.go.
+		{"dremio", "Dremio", "trino", []string{"trino", "presto"}, dialectSettings_trino, tokenizerSettings_trino, parserSettings_trino, generatorSettings_trino},
 		{"sqlite", "SQLite", "", nil, dialectSettings_sqlite, tokenizerSettings_sqlite, parserSettings_sqlite, generatorSettings_sqlite},
 		{"snowflake", "Snowflake", "", nil, dialectSettings_snowflake, tokenizerSettings_snowflake, parserSettings_snowflake, generatorSettings_snowflake},
 	}

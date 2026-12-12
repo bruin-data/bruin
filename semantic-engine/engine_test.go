@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -178,6 +179,33 @@ notes:
 	}
 }
 
+func TestQueryJSON_AcceptsShorthandRefs(t *testing.T) {
+	t.Parallel()
+
+	body := `{
+  "dimensions": ["order_date:month", {"name": "region"}],
+  "metrics": ["revenue"],
+  "sort": ["revenue:desc", {"name": "region", "direction": "asc"}]
+}`
+	var q Query
+	if err := json.Unmarshal([]byte(body), &q); err != nil {
+		t.Fatalf("unmarshal query: %v", err)
+	}
+
+	wantDims := []DimensionRef{{Name: "order_date", Granularity: "month"}, {Name: "region"}}
+	wantSort := []SortSpec{{Name: "revenue", Direction: "desc"}, {Name: "region", Direction: "asc"}}
+	if !reflect.DeepEqual(q.Dimensions, wantDims) {
+		t.Fatalf("dimensions = %+v, want %+v", q.Dimensions, wantDims)
+	}
+	if !reflect.DeepEqual(q.Sort, wantSort) {
+		t.Fatalf("sort = %+v, want %+v", q.Sort, wantSort)
+	}
+
+	if err := json.Unmarshal([]byte(`{"sort": ["revenue:sideways"]}`), &q); err == nil {
+		t.Fatal("expected an invalid sort direction to be rejected")
+	}
+}
+
 func TestLoadDirPartial_ReportsParseErrorsByFile(t *testing.T) {
 	t.Parallel()
 
@@ -224,6 +252,52 @@ func TestLoadFile_DefaultsModelSchemaToV1(t *testing.T) {
 	}
 	if model.Schema != "v1" {
 		t.Fatalf("expected default schema v1, got %q", model.Schema)
+	}
+}
+
+func TestLoadFile_ParsesAndMarshalsDomain(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "signups.yml")
+	if err := os.WriteFile(path, []byte("name: signups\ndomain: growth\nsource:\n  table: signups\n"), 0o644); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+
+	model, err := LoadFile(path)
+	if err != nil {
+		t.Fatalf("load model with domain: %v", err)
+	}
+	if model.Domain != "growth" {
+		t.Fatalf("expected domain growth, got %q", model.Domain)
+	}
+	encoded, err := json.Marshal(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `"domain":"growth"`) {
+		t.Fatalf("expected domain in JSON, got %s", encoded)
+	}
+
+	model.Domain = ""
+	encoded, err = json.Marshal(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), `"domain"`) {
+		t.Fatalf("expected empty domain to be omitted, got %s", encoded)
+	}
+}
+
+func TestLoadFile_RejectsNonStringDomain(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "signups.yml")
+	if err := os.WriteFile(path, []byte("name: signups\ndomain: [growth]\nsource:\n  table: signups\n"), 0o644); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+
+	if _, err := LoadFile(path); err == nil || !strings.Contains(err.Error(), "schema validation failed") {
+		t.Fatalf("expected schema validation error for non-string domain, got %v", err)
 	}
 }
 

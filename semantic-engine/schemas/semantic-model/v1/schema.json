@@ -22,6 +22,9 @@
     "description": {
       "type": "string"
     },
+    "domain": {
+      "type": "string"
+    },
     "source": {
       "$ref": "#/$defs/source"
     },

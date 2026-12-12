@@ -529,3 +529,81 @@ dimensions:
 	require.Equal(t, 1, emptyCode, emptyOut)
 	assert.Contains(t, emptyOut, "define no quality checks")
 }
+
+func TestSemanticValidate_WarnsOnUnknownGlossaryDomain(t *testing.T) { //nolint:paralleltest // runSemanticCommandCapturingStdout swaps the global os.Stdout
+	skipSemanticDuckDBTest(t)
+	root := writeSemanticTestRepo(t)
+	configFile := filepath.Join(root, ".bruin.yml")
+
+	known := "name: signups\ndomain: growth\nsource:\n  table: raw.signups\n"
+	require.NoError(t, os.WriteFile(filepath.Join(root, "semantic", "signups.yml"), []byte(known), 0o600))
+	unknown := "name: refunds\ndomain: finance\nsource:\n  table: raw.refunds\n"
+	require.NoError(t, os.WriteFile(filepath.Join(root, "semantic", "refunds.yml"), []byte(unknown), 0o600))
+
+	validate := func(t *testing.T) map[string]semanticModelValidation {
+		t.Helper()
+		out, code := runSemanticCommandCapturingStdout(t, "validate", "--config-file", configFile, "--output", "json", "--model", "signups", "--model", "refunds")
+		require.Equal(t, 0, code, out)
+		var report semanticValidationReport
+		require.NoError(t, json.Unmarshal([]byte(out), &report))
+		byName := make(map[string]semanticModelValidation, len(report.Models))
+		for _, model := range report.Models {
+			byName[model.Name] = model
+		}
+		return byName
+	}
+	domainWarning := "domain 'finance' is not defined in the glossary"
+
+	t.Run("unknown domain warns when a glossary exists", func(t *testing.T) { //nolint:paralleltest // runSemanticCommandCapturingStdout swaps the global os.Stdout
+		glossaryContent := "domains:\n  growth:\n    description: Acquisition and activation\n"
+		require.NoError(t, os.WriteFile(filepath.Join(root, "glossary.yml"), []byte(glossaryContent), 0o600))
+		t.Cleanup(func() { _ = os.Remove(filepath.Join(root, "glossary.yml")) })
+
+		byName := validate(t)
+		assert.True(t, byName["refunds"].Valid)
+		assert.Contains(t, byName["refunds"].Warnings, domainWarning)
+		assert.Contains(t, byName["refunds"].Warnings[0], "no connection configured")
+		assert.True(t, byName["signups"].Valid)
+		assert.NotContains(t, strings.Join(byName["signups"].Warnings, "\n"), "domain")
+	})
+
+	t.Run("a domain with no body still counts as defined", func(t *testing.T) { //nolint:paralleltest // runSemanticCommandCapturingStdout swaps the global os.Stdout
+		require.NoError(t, os.WriteFile(filepath.Join(root, "glossary.yml"), []byte("domains:\n  growth:\n"), 0o600))
+		t.Cleanup(func() { _ = os.Remove(filepath.Join(root, "glossary.yml")) })
+
+		byName := validate(t)
+		assert.Contains(t, byName["refunds"].Warnings, domainWarning)
+		assert.NotContains(t, strings.Join(byName["signups"].Warnings, "\n"), "domain")
+	})
+
+	t.Run("a broken glossary is reported", func(t *testing.T) { //nolint:paralleltest // runSemanticCommandCapturingStdout swaps the global os.Stdout
+		require.NoError(t, os.WriteFile(filepath.Join(root, "glossary.yml"), []byte("domains: [growth"), 0o600))
+		t.Cleanup(func() { _ = os.Remove(filepath.Join(root, "glossary.yml")) })
+
+		byName := validate(t)
+		assert.Contains(t, strings.Join(byName["refunds"].Warnings, "\n"), "could not read the glossary to check domain 'finance'")
+	})
+
+	t.Run("no glossary means no domain warning", func(t *testing.T) { //nolint:paralleltest // runSemanticCommandCapturingStdout swaps the global os.Stdout
+		byName := validate(t)
+		assert.NotContains(t, strings.Join(byName["refunds"].Warnings, "\n"), "domain")
+	})
+}
+
+func TestSemanticValidate_ReadsGlossaryFromModelsRepo(t *testing.T) { //nolint:paralleltest // runSemanticCommandCapturingStdout swaps the global os.Stdout
+	skipSemanticDuckDBTest(t)
+	configRoot := writeSemanticTestRepo(t)
+	repo := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, ".git"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, "semantic"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "glossary.yml"), []byte("domains:\n  growth:\n"), 0o600))
+	model := "name: refunds\ndomain: finance\nsource:\n  table: raw.refunds\n"
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "semantic", "refunds.yml"), []byte(model), 0o600))
+
+	out, code := runSemanticCommandCapturingStdout(t, "validate", filepath.Join(repo, "semantic"), "--config-file", filepath.Join(configRoot, ".bruin.yml"), "--output", "json")
+	require.Equal(t, 0, code, out)
+	var report semanticValidationReport
+	require.NoError(t, json.Unmarshal([]byte(out), &report))
+	require.Len(t, report.Models, 1)
+	assert.Contains(t, report.Models[0].Warnings, "domain 'finance' is not defined in the glossary")
+}

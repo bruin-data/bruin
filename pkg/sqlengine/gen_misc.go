@@ -62,8 +62,13 @@ func (g *Generator) whenSQL(expression *Expr) string {
 		matched = "MATCHED"
 	}
 	source := ""
-	if g.s.MATCHED_BY_SOURCE && expression.ArgB("source") {
-		source = " BY SOURCE"
+	if expression.ArgB("source") {
+		if g.s.MATCHED_BY_SOURCE {
+			source = " BY SOURCE"
+		} else {
+			// Without BY SOURCE the clause acts on source rows with no target match instead.
+			g.unsupported("WHEN NOT MATCHED BY SOURCE is unsupported")
+		}
 	}
 	condition := g.sqlKey(expression, "condition")
 	if condition != "" {
@@ -183,16 +188,25 @@ func (g *Generator) baseTonumberSQL(expression *Expr) string {
 	g.genDUnsupportedArgs(expression, "default")
 	if !g.s.SUPPORTS_TO_NUMBER {
 		g.unsupported("Unsupported TO_NUMBER function")
-		return g.sql(genDCast(expression.This(), DT_DOUBLE, nil))
+		return g.tonumberCastSQL(expression)
 	}
 
 	fmtArg := expression.Arg("format")
 	if !truthy(fmtArg) {
 		g.unsupported("Conversion format is required for TO_NUMBER")
-		return g.sql(genDCast(expression.This(), DT_DOUBLE, nil))
+		return g.tonumberCastSQL(expression)
 	}
 
 	return g.fn("TO_NUMBER", expression.Arg("this"), fmtArg)
+}
+
+// tonumberCastSQL writes TO_NUMBER as a cast. TRY_TO_NUMBER returns NULL for text that is not a
+// number, so it becomes a TRY_CAST (SAFE_CAST in BigQuery) rather than a CAST that fails.
+func (g *Generator) tonumberCastSQL(expression *Expr) string {
+	if expression.ArgB("safe") {
+		return g.sql(New(KTryCast, "this", expression.This(), "to", DataTypeBuild(DT_DOUBLE, nil, false, false)))
+	}
+	return g.sql(genDCast(expression.This(), DT_DOUBLE, nil))
 }
 
 func (g *Generator) dictpropertySQL(expression *Expr) string {

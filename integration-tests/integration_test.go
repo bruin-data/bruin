@@ -1591,7 +1591,7 @@ func TestIndividualTasks(t *testing.T) {
 			task: e2e.Task{
 				Name:          "connections-list",
 				Command:       binary,
-				Args:          []string{"connections", "list", "-o", "json", currentFolder},
+				Args:          []string{"connections", "list", "--dangerously-output-json", currentFolder},
 				Env:           []string{},
 				SkipJSONNodes: []string{"\"path\"", "\"extends\""},
 				Expected: e2e.Output{

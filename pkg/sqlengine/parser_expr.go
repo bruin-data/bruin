@@ -521,7 +521,7 @@ func (p *Parser) parseInterval(requireInterval bool) *Expr {
 
 // parseBitwise parses left-associative BITWISE operators, || when it means string concatenation,
 // ?? (Coalesce), << and >>, and the dialect's JSON_OPERATORS.
-func (p *Parser) parseBitwise() *Expr {
+func (p *Parser) baseParseBitwise() *Expr {
 	this := p.parseTerm()
 
 	for {

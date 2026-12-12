@@ -1,6 +1,8 @@
 package glossary
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -89,4 +91,20 @@ func TestLoadGlossaryFromFile_WithDomains(t *testing.T) {
 	assert.NotNil(t, analyticsDomain)
 	assert.Equal(t, "analytics", analyticsDomain.Name)
 	assert.Contains(t, analyticsDomain.Description, "Analytics domain")
+}
+
+func TestLoadGlossaryFromFile_EmptyEntries(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "glossary.yml")
+	content := "domains:\n  growth:\nentities:\n  Customer:\n  Order:\n    attributes:\n      ID:\n"
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+
+	glossary, err := LoadGlossaryFromFile(path)
+	require.NoError(t, err)
+	require.NotNil(t, glossary.GetDomain("growth"))
+	require.NotNil(t, glossary.GetEntity("Customer"))
+	order := glossary.GetEntity("Order")
+	require.NotNil(t, order)
+	assert.Equal(t, "ID", order.Attributes["ID"].Name)
 }

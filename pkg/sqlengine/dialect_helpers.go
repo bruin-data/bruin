@@ -5,6 +5,7 @@ package sqlengine
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -75,6 +76,145 @@ func dhUnsupportedArgs(g *Generator, e *Expr, args ...string) {
 			g.unsupported(fmt.Sprintf("Argument '%s' is not supported for expression '%s' when targeting %s.", arg, e.Kind().Name(), g.d.ClassName))
 		}
 	}
+}
+
+// roundHalfEven builds a Round that rounds halves to even, such as DuckDB's ROUND_EVEN, Spark's
+// BROUND and ClickHouse's roundBankers.
+func roundHalfEven(args []*Expr, _ *Dialect) *Expr {
+	return New(KRound, "this", seqGet(args, 0), "decimals", seqGet(args, 1), "truncate", LiteralString("HALF_TO_EVEN"))
+}
+
+// roundMode reads the rounding mode of a Round: Snowflake's HALF_TO_EVEN or BigQuery's
+// ROUND_HALF_EVEN, or their half-away-from-zero names. ok is false when there is no mode, such
+// as for T-SQL, whose third argument is a truncate flag.
+func roundMode(e *Expr) (halfEven, ok bool) {
+	mode := e.ArgE("truncate")
+	if !mode.IsString() {
+		return false, false
+	}
+	switch pyUpper(mode.ThisS()) {
+	case "HALF_TO_EVEN", "ROUND_HALF_EVEN":
+		return true, true
+	case "HALF_AWAY_FROM_ZERO", "ROUND_HALF_AWAY_FROM_ZERO":
+		return false, true
+	}
+	return false, false
+}
+
+// isFloatValue reports whether e is a floating-point number: a value typed or cast as one, seen
+// through parentheses, negation, arithmetic and the branches of COALESCE, NULLIF, CASE and IF, as
+// in (CAST(x AS DOUBLE)) or COALESCE(CAST(x AS DOUBLE), 0). Other functions are not inferred,
+// since some dialects have exact forms of SQRT, POWER or AVG.
+func isFloatValue(e *Expr) bool {
+	floatTypes := []DType{DT_DOUBLE, DT_FLOAT, DT_UDOUBLE}
+	switch {
+	case e == nil:
+		return false
+	case e.Type() != nil && !e.IsTypeOf(DT_UNKNOWN):
+		return dhIsType(e, floatTypes...)
+	case e.IsA(KParen), e.IsA(KNeg), e.IsA(KNullif):
+		return isFloatValue(e.This())
+	case e.IsA(KCoalesce):
+		return isFloatValue(e.This()) || slices.ContainsFunc(e.Expressions(), isFloatValue)
+	case e.IsA(KIf):
+		return isFloatValue(e.ArgE("true")) || isFloatValue(e.ArgE("false"))
+	case e.IsA(KCase):
+		for _, branch := range e.ArgL("ifs") {
+			if isFloatValue(branch.ArgE("true")) {
+				return true
+			}
+		}
+		return isFloatValue(e.ArgE("default"))
+	case e.IsA(KAdd), e.IsA(KSub), e.IsA(KMul), e.IsA(KDiv):
+		return isFloatValue(e.This()) || isFloatValue(e.Expression())
+	case e.IsA(KCast), e.IsA(KTryCast):
+		return dhIsType(e, floatTypes...)
+	}
+	return false
+}
+
+// roundSQL renders a Round for a dialect whose ROUND rounds halves away from zero. halfEven
+// renders rounding halves to even, or is nil when the dialect has no way to.
+func roundSQL(halfEven func(g *Generator, this, decimals *Expr) string) GenFunc {
+	return func(g *Generator, e *Expr) string {
+		even, ok := roundMode(e)
+		if !ok {
+			return g.functionFallbackSQL(e)
+		}
+		if even {
+			if halfEven != nil {
+				return halfEven(g, e.This(), e.ArgE("decimals"))
+			}
+			g.unsupported(g.d.ClassName + " has no rounding half to even; rounding half away from zero")
+		}
+		return g.fn("ROUND", e.This(), e.ArgE("decimals"))
+	}
+}
+
+// roundWithModeSQL renders a Round with a rounding mode argument named evenMode or awayMode, as
+// Snowflake and BigQuery write it. They accept a mode for fixed-point numbers only.
+func roundWithModeSQL(evenMode, awayMode string) GenFunc {
+	return func(g *Generator, e *Expr) string {
+		even, ok := roundMode(e)
+		if !ok {
+			return g.functionFallbackSQL(e)
+		}
+		this, decimals := e.This(), e.ArgE("decimals")
+		if isFloatValue(this) {
+			if even {
+				g.unsupported(g.d.ClassName + " rounds a floating-point number half away from zero only")
+			}
+			return g.fn("ROUND", this, decimals)
+		}
+		if decimals == nil {
+			decimals = LiteralInt(0)
+		}
+		mode := awayMode
+		if even {
+			mode = evenMode
+		}
+		return g.fn("ROUND", this, decimals, LiteralString(mode))
+	}
+}
+
+// dayOfWeekSQL renders DayOfWeek, which counts Sunday as 1, or as 0 when zero_based is set. A
+// target whose native function counts the other way gets the day number shifted by one.
+func dayOfWeekSQL(zeroBased bool, native func(g *Generator, this *Expr) string) GenFunc {
+	return func(g *Generator, e *Expr) string {
+		if e.ArgB("zero_based") == zeroBased {
+			return native(g, e.This())
+		}
+		op := KSub
+		if zeroBased {
+			op = KAdd
+		}
+		inner := New(KDayOfWeek, "this", e.This(), "zero_based", zeroBased)
+		return g.sql(Paren(New(op, "this", inner, "expression", LiteralInt(1))))
+	}
+}
+
+// dayOfWeekIsoSQL renders the ISO day of the week, Monday 1 to Sunday 7, from the dialect's
+// DAYOFWEEK, which counts Sunday as 0 when zeroBased and as 1 otherwise.
+func dayOfWeekIsoSQL(zeroBased bool) GenFunc {
+	shift := 5
+	if zeroBased {
+		shift = 6
+	}
+	return func(g *Generator, e *Expr) string {
+		dow := New(KDayOfWeek, "this", e.This(), "zero_based", zeroBased)
+		mod := New(KMod, "this", Paren(New(KAdd, "this", dow, "expression", LiteralInt(shift))), "expression", LiteralInt(7))
+		return g.sql(Paren(New(KAdd, "this", mod, "expression", LiteralInt(1))))
+	}
+}
+
+// buildDayOfWeekZeroBased parses a DAYOFWEEK that counts Sunday as 0.
+func buildDayOfWeekZeroBased(args []*Expr, _ *Dialect) *Expr {
+	return New(KDayOfWeek, "this", seqGet(args, 0), "zero_based", true)
+}
+
+// dayOfWeekFunc renders a native day-of-week function called name.
+func dayOfWeekFunc(name string) func(g *Generator, this *Expr) string {
+	return func(g *Generator, this *Expr) string { return g.fn(name, this) }
 }
 
 func renameFunc(name string) GenFunc {
@@ -837,7 +977,7 @@ func dateAddIntervalSQL(dataType string, kind string) GenFunc {
 
 func timestamptruncSQL(fn string /*="DATE_TRUNC"*/, zone bool /*=false*/) GenFunc {
 	return func(g *Generator, e *Expr) string {
-		args := []any{unitToStr(e, "DAY"), e.This()}
+		args := []any{g.truncUnitToStr(e, "DAY"), e.This()}
 		if zone {
 			args = append(args, e.Arg("zone"))
 		}
@@ -1035,11 +1175,18 @@ func regexpExtractSQL(g *Generator, e *Expr) string {
 
 func regexpReplaceSQL(g *Generator, e *Expr) string {
 	dhUnsupportedArgs(g, e, "position", "occurrence", "modifiers")
-	if !e.HasArgKey("replacement") {
-		// A missing replacement is an error (the message is the quoted key)
-		panic(&ValueError{Msg: "'replacement'"})
+	return g.fn("REGEXP_REPLACE", e.Arg("this"), e.Arg("expression"), regexpReplacement(e))
+}
+
+// regexpReplacement returns the replacement argument of a RegexpReplace, or an empty string when it
+// is absent: Oracle and Snowflake default it to the empty string (remove the matches), but most
+// targets require it, and a later positional argument such as Postgres' 'g' flag would otherwise
+// take its place.
+func regexpReplacement(e *Expr) *Expr {
+	if r := e.ArgE("replacement"); r != nil {
+		return r
 	}
-	return g.fn("REGEXP_REPLACE", e.Arg("this"), e.Arg("expression"), e.Arg("replacement"))
+	return LiteralString("")
 }
 
 // pivotColumnNames returns the column name suffixes of pivot aggregations: the alias, or the
@@ -1267,6 +1414,15 @@ func unitToStr(e *Expr, def string /*="DAY"*/) *Expr {
 	}
 
 	return LiteralString(unit.Name())
+}
+
+// truncUnitToStr is unitToStr for truncation units: a WEEK(day) unit, BigQuery-only syntax,
+// becomes 'WEEK', and a start day other than the target's own week start is reported.
+func (g *Generator) truncUnitToStr(e *Expr, def string) *Expr {
+	if unit := e.ArgE("unit"); unit.IsA(KWeekStart) {
+		return LiteralString(g.weekstartName(unit))
+	}
+	return unitToStr(e, def)
 }
 
 // unitToVar returns the unit of e as a Var; Var, placeholder, WEEK(day) and column units are
@@ -1543,7 +1699,18 @@ func filterArrayUsingUnnest(g *Generator, e *Expr) string {
 	filtered := SelectExpr(selectAlias).
 		SelectFrom(AliasTableExpr(unnest, nil, []any{alias}, nil, true), true).
 		QueryWhere([]*Expr{cond}, true, true)
-	return g.sql(New(KArray, "expressions", []*Expr{filtered}))
+	result := New(KArray, "expressions", []*Expr{filtered})
+	if array := e.This(); !array.IsA(KArray) {
+		// UNNEST(NULL) has no rows, so a NULL array would come back empty instead of NULL. The
+		// check repeats the array, which must then give the same value both times.
+		if array.Find(smpNONDETERMINISTIC...) != nil {
+			g.unsupported("Filtering a non-deterministic array through UNNEST turns a NULL array into an empty one")
+			return g.sql(result)
+		}
+		isNull := New(KIs, "this", array.Copy(), "expression", Null())
+		result = New(KCase, "ifs", []*Expr{New(KIf, "this", isNull, "true", Null())}, "default", result)
+	}
+	return g.sql(result)
 }
 
 func arrayCompactSQL(g *Generator, e *Expr) string {
@@ -2515,3 +2682,45 @@ var dhTIMEZONES = newStrSet(
 	"us/hawaii", "us/indiana-starke", "us/michigan", "us/mountain", "us/pacific", "us/samoa", "utc", "w-su",
 	"wet", "zulu",
 )
+
+// triggerSupport lists the CREATE TRIGGER clauses a dialect accepts beyond a single event and a
+// SQL statement body.
+type triggerSupport struct {
+	when, statementLevel, referencing, insteadOf bool
+}
+
+// triggerPropertiesSQL writes a trigger's properties in full and reports each clause the target
+// cannot run, instead of dropping the clause (or the whole trigger) without a word.
+func triggerPropertiesSQL(support triggerSupport) func(*Generator, *Expr) string {
+	return func(g *Generator, e *Expr) string {
+		name := g.d.ClassName
+		if e.ArgE("execute").IsA(KTriggerExecute) {
+			g.unsupported("EXECUTE FUNCTION in a trigger is not supported by " + name + "; the trigger body must be a SQL statement")
+		}
+		events := e.ArgL("events")
+		if len(events) > 1 {
+			g.unsupported("Triggers on several events (OR) are not supported by " + name)
+		}
+		for _, ev := range events {
+			if pyUpper(ev.Text("this")) == "TRUNCATE" {
+				g.unsupported("TRUNCATE triggers are not supported by " + name)
+			}
+		}
+		if !support.insteadOf && pyUpper(chunkAPyStr(e.Arg("timing"))) == "INSTEAD OF" {
+			g.unsupported("INSTEAD OF triggers are not supported by " + name)
+		}
+		if !support.when && truthy(e.Arg("when")) {
+			g.unsupported("Trigger WHEN conditions are not supported by " + name)
+		}
+		if !support.statementLevel && pyUpper(chunkAPyStr(e.Arg("for_each"))) == "STATEMENT" {
+			g.unsupported("FOR EACH STATEMENT triggers are not supported by " + name)
+		}
+		if !support.referencing && truthy(e.Arg("referencing")) {
+			g.unsupported("Trigger REFERENCING clauses are not supported by " + name)
+		}
+		if e.ArgB("constraint") || truthy(e.Arg("referenced_table")) || truthy(e.Arg("deferrable")) || truthy(e.Arg("initially")) {
+			g.unsupported("Constraint triggers are not supported by " + name)
+		}
+		return g.triggerpropertiesSQL(e)
+	}
+}

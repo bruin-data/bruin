@@ -35,7 +35,11 @@ type propKwargs struct {
 type ParserSettings struct {
 	*ParserData
 
-	FUNCTIONS                     map[string]FuncBuilder
+	FUNCTIONS map[string]FuncBuilder
+	// EXTRACT_FUNCTIONS builds the function a date part of EXTRACT reads as, keyed by the part's
+	// name as written or as mapped by DATE_PART_MAPPING, such as a day of the week, whose
+	// numbering differs between dialects.
+	EXTRACT_FUNCTIONS             map[string]FuncBuilder
 	LAMBDAS                       map[TokenType]lambdaParseFn
 	COLUMN_OPERATORS              map[TokenType]columnOperatorFn
 	JSON_OPERATORS                map[TokenType]columnOperatorFn
@@ -98,6 +102,9 @@ type Parser struct {
 
 	// depth counts nested entries into the recursive parse methods (see enter).
 	depth int
+	// blockDepth counts the procedural blocks being parsed. Inside one, END closes the block, so
+	// a statement that would otherwise take it as text stops before it.
+	blockDepth int
 	// maxIndex and stall implement the no-progress guard (see tick).
 	maxIndex int
 	stall    int
@@ -563,19 +570,45 @@ func (p *Parser) parseBatchStatements(parseMethod func(p *Parser) *Expr, sepFirs
 	for p.chunkIndex < chunksLength {
 		p.advanceChunk()
 		if p.matchNoAdvance(TK_ELSE) {
-			return expressions
+			// Inside a block (T-SQL IF ... ELSE), ELSE ends the block. At the top level it is
+			// a statement of its own: keep it, and every statement after it.
+			if sepFirstStatement {
+				return expressions
+			}
+			// Where IF ... THEN statements are commands, so is the ELSE that continues one.
+			if !p.s.NO_PAREN_IF_COMMANDS {
+				p.raiseError("ELSE without a matching IF", p.curr)
+			}
+			expressions = append(expressions, p.parseAsCommand(p.curr))
+			p.checkErrors()
+			continue
 		}
 		if len(expressions) > 0 && !p.next.ok() && p.match(TK_END) {
 			expressions = append(expressions, New(KEndStatement))
 			continue
 		}
 		expressions = append(expressions, parseMethod(p))
+		// A statement may follow a block without a semicolon, as in T-SQL: BEGIN ... END SELECT 1.
+		for p.index < p.tokensSize && isProceduralBlock(expressions[len(expressions)-1]) &&
+			(p.prev.Type == TK_END || upperText(p.prev) == "CATCH") {
+			index := p.index
+			expressions = append(expressions, parseMethod(p))
+			if p.index == index {
+				break
+			}
+		}
 		if p.index < p.tokensSize {
 			p.raiseError("Invalid expression / Unexpected token", nil)
 		}
 		p.checkErrors()
 	}
 	return expressions
+}
+
+// isProceduralBlock reports whether e is a block statement, such as BEGIN ... END, IF or WHILE:
+// when it ends with END, the next statement needs no semicolon before it.
+func isProceduralBlock(e *Expr) bool {
+	return e.IsA(KBlock, KIfBlock, KWhileBlock)
 }
 
 func (p *Parser) parseImpl(parseMethod func(p *Parser) *Expr, rawTokens []*Token, sql string) []*Expr {
@@ -610,8 +643,8 @@ func (p *Parser) parseImpl(parseMethod func(p *Parser) *Expr, rawTokens []*Token
 	return p.parseBatchStatements(parseMethod, false)
 }
 
-// Logger receives log messages (parse errors under ErrorLevelWarn). It discards them by default;
-// embedders can replace it.
+// Logger receives log messages: parse errors and generator unsupported-feature messages under
+// ErrorLevelWarn. It discards them by default; embedders can replace it.
 var Logger = func(msg string) {}
 
 func (p *Parser) checkErrors() {

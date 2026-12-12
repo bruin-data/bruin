@@ -5,11 +5,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	path2 "github.com/bruin-data/bruin/pkg/path"
+	"github.com/spf13/afero"
 	"gopkg.in/yaml.v3"
 )
 
@@ -18,6 +24,8 @@ type VaultMoveSetting struct {
 	Name   string `json:"name"`
 	Secret bool   `json:"secret"`
 	Reason string `json:"reason,omitempty"`
+	// File is the key file a moving key-file setting points to, as written; it is attached to the item.
+	File string `json:"file,omitempty"`
 }
 
 // VaultMovePlan says what moving a connection into a vault item would do, without doing it.
@@ -32,7 +40,21 @@ type VaultMovePlan struct {
 
 	// values are the moving settings as written in the file; they are never printed.
 	values     map[string]string
+	uploads    map[string]keyFileUpload
 	structType reflect.Type
+}
+
+// SameAs reports whether the plan would do exactly what other, an earlier plan of the same connection, showed: the
+// same item, the same settings with the same values, and the same key files with the same contents.
+func (p *VaultMovePlan) SameAs(other *VaultMovePlan) bool {
+	return p.Environment == other.Environment && p.Name == other.Name && p.Type == other.Type && p.Link == other.Link &&
+		slices.Equal(p.Moves, other.Moves) && slices.Equal(p.Stays, other.Stays) &&
+		maps.Equal(p.values, other.values) && maps.Equal(p.uploads, other.uploads)
+}
+
+// keyFileUpload is a key file the move attaches to the item, under name, read from path.
+type keyFileUpload struct {
+	name, path, contents string
 }
 
 // bruinSettings tell Bruin how to treat a connection and are read before any connection is opened.
@@ -44,7 +66,7 @@ var bruinSettings = map[string]bool{
 const sharedInFile = "it is shared with another part of the file through a YAML anchor"
 
 // PlanVaultMove plans moving a connection's settings, as written in the config file, into a new item named
-// <environment>_<connection> in vault, such as op://lessmore_dev. It contacts no vault and changes nothing.
+// <environment>_<connection> in vault, such as op://acme_dev. It contacts no vault and changes nothing.
 func (c *Config) PlanVaultMove(environment, name, vault string) (*VaultMovePlan, error) {
 	if c.fromEnvContent {
 		return nil, errConfigFromEnvironment
@@ -94,11 +116,27 @@ func (c *Config) PlanVaultMove(environment, name, vault string) (*VaultMovePlan,
 		return nil, fmt.Errorf("%s: %w", link.where(), err)
 	}
 	plan.structType = dereferenceType(conn.Type())
-	plan.sortSettings(entry, connType, plan.structType)
+	plan.sortSettings(entry, connType, plan.structType, keyFiles{fs: c.fs, loaded: conn.Elem()})
 	if len(plan.Moves) == 0 {
 		return nil, fmt.Errorf("%s: none of its settings can be moved", link.where())
 	}
 	return plan, nil
+}
+
+// UnlinkedConnections are the names of the environment's connections that don't use bruin_external_vault yet.
+func (c *Config) UnlinkedConnections(environment string) ([]string, error) {
+	env, ok := c.Environments[environment]
+	if !ok || env.Connections == nil {
+		return nil, fmt.Errorf("environment '%s' not found in the configuration file", environment)
+	}
+	names := []string{}
+	for _, conn := range env.Connections.all() {
+		if name := nameOf(conn); name != "" && externalVaultOf(conn) == "" && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names, nil
 }
 
 // checkNewExternalVaultLink checks a link Bruin is about to write with the same rules its provider uses to read it.
@@ -150,7 +188,12 @@ func (c *Config) connectionEntry(environment, connType, name string) (*yaml.Node
 }
 
 // sortSettings puts each setting written in the entry into Moves or Stays, in file order.
-func (p *VaultMovePlan) sortSettings(entry *yaml.Node, connType string, structType reflect.Type) {
+func (p *VaultMovePlan) sortSettings(entry *yaml.Node, connType string, structType reflect.Type, files keyFiles) {
+	written := map[string]bool{}
+	flat := flattenYAML(entry)
+	for i := 0; i+1 < len(flat.Content); i += 2 {
+		written[flat.Content[i].Value] = true
+	}
 	own := map[string]bool{}
 	for i := 0; i+1 < len(entry.Content); i += 2 {
 		key, value := entry.Content[i], entry.Content[i+1]
@@ -174,10 +217,16 @@ func (p *VaultMovePlan) sortSettings(entry *yaml.Node, connType string, structTy
 			setting.Reason = sharedInFile
 		case bruinSettings[key.Value]:
 			setting.Reason = "Bruin reads it before opening any connection"
-		case usesThisMachine(connType, key.Value):
-			setting.Reason = "it makes Bruin use a file, folder or login on this machine"
-		case securitySettings[key.Value]:
-			setting.Reason = "it controls how the connection is secured"
+		case keyContentsSetting(structType, key.Value) != "" && value.Kind == yaml.ScalarNode && plainScalarTags[value.ShortTag()] &&
+			!configEnvVarRegex.MatchString(value.Value):
+			setting.Reason = p.planUpload(files, key.Value, value.Value, written[keyContentsSetting(structType, key.Value)])
+			if setting.Reason == "" {
+				setting.File = value.Value
+				p.Moves = append(p.Moves, setting)
+				continue
+			}
+		case isLocalPath(connType, key.Value):
+			setting.Reason = "it is a path on this machine"
 		case value.Kind != yaml.ScalarNode || !isYAMLScalarKind(dereferenceType(field.Type).Kind()):
 			setting.Reason = "only single values can be read from an item"
 		case !plainScalarTags[value.ShortTag()]:
@@ -196,13 +245,98 @@ func (p *VaultMovePlan) sortSettings(entry *yaml.Node, connType string, structTy
 		}
 	}
 
-	flat := flattenYAML(entry)
 	for i := 0; i+1 < len(flat.Content); i += 2 {
 		if key := flat.Content[i].Value; !own[key] {
 			field, known := yamlStructField(structType, key)
 			p.Stays = append(p.Stays, VaultMoveSetting{Name: key, Secret: known && field.Tag.Get("sensitive") == "true", Reason: sharedInFile})
 		}
 	}
+}
+
+// readKeyFile reads a regular text file of at most maxAttachmentSize, reading no more than that, so a pipe, device or
+// growing file can't hang the plan or fill memory. It returns why it can't otherwise.
+func readKeyFile(fs afero.Fs, path string) ([]byte, string) {
+	info, err := fs.Stat(path)
+	if err != nil {
+		return nil, "can't be read"
+	}
+	if !info.Mode().IsRegular() {
+		return nil, "isn't a regular file"
+	}
+	file, err := fs.Open(path)
+	if err != nil {
+		return nil, "can't be read"
+	}
+	defer file.Close()
+	buf, err := io.ReadAll(io.LimitReader(file, maxAttachmentSize+1))
+	switch {
+	case err != nil:
+		return nil, "can't be read"
+	case len(buf) > maxAttachmentSize:
+		return nil, "is larger than 1 MiB"
+	case !utf8.Valid(buf):
+		return nil, "is not text"
+	}
+	return buf, ""
+}
+
+// attachmentName keeps the file's name when a reference can hold it, and otherwise names the attachment after the
+// setting, numbered when another key file of the move already has that name.
+func (p *VaultMovePlan) attachmentName(key, path string) string {
+	taken := map[string]bool{}
+	for _, upload := range p.uploads {
+		taken[strings.ToLower(upload.name)] = true
+	}
+	if name := filepath.Base(path); validReferencePart(name) && !taken[strings.ToLower(name)] {
+		return name
+	}
+	ext := filepath.Ext(path)
+	if !validReferencePart(ext) {
+		ext = ""
+	}
+	name := key + ext
+	for i := 2; taken[strings.ToLower(name)]; i++ {
+		name = fmt.Sprintf("%s_%d%s", key, i, ext)
+	}
+	return name
+}
+
+// keyFiles reads the key files a connection points to, at the paths Bruin uses: loaded holds the connection as
+// loaded, where some paths were already made absolute.
+type keyFiles struct {
+	fs     afero.Fs
+	loaded reflect.Value
+}
+
+// planUpload plans attaching the key file at path to the item, so the key moves instead of its path. It returns why
+// the setting stays in the file instead, or "".
+func (p *VaultMovePlan) planUpload(files keyFiles, key, path string, contentsWritten bool) string {
+	contents := keyContentsSetting(p.structType, key)
+	if contentsWritten {
+		return "the connection also sets " + contents
+	}
+	loaded, _ := yamlFieldValue(files.loaded, key)
+	local := loaded.String()
+	// Bruin reads a path it left relative from wherever it runs, which differs between connection types, so
+	// only a path it knows exactly is attached.
+	if !filepath.IsAbs(local) {
+		return path + " is a relative path that Bruin reads from where it runs, so the key file can't be attached; write it as an absolute path to move it"
+	}
+	buf, reason := readKeyFile(files.fs, local)
+	if reason != "" {
+		return path + " " + reason + ", so the key file can't be attached"
+	}
+
+	name := p.attachmentName(key, local)
+	if p.values == nil {
+		p.values = map[string]string{}
+	}
+	if p.uploads == nil {
+		p.uploads = map[string]keyFileUpload{}
+	}
+	p.values[key] = name
+	p.uploads[key] = keyFileUpload{name: name, path: local, contents: string(buf)}
+	return ""
 }
 
 var plainScalarTags = map[string]bool{"!!str": true, "!!int": true, "!!bool": true, "!!float": true}
@@ -249,6 +383,8 @@ type vaultItemField struct {
 type newVaultItem struct {
 	title, note string
 	fields      []vaultItemField
+	// files are attached under name, read from path.
+	files []keyFileUpload
 }
 
 // itemCreator is the optional part of a vaultProvider that creates items.
@@ -304,6 +440,9 @@ func (c *Config) MoveToVault(ctx context.Context, plan *VaultMovePlan) error {
 	}
 	for _, setting := range plan.Moves {
 		newItem.fields = append(newItem.fields, vaultItemField{label: setting.Name, value: plan.values[setting.Name], secret: setting.Secret})
+		if upload, ok := plan.uploads[setting.Name]; ok {
+			newItem.files = append(newItem.files, upload)
+		}
 	}
 	if err := creator.createItem(ctx, vault, newItem); err != nil {
 		return fmt.Errorf("could not create %s: %w; %s was not changed, but check whether the item exists before trying again", plan.Link, err, c.path)
@@ -368,8 +507,16 @@ func (c *Config) checkMovedConnection(ctx context.Context, plan *VaultMovePlan, 
 	before := reflect.ValueOf(c.Environments[plan.Environment].Connections.GetConnection(plan.Name)).Elem()
 	var mismatched []string
 	for _, setting := range plan.Moves {
-		was, _ := yamlFieldValue(before, setting.Name)
 		now, _ := yamlFieldValue(conn.Elem(), setting.Name)
+		// A key file now comes from the attachment: its setting is empty and the key's contents are the file's.
+		if upload, ok := plan.uploads[setting.Name]; ok {
+			key, _ := yamlFieldValue(conn.Elem(), keyContentsSetting(plan.structType, setting.Name))
+			if !now.IsZero() || key.String() != upload.contents {
+				mismatched = append(mismatched, setting.Name)
+			}
+			continue
+		}
+		was, _ := yamlFieldValue(before, setting.Name)
 		if !reflect.DeepEqual(was.Interface(), now.Interface()) {
 			mismatched = append(mismatched, setting.Name)
 		}

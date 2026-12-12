@@ -2,8 +2,10 @@ package config
 
 import (
 	"encoding/json"
+	"maps"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -4916,6 +4918,112 @@ func TestConnectionsSchemaIncludesMaxConcurrentAssets(t *testing.T) {
 	schema, err := GetConnectionsSchema()
 	require.NoError(t, err)
 	assert.Contains(t, schema, "max_concurrent_assets")
+}
+
+func TestConfigSchema(t *testing.T) {
+	t.Parallel()
+
+	raw, err := GetConfigSchema()
+	require.NoError(t, err)
+
+	var schema struct {
+		Ref  string                     `json:"$ref"`
+		Defs map[string]json.RawMessage `json:"$defs"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(raw), &schema))
+	assert.Equal(t, "#/$defs/Config", schema.Ref)
+
+	type object struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+		Required   []string                   `json:"required"`
+	}
+	def := func(name string) object {
+		var o object
+		require.NoError(t, json.Unmarshal(schema.Defs[name], &o))
+		return o
+	}
+
+	cfg := def("Config")
+	assert.ElementsMatch(t, []string{"default_environment", "environments", "cloud"}, slices.Collect(maps.Keys(cfg.Properties)))
+	assert.Equal(t, []string{"environments"}, cfg.Required)
+	assert.ElementsMatch(t, []string{"connections", "schema_prefix", "config"}, slices.Collect(maps.Keys(def("Environment").Properties)))
+	assert.Contains(t, def("CloudConfig").Properties, "default_team")
+	assert.Contains(t, def("EnvironmentConfig").Properties, "full_refresh_restricted")
+
+	connRaw, err := GetConnectionsSchema()
+	require.NoError(t, err)
+	var conns struct {
+		Defs map[string]json.RawMessage `json:"$defs"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(connRaw), &conns))
+	for name, connDef := range conns.Defs {
+		// Apart from the settings a linked connection may leave to its vault item, definitions are the same.
+		var fromConfig map[string]any
+		require.NoError(t, json.Unmarshal(schema.Defs[name], &fromConfig))
+		if elseClause, ok := fromConfig["else"].(map[string]any); ok {
+			if moved, ok := elseClause["required"].([]any); ok {
+				fromConfig["required"] = append(fromConfig["required"].([]any), moved...)
+			}
+			for _, rule := range []string{"anyOf", "oneOf"} {
+				if moved, ok := elseClause[rule]; ok {
+					fromConfig[rule] = moved
+				}
+			}
+			delete(fromConfig, "if")
+			delete(fromConfig, "else")
+		}
+		var fromConnections map[string]any
+		require.NoError(t, json.Unmarshal(connDef, &fromConnections))
+		if required, ok := fromConnections["required"].([]any); ok {
+			slices.SortFunc(required, func(a, b any) int { return strings.Compare(a.(string), b.(string)) })
+		}
+		if required, ok := fromConfig["required"].([]any); ok {
+			slices.SortFunc(required, func(a, b any) int { return strings.Compare(a.(string), b.(string)) })
+		}
+		assert.Equal(t, fromConnections, fromConfig, name)
+	}
+}
+
+func TestConfigSchemaRequiresSettingsOnlyForConnectionsWithoutALink(t *testing.T) {
+	t.Parallel()
+
+	raw, err := GetConfigSchema()
+	require.NoError(t, err)
+	type clause struct {
+		Required   []string         `json:"required"`
+		AnyOf      []map[string]any `json:"anyOf"`
+		Properties map[string]struct {
+			Type      string `json:"type"`
+			MinLength int    `json:"minLength"`
+		} `json:"properties"`
+	}
+	var schema struct {
+		Defs map[string]struct {
+			Required []string         `json:"required"`
+			AnyOf    []map[string]any `json:"anyOf"`
+			If       *clause          `json:"if"`
+			Else     *clause          `json:"else"`
+		} `json:"$defs"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(raw), &schema))
+
+	pg := schema.Defs["PostgresConnection"]
+	assert.Equal(t, []string{"name"}, pg.Required)
+	require.NotNil(t, pg.If)
+	assert.Equal(t, []string{"bruin_external_vault"}, pg.If.Required)
+	assert.Equal(t, 1, pg.If.Properties["bruin_external_vault"].MinLength, "an empty link is no link")
+	require.NotNil(t, pg.Else)
+	assert.ElementsMatch(t, []string{"username", "password", "host", "port", "database"}, pg.Else.Required)
+
+	for _, name := range []string{"AthenaConnection", "DuckDBConnection", "OracleConnection"} {
+		def := schema.Defs[name]
+		assert.Empty(t, def.AnyOf, "%s: its \"one of these\" settings apply only without a link", name)
+		require.NotNil(t, def.Else, name)
+		assert.NotEmpty(t, def.Else.AnyOf, name)
+	}
+
+	bruinCloud := schema.Defs["BruinCloudConnection"]
+	assert.Nil(t, bruinCloud.If, "a connection that can't be linked keeps its required settings")
 }
 
 func TestConnectionCustomMarshalersPreserveMaxConcurrentAssets(t *testing.T) {

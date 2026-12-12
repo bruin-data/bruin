@@ -320,6 +320,10 @@ func (c AthenaConnection) MarshalYAML() (interface{}, error) {
 		m["secret_access_key"] = c.SecretKey
 	}
 
+	if c.SessionToken != "" {
+		m["session_token"] = c.SessionToken
+	}
+
 	return m, nil
 }
 
@@ -2116,6 +2120,16 @@ type DB2Connection struct {
 	Database           string `yaml:"database,omitempty" json:"database" mapstructure:"database"`
 }
 
+func (DB2Connection) JSONSchemaExtend(s *jsonschema.Schema) {
+	allowNumericPort(s)
+}
+
+// allowNumericPort accepts `port: 1521` as well as a string for a string-typed port;
+// YAML decodes both into the field.
+func allowNumericPort(s *jsonschema.Schema) {
+	s.Properties.Set("port", &jsonschema.Schema{AnyOf: []*jsonschema.Schema{{Type: "integer"}, {Type: "string"}}})
+}
+
 func (c DB2Connection) GetName() string {
 	return c.Name
 }
@@ -2135,6 +2149,16 @@ type OracleConnection struct {
 	PrefetchRows       int    `yaml:"prefetch_rows,omitempty" json:"prefetch_rows" mapstructure:"prefetch_rows"`
 	TraceFile          string `yaml:"trace_file,omitempty" json:"trace_file" mapstructure:"trace_file"`
 	Wallet             string `yaml:"wallet,omitempty" json:"wallet" mapstructure:"wallet"`
+}
+
+// JSONSchemaExtend keeps optional settings out of the required list; port defaults to 1521.
+func (OracleConnection) JSONSchemaExtend(s *jsonschema.Schema) {
+	s.Required = []string{"name", "username", "password", "host"}
+	s.AnyOf = []*jsonschema.Schema{
+		{Required: []string{"service_name"}},
+		{Required: []string{"sid"}},
+	}
+	allowNumericPort(s)
 }
 
 func (c OracleConnection) GetName() string {

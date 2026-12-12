@@ -2468,7 +2468,14 @@
           "type": "string"
         },
         "port": {
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            }
+          ]
         },
         "database": {
           "type": "string"
@@ -4946,6 +4953,18 @@
       ]
     },
     "OracleConnection": {
+      "anyOf": [
+        {
+          "required": [
+            "service_name"
+          ]
+        },
+        {
+          "required": [
+            "sid"
+          ]
+        }
+      ],
       "properties": {
         "name": {
           "type": "string"
@@ -4969,7 +4988,14 @@
           "type": "string"
         },
         "port": {
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            }
+          ]
         },
         "service_name": {
           "type": "string"
@@ -5002,16 +5028,7 @@
         "name",
         "username",
         "password",
-        "host",
-        "port",
-        "service_name",
-        "sid",
-        "role",
-        "ssl",
-        "ssl_verify",
-        "prefetch_rows",
-        "trace_file",
-        "wallet"
+        "host"
       ]
     },
     "OutreachConnection": {

@@ -93,7 +93,8 @@ func duckdbCustomizeGenerator(d *Dialect) {
 		return "LOCALTIME"
 	}
 	T[KDayOfMonth] = renameFunc("DAYOFMONTH")
-	T[KDayOfWeek] = renameFunc("DAYOFWEEK")
+	T[KRound] = duckdbRoundSQL
+	T[KDayOfWeek] = dayOfWeekSQL(true, dayOfWeekFunc("DAYOFWEEK"))
 	T[KDayOfWeekIso] = renameFunc("ISODOW")
 	T[KDayOfYear] = renameFunc("DAYOFYEAR")
 	T[KDayname] = func(g *Generator, e *Expr) string {
@@ -260,7 +261,11 @@ func duckdbCustomizeGenerator(d *Dialect) {
 		return g.fn("STRFTIME", g.fn("TO_TIMESTAMP", e.This()), duckdbOptStr(g.formatTime(e, nil, nil)))
 	}
 	T[KDatetimeTrunc] = func(g *Generator, e *Expr) string {
-		return g.fn("DATE_TRUNC", unitToStr(e, "DAY"), CastExpr(e.This(), DT_DATETIME, true, nil))
+		this := CastExpr(e.This(), DT_DATETIME, true, nil)
+		if weekStart := duckdbWeekTruncStartDow(e.ArgE("unit")); weekStart != 0 {
+			return g.sql(duckdbWeekTruncOperand(e, duckdbBuildWeekTruncExpression(this, weekStart, true, false)))
+		}
+		return g.fn("DATE_TRUNC", unitToStr(e, "DAY"), this)
 	}
 	T[KUnixToTime] = duckdbUnixToTimeSQL
 	T[KUnixToTimeStr] = func(g *Generator, e *Expr) string {
@@ -282,6 +287,7 @@ func duckdbCustomizeGenerator(d *Dialect) {
 
 	// Per-kind methods that only DuckDB defines (dispatched after TRANSFORMS).
 	M := G.methods
+	M[KTriggerProperties] = triggerPropertiesSQL(triggerSupport{statementLevel: true, referencing: true})
 	M[KTimeSlice] = duckdbTimesliceSQL
 	M[KBitmapBucketNumber] = duckdbBitmapbucketnumberSQL
 	M[KBitmapBitPosition] = duckdbBitmapbitpositionSQL
@@ -403,9 +409,6 @@ func duckdbCustomizeGenerator(d *Dialect) {
 	}
 	M[KLeft] = func(g *Generator, e *Expr) string { return duckdbLeftRightSQL(g, e, "LEFT") }
 	M[KRight] = func(g *Generator, e *Expr) string { return duckdbLeftRightSQL(g, e, "RIGHT") }
-	M[KRtrimmedLength] = func(g *Generator, e *Expr) string {
-		return g.fn("LENGTH", New(KTrim, "this", e.This(), "position", "TRAILING"))
-	}
 	M[KStuff] = duckdbStuffSQL
 	M[KByteLength] = duckdbBytelengthSQL
 	M[KBase64Encode] = duckdbBase64encodeSQL
@@ -440,7 +443,6 @@ func duckdbCustomizeGenerator(d *Dialect) {
 	M[KFormat] = duckdbFormatSQL
 	M[KDateTrunc] = duckdbDatetruncSQL
 	M[KTimestampTrunc] = duckdbTimestamptruncSQL
-	M[KRound] = duckdbRoundSQL
 	M[KStrtok] = duckdbStrtokSQL
 	M[KStrtokToArray] = duckdbStrtoktoarraySQL
 	M[KApproxQuantile] = duckdbApproxquantileSQL
@@ -770,7 +772,11 @@ func duckdbTonumberSQL(g *Generator, e *Expr) string {
 	scale := e.ArgE("scale")
 
 	if format == nil && precision != nil && scale != nil {
-		return g.sql(CastExpr(e.This(), "DECIMAL("+precision.Name()+", "+scale.Name()+")", true, MustDialect("duckdb")))
+		to := "DECIMAL(" + precision.Name() + ", " + scale.Name() + ")"
+		if e.ArgB("safe") {
+			return g.sql(New(KTryCast, "this", e.This(), "to", DataTypeBuild(to, MustDialect("duckdb"), false, false)))
+		}
+		return g.sql(CastExpr(e.This(), to, true, MustDialect("duckdb")))
 	}
 
 	return g.baseTonumberSQL(e)

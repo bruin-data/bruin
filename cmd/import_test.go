@@ -1151,7 +1151,7 @@ func TestImportSnowflakeTasksKeepsPredecessorsWhenSQLDetectionFails(t *testing.T
 		"assets/gate.asset.yml": "name: analytics.gate\ntype: empty",
 	})
 	require.NoError(t, importSelectedSnowflakeTasks(t.Context(), dir, []SnowflakeTask{
-		{Schema: "analytics", Name: "scripted", Predecessors: "gate", Definition: "BEGIN INSERT INTO analytics.x SELECT * FROM analytics.raw; END"},
+		{Schema: "analytics", Name: "scripted", Predecessors: "gate", Definition: "SELECT * FROM"},
 		{Schema: "analytics", Name: "report", Predecessors: "gate", Definition: "SELECT * FROM analytics.raw"},
 	}, afero.NewOsFs()))
 	pl, err := builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithMutate())

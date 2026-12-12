@@ -22,15 +22,6 @@ func (e *pyError) Error() string { return e.msg }
 
 const dialectSnowflake = "snowflake"
 
-// normalizeDialect maps a dialect name to the engine dialect that parses it (Vertica as
-// Postgres).
-func normalizeDialect(dialect string) string {
-	if dialect == "vertica" {
-		return "postgres"
-	}
-	return dialect
-}
-
 func getDialect(name string) (*sqlengine.Dialect, error) {
 	return sqlengine.GetDialect(name)
 }
@@ -229,7 +220,6 @@ func hoistDeclares(query, dialect string) map[string]any {
 	if pyStrip(query) == "" {
 		return map[string]any{"query": query, "error": ""}
 	}
-	dialect = normalizeDialect(dialect)
 	d, err := getDialect(dialect)
 	if err != nil {
 		return map[string]any{"query": query, "error": err.Error()}
@@ -271,7 +261,6 @@ func hoistDeclares(query, dialect string) map[string]any {
 
 // hoistDeclaresList is hoistDeclares for a script that is already split into statements.
 func hoistDeclaresList(queries []string, dialect string) map[string]any {
-	dialect = normalizeDialect(dialect)
 	var declares, rest []string
 	sawNonDeclare, needsReorder := false, false
 	for _, q := range queries {
@@ -299,29 +288,48 @@ func extractTables(parsed *sqlengine.Expr) []*sqlengine.Expr {
 	if parsed == nil {
 		return nil
 	}
-	cteNames := map[string]bool{}
-	if parsed.IsA(sqlengine.KCreate) {
-		if ex := parsed.Expression(); ex != nil {
-			for cte := range ex.FindAll(sqlengine.KCTE) {
-				cteNames[cte.AliasOrName()] = true
-			}
-		}
-	} else {
-		for cte := range parsed.FindAll(sqlengine.KCTE) {
-			cteNames[cte.AliasOrName()] = true
-		}
-	}
 	var refs []*sqlengine.Expr
 	for table := range parsed.FindAll(sqlengine.KTable) {
-		if cteNames[table.Name()] && table.DbName() == "" && table.CatalogName() == "" {
+		if isCTEReference(table) {
 			continue
 		}
-		if isInlineFunctionName(table) {
+		if isInlineFunctionName(table) || isOpenrowset(table) {
 			continue
 		}
 		refs = append(refs, table)
 	}
 	return refs
+}
+
+// isCTEReference reports whether table is an unqualified name of a CTE defined by a query that
+// contains it. A CTE is local to its query, so the same name elsewhere, such as in another
+// statement of a script block or outside a subquery, is a real table.
+func isCTEReference(table *sqlengine.Expr) bool {
+	if table.DbName() != "" || table.CatalogName() != "" {
+		return false
+	}
+	name := table.Name()
+	for child, node := table, table.Parent(); node != nil; child, node = node, node.Parent() {
+		// A CREATE target is a new table even when a CTE of the statement has its name:
+		// WITH t AS (...) CREATE TABLE t AS SELECT * FROM t. (UPDATE and DELETE may target a
+		// CTE, as T-SQL's updatable CTEs do.)
+		if child.ArgKey() == "this" && node.IsA(sqlengine.KCreate) {
+			return false
+		}
+		for _, cte := range node.ArgE("with_").Expressions() {
+			if cte.AliasOrName() == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isOpenrowset reports whether table is a T-SQL OPENROWSET(...) call. It reads files (BULK) or
+// runs a query on another server, so its name is not a table the query depends on.
+func isOpenrowset(table *sqlengine.Expr) bool {
+	fn := table.This()
+	return fn.IsA(sqlengine.KAnonymous) && strings.EqualFold(fn.Name(), "OPENROWSET")
 }
 
 // isInlineFunctionName reports whether table is the name of a function defined by a WITH clause
@@ -410,8 +418,8 @@ func sortedUnique(names []string) []string {
 	return out
 }
 
-func getTablesTSQL(query string) map[string]any {
-	d, err := getDialect("tsql")
+func getTablesTSQL(query, dialect string) map[string]any {
+	d, err := getDialect(dialect)
 	if err != nil {
 		return map[string]any{"tables": []string{}, "error": err.Error()}
 	}
@@ -447,9 +455,8 @@ func getTablesTSQL(query string) map[string]any {
 // getTables returns the sorted, deduplicated names of the tables a query references. For T-SQL,
 // names are resolved against the database selected by USE statements.
 func getTables(query, dialect string) map[string]any {
-	dialect = normalizeDialect(dialect)
-	if dialect == "tsql" {
-		return getTablesTSQL(query)
+	if dialect == "tsql" || dialect == "synapse" {
+		return getTablesTSQL(query, dialect)
 	}
 	d, err := getDialect(dialect)
 	if err != nil {

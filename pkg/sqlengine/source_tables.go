@@ -23,7 +23,7 @@ func SourceTables(query, dialect string) (tables []string, err error) {
 	created := map[string]bool{}
 	database, databaseKey := "", ""
 	var queryRunes []rune
-	tsql := dialect == "tsql" || dialect == "fabric"
+	tsql := dialect == "tsql" || dialect == "fabric" || dialect == "synapse"
 	for _, stmt := range stmts {
 		if stmt == nil {
 			continue
@@ -188,7 +188,7 @@ func visitSourceTables(root *Expr, visible map[string]bool, dialect *Dialect, vi
 		for _, cte := range with.Expressions() {
 			name := normalizedSourceIdentifier(cte.ArgE("alias").This(), dialect)
 			// These dialects also support recursive unions without RECURSIVE.
-			implicitRecursive := dialect.Name == "tsql" || dialect.Name == "fabric" || dialect.Name == "snowflake" || dialect.Name == "oracle"
+			implicitRecursive := dialect.Name == "tsql" || dialect.Name == "fabric" || dialect.Name == "synapse" || dialect.Name == "snowflake" || dialect.Name == "oracle"
 			if recursive || implicitRecursive && cte.This().IsA(KSetOperation) {
 				local[name] = true
 			}

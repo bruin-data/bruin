@@ -851,6 +851,11 @@ func (g *Generator) baseChrSQL(expression *Expr, name string) string {
 }
 
 func (g *Generator) blockSQL(expression *Expr) string {
+	// A dialect without error handlers writes only the block's statements, so say the handler
+	// is lost: T-SQL's TRY ... CATCH and the EXCEPTION handlers of BigQuery and Snowflake.
+	if expression.ArgB("try") || truthy(expression.Arg("exception")) {
+		g.unsupported("Error handlers in blocks are not supported in this dialect")
+	}
 	expressions := g.expressions(expression, exprsOpts{sep: strp2("; "), flat: true})
 	if expressions != "" {
 		if expression.ArgB("begin") {

@@ -265,13 +265,10 @@ func customizeSpark2Generator(d *Dialect) {
 		transformMoveSchemaColumnsToPartitionedBy,
 	}, nil)
 	T[KDateFromParts] = renameFunc("MAKE_DATE")
-	T[KDateTrunc] = func(g *Generator, e *Expr) string { return g.fn("TRUNC", e.Arg("this"), unitToStr(e, "DAY")) }
+	T[KDateTrunc] = func(g *Generator, e *Expr) string { return g.fn("TRUNC", e.Arg("this"), g.truncUnitToStr(e, "DAY")) }
 	T[KDayOfMonth] = renameFunc("DAYOFMONTH")
-	T[KDayOfWeek] = renameFunc("DAYOFWEEK")
-	// (DAY_OF_WEEK(datetime) % 7) + 1 is equivalent to DAYOFWEEK_ISO(datetime)
-	T[KDayOfWeekIso] = func(g *Generator, e *Expr) string {
-		return "((" + g.fn("DAYOFWEEK", e.Arg("this")) + " % 7) + 1)"
-	}
+	T[KDayOfWeek] = dayOfWeekSQL(false, dayOfWeekFunc("DAYOFWEEK"))
+	T[KDayOfWeekIso] = dayOfWeekIsoSQL(false)
 	T[KDayOfYear] = renameFunc("DAYOFYEAR")
 	T[KFormat] = func(g *Generator, e *Expr) string {
 		if e.ArgB("is_fmt") {
@@ -294,11 +291,7 @@ func customizeSpark2Generator(d *Dialect) {
 	T[KPivot] = transformPreprocess([]func(*Expr) *Expr{transformUnqualifyPivotFields}, nil)
 	T[KReduce] = renameFunc("AGGREGATE")
 	T[KRegexpReplace] = func(g *Generator, e *Expr) string {
-		if !e.HasArgKey("replacement") {
-			// A missing replacement argument fails with the key name as the message.
-			panic(&ValueError{Msg: "'replacement'"})
-		}
-		return g.fn("REGEXP_REPLACE", e.Arg("this"), e.Arg("expression"), e.Arg("replacement"), e.Arg("position"))
+		return g.fn("REGEXP_REPLACE", e.Arg("this"), e.Arg("expression"), regexpReplacement(e), e.Arg("position"))
 	}
 	T[KSelect] = transformPreprocess([]func(*Expr) *Expr{
 		transformEliminateQualify,
@@ -317,7 +310,9 @@ func customizeSpark2Generator(d *Dialect) {
 	T[KStrToTime] = func(g *Generator, e *Expr) string {
 		return g.fn("TO_TIMESTAMP", e.Arg("this"), hiveNilIfEmpty(g.formatTime(e, nil, nil)))
 	}
-	T[KTimestampTrunc] = func(g *Generator, e *Expr) string { return g.fn("DATE_TRUNC", unitToStr(e, "DAY"), e.Arg("this")) }
+	T[KTimestampTrunc] = func(g *Generator, e *Expr) string {
+		return g.fn("DATE_TRUNC", g.truncUnitToStr(e, "DAY"), e.Arg("this"))
+	}
 	T[KUnixToTime] = spark2UnixToTimeSQL
 	T[KVariancePop] = renameFunc("VAR_POP")
 	T[KWeekOfYear] = renameFunc("WEEKOFYEAR")

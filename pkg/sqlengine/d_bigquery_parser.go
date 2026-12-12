@@ -18,23 +18,33 @@ func bigqueryBuildDate(args []*Expr, _ *Dialect) *Expr {
 	return FromArgList(exprType, args)
 }
 
+// bigqueryNormalizeBareWeek maps a bare WEEK unit to WEEK(SUNDAY): BigQuery weeks start on
+// Sunday, where most other engines' WEEK starts on Monday.
+func bigqueryNormalizeBareWeek(expr *Expr) *Expr {
+	unit := expr.ArgE("unit")
+	if unit.IsA(KVar, KLiteral) && pyUpper(unit.Name()) == "WEEK" {
+		expr.Set("unit", New(KWeekStart, "this", VarExpr("SUNDAY")))
+	}
+	return expr
+}
+
+// bigqueryWeekUnit builds kind from its arguments with a bare WEEK unit read as WEEK(SUNDAY).
+func bigqueryWeekUnit(kind Kind) FuncBuilder {
+	return func(args []*Expr, _ *Dialect) *Expr {
+		return bigqueryNormalizeBareWeek(FromArgList(kind, args))
+	}
+}
+
 // bigqueryBuildDateDiff maps a WEEK unit to WEEK(SUNDAY), BigQuery's default week start.
 func bigqueryBuildDateDiff(exprType Kind) FuncBuilder {
 	return func(args []*Expr, _ *Dialect) *Expr {
-		expr := New(
+		return bigqueryNormalizeBareWeek(New(
 			exprType,
 			"this", seqGet(args, 0),
 			"expression", seqGet(args, 1),
 			"unit", seqGet(args, 2),
 			"date_part_boundary", true,
-		)
-
-		unit := expr.ArgE("unit")
-		if unit.IsA(KVar) && pyUpper(unit.Name()) == "WEEK" {
-			expr.Set("unit", New(KWeekStart, "this", VarExpr("SUNDAY")))
-		}
-
-		return expr
+		))
 	}
 }
 
@@ -233,6 +243,7 @@ var bigqueryBracketOffsets = map[string]struct {
 
 func customizeBigQueryParser(d *Dialect) {
 	P := d.P
+	P.EXTRACT_FUNCTIONS["DAYOFWEEK"] = fromArgList(KDayOfWeek)
 
 	delete(P.FUNCTIONS, "SEARCH")
 	P.FUNCTIONS["APPROX_TOP_COUNT"] = fromArgList(KApproxTopK)
@@ -247,13 +258,18 @@ func customizeBigQueryParser(d *Dialect) {
 	P.FUNCTIONS["DATE_DIFF"] = bigqueryBuildDateDiff(KDateDiff)
 	P.FUNCTIONS["DATE_SUB"] = buildDateDeltaWithInterval(KDateSub, "")
 	P.FUNCTIONS["DATE_TRUNC"] = func(args []*Expr, _ *Dialect) *Expr {
-		return New(
+		// BigQuery's DATE_TRUNC returns its input's type: a DATE stays a DATE.
+		return bigqueryNormalizeBareWeek(New(
 			KDateTrunc,
 			"unit", seqGet(args, 1),
 			"this", seqGet(args, 0),
 			"zone", seqGet(args, 2),
-		)
+			"input_type_preserved", true,
+		))
 	}
+	P.FUNCTIONS["DATETIME_TRUNC"] = bigqueryWeekUnit(KDatetimeTrunc)
+	P.FUNCTIONS["TIMESTAMP_TRUNC"] = bigqueryWeekUnit(KTimestampTrunc)
+	P.FUNCTIONS["LAST_DAY"] = bigqueryWeekUnit(KLastDay)
 	P.FUNCTIONS["DATETIME"] = bigqueryBuildDatetime
 	P.FUNCTIONS["DATETIME_ADD"] = buildDateDeltaWithInterval(KDatetimeAdd, "")
 	P.FUNCTIONS["DATETIME_DIFF"] = bigqueryBuildDateDiff(KDatetimeDiff)
@@ -369,7 +385,6 @@ func customizeBigQueryParser(d *Dialect) {
 
 	P.STATEMENT_PARSERS[TK_ELSE] = func(p *Parser) *Expr { return p.parseAsCommand(p.prev) }
 	P.STATEMENT_PARSERS[TK_END] = func(p *Parser) *Expr { return p.parseAsCommand(p.prev) }
-	P.STATEMENT_PARSERS[TK_FOR] = func(p *Parser) *Expr { return bigqueryParseForIn(p) }
 	P.STATEMENT_PARSERS[TK_EXPORT] = func(p *Parser) *Expr { return bigqueryParseExportData(p) }
 	P.STATEMENT_PARSERS[TK_DECLARE] = func(p *Parser) *Expr { return p.parseDeclare() }
 
@@ -382,17 +397,6 @@ func customizeBigQueryParser(d *Dialect) {
 	P.h.parseBracket = bigqueryParseBracket
 	P.h.parseUnnest = bigqueryParseUnnest
 	P.h.parseColumnOps = bigqueryParseColumnOps
-}
-
-func bigqueryParseForIn(p *Parser) *Expr {
-	index := p.index
-	this := p.parseRange(nil, false)
-	p.matchTextSeq("DO")
-	if p.match(TK_COMMAND) {
-		p.retreat(index)
-		return p.parseAsCommand(p.prev)
-	}
-	return p.expression(New(KForIn, "this", this, "expression", p.parseStatement()))
 }
 
 // bigqueryParseProperty parses NOT DETERMINISTIC as a VOLATILE stability property; NOT and

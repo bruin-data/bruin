@@ -168,7 +168,7 @@ func TestHoistDeclaresContractDialectNames(t *testing.T) {
 	require.Equal(t, map[string]any{"query": "SELECT 1; DECLARE x INT;", "error": "Unknown dialect 'not_a_dialect'."}, hoistDeclares("SELECT 1; DECLARE x INT;", "not_a_dialect"))
 	// The list operation falls back to BigQuery's DECLARE grammar for each entry.
 	require.Equal(t, map[string]any{"queries": []string{"DECLARE x INT64", "SELECT 1"}, "error": ""}, hoistDeclaresList([]string{"SELECT 1", "DECLARE x INT64"}, "not_a_dialect"))
-	// vertica is read as postgres, so dollar quotes are strings; bigquery has no dollar quotes.
+	// Vertica, like Postgres, has dollar-quoted strings; bigquery has no dollar quotes.
 	require.Equal(t, "DECLARE x INT;\nSELECT $$a;b$$;", hoistDeclares("SELECT $$a;b$$;\nDECLARE x INT;", "vertica")["query"])
 	require.Equal(t, "DECLARE x INT;\nSELECT $$a;\nb$$;", hoistDeclares("SELECT $$a;b$$;\nDECLARE x INT;", "bigquery")["query"])
 }

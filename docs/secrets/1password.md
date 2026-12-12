@@ -8,6 +8,8 @@ A connection in [`.bruin.yml`](./bruinyml) can read some or all of its settings 
 
 ## Requirements
 
+Bruin v0.11.845 or later. Key files attached to an item, and moving them with `move-to-vault`, need v0.11.846 or later.
+
 Bruin reads items with the [1Password CLI](https://developer.1password.com/docs/cli/get-started/) (`op`), so `op` must be installed and signed in. The simplest way is to turn on **Settings → Developer → Integrate with 1Password CLI** in the 1Password desktop app; 1Password then asks you to approve access when Bruin first reads an item. Any other way `op` can sign in, such as a service account token, works too.
 
 ### Scripts, CI and other tools
@@ -31,7 +33,7 @@ environments:
           bruin_external_vault: op://Employee/analytics-postgres
 ```
 
-The link is `op://<vault>/<item>`, using the vault and item names as they appear in 1Password, or their IDs. `bruin connections vaults` lists the vaults you can use, with the start of the link for each. Each connection in each environment can point to its own item.
+The link is `op://<vault>/<item>`, using the vault and item names as they appear in 1Password, or their IDs. `bruin connections vaults` lists the vaults you can use, with the start of the link for each. `bruin connections vaults create --name <name>` creates a new one; only you can open it until you share it in 1Password. Each connection in each environment can point to its own item.
 
 To add a linked connection from the command line, pass the link with the other settings:
 
@@ -45,19 +47,23 @@ bruin connections add --env default --name analytics_pg --type postgres \
 To see what moving a connection into 1Password would do, without changing anything or contacting 1Password:
 
 ```bash
-bruin connections move-to-vault --env dev --name analytics_pg --vault op://lessmore_dev --dry-run
+bruin connections move-to-vault --env dev --name analytics_pg --vault op://acme_dev --dry-run
 ```
 
-The item is called `<environment>_<connection>`, here `dev_analytics_pg`. Every setting written in the connection's entry moves, except the ones Bruin can't read from an item, which stay in `.bruin.yml` with the reason: `max_concurrent_assets` and `use_cloud`, settings that use a file, folder or login on this machine, settings that control how the connection is secured, `${ENV_VAR}` values, values with a YAML tag such as `!!binary`, and anything shared with other parts of the file through YAML anchors. Settings that are empty, `0` or `false` count as not set and aren't listed. If another environment already links to the same vault, a warning says that anyone who can open it can read both environments' connections.
+The item is called `<environment>_<connection>`, here `dev_analytics_pg`. Every setting written in the connection's entry moves, except the ones Bruin can't read from an item, which stay in `.bruin.yml` with the reason: `max_concurrent_assets` and `use_cloud`, paths on this machine other than key files, `${ENV_VAR}` values, values with a YAML tag such as `!!binary`, and anything shared with other parts of the file through YAML anchors. Settings that are empty, `0` or `false` count as not set and aren't listed. If another environment already links to the same vault, a warning says that anyone who can open it can read both environments' connections.
+
+A key file the connection points to, such as `service_account_file: keys/bq.json` or a Snowflake `private_key_path`, moves too: the file is attached to the item and its setting is replaced by a field naming the attachment, as described in [Key files attached to the item](#key-files-attached-to-the-item). The file must be text and at most 1 MiB, and its path absolute or one Bruin resolves itself, such as a relative `service_account_file` or `private_key_path`; otherwise the setting stays in `.bruin.yml` with the reason. Bruin doesn't delete your local copy; delete it yourself once nothing else uses it.
 
 Without `--dry-run`, Bruin shows the plan and asks before moving; `--yes` skips the question, and is required when there is no terminal. Then it:
 
 1. checks that the vault has no item with that name,
-2. creates the item, tagged `bruin`, with secrets as concealed fields; the values go to `op` over standard input, never as command arguments,
-3. reads the item back and compares every value,
+2. creates the item, tagged `bruin`, with secrets as concealed fields; the values go to `op` over standard input, never as command arguments, and key files are attached by their path,
+3. reads the item back and compares every value, including each attached key,
 4. replaces the moved settings in `.bruin.yml` with the link. Like every command that edits `.bruin.yml`, it keeps the other values, `${ENV_VAR}` references and comments, and writes text shared through YAML anchors out in full.
 
 If a step after creating the item fails, `.bruin.yml` is left as it was and the error names the new item, which then holds a copy of the settings. Bruin never deletes items. The settings used by lineage and render are remembered as soon as the move succeeds.
+
+To have an AI agent do the move, install the `move-secrets-to-1password` skill with [`bruin ai skills move-secrets-to-1password`](../commands/ai-skills.md). It follows the steps above, waits for your approval before moving, and never calls `op` or edits `.bruin.yml` itself.
 
 ## How item fields are matched
 
@@ -67,8 +73,23 @@ Each field of the item whose label is a setting name is used for that setting, f
 - 1Password's built-in labels `server` and `hostname` set `host`, so a 1Password **Database** item works as it is.
 - Fields that match no setting, such as notes, are ignored.
 - A setting that has a value in `.bruin.yml` can't also come from the item, and two fields can't set the same setting. Bruin reports either case as an error, without showing the values. A setting left empty, `false` or `0` in `.bruin.yml` counts as not set, so the item can fill it.
-- Settings that make Bruin use something on your machine can't come from the item: local files such as `service_account_file`, `private_key_path`, the `ssl_*_path` settings, an Oracle `wallet` or a DuckDB `path`, folders such as `temp_directory`, and your own cloud login, such as `profile` or `use_application_default_credentials`. Keep them in `.bruin.yml`, or store a file's contents in the item instead, for example in `service_account_json` or `private_key`.
-- Settings that turn encryption or certificate checks on or off, such as `ssl_mode`, `tls_skip_verify` or `disable_ssl`, can't come from the item either. Keep them in `.bruin.yml`.
+- Paths on your machine can't come from the item: local files such as `service_account_file`, `private_key_path`, the `ssl_*_path` settings, an Oracle `wallet` or a DuckDB `path`, and folders such as `temp_directory`. The item can set anything about the connection, including `ssl_mode`, an AWS `profile` or `use_application_default_credentials`, but not make Bruin read or write files on the machine, and a path wouldn't exist on a teammate's machine anyway. Keep paths in `.bruin.yml`, or store the file in the item instead, as a `service_account_json` or `private_key` field or as an [attached file](#key-files-attached-to-the-item).
+
+### Key files attached to the item
+
+A key file attached to the item can set the connection's key. Give the item a field named after the setting that would hold the file's path, with the attachment's name as its value:
+
+| Field | Value | Sets |
+|-------|-------|------|
+| `service_account_file` | `keyfile.json` | `service_account_json`, from the attached `keyfile.json` |
+| `private_key_path` | `rsa_key.p8` | `private_key`, from the attached `rsa_key.p8` |
+
+The field only picks one of the item's own attachments; it never becomes a path on your machine.
+
+- Attachments no field names are ignored and never downloaded.
+- This works for settings that point to a key file and have a setting for the key's contents. Any other path field, or one whose value names no attachment, is refused like any path setting.
+- An attachment must be text and at most 1 MiB, and its name may contain only letters, digits, spaces, `-`, `_` and `.`.
+- A key from an attachment and a field can't set the same setting.
 
 Anyone who can edit an item decides where its connection points, such as its host, account or bucket, just like anyone who can edit `.bruin.yml`. Share a vault only with people you would let change your connections.
 
@@ -81,7 +102,7 @@ Bruin reads an item only when a command opens that connection, for example when 
 
 Values read from 1Password are never written back to `.bruin.yml`, and commands that change other connections or environments keep each link as it is.
 
-`bruin connections list -o json` shows each linked connection's `bruin_external_vault`, but never the values that come from the item. To change a linked connection with `bruin connections delete` and `bruin connections add`, pass `bruin_external_vault` again in `--credentials`; without it, the connection is saved without its link.
+To change a linked connection with `bruin connections delete` and `bruin connections add`, pass `bruin_external_vault` again in `--credentials`; without it, the connection is saved without its link.
 
 ## Settings to keep in `.bruin.yml`
 

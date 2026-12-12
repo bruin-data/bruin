@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -32,6 +33,18 @@ var matMap = pipeline.AssetMaterializationMap{
 		pipeline.MaterializationStrategyCreateReplace: errorMaterializer,
 		pipeline.MaterializationStrategyDeleteInsert:  errorMaterializer,
 	},
+	pipeline.MaterializationTypeMaterializedView: {
+		pipeline.MaterializationStrategyNone:           materializedViewMaterializer,
+		pipeline.MaterializationStrategyAppend:         errorMaterializer,
+		pipeline.MaterializationStrategyCreateReplace:  errorMaterializer,
+		pipeline.MaterializationStrategyDeleteInsert:   errorMaterializer,
+		pipeline.MaterializationStrategyTruncateInsert: errorMaterializer,
+		pipeline.MaterializationStrategyMerge:          errorMaterializer,
+		pipeline.MaterializationStrategyTimeInterval:   errorMaterializer,
+		pipeline.MaterializationStrategyDDL:            errorMaterializer,
+		pipeline.MaterializationStrategySCD2ByColumn:   errorMaterializer,
+		pipeline.MaterializationStrategySCD2ByTime:     errorMaterializer,
+	},
 	pipeline.MaterializationTypeTable: {
 		pipeline.MaterializationStrategyNone:           buildCreateReplaceQuery,
 		pipeline.MaterializationStrategyAppend:         buildAppendQuery,
@@ -58,7 +71,52 @@ func errorMaterializer(asset *pipeline.Asset, query string) (string, error) {
 }
 
 func viewMaterializer(asset *pipeline.Asset, query string) (string, error) {
-	return fmt.Sprintf("CREATE OR REPLACE VIEW %s AS\n%s", asset.Name, query), nil
+	if err := validateJobOptions(asset.BigQuery); err != nil {
+		return "", err
+	}
+	optionsClause, err := buildViewOptions(asset)
+	if err != nil {
+		return "", err
+	}
+	grantsClause, err := buildGrantStatements(asset, "VIEW")
+	if err != nil {
+		return "", err
+	}
+
+	var stmt string
+	if optionsClause == "" {
+		stmt = fmt.Sprintf("CREATE OR REPLACE VIEW %s AS\n%s", asset.Name, query)
+	} else {
+		stmt = fmt.Sprintf("CREATE OR REPLACE VIEW %s %s AS\n%s", asset.Name, optionsClause, query)
+	}
+	return appendGrantStatements(stmt, grantsClause), nil
+}
+
+func materializedViewMaterializer(asset *pipeline.Asset, query string) (string, error) {
+	if err := validateJobOptions(asset.BigQuery); err != nil {
+		return "", err
+	}
+	optionsClause, err := buildMaterializedViewOptions(asset)
+	if err != nil {
+		return "", err
+	}
+	grantsClause, err := buildGrantStatements(asset, "TABLE")
+	if err != nil {
+		return "", err
+	}
+
+	parts := []string{"CREATE OR REPLACE MATERIALIZED VIEW " + asset.Name}
+	if asset.Materialization.PartitionBy != "" {
+		parts = append(parts, "PARTITION BY "+asset.Materialization.PartitionBy)
+	}
+	if len(asset.Materialization.ClusterBy) > 0 {
+		parts = append(parts, "CLUSTER BY "+strings.Join(asset.Materialization.ClusterBy, ", "))
+	}
+	if optionsClause != "" {
+		parts = append(parts, optionsClause)
+	}
+	stmt := strings.Join(parts, "\n") + " AS\n" + query
+	return appendGrantStatements(stmt, grantsClause), nil
 }
 
 func buildTruncateInsertQuery(task *pipeline.Asset, query string) (string, error) {
@@ -389,14 +447,36 @@ func buildIncrementalQueryWithoutTempVariable(asset *pipeline.Asset, query strin
 // rendering a query. Linting uses it so that `bruin validate` rejects exactly the configurations
 // that would later fail while materializing the asset.
 func ValidateTableOptions(asset *pipeline.Asset) error {
-	// The block is only applied while creating a table. Other materialization types ignore it,
-	// which assets inheriting `default.bigquery` from pipeline.yml rely on.
-	if asset.BigQuery.IsZero() || asset.Materialization.Type != pipeline.MaterializationTypeTable {
+	if asset.BigQuery.IsZero() {
 		return nil
 	}
 
-	_, err := buildTableOptions(asset, assetIsPartitioned(asset))
-	return err
+	if err := validateJobOptions(asset.BigQuery); err != nil {
+		return err
+	}
+
+	switch asset.Materialization.Type {
+	case pipeline.MaterializationTypeTable:
+		if _, err := buildTableOptions(asset, assetIsPartitioned(asset)); err != nil {
+			return err
+		}
+		_, err := buildGrantStatements(asset, "TABLE")
+		return err
+	case pipeline.MaterializationTypeView:
+		if _, err := buildViewOptions(asset); err != nil {
+			return err
+		}
+		_, err := buildGrantStatements(asset, "VIEW")
+		return err
+	case pipeline.MaterializationTypeMaterializedView:
+		if _, err := buildMaterializedViewOptions(asset); err != nil {
+			return err
+		}
+		_, err := buildGrantStatements(asset, "TABLE")
+		return err
+	default:
+		return nil
+	}
 }
 
 // assetIsPartitioned reports whether materializing the asset produces a partitioned table.
@@ -495,10 +575,217 @@ func partitionColumn(expression string) string {
 	return strings.Trim(strings.TrimSpace(candidate), "`")
 }
 
+func validateJobOptions(cfg pipeline.BigQueryConfig) error {
+	if cfg.MaximumBytesBilled != nil && *cfg.MaximumBytesBilled < 0 {
+		return errors.Errorf("bigquery.maximum_bytes_billed must be non-negative, got %d", *cfg.MaximumBytesBilled)
+	}
+	if p := strings.TrimSpace(cfg.Priority); p != "" {
+		switch strings.ToLower(p) {
+		case "interactive", "batch":
+		default:
+			return errors.Errorf("bigquery.priority must be 'interactive' or 'batch', got %q", cfg.Priority)
+		}
+	}
+	for k := range cfg.JobLabels {
+		if strings.TrimSpace(k) == "" {
+			return errors.New("bigquery.job_labels keys must not be empty")
+		}
+	}
+	return nil
+}
+
+func formatExpirationOption(hoursToExpiration *float64) (string, error) {
+	if hoursToExpiration == nil {
+		return "", nil
+	}
+	hours := *hoursToExpiration
+	if hours == 0 {
+		return "", nil
+	}
+	if hours < 0 || math.IsNaN(hours) || math.IsInf(hours, 0) {
+		return "", errors.Errorf("bigquery.hours_to_expiration must be a positive number, got %s", strconv.FormatFloat(hours, 'f', -1, 64))
+	}
+	if math.Trunc(hours) == hours {
+		return fmt.Sprintf("expiration_timestamp = TIMESTAMP_ADD(CURRENT_TIMESTAMP(), INTERVAL %d HOUR)", int64(hours)), nil
+	}
+	seconds := int64(math.Round(hours * 3600))
+	if seconds <= 0 {
+		seconds = 1
+	}
+	return fmt.Sprintf("expiration_timestamp = TIMESTAMP_ADD(CURRENT_TIMESTAMP(), INTERVAL %d SECOND)", seconds), nil
+}
+
+func formatLabelsOption(labels map[string]string) (string, error) {
+	if len(labels) == 0 {
+		return "", nil
+	}
+	keys := make([]string, 0, len(labels))
+	for k := range labels {
+		if strings.TrimSpace(k) == "" {
+			return "", errors.New("bigquery.labels keys must not be empty")
+		}
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	pairs := make([]string, 0, len(keys))
+	for _, k := range keys {
+		pairs = append(pairs, fmt.Sprintf("(%q, %q)", k, labels[k]))
+	}
+	return "labels = [" + strings.Join(pairs, ", ") + "]", nil
+}
+
+func formatMaxStalenessOption(maxStaleness string) string {
+	trimmed := strings.TrimSpace(maxStaleness)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.HasPrefix(strings.ToUpper(trimmed), "INTERVAL ") {
+		return "max_staleness = " + trimmed
+	}
+	return "max_staleness = INTERVAL " + trimmed
+}
+
+func buildViewOptions(asset *pipeline.Asset) (string, error) {
+	options := make([]string, 0, 3)
+
+	if exp, err := formatExpirationOption(asset.BigQuery.HoursToExpiration); err != nil {
+		return "", err
+	} else if exp != "" {
+		options = append(options, exp)
+	}
+
+	if name := strings.TrimSpace(asset.BigQuery.FriendlyName); name != "" {
+		options = append(options, fmt.Sprintf("friendly_name = %q", name))
+	}
+
+	if lbl, err := formatLabelsOption(asset.BigQuery.Labels); err != nil {
+		return "", err
+	} else if lbl != "" {
+		options = append(options, lbl)
+	}
+
+	if len(options) == 0 {
+		return "", nil
+	}
+	return "OPTIONS (" + strings.Join(options, ", ") + ")", nil
+}
+
+func buildMaterializedViewOptions(asset *pipeline.Asset) (string, error) {
+	options := make([]string, 0, 8)
+
+	if asset.BigQuery.EnableRefresh != nil {
+		if *asset.BigQuery.EnableRefresh {
+			options = append(options, "enable_refresh = TRUE")
+		} else {
+			options = append(options, "enable_refresh = FALSE")
+		}
+	}
+
+	if asset.BigQuery.RefreshIntervalMinutes != nil {
+		minutes := *asset.BigQuery.RefreshIntervalMinutes
+		if minutes <= 0 || math.IsNaN(minutes) || math.IsInf(minutes, 0) {
+			return "", errors.Errorf("bigquery.refresh_interval_minutes must be a positive number, got %s", strconv.FormatFloat(minutes, 'f', -1, 64))
+		}
+		options = append(options, "refresh_interval_minutes = "+strconv.FormatFloat(minutes, 'f', -1, 64))
+	}
+
+	if staleness := formatMaxStalenessOption(asset.BigQuery.MaxStaleness); staleness != "" {
+		options = append(options, staleness)
+	}
+
+	if asset.BigQuery.AllowNonIncrementalDefinition != nil {
+		if *asset.BigQuery.AllowNonIncrementalDefinition {
+			options = append(options, "allow_non_incremental_definition = TRUE")
+		} else {
+			options = append(options, "allow_non_incremental_definition = FALSE")
+		}
+	}
+
+	if exp, err := formatExpirationOption(asset.BigQuery.HoursToExpiration); err != nil {
+		return "", err
+	} else if exp != "" {
+		options = append(options, exp)
+	}
+
+	if kms := strings.TrimSpace(asset.BigQuery.KMSKeyName); kms != "" {
+		options = append(options, fmt.Sprintf("kms_key_name = %q", kms))
+	}
+
+	if name := strings.TrimSpace(asset.BigQuery.FriendlyName); name != "" {
+		options = append(options, fmt.Sprintf("friendly_name = %q", name))
+	}
+
+	if lbl, err := formatLabelsOption(asset.BigQuery.Labels); err != nil {
+		return "", err
+	} else if lbl != "" {
+		options = append(options, lbl)
+	}
+
+	if len(options) == 0 {
+		return "", nil
+	}
+	return "OPTIONS (" + strings.Join(options, ", ") + ")", nil
+}
+
+func buildGrantStatements(asset *pipeline.Asset, resourceType string) ([]string, error) {
+	if len(asset.BigQuery.Grants) == 0 {
+		return nil, nil
+	}
+
+	roles := make([]string, 0, len(asset.BigQuery.Grants))
+	for role := range asset.BigQuery.Grants {
+		if strings.TrimSpace(role) == "" {
+			return nil, errors.New("bigquery.grants role must not be empty")
+		}
+		roles = append(roles, role)
+	}
+	slices.Sort(roles)
+
+	statements := make([]string, 0, len(roles))
+	for _, role := range roles {
+		principals := asset.BigQuery.Grants[role]
+		if len(principals) == 0 {
+			return nil, errors.Errorf("bigquery.grants[%q] must specify at least one principal", role)
+		}
+		quoted := make([]string, 0, len(principals))
+		for _, principal := range principals {
+			p := strings.TrimSpace(principal)
+			if p == "" {
+				return nil, errors.Errorf("bigquery.grants[%q] contains an empty principal", role)
+			}
+			quoted = append(quoted, fmt.Sprintf("%q", p))
+		}
+		cleanRole := strings.Trim(strings.TrimSpace(role), "`")
+		statements = append(statements, fmt.Sprintf("GRANT `%s` ON %s %s TO %s", cleanRole, resourceType, asset.Name, strings.Join(quoted, ", ")))
+	}
+	return statements, nil
+}
+
+func appendGrantStatements(stmt string, grants []string) string {
+	if len(grants) == 0 {
+		return stmt
+	}
+	base := strings.TrimRight(strings.TrimSpace(stmt), ";")
+	return base + ";\n" + strings.Join(grants, ";\n") + ";"
+}
+
 // buildTableOptions returns the OPTIONS clause of a CREATE TABLE statement. For Iceberg tables it is
 // prefixed with the WITH CONNECTION clause, which BigQuery expects right before OPTIONS.
 func buildTableOptions(asset *pipeline.Asset, partitioned bool) (string, error) {
-	options := make([]string, 0, 5)
+	options := make([]string, 0, 10)
+
+	if err := validateJobOptions(asset.BigQuery); err != nil {
+		return "", err
+	}
+	if asset.BigQuery.EnableRefresh != nil {
+		return "", errors.New("bigquery.enable_refresh is only supported for materialized_view assets")
+	}
+	if asset.BigQuery.RefreshIntervalMinutes != nil {
+		return "", errors.New("bigquery.refresh_interval_minutes is only supported for materialized_view assets")
+	}
+	if asset.BigQuery.AllowNonIncrementalDefinition != nil {
+		return "", errors.New("bigquery.allow_non_incremental_definition is only supported for materialized_view assets")
+	}
 
 	if err := validateRequirePartitionFilter(asset, partitioned); err != nil {
 		return "", err
@@ -536,6 +823,30 @@ func buildTableOptions(asset *pipeline.Asset, partitioned bool) (string, error) 
 		}
 	}
 
+	if exp, err := formatExpirationOption(asset.BigQuery.HoursToExpiration); err != nil {
+		return "", err
+	} else if exp != "" {
+		options = append(options, exp)
+	}
+
+	if kms := strings.TrimSpace(asset.BigQuery.KMSKeyName); kms != "" {
+		options = append(options, fmt.Sprintf("kms_key_name = %q", kms))
+	}
+
+	if name := strings.TrimSpace(asset.BigQuery.FriendlyName); name != "" {
+		options = append(options, fmt.Sprintf("friendly_name = %q", name))
+	}
+
+	if staleness := formatMaxStalenessOption(asset.BigQuery.MaxStaleness); staleness != "" {
+		options = append(options, staleness)
+	}
+
+	if lbl, err := formatLabelsOption(asset.BigQuery.Labels); err != nil {
+		return "", err
+	} else if lbl != "" {
+		options = append(options, lbl)
+	}
+
 	if len(options) == 0 {
 		return "", nil
 	}
@@ -566,11 +877,17 @@ func buildCreateReplaceQuery(asset *pipeline.Asset, query string) (string, error
 		if err != nil {
 			return "", err
 		}
-		if optionsClause == "" {
-			return fmt.Sprintf("CREATE OR REPLACE TABLE %s %s %s AS\n%s", asset.Name, partitionClause, clusterByClause, query), nil
+		grantsClause, err := buildGrantStatements(asset, "TABLE")
+		if err != nil {
+			return "", err
 		}
-
-		return fmt.Sprintf("CREATE OR REPLACE TABLE %s %s %s %s AS\n%s", asset.Name, partitionClause, clusterByClause, optionsClause, query), nil
+		var stmt string
+		if optionsClause == "" {
+			stmt = fmt.Sprintf("CREATE OR REPLACE TABLE %s %s %s AS\n%s", asset.Name, partitionClause, clusterByClause, query)
+		} else {
+			stmt = fmt.Sprintf("CREATE OR REPLACE TABLE %s %s %s %s AS\n%s", asset.Name, partitionClause, clusterByClause, optionsClause, query)
+		}
+		return appendGrantStatements(stmt, grantsClause), nil
 	}
 }
 
@@ -622,11 +939,15 @@ func buildDDLQuery(asset *pipeline.Asset, query string) (string, error) {
 	for _, col := range asset.Columns {
 		def := fmt.Sprintf("%s %s", col.Name, col.SQLType())
 
+		// BigQuery's column_schema grammar is: type [COLLATE] [DEFAULT] [NOT NULL] [OPTIONS].
 		if col.Collation != "" {
 			def += fmt.Sprintf(" COLLATE %q", col.Collation)
 		}
 		if col.Default != "" {
 			def += " DEFAULT " + col.Default
+		}
+		if !col.Nullable.Bool() {
+			def += " NOT NULL"
 		}
 		if col.Description != "" {
 			def += fmt.Sprintf(` OPTIONS(description=%q)`, col.Description)
@@ -670,8 +991,12 @@ func buildDDLQuery(asset *pipeline.Asset, query string) (string, error) {
 	if optionsClause != "" {
 		q += "\n" + optionsClause
 	}
+	grantsClause, err := buildGrantStatements(asset, "TABLE")
+	if err != nil {
+		return "", err
+	}
 
-	return q, nil
+	return appendGrantStatements(q, grantsClause), nil
 }
 
 func buildSCD2QueryByTime(asset *pipeline.Asset, query string) (string, error) {
@@ -942,7 +1267,11 @@ FROM (
 		strings.TrimSpace(query),
 	)
 
-	return strings.TrimSpace(stmt), nil
+	grantsClause, err := buildGrantStatements(asset, "TABLE")
+	if err != nil {
+		return "", err
+	}
+	return appendGrantStatements(strings.TrimSpace(stmt), grantsClause), nil
 }
 
 func buildSCD2ByColumnfullRefresh(asset *pipeline.Asset, query string) (string, error) {
@@ -1002,5 +1331,9 @@ FROM (
 		strings.TrimSpace(query),
 	)
 
-	return strings.TrimSpace(stmt), nil
+	grantsClause, err := buildGrantStatements(asset, "TABLE")
+	if err != nil {
+		return "", err
+	}
+	return appendGrantStatements(strings.TrimSpace(stmt), grantsClause), nil
 }

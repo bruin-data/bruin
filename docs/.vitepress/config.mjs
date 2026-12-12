@@ -153,6 +153,7 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
                             {text: "Configure Agents", link: "/cloud/ai-agents/configure"},
                             {text: "Chat with Agents", link: "/cloud/ai-agents/chat"},
                             {text: "Scheduled Agents", link: "/cloud/ai-agents/scheduled"},
+                            {text: "Agent Access", link: "/cloud/ai-agents/access"},
                             {text: "Query API for Your Own Agent", link: "/cloud/ai-agents/query-api"},
                             {text: "Databricks OAuth", link: "/cloud/ai-agents/databricks-oauth"},
                             {text: "Snowflake OAuth", link: "/cloud/ai-agents/snowflake-oauth"},
@@ -289,9 +290,7 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
                             {text: "MySQL", link: "/platforms/mysql"},
                             {text: "Postgres", link: "/platforms/postgres"},
                             {text: "Redshift", link: "/platforms/redshift"},
-                            {text: "Snowflake", link: "/platforms/snowflake", items: [
-                                {text: "Snowflake in CI/CD", link: "/getting-started/tutorials/localstack-snowflake"},
-                            ]},
+                            {text: "Snowflake", link: "/platforms/snowflake"},
                             {text: "StarRocks", link: "/platforms/starrocks"},
                             {text: "Synapse", link: "/platforms/synapse"},
                             {text: "S3", link: "/platforms/s3"},
@@ -576,6 +575,7 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
                     {text: "AWS Secrets Manager", link: "/secrets/aws-secrets-manager"},
                     {text: "Azure Key Vault", link: "/secrets/azure-key-vault"},
                     {text: "GCP Secret Manager", link: "/secrets/gcp-secret-manager"},
+                    {text: "1Password", link: "/secrets/1password"},
                 ]
             },
             {
@@ -592,7 +592,6 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
                             {text: "google-web-analytics", link: "/getting-started/templates-docs/google-web-analytics-README"},
                             {text: "demo-snowflake-sales-analytics", link: "/getting-started/templates-docs/demo-snowflake-sales-analytics-README"},
                             {text: "demo-snowflake-salesforce", link: "/getting-started/templates-docs/demo-snowflake-salesforce-README"},
-                            {text: "localstack-snowflake-nyc-taxi", link: "/getting-started/templates-docs/localstack-snowflake-nyc-taxi-README"},
                             {text: "demo-payments-clickhouse", link: "/getting-started/templates-docs/demo-payments-clickhouse-README"},
                             {text: "demo-self-heal-pipeline", link: "/getting-started/templates-docs/demo-self-heal-pipeline-README"},
                             {text: "ai-coding-usage", link: "/getting-started/templates-docs/ai-coding-usage-README"},

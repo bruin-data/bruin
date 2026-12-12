@@ -7,6 +7,7 @@ func customizeBigQuery(d *Dialect) {
 
 	customizeBigQueryParser(d)
 	customizeBigQueryGenerator(d)
+	customizeBigQueryScripting(d)
 }
 
 func bigqueryNormalizeIdentifier(d *Dialect, expression *Expr) *Expr {

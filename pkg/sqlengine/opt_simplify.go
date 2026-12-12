@@ -472,8 +472,10 @@ func smpDatetimeFloor(d smpDT, unit string, dialect *Dialect) smpDT {
 	case "month":
 		result = d.replaceYMD(int64(d.year), d.month, 1)
 	case "week":
-		// Assuming week starts on Monday (0) and ends on Sunday (6)
-		days := int64(d.weekday() - dialect.S.WEEK_OFFSET)
+		// weekday() counts from Monday (0) to Sunday (6), and WEEK_OFFSET is the week's first day
+		// on that scale (-1 for Sunday). The days since that day are 0 to 6: a Sunday is the
+		// start of a Sunday week, not 7 days after the previous one.
+		days := int64(((d.weekday()-dialect.S.WEEK_OFFSET)%7 + 7) % 7)
 		result = smpAddTimedelta(d, smpNewTimedelta(days, 0, 0, 0, 0).neg())
 	case "day":
 		result = d

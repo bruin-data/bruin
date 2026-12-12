@@ -429,7 +429,7 @@ func customizeHiveGenerator(d *Dialect) {
 	T[KTimeStrToDate] = renameFunc("TO_DATE")
 	T[KTimeStrToTime] = func(g *Generator, e *Expr) string { return timestrtotimeSQL(g, e, false) }
 	T[KTimeStrToUnix] = renameFunc("UNIX_TIMESTAMP")
-	T[KTimestampTrunc] = func(g *Generator, e *Expr) string { return g.fn("TRUNC", e.Arg("this"), unitToStr(e, "DAY")) }
+	T[KTimestampTrunc] = func(g *Generator, e *Expr) string { return g.fn("TRUNC", e.Arg("this"), g.truncUnitToStr(e, "DAY")) }
 	T[KTimeToUnix] = renameFunc("UNIX_TIMESTAMP")
 	T[KToBase64] = renameFunc("BASE64")
 	T[KTsOrDiToDi] = func(g *Generator, e *Expr) string {
@@ -463,7 +463,8 @@ func customizeHiveGenerator(d *Dialect) {
 	T[KPrimaryKeyColumnConstraint] = func(g *Generator, e *Expr) string { return "PRIMARY KEY" }
 	T[KWeekOfYear] = renameFunc("WEEKOFYEAR")
 	T[KDayOfMonth] = renameFunc("DAYOFMONTH")
-	T[KDayOfWeek] = renameFunc("DAYOFWEEK")
+	T[KRound] = roundSQL(func(g *Generator, this, decimals *Expr) string { return g.fn("BROUND", this, decimals) })
+	T[KDayOfWeek] = dayOfWeekSQL(false, dayOfWeekFunc("DAYOFWEEK"))
 	levenshtein := renameFunc("LEVENSHTEIN")
 	T[KLevenshtein] = func(g *Generator, e *Expr) string {
 		dhUnsupportedArgs(g, e, "ins_cost", "del_cost", "sub_cost", "max_dist")

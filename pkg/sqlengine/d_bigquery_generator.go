@@ -326,6 +326,7 @@ func customizeBigQueryGenerator(d *Dialect) {
 	T := G.TRANSFORMS
 
 	T[KAIEmbed] = renameFunc("EMBED")
+	T[KRound] = roundWithModeSQL("ROUND_HALF_EVEN", "ROUND_HALF_AWAY_FROM_ZERO")
 	T[KAIGenerate] = renameFunc("GENERATE")
 	T[KAISimilarity] = renameFunc("SIMILARITY")
 	T[KApproxTopK] = renameFunc("APPROX_TOP_COUNT")
@@ -364,7 +365,10 @@ func customizeBigQueryGenerator(d *Dialect) {
 	T[KDateFromUnixDate] = renameFunc("DATE_FROM_UNIX_DATE")
 	T[KDay] = bigqueryExtractPart("DAY")
 	T[KDayOfMonth] = bigqueryExtractPart("DAY")
-	T[KDayOfWeek] = bigqueryExtractPart("DAYOFWEEK")
+	T[KDayOfWeek] = dayOfWeekSQL(false, func(g *Generator, this *Expr) string {
+		return g.sql(New(KExtract, "this", VarExpr("DAYOFWEEK"), "expression", this))
+	})
+	T[KDayOfWeekIso] = dayOfWeekIsoSQL(false)
 	T[KDayOfYear] = bigqueryExtractPart("DAYOFYEAR")
 	T[KHour] = bigqueryExtractPart("HOUR")
 	T[KMonth] = bigqueryExtractPart("MONTH")

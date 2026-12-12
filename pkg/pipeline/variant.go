@@ -309,6 +309,7 @@ func assetFromDefaultValues(dv *DefaultValues) *Asset {
 		Snowflake:         dv.Snowflake,
 		Athena:            dv.Athena,
 		BigQuery:          dv.BigQuery,
+		Databricks:        dv.Databricks,
 		ClickHouse:        dv.ClickHouse,
 		Doris:             dv.Doris,
 		StarRocks:         dv.StarRocks,
@@ -352,6 +353,7 @@ func copyAssetToDefaultValues(dv *DefaultValues, asset *Asset) {
 	dv.Snowflake = asset.Snowflake
 	dv.Athena = asset.Athena
 	dv.BigQuery = asset.BigQuery
+	dv.Databricks = asset.Databricks
 	dv.ClickHouse = asset.ClickHouse
 	dv.Doris = asset.Doris
 	dv.StarRocks = asset.StarRocks
@@ -454,13 +456,7 @@ func renderAssetStrings(render RenderFunc, a *Asset) error {
 		}
 	}
 
-	if a.Snowflake.Warehouse, err = maybeRender(render, fmt.Sprintf("asset[%s].snowflake.warehouse", originalName), a.Snowflake.Warehouse); err != nil {
-		return err
-	}
-	if a.Snowflake.ExternalVolume, err = maybeRender(render, fmt.Sprintf("asset[%s].snowflake.external_volume", originalName), a.Snowflake.ExternalVolume); err != nil {
-		return err
-	}
-	if a.Snowflake.BaseLocation, err = maybeRender(render, fmt.Sprintf("asset[%s].snowflake.base_location", originalName), a.Snowflake.BaseLocation); err != nil {
+	if err = RenderSnowflakeConfig(render, originalName, &a.Snowflake); err != nil {
 		return err
 	}
 	if a.BigQuery.StorageURI, err = maybeRender(render, fmt.Sprintf("asset[%s].bigquery.storage_uri", originalName), a.BigQuery.StorageURI); err != nil {
@@ -469,7 +465,39 @@ func renderAssetStrings(render RenderFunc, a *Asset) error {
 	if a.BigQuery.CloudResourceConnection, err = maybeRender(render, fmt.Sprintf("asset[%s].bigquery.cloud_resource_connection", originalName), a.BigQuery.CloudResourceConnection); err != nil {
 		return err
 	}
+	if a.BigQuery.KMSKeyName, err = maybeRender(render, fmt.Sprintf("asset[%s].bigquery.kms_key_name", originalName), a.BigQuery.KMSKeyName); err != nil {
+		return err
+	}
+	if a.BigQuery.FriendlyName, err = maybeRender(render, fmt.Sprintf("asset[%s].bigquery.friendly_name", originalName), a.BigQuery.FriendlyName); err != nil {
+		return err
+	}
+	if a.BigQuery.MaxStaleness, err = maybeRender(render, fmt.Sprintf("asset[%s].bigquery.max_staleness", originalName), a.BigQuery.MaxStaleness); err != nil {
+		return err
+	}
+	if a.BigQuery.Priority, err = maybeRender(render, fmt.Sprintf("asset[%s].bigquery.priority", originalName), a.BigQuery.Priority); err != nil {
+		return err
+	}
+	for key, value := range a.BigQuery.Labels {
+		if a.BigQuery.Labels[key], err = maybeRender(render, fmt.Sprintf("asset[%s].bigquery.labels[%s]", originalName, key), value); err != nil {
+			return err
+		}
+	}
+	for key, value := range a.BigQuery.JobLabels {
+		if a.BigQuery.JobLabels[key], err = maybeRender(render, fmt.Sprintf("asset[%s].bigquery.job_labels[%s]", originalName, key), value); err != nil {
+			return err
+		}
+	}
+	for role, principals := range a.BigQuery.Grants {
+		for i, principal := range principals {
+			if principals[i], err = maybeRender(render, fmt.Sprintf("asset[%s].bigquery.grants[%s][%d]", originalName, role, i), principal); err != nil {
+				return err
+			}
+		}
+	}
 	if a.Athena.Location, err = maybeRender(render, fmt.Sprintf("asset[%s].athena.location", originalName), a.Athena.Location); err != nil {
+		return err
+	}
+	if err = renderDatabricksBuildTimeConfig(render, originalName, &a.Databricks); err != nil {
 		return err
 	}
 	if a.ClickHouse.Engine, err = maybeRender(render, fmt.Sprintf("asset[%s].clickhouse.engine", originalName), a.ClickHouse.Engine); err != nil {
@@ -527,23 +555,8 @@ func renderAssetStrings(render RenderFunc, a *Asset) error {
 			return err
 		}
 	}
-	if a.StarRocks.TableModel, err = maybeRender(render, fmt.Sprintf("asset[%s].starrocks.table_model", originalName), a.StarRocks.TableModel); err != nil {
+	if err = RenderStarRocksConfig(render, originalName, &a.StarRocks); err != nil {
 		return err
-	}
-	for i, column := range a.StarRocks.Keys {
-		if a.StarRocks.Keys[i], err = maybeRender(render, fmt.Sprintf("asset[%s].starrocks.keys[%d]", originalName, i), column); err != nil {
-			return err
-		}
-	}
-	for i, column := range a.StarRocks.OrderBy {
-		if a.StarRocks.OrderBy[i], err = maybeRender(render, fmt.Sprintf("asset[%s].starrocks.order_by[%d]", originalName, i), column); err != nil {
-			return err
-		}
-	}
-	for key, value := range a.StarRocks.Properties {
-		if a.StarRocks.Properties[key], err = maybeRender(render, fmt.Sprintf("asset[%s].starrocks.properties[%s]", originalName, key), value); err != nil {
-			return err
-		}
 	}
 	if err := renderRoutingConfig(render, fmt.Sprintf("asset[%s].routing", originalName), a.Routing); err != nil {
 		return err

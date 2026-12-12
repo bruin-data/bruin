@@ -181,14 +181,53 @@ func (p *Parser) baseParseExtract() *Expr {
 	}
 
 	if p.match(TK_FROM) {
-		return p.expression(New(KExtract, "this", this, "expression", p.parseBitwise()))
+		return p.buildExtract(this, p.parseBitwise())
 	}
 
 	if !p.match(TK_COMMA) {
 		p.raiseError("Expected FROM or comma after EXTRACT", p.prev)
 	}
 
-	return p.expression(New(KExtract, "this", this, "expression", p.parseBitwise()))
+	return p.buildExtract(this, p.parseBitwise())
+}
+
+// buildExtract builds EXTRACT(part FROM value), or the function of EXTRACT_FUNCTIONS for part.
+func (p *Parser) buildExtract(part *Expr, value any) *Expr {
+	if v, ok := value.(*Expr); ok {
+		if e := extractFunction(part, v, p.d); e != nil {
+			return p.expression(e)
+		}
+	}
+	return p.expression(New(KExtract, "this", part, "expression", value))
+}
+
+// extractFunction returns the function of d's EXTRACT_FUNCTIONS that EXTRACT(part FROM value)
+// reads as, or nil.
+func extractFunction(part, value *Expr, d *Dialect) *Expr {
+	if part == nil || value == nil {
+		return nil
+	}
+	for _, name := range []string{pyUpper(part.Name()), pyUpper(mapDatePart(part, d).Name())} {
+		if build := d.P.EXTRACT_FUNCTIONS[name]; build != nil {
+			// The part is kept so a dialect that reads it the same way can write it back as is.
+			e := build([]*Expr{value}, d)
+			e.Meta()["extract_part"] = part
+			return e
+		}
+	}
+	return nil
+}
+
+// parseDatePartFunction parses DATE_PART('part', value) like EXTRACT when the part is one of the
+// dialect's EXTRACT_FUNCTIONS, such as a day of the week, and as the function otherwise.
+func parseDatePartFunction(p *Parser) *Expr {
+	args := p.parseCSV(p.parseAssignment, TK_COMMA)
+	if len(args) == 2 && args[0] != nil && args[0].IsString() {
+		if e := extractFunction(VarExpr(pyUpper(args[0].Name())), args[1], p.d); e != nil {
+			return p.expression(e)
+		}
+	}
+	return p.expression(New(KAnonymous, "this", "DATE_PART", "expressions", args))
 }
 
 func (p *Parser) parseGapFill() *Expr {

@@ -502,10 +502,24 @@ func customizeClickHouseGenerator(d *Dialect) {
 			return renameFunc("editDistance")(g, e)
 		},
 		KParseDatetime: func(g *Generator, e *Expr) string {
-			return g.fn("parseDateTime", e.Arg("this"), e.Arg("format"), e.Arg("zone"))
+			// Only a string literal was mapped when parsed; any other format is kept as written.
+			format := e.Arg("format")
+			if e.ArgE("format").IsString() {
+				format = g.formatTime(e, nil, nil)
+			}
+			return g.fn("parseDateTime", e.Arg("this"), format, e.Arg("zone"))
 		},
 	} {
 		s.TRANSFORMS[k] = f
+	}
+	s.TRANSFORMS[KRound] = roundSQL(func(g *Generator, this, decimals *Expr) string { return g.fn("roundBankers", this, decimals) })
+	// Mode 2 counts Sunday as 0, mode 3 as 1.
+	s.TRANSFORMS[KDayOfWeek] = func(g *Generator, e *Expr) string {
+		mode := "3"
+		if e.ArgB("zero_based") {
+			mode = "2"
+		}
+		return g.fn("toDayOfWeek", e.This(), mode)
 	}
 
 	// Renderers for kinds that only this dialect defines a method for
@@ -942,7 +956,7 @@ func clickhouseValuesSQL(g *Generator, e *Expr, valuesAsTable bool) string {
 // clickhouseTimestamptruncSQL renders dateTrunc(unit, x[, zone]), lowercasing the unit before
 // ClickHouse 23.12.
 func clickhouseTimestamptruncSQL(g *Generator, e *Expr) string {
-	unit := unitToStr(e, "DAY")
+	unit := g.truncUnitToStr(e, "DAY")
 	// https://clickhouse.com/docs/whats-new/changelog/2023#improvement
 	v := g.d.Version
 	if (v[0] < 23 || (v[0] == 23 && v[1] < 12)) && unit != nil && unit.IsString() {

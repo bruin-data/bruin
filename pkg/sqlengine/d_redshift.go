@@ -60,6 +60,27 @@ func customizeRedshiftParser(d *Dialect) {
 	P := d.P
 
 	delete(P.FUNCTIONS, "GET_BIT")
+	// Redshift does not document how its ROUND breaks ties, so it keeps no rounding mode.
+	P.FUNCTIONS["ROUND"] = fromArgList(KRound)
+	// DAYOFWEEK, DW and WEEKDAY count Sunday as 0, as DOW does.
+	// Redshift has no ISODOW.
+	delete(P.EXTRACT_FUNCTIONS, "ISODOW")
+	P.EXTRACT_FUNCTIONS["DAYOFWEEK"] = buildDayOfWeekZeroBased
+	P.EXTRACT_FUNCTIONS["DOW"] = buildDayOfWeekZeroBased
+	P.EXTRACT_FUNCTIONS["DW"] = buildDayOfWeekZeroBased
+	P.EXTRACT_FUNCTIONS["WEEKDAY"] = buildDayOfWeekZeroBased
+	// REGEXP_REPLACE(source, pattern [, replacement [, position [, parameters]]]) replaces every
+	// match, unlike Postgres's, whose 4th argument may be its flags.
+	P.FUNCTIONS["REGEXP_REPLACE"] = func(args []*Expr, _ *Dialect) *Expr {
+		return New(
+			KRegexpReplace,
+			"this", seqGet(args, 0),
+			"expression", seqGet(args, 1),
+			"replacement", seqGet(args, 2),
+			"position", seqGet(args, 3),
+			"modifiers", seqGet(args, 4),
+		)
+	}
 	P.FUNCTIONS["ADD_MONTHS"] = func(args []*Expr, _ *Dialect) *Expr {
 		return New(
 			KTsOrDsAdd,
@@ -202,11 +223,14 @@ func customizeRedshiftGenerator(d *Dialect) {
 
 	T := G.TRANSFORMS
 
-	for _, k := range []Kind{KPivot, KParseJSON, KAnyValue, KLastDay, KSHA2, KGetbit, KRound, KTryCast} {
+	for _, k := range []Kind{KPivot, KParseJSON, KAnyValue, KLastDay, KSHA2, KGetbit, KIntDiv, KTryCast} {
 		delete(T, k)
 	}
 
+	T[KRound] = roundSQL(nil)
 	T[KArrayConcat] = arrayConcatSQL("ARRAY_CONCAT")
+	// Redshift's EXTRACT has no ISODOW.
+	T[KDayOfWeekIso] = dayOfWeekIsoSQL(true)
 	T[KConcat] = concatToDpipeSQL
 	T[KConcatWs] = concatWsToDpipeSQL
 	T[KApproxDistinct] = func(g *Generator, e *Expr) string {
@@ -222,6 +246,13 @@ func customizeRedshiftGenerator(d *Dialect) {
 	T[KDateAdd] = redshiftDateDeltaSQL("DATEADD")
 	T[KDateDiff] = redshiftDateDeltaSQL("DATEDIFF")
 	T[KDistKeyProperty] = func(g *Generator, e *Expr) string { return g.fn("DISTKEY", e.Arg("this")) }
+	T[KArraySize] = func(g *Generator, e *Expr) string {
+		// Redshift arrays are SUPER values, sized with GET_ARRAY_LENGTH.
+		if e.Expression() == nil {
+			return g.fn("GET_ARRAY_LENGTH", e.This())
+		}
+		return g.arraysizeSQL(e)
+	}
 	T[KDistStyleProperty] = func(g *Generator, e *Expr) string { return g.nakedProperty(e) }
 	T[KExplode] = func(g *Generator, e *Expr) string { return redshiftExplodeSQL(g, e) }
 	T[KFarmFingerprint] = renameFunc("FARMFINGERPRINT64")
@@ -234,6 +265,7 @@ func customizeRedshiftGenerator(d *Dialect) {
 		return g.fn("UPPER", g.fn("TO_HEX", g.sqlKey(e, "this")))
 	}
 	T[KRegexpExtract] = renameFunc("REGEXP_SUBSTR")
+	T[KRegexpReplace] = redshiftRegexpReplaceSQL
 	T[KSelect] = transformPreprocess([]func(*Expr) *Expr{
 		transformEliminateWindowClause,
 		transformEliminateDistinctOn,
@@ -426,4 +458,35 @@ func redshiftUnixToTimeSQL(g *Generator, expression *Expr) string {
 	}
 
 	return "(TIMESTAMP 'epoch' + " + this + " * INTERVAL '1 SECOND')"
+}
+
+// redshiftRegexpReplaceSQL writes REGEXP_REPLACE(source, pattern, replacement [, position
+// [, parameters]]). Redshift always replaces every match, so a single occurrence is reported, and
+// its parameters are c, i and p only: no 'g' is added, and other flags are reported.
+func redshiftRegexpReplaceSQL(g *Generator, e *Expr) string {
+	occurrence, modifiers := e.ArgE("occurrence"), e.ArgE("modifiers")
+	// An occurrence of 0, or Postgres's 'g' flag, replaces every match; otherwise single_replace
+	// (Postgres's default) or any other occurrence replaces one.
+	single := e.ArgB("single_replace") && !(modifiers != nil && modifiers.IsString() && strings.Contains(modifiers.Name(), "g"))
+	if occurrence != nil {
+		single = !(occurrence.IsInt() && dhIsZero(occurrence))
+	}
+	if single {
+		g.unsupported("REGEXP_REPLACE of a single occurrence is unsupported in Redshift, which replaces every match")
+	}
+	position := e.ArgE("position")
+	if modifiers != nil && modifiers.IsString() {
+		flags := strings.ReplaceAll(modifiers.Name(), "g", "")
+		if strings.Trim(flags, "cip") != "" {
+			g.unsupported("REGEXP_REPLACE flags " + flags + " are unsupported in Redshift")
+		}
+		modifiers = nil
+		if flags != "" {
+			modifiers = LiteralString(flags)
+		}
+	}
+	if modifiers != nil && position == nil {
+		position = LiteralInt(1)
+	}
+	return g.fn("REGEXP_REPLACE", e.Arg("this"), e.Arg("expression"), regexpReplacement(e), position, modifiers)
 }

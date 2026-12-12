@@ -17,10 +17,11 @@ func TestFreezeTimeContract(t *testing.T) {
 		"fabric":     "SELECT CAST('2024-02-03 04:05:06' AS DATETIME2(6)) AS ts, CAST('2024-02-03' AS DATE) AS d, CAST('04:05:06' AS TIME(6)) AS tm",
 		"mysql":      "SELECT CAST('2024-02-03 04:05:06' AS DATETIME) AS ts, CAST('2024-02-03' AS DATE) AS d, CAST('04:05:06' AS TIME) AS tm",
 		"starrocks":  "SELECT CAST('2024-02-03 04:05:06' AS DATETIME) AS ts, CAST('2024-02-03' AS DATE) AS d, CAST('04:05:06' AS TIME) AS tm",
+		"synapse":    "SELECT CAST('2024-02-03 04:05:06' AS DATETIME2) AS ts, CAST('2024-02-03' AS DATE) AS d, CAST('04:05:06' AS TIME) AS tm",
 		"tsql":       "SELECT CAST('2024-02-03 04:05:06' AS DATETIME2) AS ts, CAST('2024-02-03' AS DATE) AS d, CAST('04:05:06' AS TIME) AS tm",
 	}
 	standard := "SELECT CAST('2024-02-03 04:05:06' AS TIMESTAMP) AS ts, CAST('2024-02-03' AS DATE) AS d, CAST('04:05:06' AS TIME) AS tm"
-	for _, d := range []string{"duckdb", "oracle", "postgres", "redshift", "trino"} {
+	for _, d := range []string{"dremio", "duckdb", "oracle", "postgres", "redshift", "trino", "vertica"} {
 		want[d] = standard
 	}
 	for _, d := range []string{"snowflake", "spark"} {

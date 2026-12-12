@@ -214,7 +214,11 @@ func customizeAthenaGenerator(d *Dialect, trino, hive *Dialect) {
 		if athenaGenerateAsHive(e) {
 			target = &hiveDialect
 		}
-		return athenaSubGenerator(g, target).generate(e, copy)
+		sub := athenaSubGenerator(g, target)
+		sql := sub.generate(e, copy)
+		// The messages belong to the caller's Generate, for Warnings.
+		g.unsupportedMessages = sub.unsupportedMessages
+		return sql
 	}
 }
 
@@ -233,6 +237,8 @@ func athenaSubGenerator(g *Generator, target *Dialect) *Generator {
 		LeadingComma:       g.leadingComma,
 		MaxTextWidth:       g.maxTextWidth,
 		NoComments:         !g.comments,
+		Verify:             g.verify,
 	})
+	sub.verifyDialect = g.d
 	return sub
 }

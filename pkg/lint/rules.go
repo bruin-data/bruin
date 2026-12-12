@@ -14,6 +14,7 @@ import (
 
 	"github.com/bruin-data/bruin/pkg/bigquery"
 	"github.com/bruin-data/bruin/pkg/clickhouse"
+	"github.com/bruin-data/bruin/pkg/databricks"
 	"github.com/bruin-data/bruin/pkg/executor"
 	"github.com/bruin-data/bruin/pkg/glossary"
 	"github.com/bruin-data/bruin/pkg/helpers"
@@ -23,6 +24,8 @@ import (
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/python"
 	"github.com/bruin-data/bruin/pkg/query"
+	"github.com/bruin-data/bruin/pkg/snowflake"
+	"github.com/bruin-data/bruin/pkg/starrocks"
 	"github.com/bruin-data/bruin/pkg/tablename"
 	"github.com/pkg/errors"
 	"github.com/robfig/cron/v3"
@@ -1660,6 +1663,105 @@ func EnsureMaterializationValuesAreValidForSingleAsset(ctx context.Context, p *p
 			})
 		}
 
+	case pipeline.MaterializationTypeMaterializedView:
+		if asset.Type != pipeline.AssetTypeBigqueryQuery && asset.Type != pipeline.AssetTypeDatabricksQuery && asset.Type != pipeline.AssetTypeStarRocksQuery {
+			issues = append(issues, &Issue{
+				Task: asset,
+				Description: fmt.Sprintf(
+					"Materialization type '%s' is not supported for %s assets, available types are: %v",
+					asset.Materialization.Type,
+					asset.Type,
+					availableMaterializationTypesForAsset(asset.Type),
+				),
+			})
+			return issues, nil
+		}
+		if asset.Materialization.Strategy != pipeline.MaterializationStrategyNone {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization strategy is not supported for materialized views",
+			})
+		}
+		if asset.Materialization.IncrementalKey != "" {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization incremental key is not supported for materialized views",
+			})
+		}
+		if asset.Materialization.IncrementalPredicate != "" {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization incremental predicate is not supported for materialized views",
+			})
+		}
+	case pipeline.MaterializationTypeStreamingTable:
+		if asset.Type != pipeline.AssetTypeDatabricksQuery {
+			issues = append(issues, &Issue{
+				Task: asset,
+				Description: fmt.Sprintf(
+					"Materialization type '%s' is not supported for %s assets, available types are: %v",
+					asset.Materialization.Type,
+					asset.Type,
+					availableMaterializationTypesForAsset(asset.Type),
+				),
+			})
+			return issues, nil
+		}
+		if asset.Materialization.Strategy != pipeline.MaterializationStrategyNone {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization strategy is not supported for streaming tables",
+			})
+		}
+		if asset.Materialization.IncrementalKey != "" {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization incremental key is not supported for streaming tables",
+			})
+		}
+		if asset.Materialization.IncrementalPredicate != "" {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization incremental predicate is not supported for streaming tables",
+			})
+		}
+	case pipeline.MaterializationTypeDynamicTable:
+		if asset.Type != pipeline.AssetTypeSnowflakeQuery {
+			issues = append(issues, &Issue{
+				Task: asset,
+				Description: fmt.Sprintf(
+					"Materialization type '%s' is not supported for %s assets, available types are: %v",
+					asset.Materialization.Type,
+					asset.Type,
+					availableMaterializationTypesForAsset(asset.Type),
+				),
+			})
+			return issues, nil
+		}
+		if asset.Materialization.Strategy != pipeline.MaterializationStrategyNone {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization strategy is not supported for dynamic tables",
+			})
+		}
+		if asset.Materialization.IncrementalKey != "" {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization incremental key is not supported for dynamic tables",
+			})
+		}
+		if asset.Materialization.IncrementalPredicate != "" {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization incremental predicate is not supported for dynamic tables",
+			})
+		}
+		if asset.Materialization.PartitionBy != "" {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization partition_by is not supported for dynamic tables",
+			})
+		}
 	case pipeline.MaterializationTypeTable:
 		if asset.Materialization.IncrementalPredicate != "" && !supportsIncrementalPredicate(asset) {
 			issues = append(issues, &Issue{
@@ -1795,15 +1897,47 @@ func EnsureMaterializationValuesAreValidForSingleAsset(ctx context.Context, p *p
 			Description: fmt.Sprintf(
 				"Materialization type '%s' is not supported, available types are: %v",
 				asset.Materialization.Type,
-				[]pipeline.MaterializationType{
-					pipeline.MaterializationTypeView,
-					pipeline.MaterializationTypeTable,
-				},
+				availableMaterializationTypesForAsset(asset.Type),
 			),
 		})
 	}
 
 	return issues, nil
+}
+
+func availableMaterializationTypesForAsset(assetType pipeline.AssetType) []pipeline.MaterializationType {
+	switch assetType {
+	case pipeline.AssetTypeBigqueryQuery:
+		return []pipeline.MaterializationType{
+			pipeline.MaterializationTypeView,
+			pipeline.MaterializationTypeTable,
+			pipeline.MaterializationTypeMaterializedView,
+		}
+	case pipeline.AssetTypeSnowflakeQuery:
+		return []pipeline.MaterializationType{
+			pipeline.MaterializationTypeView,
+			pipeline.MaterializationTypeTable,
+			pipeline.MaterializationTypeDynamicTable,
+		}
+	case pipeline.AssetTypeDatabricksQuery:
+		return []pipeline.MaterializationType{
+			pipeline.MaterializationTypeView,
+			pipeline.MaterializationTypeTable,
+			pipeline.MaterializationTypeMaterializedView,
+			pipeline.MaterializationTypeStreamingTable,
+		}
+	case pipeline.AssetTypeStarRocksQuery:
+		return []pipeline.MaterializationType{
+			pipeline.MaterializationTypeView,
+			pipeline.MaterializationTypeTable,
+			pipeline.MaterializationTypeMaterializedView,
+		}
+	default:
+		return []pipeline.MaterializationType{
+			pipeline.MaterializationTypeView,
+			pipeline.MaterializationTypeTable,
+		}
+	}
 }
 
 // supportsIncrementalPredicate reports whether the asset's materializer applies
@@ -1836,6 +1970,57 @@ func EnsureBigQueryTableOptionsAreValid(ctx context.Context, p *pipeline.Pipelin
 	}
 
 	if err := bigquery.ValidateTableOptions(asset); err != nil {
+		return []*Issue{ //nolint:nilerr
+			{
+				Task:        asset,
+				Description: err.Error(),
+			},
+		}, nil
+	}
+
+	return []*Issue{}, nil
+}
+
+func EnsureSnowflakeTableOptionsAreValid(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
+	if asset.Type != pipeline.AssetTypeSnowflakeQuery {
+		return []*Issue{}, nil
+	}
+
+	if err := snowflake.ValidateTableOptions(asset); err != nil {
+		return []*Issue{ //nolint:nilerr
+			{
+				Task:        asset,
+				Description: err.Error(),
+			},
+		}, nil
+	}
+
+	return []*Issue{}, nil
+}
+
+func EnsureDatabricksTableOptionsAreValid(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
+	if asset.Type != pipeline.AssetTypeDatabricksQuery {
+		return []*Issue{}, nil
+	}
+
+	if err := databricks.ValidateTableOptions(asset); err != nil {
+		return []*Issue{ //nolint:nilerr
+			{
+				Task:        asset,
+				Description: err.Error(),
+			},
+		}, nil
+	}
+
+	return []*Issue{}, nil
+}
+
+func EnsureStarRocksTableOptionsAreValid(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
+	if asset.Type != pipeline.AssetTypeStarRocksQuery {
+		return []*Issue{}, nil
+	}
+
+	if err := starrocks.ValidateTableOptions(asset); err != nil {
 		return []*Issue{ //nolint:nilerr
 			{
 				Task:        asset,

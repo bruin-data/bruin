@@ -23,9 +23,9 @@ import (
 // Keep this list explicit: adding a platform must also extend the contract suite.
 // Platform aliases (e.g. MotherDuck -> DuckDB) are tested by the mapping tests.
 var contractDialects = []string{
-	"athena", "bigquery", "clickhouse", "databricks", "doris", "duckdb",
+	"athena", "bigquery", "clickhouse", "databricks", "doris", "dremio", "duckdb",
 	"fabric", "mysql", "oracle", "postgres", "redshift", "snowflake",
-	"spark", "starrocks", "trino", "tsql",
+	"spark", "starrocks", "synapse", "trino", "tsql", "vertica",
 }
 
 // The engine's error location and ANSI highlighting are observable in Go errors.

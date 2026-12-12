@@ -139,6 +139,7 @@ Semantic query mode cannot be combined with `--query`.
 | `name` | Yes | Unique model name inside the repository. |
 | `label` | No | Human-readable display label. |
 | `description` | No | Longer model description. |
+| `domain` | No | Name of the business domain the model belongs to, as defined under `domains` in the [glossary](/getting-started/glossary). `bruin semantic validate` warns if the glossary doesn't define it. |
 | `source.table` | One of `table` or `query` | Table, view, or parenthesized SQL subquery used as the model source. |
 | `source.query` | One of `table` or `query` | SQL query compiled as `(query) AS <model_name>`. |
 | `source.connection` | No | Name of the Bruin connection that holds the source table. `bruin semantic validate`, `bruin semantic check`, and `bruin query --pipeline` use it when you don't pass `--connection`. |

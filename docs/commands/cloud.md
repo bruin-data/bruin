@@ -133,13 +133,38 @@ bruin cloud teams list
 +----+--------+----------------+
 ```
 
-See the team's roles (built-in and custom, with their permissions) and who has which. Both are read-only: create roles and change members in Team Settings. Both need **View team settings**; `members` also needs a personal API key, since it shows email addresses.
+See the team's roles (built-in and custom, with their permissions) and who has which. Both need **View team settings**; `members` also needs a personal API key, since it shows email addresses. Create roles in Team Settings.
 
 ```bash
 bruin cloud teams roles
 bruin cloud teams members
 bruin cloud teams roles --output json   # each role's full permission list
 ```
+
+`members` also shows the roles someone gets through groups, e.g. `Operator (Finance)`.
+
+Add people with `members add`, the same as Team Settings → Members → Add. It needs the same personal API key as `teams groups` below, and you can only give roles whose permissions you have yourself. People without a Bruin account get an email to set their password. It exits with an error if anyone wasn't added, or was added but not put into the groups.
+
+```bash
+bruin cloud teams members add --email alex@example.com --email sam@example.com --role viewer
+bruin cloud teams members add --email alex@example.com --role viewer --group-id 4 --expires-in-days 30
+```
+
+#### `teams groups`
+
+Manage the team's groups, the same as Team Settings → Groups. A group can carry a team role that everyone in it gets on top of their own role. Needs a personal API key with **Add, remove and change team members**: it comes with **Full access** (including at `bruin login`), or tick it under **Custom**. **Edit, no delete** doesn't include it.
+
+```bash
+bruin cloud teams groups list
+bruin cloud teams groups create --name Finance --member alex@example.com --member sam@example.com --role operator
+bruin cloud teams groups update --group-id 4 --name "Finance team"        # only what you pass changes
+bruin cloud teams groups update --group-id 4 --member alex@example.com    # replaces the member list
+bruin cloud teams groups update --group-id 4 --add-member sam@example.com --remove-member alex@example.com   # keeps everyone else
+bruin cloud teams groups update --group-id 4 --no-role                    # take the team role away
+bruin cloud teams groups delete --group-id 4
+```
+
+The same rules as the web app apply: a group can't have a role that manages members or tokens, and you can only give a group (or someone joining it) a role whose permissions you have yourself.
 
 > [!TIP]
 > If your token belongs to more than one team, set a default once with

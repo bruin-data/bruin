@@ -444,6 +444,8 @@ func transformUnnestToExplodeFull(expression *Expr, unnestUsingArraysZip bool) *
 					panic(&UnsupportedError{Msg: "CROSS JOIN UNNEST to LATERAL VIEW EXPLODE transformation requires an alias"})
 				}
 
+				outer := unnestJoinToLateralView(expression, join)
+
 				exprs := unnest.Expressions()
 				// unnestZipExprs changes the number of unnest.expressions, so record it here
 				hasMultiExpr := len(exprs) > 1
@@ -482,6 +484,7 @@ func transformUnnestToExplodeFull(expression *Expr, unnestUsingArraysZip bool) *
 						KLateral,
 						"this", New(udtfType(unnest, hasMultiExpr), "this", exprs[k]),
 						"view", true,
+						"outer", outer,
 						"alias", New(KTableAlias, "this", alias.This(), "columns", aliasCols),
 					))
 				}
@@ -490,6 +493,104 @@ func transformUnnestToExplodeFull(expression *Expr, unnestUsingArraysZip bool) *
 	}
 
 	return expression
+}
+
+// unnestJoinToLateralView checks that a join over UNNEST keeps its meaning as a LATERAL VIEW and
+// reports whether the view must be OUTER. LATERAL VIEW is a cross join, and LATERAL VIEW OUTER a
+// left join ON TRUE: it keeps the row, with NULLs, when the array is empty or NULL. An inner
+// join's condition moves to WHERE. Any other join cannot be written as a LATERAL VIEW and fails,
+// instead of silently losing its outer rows or its condition.
+func unnestJoinToLateralView(sel, join *Expr) bool {
+	side := pyUpper(join.Text("side"))
+	switch kind := pyUpper(join.Text("kind")); kind {
+	case "", "INNER", "CROSS", "OUTER":
+	default:
+		panic(&UnsupportedError{Msg: kind + " JOIN UNNEST cannot be transpiled to LATERAL VIEW EXPLODE"})
+	}
+
+	// NATURAL (and ASOF, POSITIONAL, ...) joins match on columns that no ON clause names.
+	if method := pyUpper(join.Text("method")); method != "" {
+		panic(&UnsupportedError{Msg: method + " JOIN UNNEST cannot be transpiled to LATERAL VIEW EXPLODE"})
+	}
+	// LATERAL VIEW applies after every join of the FROM clause. A later RIGHT or FULL join would
+	// then run before the unnest (and before a condition moved to WHERE), keeping rows it drops.
+	// A later join that uses the unnested values would refer to them before they exist, unless it
+	// is an UNNEST too: its LATERAL VIEW follows this one.
+	// Names are compared without case: most dialects fold unquoted names, and a false match
+	// only reports the join instead of reordering it.
+	tableName, columns := "", newStrSet()
+	if alias := join.This().ArgE("alias"); alias != nil {
+		tableName = pyLower(alias.Name())
+		for _, c := range alias.ArgL("columns") {
+			columns.Add(pyLower(c.Name()))
+		}
+		if len(columns) == 0 && tableName != "" {
+			columns.Add(tableName)
+		}
+	}
+	// A qualified name reaches the unnest through its alias or, for a column-only alias such as
+	// BigQuery's UNNEST(arr) AS x, through a struct field like x.id.
+	usesUnnest := func(col *Expr) bool {
+		if t := pyLower(col.TableName()); t != "" {
+			if tableName == "" {
+				return columns.Has(t)
+			}
+			// In t.x.id, t is the alias and x the unnested value; in t.b.id, t is a schema.
+			return t == tableName || (pyLower(col.Text("db")) == tableName && columns.Has(t))
+		}
+		return columns.Has(pyLower(col.Name()))
+	}
+	joins := sel.ArgL("joins")
+	for i := tfmListIndex(joins, join) + 1; i < len(joins); i++ {
+		if s := pyUpper(joins[i].Text("side")); s == "RIGHT" || s == "FULL" {
+			panic(&UnsupportedError{Msg: "JOIN UNNEST followed by a " + s + " JOIN cannot be transpiled to LATERAL VIEW EXPLODE"})
+		}
+		joined := joins[i].This()
+		if joined.IsA(KUnnest) || (joined.IsA(KLateral) && joined.This().IsA(KUnnest)) {
+			continue
+		}
+		// A derived table that is not LATERAL cannot see the unnest. Other nested queries, in a
+		// LATERAL join or in the join condition, may refer to it, also by an unqualified name.
+		used := false
+		for node := range joins[i].DFS(func(n *Expr) bool { return n.IsA(KQuery) }) {
+			switch {
+			case node == joined && node.IsA(KQuery):
+			case node.IsA(KQuery):
+				for col := range node.FindAll(KColumn) {
+					used = used || usesUnnest(col)
+				}
+			case node.IsA(KColumn):
+				used = used || usesUnnest(node)
+			}
+		}
+		if used {
+			panic(&UnsupportedError{Msg: "JOIN UNNEST used by a later join condition cannot be transpiled to LATERAL VIEW EXPLODE"})
+		}
+	}
+
+	on := join.ArgE("on")
+	onTrue := on == nil || (on.IsA(KBoolean) && on.ArgB("this"))
+	if len(join.ArgL("using")) > 0 {
+		onTrue = false
+	}
+
+	switch side {
+	case "":
+		if !onTrue {
+			if on == nil {
+				panic(&UnsupportedError{Msg: "JOIN UNNEST ... USING cannot be transpiled to LATERAL VIEW EXPLODE"})
+			}
+			tfmWhere(sel, []any{on}, true, false)
+		}
+		return false
+	case "LEFT":
+		if !onTrue {
+			panic(&UnsupportedError{Msg: "LEFT JOIN UNNEST with a join condition other than TRUE cannot be transpiled to LATERAL VIEW OUTER EXPLODE"})
+		}
+		return true
+	default:
+		panic(&UnsupportedError{Msg: side + " JOIN UNNEST cannot be transpiled to LATERAL VIEW EXPLODE"})
+	}
 }
 
 // transformExplodeProjectionToUnnest returns a transform that converts explode/posexplode

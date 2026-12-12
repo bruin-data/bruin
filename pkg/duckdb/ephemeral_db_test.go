@@ -704,7 +704,9 @@ func TestQueryStreamContextReleasesConnectionOnClose(t *testing.T) {
 
 func TestStreamWithSchemaReportsMidStreamReadError(t *testing.T) {
 	t.Parallel()
-	conn, err := NewEphemeralConnection(Config{Path: ":memory:"})
+	// One thread keeps the error deterministic: with several threads, DuckDB can report
+	// another worker's "INTERRUPT Error: Interrupted!" instead of the error('boom') that caused it.
+	conn, err := NewEphemeralConnection(Config{Path: ":memory:", Threads: 1})
 	require.NoError(t, err)
 	c := &Client{connection: conn}
 

@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"iter"
 	"os"
@@ -88,6 +89,11 @@ type vaultLister interface {
 	ListVaults(ctx context.Context) ([]vaultInfo, error)
 }
 
+// vaultCreator is the optional part of a vaultProvider that creates vaults.
+type vaultCreator interface {
+	CreateVault(ctx context.Context, name string) (vaultInfo, error)
+}
+
 type Vault struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
@@ -133,6 +139,51 @@ func (p vaultProviders) listVaults(ctx context.Context, scheme string) ([]Vault,
 		return vaults[i].ID < vaults[j].ID
 	})
 	return vaults, nil
+}
+
+// CreateVault creates a vault called name with one provider, such as "op", and returns it with its link prefix. Only
+// the user who creates it can open it until it is shared in the provider.
+func CreateVault(ctx context.Context, scheme, name string) (Vault, error) {
+	return defaultVaultProviders.createVault(ctx, scheme, name)
+}
+
+func (p vaultProviders) createVault(ctx context.Context, scheme, name string) (Vault, error) {
+	name = strings.TrimSpace(name)
+	switch {
+	case name == "":
+		return Vault{}, errors.New("give the vault a name")
+	case strings.Contains(name, "/"), strings.HasPrefix(name, "-"):
+		// Links name the vault, and such a name can't be part of one.
+		return Vault{}, fmt.Errorf("'%s' can't be used in a link: a vault name can't contain '/' or start with '-'", name)
+	}
+	provider, err := p.provider(scheme)
+	if err != nil {
+		return Vault{}, err
+	}
+	creator, ok := provider.(vaultCreator)
+	if !ok {
+		return Vault{}, fmt.Errorf("vaults can't be created for %s:// yet", scheme)
+	}
+
+	// Links name the vault, so a second vault with the same name would make them ambiguous.
+	existing, err := p.listVaults(ctx, scheme)
+	if err != nil {
+		return Vault{}, err
+	}
+	for _, vault := range existing {
+		if strings.EqualFold(vault.Name, name) {
+			return Vault{}, fmt.Errorf("a vault called '%s' already exists; link connections to it with %s", vault.Name, vault.URI)
+		}
+	}
+
+	created, err := creator.CreateVault(ctx, name)
+	if err != nil {
+		return Vault{}, err
+	}
+	if created.Name == "" {
+		created.Name = name
+	}
+	return Vault{ID: created.ID, Name: created.Name, URI: scheme + "://" + created.Name}, nil
 }
 
 // cachingFetcher fetches each item once per process; failures are not cached so a later load can retry.
@@ -433,11 +484,8 @@ func fillFromExternalVault(ctx context.Context, target reflect.Value, ref extern
 		if field, ok := yamlFieldValue(target.Elem(), key); ok && !field.IsZero() {
 			return nil, fmt.Errorf("%s: '%s' is set both in the config file and in %s, remove it from one of them", ref.where(), key, ref.ref.uri)
 		}
-		if usesThisMachine(ref.connType, key) {
-			return nil, fmt.Errorf("%s: '%s' can't be read from %s because it makes Bruin use a file, folder or login on this machine; keep it in the config file", ref.where(), key, ref.ref.uri)
-		}
-		if securitySettings[key] {
-			return nil, fmt.Errorf("%s: '%s' can't be read from %s because it controls how the connection is secured; keep it in the config file", ref.where(), key, ref.ref.uri)
+		if isLocalPath(ref.connType, key) {
+			return nil, fmt.Errorf("%s: '%s' can't be read from %s because it is a path on this machine; keep it in the config file", ref.where(), key, ref.ref.uri)
 		}
 
 		fieldType, _ := yamlFieldType(structType, key)
@@ -454,50 +502,30 @@ func fillFromExternalVault(ctx context.Context, target reflect.Value, ref extern
 	return settings, nil
 }
 
-// machineSettings make Bruin use something on this machine: a file it opens or uploads, a folder it writes to,
-// or the user's own cloud login. Whoever edits a vault item must not be able to pick those, so they stay in the
-// config file.
-var machineSettings = map[string]bool{
-	"service_account_file":                true,
-	"private_key_path":                    true,
-	"key_path":                            true,
-	"cert_path":                           true,
-	"ssl_ca_path":                         true,
-	"ssl_cert_path":                       true,
-	"ssl_key_path":                        true,
-	"ca_bundle":                           true,
-	"trace_file":                          true,
-	"wallet":                              true,
-	"temp_directory":                      true,
-	"table_location":                      true,
-	"table_path":                          true,
-	"profile":                             true,
-	"use_application_default_credentials": true,
-	"use_azure_default_credential":        true,
-}
-
-// securitySettings turn encryption or certificate checks on or off. A file that leaves one empty or false must
-// not let the vault item weaken the connection, so they stay in the config file.
-var securitySettings = map[string]bool{
-	"ssl":             true,
-	"use_ssl":         true,
-	"rest_use_ssl":    true,
-	"ssl_mode":        true,
-	"ssl_verify":      true,
-	"disable_ssl":     true,
-	"tls":             true,
-	"tlsmode":         true,
-	"grpc_tls":        true,
-	"tls_skip_verify": true,
-	"verify_certs":    true,
-	"secure":          true,
+// localPathSettings are paths on this machine: files Bruin opens or uploads and folders it writes to. An item can
+// set anything about the connection, but not make Bruin read or write files on the machine that reads it, and a path
+// wouldn't exist on another machine anyway; key files travel as attachments instead.
+var localPathSettings = map[string]bool{
+	"service_account_file": true,
+	"private_key_path":     true,
+	"key_path":             true,
+	"cert_path":            true,
+	"ssl_ca_path":          true,
+	"ssl_cert_path":        true,
+	"ssl_key_path":         true,
+	"ca_bundle":            true,
+	"trace_file":           true,
+	"wallet":               true,
+	"temp_directory":       true,
+	"table_location":       true,
+	"table_path":           true,
 }
 
 // localPathConnections are the connection types whose "path" is a local file; for others it is remote.
 var localPathConnections = map[string]bool{"duckdb": true, "sqlite": true, "csv": true}
 
-func usesThisMachine(connType, key string) bool {
-	return machineSettings[key] || (key == "path" && localPathConnections[connType])
+func isLocalPath(connType, key string) bool {
+	return localPathSettings[key] || (key == "path" && localPathConnections[connType])
 }
 
 // labelAliases maps labels of 1Password's built-in item types to Bruin setting names.
@@ -523,7 +551,7 @@ func vaultItemSettings(structType reflect.Type, fields map[string]string) (map[s
 			continue
 		}
 		if previous, ok := matchedLabel[key]; ok {
-			return nil, fmt.Errorf("the fields '%s' and '%s' both set '%s', keep only one of them", previous, label, key)
+			return nil, fmt.Errorf("%s and %s both set '%s', keep only one of them", describeLabel(previous), describeLabel(label), key)
 		}
 		matchedLabel[key] = label
 		settings[key] = fields[label]
@@ -531,9 +559,15 @@ func vaultItemSettings(structType reflect.Type, fields map[string]string) (map[s
 	return settings, nil
 }
 
+func normalizeLabel(label string) string {
+	return strings.NewReplacer(" ", "_", "-", "_").Replace(strings.ToLower(strings.TrimSpace(label)))
+}
+
 func settingKeyForLabel(structType reflect.Type, label string) string {
-	key := strings.NewReplacer(" ", "_", "-", "_").Replace(strings.ToLower(strings.TrimSpace(label)))
-	if alias, ok := labelAliases[key]; ok {
+	key := normalizeLabel(label)
+	if file, isAttachment := strings.CutPrefix(label, attachmentPrefix); isAttachment {
+		key = attachmentSetting(structType, file)
+	} else if alias, ok := labelAliases[key]; ok {
 		if _, isSetting := yamlFieldType(structType, key); !isSetting {
 			key = alias
 		}
@@ -544,6 +578,77 @@ func settingKeyForLabel(structType reflect.Type, label string) string {
 		return ""
 	}
 	return key
+}
+
+// attachmentPrefix marks, among an item's fields, the contents of the attachment that the field after it names.
+const attachmentPrefix = "attachment:"
+
+func describeLabel(label string) string {
+	if field, ok := strings.CutPrefix(label, attachmentPrefix); ok {
+		return fmt.Sprintf("the file named by '%s'", field)
+	}
+	return fmt.Sprintf("the field '%s'", label)
+}
+
+// attachmentSetting is the setting of structType that a key file named by field sets: the setting for the key's
+// contents, such as service_account_json for service_account_file. Where the type has none, it is field's own setting,
+// which then is refused like any path.
+func attachmentSetting(structType reflect.Type, field string) string {
+	key := normalizeLabel(field)
+	if contents := keyContentsSetting(structType, key); contents != "" {
+		return contents
+	}
+	return key
+}
+
+// keyContentsSetting is the setting of structType that holds the contents of the key file whose path key names, such
+// as service_account_json for service_account_file, or "" when key isn't such a path for that type.
+func keyContentsSetting(structType reflect.Type, key string) string {
+	base, isFile := strings.CutSuffix(key, "_file")
+	if !isFile {
+		base, isFile = strings.CutSuffix(key, "_path")
+	}
+	if !isFile {
+		return ""
+	}
+	if _, ok := yamlFieldType(structType, key); !ok {
+		return ""
+	}
+	for _, contents := range []string{base + "_json", base} {
+		if _, ok := yamlFieldType(structType, contents); ok {
+			return contents
+		}
+	}
+	return ""
+}
+
+// isKeyFileSetting reports whether key names a key file in some connection type that also has a setting for the key's
+// contents, so a field with that label may name one of the item's attachments.
+func isKeyFileSetting(key string) bool {
+	return keyFileSettings()[key]
+}
+
+var keyFileSettings = sync.OnceValue(func() map[string]bool {
+	keys := map[string]bool{}
+	connections := reflect.TypeOf(Connections{})
+	for i := range connections.NumField() {
+		if list := connections.Field(i).Type; list.Kind() == reflect.Slice {
+			addKeyFileSettings(keys, list.Elem(), list.Elem())
+		}
+	}
+	return keys
+})
+
+func addKeyFileSettings(keys map[string]bool, conn, part reflect.Type) {
+	for i := range part.NumField() {
+		field := part.Field(i)
+		key, inline := yamlTagName(field)
+		if inline && field.Type.Kind() == reflect.Struct {
+			addKeyFileSettings(keys, conn, field.Type)
+		} else if keyContentsSetting(conn, key) != "" {
+			keys[key] = true
+		}
+	}
 }
 
 func connectionsFieldByYAMLKey(connections reflect.Value, key string) (reflect.Value, bool) {

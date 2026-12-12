@@ -423,13 +423,21 @@ func (g *Generator) havingmaxSQL(expression *Expr) string {
 
 // intdivSQL renders integer division as CAST(a / b AS INT).
 func (g *Generator) intdivSQL(expression *Expr) string {
-	return g.sql(
-		New(
-			KCast,
-			"this", New(KDiv, "this", expression.This(), "expression", expression.Expression()),
-			"to", New(KDataType, "this", DT_INT),
-		),
-	)
+	return g.truncatedDivSQL(expression.This(), expression.Expression())
+}
+
+// truncatedDivSQL writes integer division as a cast of the quotient, which is truncated first
+// where the cast would round it: CAST(7 / 2 AS BIGINT) is 4 in Snowflake.
+func (g *Generator) truncatedDivSQL(this, divisor *Expr) string {
+	// A quotient on the left is written on its own: binary() would flatten it into this one.
+	if this.IsA(KDiv) {
+		this = New(KParen, "this", this)
+	}
+	div := New(KDiv, "this", this, "expression", divisor)
+	if g.s.CAST_TO_INT_ROUNDS {
+		div = New(KTrunc, "this", div)
+	}
+	return g.sql(New(KCast, "this", div, "to", New(KDataType, "this", DT_BIGINT)))
 }
 
 // baseDpipeSQL renders || concatenation, or CONCAT over text casts for safe concatenation in
@@ -459,12 +467,44 @@ func (g *Generator) divSQL(expression *Expr) string {
 			l.Replace(genDCast(l.Copy(), DT_DOUBLE, nil))
 		}
 	} else if !g.d.S.TYPED_DIVISION && expression.ArgB("typed") {
-		if genDIsTypeSet(l, DataType_INTEGER_TYPES) && genDIsTypeSet(r, DataType_INTEGER_TYPES) {
-			return g.sql(genDCast(genDBinop(KDiv, l, r), DT_BIGINT, nil))
+		if divIsInt(l) && divIsInt(r) {
+			// Native integer division depends on the target's operand types, which may differ
+			// from the source's (FLOOR(int) is DOUBLE in DuckDB), unless the operands are integer
+			// literals, casts or integer quotients.
+			if divIsNativeInt(l) && divIsNativeInt(r) && (expression.ArgB("safe") || !g.s.SAFE_INT_DIVISION) {
+				return g.sql(New(KIntDiv, "this", l, "expression", r))
+			}
+			return g.truncatedDivSQL(l, r)
 		}
 	}
 
 	return g.binary(expression, "/")
+}
+
+func divUnparen(e *Expr) *Expr {
+	for e.IsA(KParen) {
+		e = e.This()
+	}
+	return e
+}
+
+// divIsIntQuotient reports whether e divides integers as integers, like Postgres's 7 / 2.
+func divIsIntQuotient(e *Expr) bool {
+	e = divUnparen(e)
+	return e.IsA(KIntDiv) || (e.IsA(KDiv) && e.ArgB("typed") && divIsInt(e.Left()) && divIsInt(e.Right()))
+}
+
+// divIsInt reports whether e is an integer operand of division: an integer literal (also in
+// parentheses), an expression typed as an integer, or an integer quotient.
+func divIsInt(e *Expr) bool {
+	e = divUnparen(e)
+	return e.IsInt() || genDIsTypeSet(e, DataType_INTEGER_TYPES) || divIsIntQuotient(e)
+}
+
+// divIsNativeInt reports whether e is an integer in the target too, whatever its types.
+func divIsNativeInt(e *Expr) bool {
+	e = divUnparen(e)
+	return e.IsInt() || e.IsA(KCast) || divIsIntQuotient(e)
 }
 
 // safedivideSQL renders safe division as IF(d <> 0, n / d, NULL).
@@ -734,8 +774,59 @@ func (g *Generator) baseFormatTime(expression *Expr, inverseTimeMapping map[stri
 		// formatTime builds a trie from the mapping when given nil.
 		tr = nil
 	}
-	s, _ := formatTime(g.sqlKey(expression, "format"), mapping, tr)
+	format := g.sqlKey(expression, "format")
+	for _, token := range fractionTokens {
+		if translated, ok := fractionTokenFallback(format, token, mapping); !ok {
+			// The target has no format for this precision here: show microseconds instead.
+			g.unsupported(fmt.Sprintf("%s has no format for %s fractional digits; using microseconds", g.d.ClassName, strings.TrimPrefix(token, "%f_")))
+			format = translated
+		}
+	}
+	s, _ := formatTime(format, mapping, tr)
 	return s
+}
+
+// fractionTokens are the internal format tokens for fractional seconds of a set precision; "%f"
+// is microseconds.
+var fractionTokens = []string{"%f_zero", "%f_one", "%f_two", "%f_three", "%f_four", "%f_five", "%f_seven", "%f_eight", "%f_nine"}
+
+// fractionTokenFallback replaces each occurrence of token in format that no key of mapping
+// covers with "%f". ok is false when it replaced any.
+func fractionTokenFallback(format, token string, mapping map[string]string) (string, bool) {
+	var b strings.Builder
+	ok := true
+	for rest, pos := format, 0; ; {
+		i := strings.Index(rest, token)
+		if i < 0 {
+			b.WriteString(rest)
+			break
+		}
+		at := pos + i
+		b.WriteString(rest[:i])
+		if fractionTokenCovered(format, at, token, mapping) {
+			b.WriteString(token)
+		} else {
+			b.WriteString("%f")
+			ok = false
+		}
+		rest, pos = rest[i+len(token):], at+len(token)
+	}
+	return b.String(), ok
+}
+
+// fractionTokenCovered reports whether a key of mapping matches format around the token at at.
+func fractionTokenCovered(format string, at int, token string, mapping map[string]string) bool {
+	for k := range mapping {
+		o := strings.Index(k, token)
+		if o < 0 {
+			continue
+		}
+		start := at - o
+		if start >= 0 && start+len(k) <= len(format) && format[start:start+len(k)] == k {
+			return true
+		}
+	}
+	return false
 }
 
 // genDUnsupportedArgs reports each set argument of args as unsupported for the target dialect.
