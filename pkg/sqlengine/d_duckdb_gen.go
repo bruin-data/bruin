@@ -28,6 +28,35 @@ func duckdbCustomizeGenerator(d *Dialect) {
 
 	T := G.TRANSFORMS
 	T[KAnyValue] = duckdbAnyvalueSQL
+	T[KAnonymous] = func(g *Generator, e *Expr) string {
+		if e.MetaGet("set_returning_matches") != true {
+			return g.anonymousSQL(e)
+		}
+		// DuckDB's namesake returns a boolean. Expand matches instead, so a
+		// miss (including NULL input) produces no row rather than a false row.
+		args := e.Expressions()
+		parent := e.Parent()
+		if parent.IsA(KAlias) {
+			parent = parent.Parent()
+		}
+		global := len(args) == 3 && args[2].IsString() && args[2].ThisS() == "g"
+		if !parent.IsA(KSelect) || (len(args) != 2 && !global) || !args[1].IsString() {
+			panic(&UnsupportedError{Msg: "DuckDB requires a projected regexp_matches with a literal pattern and optional 'g' flag"})
+		}
+		re, err := regexp.Compile(args[1].ThisS())
+		if err != nil || re.NumSubexp() > 1 || strings.ContainsAny(args[1].ThisS(), "?|{*") {
+			panic(&UnsupportedError{Msg: "DuckDB cannot preserve this regexp_matches capture pattern"})
+		}
+		matches := g.fn("REGEXP_EXTRACT_ALL", args[0], args[1], LiteralInt(re.NumSubexp()), LiteralString("s"))
+		if !global {
+			matches = g.fn("LIST_SLICE", matches, LiteralInt(1), LiteralInt(1))
+		}
+		// Wrap before unnesting: shorter projections are padded with NULL, not [NULL].
+		x := ToIdentifier("x", nil)
+		array := New(KArray, "expressions", []*Expr{x.Copy()})
+		wrap := New(KLambda, "this", array, "expressions", []*Expr{x})
+		return g.fn("UNNEST", g.fn("LIST_TRANSFORM", matches, wrap))
+	}
 	T[KApproxDistinct] = approxCountDistinctSQL
 	T[KBoolnot] = duckdbBoolnotSQL
 	T[KBooland] = duckdbBoolandSQL
@@ -69,6 +98,28 @@ func duckdbCustomizeGenerator(d *Dialect) {
 	T[KBitwiseOr] = func(g *Generator, e *Expr) string { return duckdbBitwiseOp(g, e, "|") }
 	T[KBitwiseOrAgg] = duckdbBitwiseAggSQL
 	T[KBitwiseRightShift] = duckdbBitshiftSQL
+	T[KCast] = func(g *Generator, e *Expr) string {
+		if genDIsType(e, DT_TEXT, DT_VARCHAR) {
+			// PostgreSQL drops fixed-width padding on conversion back to text.
+			if src := e.This().Unnest(); genDIsType(src, DT_CHAR) && src.MetaGet("bounded_text") == true {
+				text := g.fn("RTRIM", src, LiteralString(" "))
+				if e.MetaGet("bounded_text") == true {
+					return g.fn("LEFT", text, e.ArgE("to").Expressions()[0].This())
+				}
+				return text
+			}
+		}
+		if e.MetaGet("bounded_text") != true {
+			return g.castSQL(e, "")
+		}
+		// DuckDB ignores TEXT(n). RPAD also truncates overlong strings.
+		width := e.ArgE("to").Expressions()[0].This()
+		text := g.fn("CAST", g.sql(e.This())+" AS TEXT")
+		if genDIsType(e, DT_CHAR) {
+			return g.fn("RPAD", text, width, LiteralString(" "))
+		}
+		return g.fn("LEFT", text, width)
+	}
 	T[KBitwiseXorAgg] = duckdbBitwiseAggSQL
 	T[KCommentColumnConstraint] = noCommentColumnConstraintSQL
 	T[KCorr] = func(g *Generator, e *Expr) string { return duckdbCorrSQL(g, e) }
@@ -225,6 +276,22 @@ func duckdbCustomizeGenerator(d *Dialect) {
 		return g.fn("EPOCH", CastExpr(e.This(), DT_TIMESTAMP, true, nil))
 	}
 	T[KTimeToStr] = func(g *Generator, e *Expr) string {
+		if zone := e.ArgE("zone"); zone != nil && e.MetaGet("clickhouse_timezone") == true {
+			format := strings.ReplaceAll(e.Text("format"), "%%", "")
+			if strings.Contains(format, "%z") || strings.Contains(format, "%Z") {
+				g.unsupported("DuckDB cannot retain the zone offset after converting to local time")
+			}
+			value := e.This().Unnest()
+			now := value.IsA(KCurrentTimestamp) || value.IsA(KAnonymous) && strings.EqualFold(value.Name(), "now")
+			var instant string
+			if now || genDIsType(value, DT_TIMESTAMPTZ) {
+				instant = g.sql(value)
+			} else {
+				g.unsupported("ClickHouse source time zone is unknown; assuming UTC for formatDateTime")
+				instant = g.fn("TIMEZONE", LiteralString("UTC"), CastExpr(e.This(), DT_TIMESTAMP, true, nil))
+			}
+			return g.fn("STRFTIME", g.fn("TIMEZONE", zone, instant), duckdbOptStr(g.formatTime(e, nil, nil)))
+		}
 		return g.fn("STRFTIME", e.Arg("this"), duckdbOptStr(g.formatTime(e, nil, nil)))
 	}
 	T[KToBoolean] = duckdbToBooleanSQL
@@ -371,6 +438,15 @@ func duckdbCustomizeGenerator(d *Dialect) {
 	M[KTimestampLtzFromParts] = duckdbTimestampltzfrompartsSQL
 	M[KTimestampTzFromParts] = duckdbTimestamptzfrompartsSQL
 	M[KCountIf] = duckdbCountifSQL
+	M[KLike] = func(g *Generator, e *Expr) string {
+		if e.MetaGet("implicit_backslash_escape") == true {
+			like := e.Copy()
+			delete(like.Meta(), "implicit_backslash_escape")
+			return g.sql(New(KEscape, "this", like, "expression", LiteralString(`\`)))
+		}
+		return g.likeSQL(e, nil)
+	}
+	M[KILike] = M[KLike]
 	M[KLength] = duckdbLengthSQL
 	M[KBitLength] = duckdbBitlengthSQL
 	M[KCollation] = func(g *Generator, e *Expr) string {
@@ -484,11 +560,40 @@ func duckdbCustomizeGenerator(d *Dialect) {
 		return ""
 	}
 	H.aliasesSQL = duckdbAliasesSQL
+	H.selectSQL = func(g *Generator, e *Expr) string {
+		// DuckDB folds even quoted names. Quoting harder cannot preserve the
+		// binding of an outer reference to the second of two such columns.
+		items := e.Expressions()
+		for _, item := range items {
+			if item.MetaGet("case_sensitive_output") != true {
+				continue
+			}
+			seen := make(map[string]string, len(items))
+			for _, projection := range items {
+				id := postgresOutputIdentifier(projection)
+				if id == nil {
+					continue
+				}
+				name := id.Name()
+				folded := strings.ToLower(name)
+				if projection.MetaGet("case_sensitive_output") != true {
+					name = folded
+				}
+				if prev, ok := seen[folded]; ok && prev != name {
+					panic(&UnsupportedError{Msg: fmt.Sprintf("DuckDB cannot distinguish PostgreSQL columns %q and %q", prev, name)})
+				}
+				seen[folded] = name
+			}
+			break
+		}
+		return g.baseSelectSQL(e)
+	}
 	H.hexstringSQL = func(g *Generator, e *Expr, _ string) string {
 		// UNHEX('FF') correctly produces blob \xFF in DuckDB
 		return g.baseHexstringSQL(e, "UNHEX")
 	}
 	H.trimSQL = duckdbTrimSQL
+	H.castSQL = duckdbCastSQL
 	H.trycastSQL = duckdbTrycastSQL
 	H.bitwisenotSQL = duckdbBitwisenotSQL
 	H.notSQL = duckdbNotSQL
@@ -1485,6 +1590,10 @@ func duckdbWithingroupSQL(g *Generator, e *Expr) string {
 // dispatched on TYPEOF: byte length for BLOBs, LENGTH otherwise.
 func duckdbLengthSQL(g *Generator, e *Expr) string {
 	arg := e.This()
+	bytes := e.MetaGet("counts_string_bytes") == true
+	if bytes && arg.IsString() {
+		return g.fn("STRLEN", arg)
+	}
 
 	// Dialects like BQ and Snowflake also accept binary values as args, so
 	// DDB will attempt to infer the type or resort to case/when resolution
@@ -1494,6 +1603,17 @@ func duckdbLengthSQL(g *Generator, e *Expr) string {
 
 	if arg.Type() == nil {
 		arg = annotateTypes(arg, g.d)
+	}
+
+	if bytes {
+		switch {
+		case arg.IsA(KArray, KArrayConcat) || genDIsType(arg, DT_ARRAY):
+			return g.fn("LENGTH", arg)
+		case arg.IsA(KMD5Digest) || genDIsType(arg, DT_BINARY, DT_VARBINARY):
+			return g.fn("OCTET_LENGTH", arg)
+		default:
+			return g.fn("STRLEN", arg)
+		}
 	}
 
 	if duckdbIsType(arg, DataType_TEXT_TYPES.Items()...) {

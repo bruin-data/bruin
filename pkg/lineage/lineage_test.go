@@ -1,9 +1,11 @@
 package lineage
 
 import (
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
@@ -54,6 +56,21 @@ func TestColumnLineageKeepsPartialResults(t *testing.T) {
 	require.Contains(t, issues.Issues[0].Description, "Incomplete lineage for b")
 	require.Len(t, asset.Columns, 1)
 	require.Equal(t, "a", asset.Columns[0].Name)
+}
+
+func TestColumnLineageSkipsUnverifiedResults(t *testing.T) {
+	t.Parallel()
+	source := &pipeline.Asset{Name: "t", Columns: []pipeline.Column{{Name: "id", Type: "INT"}}}
+	asset := &pipeline.Asset{
+		Name: "result", Type: pipeline.AssetTypeBigqueryQuery,
+		Upstreams:      []pipeline.Upstream{{Type: "asset", Value: "t"}},
+		ExecutableFile: pipeline.ExecutableFile{Content: "SELECT typo FROM t"},
+	}
+	pipe := &pipeline.Pipeline{Assets: []*pipeline.Asset{source, asset}}
+	issues := NewLineageExtractor(SQLParser).ColumnLineage(pipe, asset, map[string]bool{"t": true})
+	require.Len(t, issues.Issues, 1)
+	require.Contains(t, issues.Issues[0].Description, "unverified")
+	require.Empty(t, asset.Columns)
 }
 
 func TestColumnLineageRepositoryTemplates(t *testing.T) {
@@ -1037,12 +1054,53 @@ func assertColumns(t *testing.T, got, want []pipeline.Column) {
 	}
 }
 
+func TestMergeColumnsAfterAppend(t *testing.T) {
+	t.Parallel()
+	source := &pipeline.Asset{Name: "src", Columns: []pipeline.Column{{Name: "ID", Type: "INT", PrimaryKey: true, Default: "42"}}}
+	pl := &pipeline.Pipeline{Assets: []*pipeline.Asset{source}}
+	require.Same(t, source, pl.GetAssetByName("src"))
+	asset := &pipeline.Asset{Columns: []pipeline.Column{{Name: "Key"}, {Name: "KEY", Type: "TEXT"}}}
+	result := &sqlparser.Lineage{Columns: []sqlparser.ColumnLineage{
+		{Name: "New", Type: "UNKNOWN"},
+		{Name: "key", Upstream: []sqlparser.UpstreamColumn{{Table: "src", Column: "id"}}},
+		{Name: "NEW", Upstream: []sqlparser.UpstreamColumn{{Table: "src", Column: "ID"}}},
+	}}
+	require.NoError(t, NewLineageExtractor(SQLParser).processLineageColumns(pl, asset, result))
+	require.Len(t, asset.Columns, 3)
+	require.Equal(t, "Key", asset.Columns[0].Name)
+	require.Equal(t, "INT", asset.Columns[0].Type)
+	require.Equal(t, "TEXT", asset.Columns[1].Type)
+	require.Equal(t, "New", asset.Columns[2].Name)
+	require.Equal(t, "INT", asset.Columns[2].Type)
+	require.False(t, asset.Columns[2].PrimaryKey)
+	require.Empty(t, asset.Columns[2].Default)
+	require.Equal(t, pipeline.Column{Name: "ID", Type: "INT", PrimaryKey: true, Default: "42"}, source.Columns[0])
+}
+
+func BenchmarkMergeLineageColumns(b *testing.B) {
+	extractor := NewLineageExtractor(SQLParser)
+	pl := &pipeline.Pipeline{}
+	for _, width := range []int{1000, 4000} {
+		b.Run(strconv.Itoa(width), func(b *testing.B) {
+			result := &sqlparser.Lineage{}
+			for i := range width {
+				result.Columns = append(result.Columns, sqlparser.ColumnLineage{Name: fmt.Sprintf("c%d", i), Type: "INT"})
+			}
+			for b.Loop() {
+				asset := &pipeline.Asset{}
+				if err := extractor.processLineageColumns(pl, asset, result); err != nil || len(asset.Columns) != width {
+					b.Fatalf("merged %d columns: %v", len(asset.Columns), err)
+				}
+			}
+		})
+	}
+}
+
 func TestAddColumnToAsset(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name          string
 		asset         *pipeline.Asset
-		colName       string
 		upstreamAsset *pipeline.Asset
 		upstreamCol   *pipeline.Column
 		after         *pipeline.Asset
@@ -1060,7 +1118,6 @@ func TestAddColumnToAsset(t *testing.T) {
 					{Name: "id", Type: "integer", Description: "Just a number"},
 				},
 			},
-			colName: "id",
 			upstreamCol: &pipeline.Column{
 				Name:        "id",
 				Type:        "integer",
@@ -1108,7 +1165,6 @@ func TestAddColumnToAsset(t *testing.T) {
 					{Name: "id", Type: "integer"},
 				},
 			},
-			colName: "id",
 			upstreamCol: &pipeline.Column{
 				Name:        "id",
 				Type:        "integer",
@@ -1146,7 +1202,6 @@ func TestAddColumnToAsset(t *testing.T) {
 					{Name: "id", Type: "integer", Description: "Just a number"},
 				},
 			},
-			colName: "id",
 			upstreamCol: &pipeline.Column{
 				Name:        "id",
 				Type:        "bigint",
@@ -1173,7 +1228,6 @@ func TestAddColumnToAsset(t *testing.T) {
 				},
 				Columns: []pipeline.Column{},
 			},
-			colName: "new_col",
 			upstreamCol: &pipeline.Column{
 				Name:        "new_col",
 				Type:        "string",
@@ -1198,11 +1252,10 @@ func TestAddColumnToAsset(t *testing.T) {
 			},
 		},
 	}
-	lineage := NewLineageExtractor(SQLParser)
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			err := lineage.addColumnToAsset(test.asset, test.colName, test.upstreamCol)
+			err := indexColumns(test.asset).add(test.upstreamCol)
 			if err != nil {
 				t.Errorf("error adding column to asset: %v", err)
 			}
@@ -1353,23 +1406,17 @@ func TestHandleExistingOrNewColumn(t *testing.T) {
 		},
 	}
 
-	lineage := NewLineageExtractor(SQLParser)
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			err := lineage.handleExistingOrNewColumn(tt.asset, tt.upstreamCol, tt.existingCol)
-			if (err != nil) != (tt.wantErr != nil) {
-				t.Errorf("handleExistingOrNewColumn() error = %v, wantErr %v", err, tt.wantErr)
-				return
-			}
-
-			assert.EqualExportedValues(t, tt.want, tt.existingCol)
+			require.Equal(t, tt.existingCol, &tt.asset.Columns[0])
+			require.Equal(t, tt.wantErr, indexColumns(tt.asset).add(tt.upstreamCol))
+			assert.EqualExportedValues(t, tt.want, &tt.asset.Columns[0])
 
 			for _, wantUpstream := range tt.want.Upstreams {
 				found := false
-				for _, gotUpstream := range tt.existingCol.Upstreams {
+				for _, gotUpstream := range tt.asset.Columns[0].Upstreams {
 					if gotUpstream.Column == wantUpstream.Column && gotUpstream.Table == wantUpstream.Table {
 						found = true
 						break
@@ -1684,8 +1731,11 @@ func TestUpdateExistingColumn_TypeDetail(t *testing.T) {
 	})
 }
 
-func TestUpdateAssetColumn(t *testing.T) {
+func TestColumnIndexLookup(t *testing.T) {
 	t.Parallel()
+	asset := &pipeline.Asset{Columns: []pipeline.Column{{Name: "Σ"}, {Name: "İ"}}}
+	require.Same(t, &asset.Columns[0], indexColumns(asset).lookup("ς"))
+	require.Nil(t, indexColumns(asset).lookup("i"))
 
 	tests := []struct {
 		name     string
@@ -1747,12 +1797,13 @@ func TestUpdateAssetColumn(t *testing.T) {
 		},
 	}
 
-	lineage := NewLineageExtractor(SQLParser)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			lineage.updateAssetColumn(tt.asset, tt.newCol)
+			if col := indexColumns(tt.asset).lookup(tt.newCol.Name); col != nil {
+				*col = *tt.newCol
+			}
 
 			if len(tt.asset.Columns) != len(tt.expected) {
 				t.Errorf("got %d columns, want %d", len(tt.asset.Columns), len(tt.expected))

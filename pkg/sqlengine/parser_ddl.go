@@ -29,7 +29,6 @@ func (p *Parser) parsePartitionedByBucketOrTruncate() *Expr {
 }
 
 func (p *Parser) parseCommand() *Expr {
-	p.warnUnsupported()
 	comments := p.prevComments
 	this := upperText(p.prev)
 	return p.expressionC(New(KCommand, "this", this, "expression", p.parseString()), comments)
@@ -559,6 +558,10 @@ func (p *Parser) baseParseCreate() *Expr {
 			}
 		} else {
 			expression = p.parseDdlSelect()
+			// BigQuery AS requires a query. A bare source table belongs after LIKE or CLONE.
+			if expression == nil && hasAlias && createTokenType == TK_TABLE && p.d.Name == "bigquery" {
+				p.raiseError("Expected a query after CREATE TABLE AS", nil)
+			}
 
 			// Some dialects also support using a table as an alias instead of a SELECT.
 			// Here we fallback to this as an alternative.

@@ -7,6 +7,13 @@ import (
 	"github.com/bruin-data/bruin/pkg/sqlengine"
 )
 
+// Re-parsing cannot detect clauses the generator dropped. Treat its warnings as
+// errors before returning SQL that Bruin will execute.
+func rewriteOptions() *sqlengine.GenerateOptions {
+	raise := sqlengine.ErrorLevelRaise
+	return &sqlengine.GenerateOptions{UnsupportedLevel: &raise}
+}
+
 // attrErr is the error for calling a query builder (limit, with_, ...) on a node that is not a
 // query. The message keeps its historical wording ("'<kind>' object has no attribute '<attr>'").
 func attrErr(e *sqlengine.Expr, attr string) error {
@@ -80,6 +87,9 @@ func replaceTableReferences(query, dialectName string, mappingAny any) (any, err
 			return nil, &pyError{"'NoneType' object has no attribute 'find_all'"}
 		}
 		for tableNode := range pq.FindAll(sqlengine.KTable) {
+			if isInArrayColumn(tableNode) {
+				continue
+			}
 			if mappingIsNil {
 				return nil, &pyError{"'NoneType' object has no attribute 'items'"}
 			}
@@ -113,7 +123,7 @@ func replaceTableReferences(query, dialectName string, mappingAny any) (any, err
 				} else if dst.schema == nil {
 					tableNode.Set("catalog", nil)
 				}
-				if tableNode.Alias() == "" && *src.table != *dst.table {
+				if tableNode.Alias() == "" && *src.table != *dst.table && !tableNode.Parent().IsA(sqlengine.KIn) {
 					tableNode.Set("alias", *src.table)
 				}
 			}
@@ -156,7 +166,7 @@ func replaceTableReferences(query, dialectName string, mappingAny any) (any, err
 
 	outs := make([]string, 0, len(parsed))
 	for _, pq := range parsed {
-		s, err := d.GenerateOwned(pq, nil)
+		s, err := d.GenerateOwned(pq, rewriteOptions())
 		if err != nil {
 			return nil, err
 		}
@@ -235,7 +245,7 @@ func addLimit(query string, limit int, dialectName string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	out, err := d.GenerateOwned(limited, nil)
+	out, err := d.GenerateOwned(limited, rewriteOptions())
 	if err != nil {
 		return nil, err
 	}
@@ -328,7 +338,7 @@ func extractSelect(query, dialectName string) map[string]any {
 	if dialectName == "fabric" {
 		preserveFabricDerivedColumnCase(inner)
 	}
-	out, err := d.GenerateOwned(inner, nil)
+	out, err := d.GenerateOwned(inner, rewriteOptions())
 	if err != nil {
 		return map[string]any{"error": err.Error()}
 	}
@@ -362,7 +372,7 @@ func selectCTE(query, dialectName, cteName string) map[string]any {
 		}
 		return map[string]any{"error": fmt.Sprintf("no CTE named %s in the query (available: [%s])", sqlengine.PyRepr(cteName), strings.Join(quoted, ", "))}
 	}
-	withSQL, err := d.Generate(with, nil)
+	withSQL, err := d.Generate(with, rewriteOptions())
 	if err != nil {
 		return map[string]any{"error": err.Error()}
 	}
@@ -371,7 +381,7 @@ func selectCTE(query, dialectName, cteName string) map[string]any {
 	if err != nil {
 		return map[string]any{"error": err.Error()}
 	}
-	out, err := d.GenerateOwned(reparsed, nil)
+	out, err := d.GenerateOwned(reparsed, rewriteOptions())
 	if err != nil {
 		return map[string]any{"error": err.Error()}
 	}
@@ -403,7 +413,7 @@ func freezeTime(query, dialectName, executionTime string) map[string]any {
 		}
 		return n
 	}, true)
-	out, err := d.GenerateOwned(frozen, nil)
+	out, err := d.GenerateOwned(frozen, rewriteOptions())
 	if err != nil {
 		return map[string]any{"error": err.Error()}
 	}
@@ -459,7 +469,7 @@ func addCTEs(query, dialectName string, ctesAny any) map[string]any {
 	if err != nil {
 		return map[string]any{"error": err.Error()}
 	}
-	out, err := d.GenerateOwned(result, nil)
+	out, err := d.GenerateOwned(result, rewriteOptions())
 	if err != nil {
 		return map[string]any{"error": err.Error()}
 	}
