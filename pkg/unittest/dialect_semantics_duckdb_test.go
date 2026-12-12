@@ -165,6 +165,12 @@ func TestBuildDuckDBQuery_DialectSemantics(t *testing.T) {
 			want:    []map[string]interface{}{{"neg": nil, "past": nil, "zero": nil, "last": 30}},
 		},
 		{
+			name:    "bigquery bounds-checked subscript keeps its date type",
+			dialect: "bigquery",
+			sql:     "SELECT LENGTH(CAST(DATE_TRUNC([DATE '2024-06-02'][OFFSET(0)], WEEK) AS STRING)) AS wk_len, LENGTH(CAST(DATE_TRUNC([DATE '2024-06-05'][SAFE_OFFSET(0)], WEEK) AS STRING)) AS safe_wk_len",
+			want:    []map[string]interface{}{{"wk_len": 10, "safe_wk_len": 10}},
+		},
+		{
 			name:    "snowflake array subscript shifted and object subscript preserved",
 			dialect: "snowflake",
 			sql:     "WITH s AS (SELECT id, i, ARRAY_CONSTRUCT(10, 20, 30) AS arr, OBJECT_CONSTRUCT('k', 'v') AS o FROM db.items) SELECT id, arr[i] AS a, arr[0] AS lit, o['k'] AS ok FROM s ORDER BY id",

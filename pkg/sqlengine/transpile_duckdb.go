@@ -257,7 +257,7 @@ func bigQueryBoundsChecked(bracket, srcIdx *Expr, base int, safe bool) *Expr {
 		if tooLow == nil {
 			return bracket
 		}
-		return New(KCase, "ifs", []*Expr{New(KIf, "this", tooLow, "true", Null())}, "default", bracket)
+		return typedLike(New(KCase, "ifs", []*Expr{New(KIf, "this", tooLow, "true", Null())}, "default", bracket), bracket)
 	}
 	var tooHigh *Expr
 	size := New(KArraySize, "this", bracket.This().Copy())
@@ -270,7 +270,14 @@ func bigQueryBoundsChecked(bracket, srcIdx *Expr, base int, safe bool) *Expr {
 		tooHigh = OrExpr(tooLow, tooHigh)
 	}
 	fail := duckdbFunc("ERROR", LiteralString("Array index is out of bounds"))
-	return New(KCase, "ifs", []*Expr{New(KIf, "this", tooHigh, "true", fail)}, "default", bracket)
+	return typedLike(New(KCase, "ifs", []*Expr{New(KIf, "this", tooHigh, "true", fail)}, "default", bracket), bracket)
+}
+
+// typedLike gives a wrapper the annotated type of the expression it wraps, so
+// enclosing rewrites (such as DATE_TRUNC on a DATE) still see the source type.
+func typedLike(wrapper, inner *Expr) *Expr {
+	wrapper.SetType(inner.Type())
+	return wrapper
 }
 
 func isConstIntExpr(e *Expr) bool {
