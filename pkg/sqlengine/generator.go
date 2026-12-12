@@ -793,6 +793,13 @@ func (d *Dialect) Generate(e *Expr, opts *GenerateOptions) (string, error) {
 	return d.NewGenerator(opts).Generate(e, true)
 }
 
+// GenerateWithWarnings returns preview SQL and the diagnostics from this call only.
+func (d *Dialect) GenerateWithWarnings(e *Expr, opts *GenerateOptions) (string, []string, error) {
+	g := d.NewGenerator(opts)
+	sql, err := g.Generate(e, true)
+	return sql, g.Warnings(), err
+}
+
 // GenerateOwned is Generate for an expression the caller does not use afterwards.
 func (d *Dialect) GenerateOwned(e *Expr, opts *GenerateOptions) (string, error) {
 	return d.NewGenerator(opts).Generate(e.Own(), false)
