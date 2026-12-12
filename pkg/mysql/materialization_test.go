@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"regexp"
 	"testing"
+	"time"
 
+	"github.com/bruin-data/bruin/pkg/jinja"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -265,7 +267,7 @@ COMMIT;$`,
 			},
 			query: "SELECT * FROM staging",
 			wantExact: "START TRANSACTION;\n" +
-				"DELETE FROM analytics.orders WHERE event_time BETWEEN '{{start_timestamp}}' AND '{{end_timestamp}}';\n" +
+				"DELETE FROM analytics.orders WHERE event_time BETWEEN '{{ start_timestamp | date_format('%Y-%m-%d %H:%M:%S.%f') }}' AND '{{ end_timestamp | date_format('%Y-%m-%d %H:%M:%S.%f') }}';\n" +
 				"INSERT INTO analytics.orders SELECT * FROM staging;\n" +
 				"COMMIT;",
 		},
@@ -587,4 +589,30 @@ COMMIT;$`,
 			}
 		})
 	}
+}
+
+func TestTimeIntervalRendersMySQLDatetimeBounds(t *testing.T) {
+	t.Parallel()
+
+	asset := &pipeline.Asset{
+		Name: "analytics.orders",
+		Materialization: pipeline.Materialization{
+			Type:            pipeline.MaterializationTypeTable,
+			Strategy:        pipeline.MaterializationStrategyTimeInterval,
+			IncrementalKey:  "event_time",
+			TimeGranularity: pipeline.MaterializationTimeGranularityTimestamp,
+		},
+	}
+
+	materialized, err := NewMaterializer(false).Render(asset, "SELECT * FROM staging")
+	require.NoError(t, err)
+
+	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2024, 1, 1, 23, 59, 59, 999999999, time.UTC)
+	rendered, err := jinja.NewRendererWithStartEndDates(&start, &end, &start, "p", "run", nil).Render(materialized)
+	require.NoError(t, err)
+
+	// MySQL rejects ISO 8601 literals with a "T" separator and a "Z" suffix in
+	// strict mode: ERROR 1292 (22007): Incorrect datetime value.
+	assert.Contains(t, rendered, "DELETE FROM analytics.orders WHERE event_time BETWEEN '2024-01-01 00:00:00.000000' AND '2024-01-01 23:59:59.999999';")
 }

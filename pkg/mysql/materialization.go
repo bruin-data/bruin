@@ -138,8 +138,10 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 		return "", errors.New("time_granularity must be either 'date' or 'timestamp'")
 	}
 
-	startVar := "{{start_timestamp}}"
-	endVar := "{{end_timestamp}}"
+	// MySQL rejects the "T" and "Z" of start_timestamp in a DELETE under strict mode
+	// (ERROR 1292), so the bounds are written as plain datetime literals.
+	startVar := "{{ start_timestamp | date_format('%Y-%m-%d %H:%M:%S.%f') }}"
+	endVar := "{{ end_timestamp | date_format('%Y-%m-%d %H:%M:%S.%f') }}"
 	if asset.Materialization.TimeGranularity == pipeline.MaterializationTimeGranularityDate {
 		startVar = "{{start_date}}"
 		endVar = "{{end_date}}"
