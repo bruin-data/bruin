@@ -843,7 +843,7 @@ func dialectSettings_duckdb() *DialectSettings {
 		TABLES_REFERENCEABLE_AS_COLUMNS:               true,
 		TABLE_ALIASES_SHADOW_COLUMN_NAMES:             false,
 		TIME_FORMAT:                                   "'%Y-%m-%d %H:%M:%S'",
-		TIME_MAPPING:                                  map[string]string{},
+		TIME_MAPPING:                                  map[string]string{"%%": "%%", "%g": "%f_three"},
 		TRY_CAST_REQUIRES_STRING:                      TriNone,
 		TYPED_DIVISION:                                false,
 		UNESCAPED_SEQUENCES:                           map[string]string{"\\a": "\x07", "\\b": "\x08", "\\f": "\x0c", "\\n": "\n", "\\r": "\r", "\\t": "\t", "\\v": "\x0b", "\\\\": "\\"},
