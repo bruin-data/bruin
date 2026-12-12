@@ -77,6 +77,9 @@ func setupDialectSettings(d *Dialect, sp dialectSpec) {
 		d.hooks.tokenize = nil
 	}
 	d.P.ParserData = sp.parserData()
+	// The generated tables group % with addition. It associates left with * and /.
+	delete(d.P.TERM, TK_MOD)
+	d.P.FACTOR[TK_MOD] = KMod
 	d.G.GeneratorData = sp.generatorData()
 	if fn := dialectCustomizers[sp.name]; fn != nil {
 		fn(d)
