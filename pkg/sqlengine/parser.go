@@ -588,9 +588,13 @@ func (p *Parser) parseBatchStatements(parseMethod func(p *Parser) *Expr, sepFirs
 			continue
 		}
 		expressions = append(expressions, parseMethod(p))
-		// A statement may follow a block without a semicolon, as in T-SQL: BEGIN ... END SELECT 1.
-		for p.index < p.tokensSize && isProceduralBlock(expressions[len(expressions)-1]) &&
-			(p.prev.Type == TK_END || upperText(p.prev) == "CATCH") {
+		// A statement may follow a block or a T-SQL BEGIN TRAN without a semicolon.
+		for p.index < p.tokensSize {
+			last := expressions[len(expressions)-1]
+			afterBlock := isProceduralBlock(last) && (p.prev.Type == TK_END || upperText(p.prev) == "CATCH")
+			if !afterBlock && !(last.IsA(KTransaction) && p.d.Is("tsql") && tsqlStartsStatement(p)) {
+				break
+			}
 			index := p.index
 			expressions = append(expressions, parseMethod(p))
 			if p.index == index {

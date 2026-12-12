@@ -1260,6 +1260,41 @@ func duckdbRoundSQL(g *Generator, e *Expr) string {
 	return g.fn(fn, this, decimals, truncate)
 }
 
+func duckdbCastSQL(g *Generator, e *Expr, prefix string) string {
+	to := e.ArgE("to")
+	if to != nil && to.MetaGet("unconstrained_numeric") == true {
+		// Bare DECIMAL is DECIMAL(18,3) in DuckDB. Avoid rounding before the
+		// enclosing expression sees the value, without going through float64.
+		value := e.This().Unnest()
+		if value.IsA(KNeg) {
+			value = value.This().Unnest()
+		}
+		if value.IsA(KLiteral) {
+			if n, ok := smpParseDecimal(value.ThisS()); ok && n.special == 0 {
+				scale := max(-n.exp, 0)
+				whole := max(int64(len(n.coef.String()))+n.exp, 0)
+				if scale <= 3 && whole <= 15 {
+					return g.baseCastSQL(e, prefix)
+				}
+				if whole+scale <= 38 {
+					input := g.sqlKey(e, "this")
+					// DuckDB reads an exponent literal as DOUBLE before the cast.
+					if !value.IsString() && strings.ContainsAny(value.ThisS(), "eE") {
+						digits := value.ThisS()
+						if e.This().Unnest().IsA(KNeg) {
+							digits = "-" + digits
+						}
+						input = g.sql(LiteralString(digits))
+					}
+					return fmt.Sprintf("%sCAST(%s AS DECIMAL(%d, %d))", prefix, input, whole+scale, scale)
+				}
+			}
+		}
+		g.unsupported("DuckDB DECIMAL(18, 3) may lose precision for unconstrained NUMERIC")
+	}
+	return g.baseCastSQL(e, prefix)
+}
+
 func duckdbTrycastSQL(g *Generator, e *Expr) string {
 	to := e.ArgE("to")
 	toType := to.Arg("this")

@@ -127,6 +127,11 @@ func (s *SQLParser) ColumnLineage(sql, dialect string, schema Schema) (*Lineage,
 	return &lineage, nil
 }
 
+// InvalidQueryError distinguishes render and syntax errors from incomplete dependency analysis.
+type InvalidQueryError struct{ error }
+
+func (e *InvalidQueryError) Unwrap() error { return e.error }
+
 func (s *SQLParser) UsedTables(sql, dialect string) ([]string, error) {
 	err := s.Start()
 	if err != nil {
@@ -136,7 +141,14 @@ func (s *SQLParser) UsedTables(sql, dialect string) ([]string, error) {
 	var tables tablesResponse
 	var sendErr, decodeErr error
 	if validUTF8(sql, dialect) {
-		decodeErr = s.callDirect(&tables, func() (any, error) { return getTables(sql, dialect), nil })
+		decodeErr = s.callDirect(&tables, func() (any, error) {
+			var names []string
+			names, err = queryTables(sql, dialect)
+			return map[string]any{"tables": names}, err
+		})
+		if err != nil {
+			return nil, err
+		}
 	} else {
 		sendErr, decodeErr = s.call("get-tables", map[string]interface{}{"query": sql, "dialect": dialect}, &tables)
 	}
@@ -432,11 +444,26 @@ func (s *SQLParser) IsSingleSelectQuery(sql string, dialect string) (bool, error
 }
 
 func (s *SQLParser) GetMissingDependenciesForAsset(asset *pipeline.Asset, pipeline *pipeline.Pipeline, renderer jinja.RendererInterface) ([]string, error) {
-	return getMissingDependenciesForAsset(s, asset, pipeline, renderer)
+	return NewDependencyChecker(s, pipeline).MissingDependencies(asset, renderer)
 }
 
-func getMissingDependenciesForAsset(p Parser, asset *pipeline.Asset, pl *pipeline.Pipeline, renderer jinja.RendererInterface) ([]string, error) {
-	if err := p.Start(); err != nil {
+// DependencyChecker shares the asset name index for one pipeline validation.
+type DependencyChecker struct {
+	parser     Parser
+	pipeline   *pipeline.Pipeline
+	assetNames map[string]bool
+}
+
+func NewDependencyChecker(p Parser, pl *pipeline.Pipeline) *DependencyChecker {
+	names := make(map[string]bool, len(pl.Assets))
+	for _, a := range pl.Assets {
+		names[strings.ToLower(a.Name)] = true
+	}
+	return &DependencyChecker{parser: p, pipeline: pl, assetNames: names}
+}
+
+func (c *DependencyChecker) MissingDependencies(asset *pipeline.Asset, renderer jinja.RendererInterface) ([]string, error) {
+	if err := c.parser.Start(); err != nil {
 		return []string{}, errors.Wrap(err, "failed to start sql parser")
 	}
 
@@ -445,23 +472,18 @@ func getMissingDependenciesForAsset(p Parser, asset *pipeline.Asset, pl *pipelin
 		return []string{}, nil //nolint:nilerr
 	}
 
-	renderedQ, err := renderer.Render(mergeMacrosWithQuery(asset.ExecutableFile.Content, pl.Macros))
+	renderedQ, err := RenderAssetQuery(renderer, c.pipeline, asset)
 	if err != nil {
-		return []string{}, errors.New("failed to render the query before parsing the SQL")
+		return []string{}, &InvalidQueryError{errors.Wrap(err, "failed to render the query before parsing the SQL")}
 	}
 
-	tables, err := p.UsedTables(renderedQ, dialect)
+	tables, err := c.parser.UsedTables(renderedQ, dialect)
 	if err != nil {
 		return []string{}, errors.Wrap(err, "failed to get used tables")
 	}
 
 	if len(tables) == 0 && len(asset.Upstreams) == 0 {
 		return []string{}, nil
-	}
-
-	pipelineAssetNames := make(map[string]bool, len(pl.Assets))
-	for _, a := range pl.Assets {
-		pipelineAssetNames[strings.ToLower(a.Name)] = true
 	}
 
 	usedTableNameMap := make(map[string]string, len(tables))
@@ -488,7 +510,7 @@ func getMissingDependenciesForAsset(p Parser, asset *pipeline.Asset, pl *pipelin
 			continue
 		}
 
-		if _, ok := pipelineAssetNames[usedTable]; !ok {
+		if !c.assetNames[usedTable] {
 			continue
 		}
 
@@ -498,18 +520,23 @@ func getMissingDependenciesForAsset(p Parser, asset *pipeline.Asset, pl *pipelin
 	return missingDependencies, nil
 }
 
-func mergeMacrosWithQuery(query string, macros []pipeline.Macro) string {
-	if len(macros) == 0 {
-		return query
+// RenderAssetQuery applies the same pipeline macros to dependency and column analysis.
+func RenderAssetQuery(renderer jinja.RendererInterface, pl *pipeline.Pipeline, asset *pipeline.Asset) (string, error) {
+	query := asset.ExecutableFile.Content
+	if len(pl.Macros) == 0 {
+		return renderer.Render(query)
+	}
+	if r, ok := renderer.(*jinja.Renderer); ok {
+		return r.WithPipelineMacros(pl).Render(query)
 	}
 
 	var b strings.Builder
-	for _, macro := range macros {
+	for _, macro := range pl.Macros {
 		b.WriteString(string(macro))
 		b.WriteString("\n")
 	}
 	b.WriteString("\n")
 	b.WriteString(query)
 
-	return b.String()
+	return renderer.Render(b.String())
 }

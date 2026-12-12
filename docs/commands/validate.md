@@ -27,9 +27,13 @@ Defaults to the current directory (".") if not provided.
 | `--config-file`          |            | The path to the `.bruin.yml` file.                                           |
 | `--exclude-tag`          |            | Excludes assets with the given tag from validation.                          |
 | `--var`                  |            | Override pipeline variables with custom values.                              |
-| `--fast`                 |            | Runs only fast validation rules, excludes some important rules such as query validation. |
+| `--fast`                 |            | Checks SQL locally and skips warehouse dry runs. |
 | `--exclude-paths`        |            | Excludes the given paths from the folders that are searched during validation. |
 | `--full-refresh`         |            | Validate with full refresh mode enabled.                                     |
+
+For supported SQL assets, template rendering failures and SQL syntax errors fail validation even with `--fast --exclude-warnings`. Missing dependencies and syntax the parser cannot classify remain warnings. Use `bruin render` to inspect the rendered SQL before fixing it.
+
+For CI that checks the exit code, use plain output. With `--output json`, validation reports critical issues as `"severity": "critical"` and exits 0 if it successfully produced the report. Check the JSON for critical issues before continuing.
 
 ### Variable Schema Warnings
 
