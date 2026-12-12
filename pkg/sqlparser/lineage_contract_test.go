@@ -80,7 +80,7 @@ func TestSQLParserColumnLineageContractPlatformFeatures(t *testing.T) {
 		// The engine currently cannot resolve the ARRAY JOIN alias; freeze the omission rather than
 		// claiming support.
 		// Known bug: the ARRAY JOIN alias x is attributed to a src.x column rather than to src.items.
-		{"clickhouse array join sumIf", "clickhouse", `SELECT id, x, sumIf(amount, active) AS total FROM src ARRAY JOIN items AS x GROUP BY id, x`, Schema{"src": {"id": "UInt64", "items": "Array(String)", "amount": "Float64", "active": "Bool"}}, []ColumnLineage{{"id", uc("id", "src"), "UBIGINT"}, {"total", []UpstreamColumn{{"active", "src"}, {"amount", "src"}}, "UNKNOWN"}, {"x", uc("x", "src"), "UNKNOWN"}}, nil},
+		{"clickhouse array join sumIf", "clickhouse", `SELECT id, x, sumIf(amount, active) AS total FROM src ARRAY JOIN items AS x GROUP BY id, x`, Schema{"src": {"id": "UInt64", "items": "Array(String)", "amount": "Float64", "active": "Bool"}}, []ColumnLineage{{"id", uc("id", "src"), "UBIGINT"}, {"total", []UpstreamColumn{{"active", "src"}, {"amount", "src"}}, "UNKNOWN"}, {"x", uc("x", "src"), "UNKNOWN"}}, []string{"Unknown column (inferred lineage is unverified): Column 'x' could not be resolved. Line: 1, Col: 12"}},
 		{"oracle hierarchy level", "oracle", `SELECT id, parent_id, LEVEL AS depth FROM nodes START WITH parent_id IS NULL CONNECT BY PRIOR id = parent_id`, Schema{"nodes": {"id": "NUMBER", "parent_id": "NUMBER"}}, []ColumnLineage{{"DEPTH", []UpstreamColumn{}, "UNKNOWN"}, {"ID", uc("ID", "NODES"), "DECIMAL"}, {"PARENT_ID", uc("PARENT_ID", "NODES"), "DECIMAL"}}, nil},
 		{"mysql json", "mysql", `SELECT id, JSON_UNQUOTE(JSON_EXTRACT(payload, '$.name')) AS name FROM users`, Schema{"users": {"id": "int", "payload": "json"}}, []ColumnLineage{{"id", uc("id", "users"), "INT"}, {"name", uc("payload", "users"), "UNKNOWN"}}, nil},
 		{"doris arrays bitmap", "doris", `SELECT id, ARRAY_SIZE(tags) AS n, BITMAP_COUNT(users) AS users FROM metrics`, Schema{"metrics": {"id": "BIGINT", "tags": "ARRAY<STRING>", "users": "BITMAP"}}, []ColumnLineage{{"id", uc("id", "metrics"), "BIGINT"}, {"n", uc("tags", "metrics"), "BIGINT"}, {"users", uc("users", "metrics"), "UNKNOWN"}}, nil},
@@ -89,7 +89,7 @@ func TestSQLParserColumnLineageContractPlatformFeatures(t *testing.T) {
 		{"athena row cast", "athena", `SELECT id, CAST(ROW(id, name) AS ROW(k BIGINT, label VARCHAR)) AS record FROM users`, Schema{"users": {"id": "bigint", "name": "varchar"}}, []ColumnLineage{{"id", uc("id", "users"), "BIGINT"}, {"record", []UpstreamColumn{{"id", "users"}, {"name", "users"}}, "STRUCT<k BIGINT, label VARCHAR>"}}, nil},
 		// The correlated aggregate loses the payment amount dependency today.
 		{"tsql cross apply", "tsql", `SELECT o.id, x.total FROM orders o CROSS APPLY (SELECT SUM(amount) AS total FROM payments p WHERE p.order_id=o.id) x`, Schema{"orders": {"id": "int"}, "payments": {"order_id": "int", "amount": "decimal(10,2)"}}, []ColumnLineage{{"id", uc("id", "orders"), "INT"}, {"total", uc("id", "orders"), "UNKNOWN"}}, nil},
-		{"fabric pivot", "fabric", `SELECT customer, [Q1] FROM sales PIVOT(SUM(amount) FOR quarter IN ([Q1], [Q2])) p`, Schema{"sales": {"customer": "int", "quarter": "varchar", "amount": "int"}}, []ColumnLineage{{"Q1", uc("amount", "sales"), "BIGINT"}, {"customer", uc("customer", "sales"), "INT"}}, nil},
+		{"fabric pivot", "fabric", `SELECT customer, [Q1] FROM sales PIVOT(SUM(amount) FOR quarter IN ([Q1], [Q2])) p`, Schema{"sales": {"customer": "int", "quarter": "varchar", "amount": "int"}}, []ColumnLineage{{"Q1", uc("amount", "sales"), "BIGINT"}, {"customer", uc("customer", "sales"), "INT"}}, []string{"Ambiguous column (inferred lineage is unverified): Ambiguous column 'Q1' (Line: 1, Col: 71)"}},
 		{"redshift json path", "redshift", `SELECT id, JSON_EXTRACT_PATH_TEXT(payload, 'name') AS name FROM events`, Schema{"events": {"id": "bigint", "payload": "varchar"}}, []ColumnLineage{{"id", uc("id", "events"), "BIGINT"}, {"name", uc("payload", "events"), "UNKNOWN"}}, nil},
 		{"clickhouse aggregate combinators", "clickhouse", `SELECT sumIf(amount, active) AS total, uniqExact(user_id) AS users FROM events`, Schema{"events": {"amount": "Float64", "active": "Bool", "user_id": "UInt64"}}, []ColumnLineage{{"total", []UpstreamColumn{{"active", "events"}, {"amount", "events"}}, "UNKNOWN"}, {"users", uc("user_id", "events"), "UNKNOWN"}}, nil},
 	}
@@ -232,13 +232,13 @@ func TestSQLParserColumnLineageProjectionContracts(t *testing.T) {
 		{"missing schema infers unknown type", "postgres", "SELECT missing AS x FROM t", Schema{}, []ColumnLineage{{"x", uc("missing", "t"), "UNKNOWN"}}, nil},
 		{"star without schema stays star", "postgres", "SELECT * FROM t", Schema{}, []ColumnLineage{{"*", uc("*", "t"), "UNKNOWN"}}, nil},
 		{"star expands and sorts names", "postgres", "SELECT t.* FROM t", Schema{"t": {"z": "bigint", "a": "boolean"}}, []ColumnLineage{{"a", uc("a", "t"), "BOOLEAN"}, {"z", uc("z", "t"), "BIGINT"}}, nil},
-		// A column missing from the only source's schema is attributed to that source, as in sqlglot.
-		{"known schema missing column", "postgres", "SELECT id FROM known", Schema{"known": {"other": "int"}}, []ColumnLineage{{"id", uc("id", "known"), "UNKNOWN"}}, nil},
+		// A single possible source is still an inference when the declared schema lacks the column.
+		{"known schema missing column", "postgres", "SELECT id FROM known", Schema{"known": {"other": "int"}}, []ColumnLineage{{"id", uc("id", "known"), "UNKNOWN"}}, []string{"Unknown column (inferred lineage is unverified): Column 'id' could not be resolved. Line: 1, Col: 9"}},
 		{"window dependencies include partition and ordering", "postgres", "SELECT SUM(amount) OVER(PARTITION BY region ORDER BY ts ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS rolling FROM t", Schema{"t": {"amount": "int", "region": "varchar", "ts": "timestamp"}}, []ColumnLineage{{"rolling", []UpstreamColumn{{"amount", "t"}, {"region", "t"}, {"ts", "t"}}, "BIGINT"}}, nil},
 		{"count star has no upstream", "postgres", "SELECT COUNT(*) AS n FROM t", Schema{"t": {"id": "int"}}, []ColumnLineage{{"n", []UpstreamColumn{}, "BIGINT"}}, nil},
 		{"union takes first branch type", "postgres", "SELECT a AS out FROM left_rows UNION ALL SELECT b AS other FROM right_rows", Schema{"left_rows": {"a": "int"}, "right_rows": {"b": "bigint"}}, []ColumnLineage{{"out", []UpstreamColumn{{"a", "left_rows"}, {"b", "right_rows"}}, "INT"}}, nil},
 		{"star except replace", "bigquery", "SELECT * EXCEPT(secret) REPLACE(amount * 2 AS amount) FROM t", Schema{"t": {"id": "int64", "secret": "string", "amount": "numeric"}}, []ColumnLineage{{"amount", uc("amount", "t"), "DECIMAL"}, {"id", uc("id", "t"), "BIGINT"}}, nil},
-		{"quoted mixed case schema", "postgres", `SELECT "Mixed" AS "Output" FROM "raw"."Orders"`, Schema{"raw.Orders": {"Mixed": "int"}}, []ColumnLineage{{"Output", uc("Mixed", "raw.Orders"), "UNKNOWN"}}, nil},
+		{"quoted mixed case schema", "postgres", `SELECT "Mixed" AS "Output" FROM "raw"."Orders"`, Schema{"raw.Orders": {"Mixed": "int"}}, []ColumnLineage{{"Output", uc("Mixed", "raw.Orders"), "UNKNOWN"}}, []string{"Unknown column (inferred lineage is unverified): Column 'Mixed' could not be resolved. Line: 1, Col: 14"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -439,7 +439,10 @@ func TestSQLParserColumnLineageContractUnresolvedColumnsKeepOthers(t *testing.T)
 				if uppercasesIdentifiers(dialect) {
 					want, wantNonSel = upper(want), upper(wantNonSel)
 				}
-				require.Equal(t, &Lineage{Columns: want, NonSelectedColumns: wantNonSel, Errors: []string{}}, got)
+				require.Equal(t, want, got.Columns)
+				require.Equal(t, wantNonSel, got.NonSelectedColumns)
+				require.Len(t, got.Errors, 1)
+				require.Contains(t, got.Errors[0], "unverified")
 			})
 		}
 	}
