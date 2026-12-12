@@ -4373,6 +4373,7 @@ func TestOfflineSQLValidation(t *testing.T) {
 	for name, query := range map[string]string{
 		"broken":   "{% for i in [1,2,3] %}SELECT {{ i }} AS id UNION ALL {% endfor %}SELECT 4 AS id WHERE",
 		"template": "SELECT {{ missing_fn() }} AS answer",
+		"quote":    "SELECT 'unterminated",
 		"valid":    "SELECT * FROM raw.orders",
 	} {
 		p.Assets = append(p.Assets, &pipeline.Asset{Name: name, Type: pipeline.AssetTypeBigqueryQuery, ExecutableFile: pipeline.ExecutableFile{Content: query}})
@@ -4401,6 +4402,7 @@ func TestOfflineSQLValidation(t *testing.T) {
 		}
 		assert.Contains(t, got["broken"], "WHERE")
 		assert.Contains(t, got["template"], "missing_fn")
+		assert.Contains(t, got["quote"], "Error tokenizing")
 		assert.Equal(t, !exclude, got["valid"] != "")
 	}
 }

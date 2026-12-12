@@ -462,7 +462,8 @@ func queryTables(query, dialect string) ([]string, error) {
 	if err != nil {
 		// A leftover token can be dialect syntax the parser doesn't implement.
 		var pe *sqlengine.ParseError
-		if errors.As(err, &pe) && len(pe.Errors) > 0 && pe.Errors[0].Description != "Invalid expression / Unexpected token" {
+		var te *sqlengine.TokenError
+		if errors.As(err, &te) || (errors.As(err, &pe) && len(pe.Errors) > 0 && pe.Errors[0].Description != "Invalid expression / Unexpected token") {
 			return nil, &InvalidQueryError{err}
 		}
 		return nil, err
