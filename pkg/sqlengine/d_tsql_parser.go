@@ -1111,7 +1111,6 @@ func tsqlParseCommand(p *Parser) *Expr {
 func tsqlCommand(p *Parser, start *Token) *Expr {
 	text := []rune(p.findSQL(start, p.prev))
 	size := min(len([]rune(start.Text)), len(text))
-	p.warnUnsupported()
 	command := New(KCommand, "this", string(text[:size]), "expression", string(text[size:]))
 	// The command's text stops at its last token, so keep the comments after its first token,
 	// such as PRINT 'x' -- note.

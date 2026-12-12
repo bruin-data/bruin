@@ -794,17 +794,6 @@ func (d *Dialect) ParseOneInto(kind Kind, sql string, opts *ParseOptions) (*Expr
 	return result[0], nil
 }
 
-func (p *Parser) warnUnsupported() {
-	if p.tokensSize <= 1 {
-		return
-	}
-	sql := []rune(p.findSQL(p.tokens[0], p.tokens[len(p.tokens)-1]))
-	if len(sql) > p.errorMessageContext {
-		sql = sql[:p.errorMessageContext]
-	}
-	_ = sql // No warning is logged.
-}
-
 func upperText(t *Token) string { return pyUpper(t.Text) }
 
 func seqGet(list []*Expr, i int) *Expr {

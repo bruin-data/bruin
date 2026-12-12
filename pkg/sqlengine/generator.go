@@ -248,7 +248,7 @@ func (g *Generator) baseGenerate(e *Expr, copy bool) string {
 		return sql
 	}
 	if g.verify {
-		g.verifyOutput(e, sql)
+		g.verifyOutput(sql)
 	}
 	if g.unsupportedLevel == ErrorLevelWarn {
 		for _, m := range g.unsupportedMessages {
@@ -265,8 +265,8 @@ func (g *Generator) baseGenerate(e *Expr, copy bool) string {
 }
 
 // verifyOutput reports sql when the target dialect cannot parse it, or parses it only as an
-// opaque Command although e is a parsed statement. Either means the SQL is not valid there.
-func (g *Generator) verifyOutput(e *Expr, sql string) {
+// opaque Command. A command can be valid vendor SQL, but we cannot verify it.
+func (g *Generator) verifyOutput(sql string) {
 	d := g.d
 	if g.verifyDialect != nil {
 		d = g.verifyDialect
@@ -279,9 +279,6 @@ func (g *Generator) verifyOutput(e *Expr, sql string) {
 			reason = fmt.Sprintf("%s (line %d, column %d)", pe.Errors[0].Description, pe.Errors[0].Line, pe.Errors[0].Col)
 		}
 		g.unsupported(fmt.Sprintf("The generated SQL does not parse as %s: %s", d.ClassName, reason))
-		return
-	}
-	if e.IsA(KCommand) {
 		return
 	}
 	for _, s := range stmts {
