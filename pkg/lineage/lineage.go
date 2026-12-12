@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/bruin-data/bruin/pkg/git"
 	"github.com/bruin-data/bruin/pkg/jinja"
@@ -164,7 +165,7 @@ func (p *LineageExtractor) parseLineage(foundPipeline *pipeline.Pipeline, asset 
 			renderer = renderer.WithRepositoryRoot(repo.Path)
 		}
 	}
-	query, err := renderer.Render(asset.ExecutableFile.Content)
+	query, err := sqlparser.RenderAssetQuery(renderer, foundPipeline, asset)
 	if err != nil {
 		return &LineageIssue{
 			Task:        asset,
@@ -197,7 +198,7 @@ func (p *LineageExtractor) parseLineage(foundPipeline *pipeline.Pipeline, asset 
 	return nil, nil
 }
 
-func (p *LineageExtractor) mergeAsteriskColumns(foundPipeline *pipeline.Pipeline, asset *pipeline.Asset, lineageCol sqlparser.ColumnLineage) error {
+func (p *LineageExtractor) mergeAsteriskColumns(foundPipeline *pipeline.Pipeline, output columnIndex, lineageCol sqlparser.ColumnLineage) error {
 	for _, upstream := range lineageCol.Upstream {
 		upstreamAsset := p.resolveUpstreamAsset(foundPipeline, upstream.Table)
 		if upstreamAsset == nil {
@@ -213,7 +214,7 @@ func (p *LineageExtractor) mergeAsteriskColumns(foundPipeline *pipeline.Pipeline
 				// definition, not something that flows through a SELECT.
 				upstreamCol.ForeignKey = nil
 				upstreamCol.Default = ""
-				if err := p.addColumnToAsset(asset, upstreamCol.Name, &upstreamCol); err != nil {
+				if err := output.add(&upstreamCol); err != nil {
 					return err
 				}
 			}
@@ -285,9 +286,11 @@ func (p *LineageExtractor) processLineageColumns(foundPipeline *pipeline.Pipelin
 		return errors.New("asset cannot be nil")
 	}
 
+	output := indexColumns(asset)
+	indexes := map[*pipeline.Asset]columnIndex{asset: output}
 	for _, lineageCol := range lineage.Columns {
 		if lineageCol.Name == "*" {
-			err := p.mergeAsteriskColumns(foundPipeline, asset, lineageCol)
+			err := p.mergeAsteriskColumns(foundPipeline, output, lineageCol)
 			if err != nil {
 				return err
 			}
@@ -295,7 +298,7 @@ func (p *LineageExtractor) processLineageColumns(foundPipeline *pipeline.Pipelin
 		}
 
 		if len(lineageCol.Upstream) == 0 {
-			if err := p.addColumnToAsset(asset, lineageCol.Name, &pipeline.Column{
+			if err := output.add(&pipeline.Column{
 				Name:       lineageCol.Name,
 				Type:       lineageCol.Type,
 				PrimaryKey: false,
@@ -314,7 +317,7 @@ func (p *LineageExtractor) processLineageColumns(foundPipeline *pipeline.Pipelin
 
 			upstreamAsset := p.resolveUpstreamAsset(foundPipeline, upstream.Table)
 			if upstreamAsset == nil {
-				if err := p.addColumnToAsset(asset, lineageCol.Name, &pipeline.Column{
+				if err := output.add(&pipeline.Column{
 					Name:       lineageCol.Name,
 					Type:       lineageCol.Type,
 					PrimaryKey: false,
@@ -330,37 +333,25 @@ func (p *LineageExtractor) processLineageColumns(foundPipeline *pipeline.Pipelin
 				}
 				continue
 			}
-			upstreamCol := upstreamAsset.GetColumnWithName(upstream.Column)
-			if upstreamCol == nil {
-				upstreamCol = &pipeline.Column{
-					Name:       lineageCol.Name,
-					Type:       lineageCol.Type,
-					PrimaryKey: false,
-					Checks:     []pipeline.ColumnCheck{},
-					Upstreams: []*pipeline.UpstreamColumn{
-						{
-							Column: upstream.Column,
-							Table:  upstreamAsset.Name,
-						},
-					},
-				}
-			} else {
-				upstreamCol.Name = lineageCol.Name
-				upstreamCol.PrimaryKey = false
-				upstreamCol.Checks = []pipeline.ColumnCheck{}
+			index, ok := indexes[upstreamAsset]
+			if !ok {
+				index = indexColumns(upstreamAsset)
+				indexes[upstreamAsset] = index
+			}
+			upstreamCol := pipeline.Column{Type: lineageCol.Type}
+			if source := index.lookup(upstream.Column); source != nil {
+				upstreamCol = *source
 				// Foreign keys and defaults belong to the upstream column's own
 				// definition and must not be inherited by a derived column.
 				upstreamCol.ForeignKey = nil
 				upstreamCol.Default = ""
-				upstreamCol.Upstreams = []*pipeline.UpstreamColumn{
-					{
-						Column: upstream.Column,
-						Table:  upstreamAsset.Name,
-					},
-				}
 			}
+			upstreamCol.Name = lineageCol.Name
+			upstreamCol.PrimaryKey = false
+			upstreamCol.Checks = []pipeline.ColumnCheck{}
+			upstreamCol.Upstreams = []*pipeline.UpstreamColumn{{Column: upstream.Column, Table: upstreamAsset.Name}}
 
-			if err := p.addColumnToAsset(asset, lineageCol.Name, upstreamCol); err != nil {
+			if err := output.add(&upstreamCol); err != nil {
 				return err
 			}
 		}
@@ -370,43 +361,56 @@ func (p *LineageExtractor) processLineageColumns(foundPipeline *pipeline.Pipelin
 	return nil
 }
 
-func (p *LineageExtractor) addColumnToAsset(asset *pipeline.Asset, colName string, upstreamCol *pipeline.Column) error {
-	if err := validateInputs(asset, colName); err != nil {
-		return err
-	}
-
-	return p.handleUpstreamColumns(asset, upstreamCol)
+// Positions remain valid when appending columns reallocates the slice.
+type columnIndex struct {
+	asset     *pipeline.Asset
+	positions map[string]int
 }
 
-func validateInputs(asset *pipeline.Asset, colName string) error {
-	if asset == nil || colName == "" {
-		return errors.New("invalid arguments: all parameters must be non-nil and colName must not be empty")
+func indexColumns(asset *pipeline.Asset) columnIndex {
+	positions := make(map[string]int, len(asset.Columns))
+	// The first match wins, as in Asset.GetColumnWithName.
+	for i := len(asset.Columns) - 1; i >= 0; i-- {
+		positions[columnKey(asset.Columns[i].Name)] = i
 	}
-	if colName == "*" {
-		return nil
+	return columnIndex{asset, positions}
+}
+
+// Use the smallest rune in each SimpleFold cycle to match strings.EqualFold.
+func columnKey(name string) string {
+	return strings.Map(func(r rune) rune {
+		for {
+			next := unicode.SimpleFold(r)
+			if next <= r {
+				return next
+			}
+			r = next
+		}
+	}, name)
+}
+
+func (idx columnIndex) lookup(name string) *pipeline.Column {
+	if i, ok := idx.positions[columnKey(name)]; ok {
+		return &idx.asset.Columns[i]
 	}
 	return nil
 }
 
-func (p *LineageExtractor) handleUpstreamColumns(asset *pipeline.Asset, upstreamCol *pipeline.Column) error {
-	existingCol := asset.GetColumnWithName(upstreamCol.Name)
-
+func (idx columnIndex) add(upstreamCol *pipeline.Column) error {
+	if upstreamCol.Name == "" {
+		return errors.New("invalid arguments: all parameters must be non-nil and colName must not be empty")
+	}
 	if upstreamCol.Type == "UNKNOWN" {
 		upstreamCol.Type = ""
 	}
-
-	if existingCol == nil {
-		asset.Columns = append(asset.Columns, *upstreamCol)
+	key := columnKey(upstreamCol.Name)
+	i, ok := idx.positions[key]
+	if !ok {
+		idx.positions[key] = len(idx.asset.Columns)
+		idx.asset.Columns = append(idx.asset.Columns, *upstreamCol)
 		return nil
 	}
-
-	if err := p.handleExistingOrNewColumn(asset, upstreamCol, existingCol); err != nil {
-		return err
-	}
-	return nil
-}
-
-func (p *LineageExtractor) handleExistingOrNewColumn(asset *pipeline.Asset, upstreamCol *pipeline.Column, existingCol *pipeline.Column) error {
+	existingCol := &idx.asset.Columns[i]
 	updateExistingColumn(existingCol, upstreamCol)
 	for _, upstream := range upstreamCol.Upstreams {
 		if !upstreamExists(existingCol.Upstreams, upstream) {
@@ -414,7 +418,6 @@ func (p *LineageExtractor) handleExistingOrNewColumn(asset *pipeline.Asset, upst
 		}
 	}
 
-	p.updateAssetColumn(asset, existingCol)
 	return nil
 }
 
@@ -471,15 +474,6 @@ func updateExistingColumn(existingCol *pipeline.Column, upstreamCol *pipeline.Co
 	}
 
 	existingCol.UpdateOnMerge = upstreamCol.UpdateOnMerge
-}
-
-func (p *LineageExtractor) updateAssetColumn(asset *pipeline.Asset, col *pipeline.Column) {
-	for key, assetCol := range asset.Columns {
-		if strings.EqualFold(assetCol.Name, col.Name) {
-			asset.Columns[key] = *col
-			break
-		}
-	}
 }
 
 func upstreamExists(upstreams []*pipeline.UpstreamColumn, newUpstream *pipeline.UpstreamColumn) bool {

@@ -292,16 +292,10 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 		return true
 	}()
 
-	byColumn := map[string]*sqlengine.LineageNode{}
-	names := map[string]bool{}
-	unique := true
-	for _, c := range cols {
-		if names[c.name] {
-			unique = false
-		}
-		names[c.name] = true
-	}
-	if unique && schemaOK {
+	// Like LineageColumn, LineageAll resolves repeated names to the first
+	// projection. Keep each output's own type and position in cols below.
+	var byColumn map[string]*sqlengine.LineageNode
+	if schemaOK {
 		_, nodes, lerr := sqlengine.LineageAll(optimized, sqlengine.LineageOptions{
 			Schema: lineageSchema, Dialect: d, Scope: scope, TrimSelects: false, Copy: false,
 		})
@@ -337,12 +331,13 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 				}
 				ll = n
 			}
-			var leaves []*sqlengine.LineageNode
-			findLeafNodes(ll, &leaves)
 			type pair struct{ column, table string }
 			seen := map[pair]bool{}
 			var cl []pair
-			for _, ds := range leaves {
+			for _, ds := range ll.Walk() {
+				if len(ds.Downstream) != 0 {
+					continue
+				}
 				func() {
 					defer func() { _ = recover() }()
 					this := ds.Expression.This()
@@ -787,16 +782,6 @@ func containsUpstream(ups []UpstreamColumn, u UpstreamColumn) bool {
 
 func sortUpstreamByColumnLower(u []UpstreamColumn) {
 	sort.SliceStable(u, func(i, j int) bool { return pyLower(u[i].Column) < pyLower(u[j].Column) })
-}
-
-func findLeafNodes(n *sqlengine.LineageNode, out *[]*sqlengine.LineageNode) {
-	if len(n.Downstream) == 0 {
-		*out = append(*out, n)
-		return
-	}
-	for _, c := range n.Downstream {
-		findLeafNodes(c, out)
-	}
 }
 
 type selectedCol struct {

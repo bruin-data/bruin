@@ -1041,8 +1041,9 @@ func (p *Parser) parseAsCommand(start *Token) *Expr {
 	if size > len(text) {
 		size = len(text)
 	}
-	p.warnUnsupported()
-	return New(KCommand, "this", string(text[:size]), "expression", string(text[size:]))
+	command := New(KCommand, "this", string(text[:size]), "expression", string(text[size:]))
+	command.Meta()["unparsed"] = true
+	return command
 }
 
 // parseDictProperty parses a dictionary property: this(kind([key value ...])).

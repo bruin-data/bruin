@@ -588,9 +588,13 @@ func (p *Parser) parseBatchStatements(parseMethod func(p *Parser) *Expr, sepFirs
 			continue
 		}
 		expressions = append(expressions, parseMethod(p))
-		// A statement may follow a block without a semicolon, as in T-SQL: BEGIN ... END SELECT 1.
-		for p.index < p.tokensSize && isProceduralBlock(expressions[len(expressions)-1]) &&
-			(p.prev.Type == TK_END || upperText(p.prev) == "CATCH") {
+		// A statement may follow a block or a T-SQL BEGIN TRAN without a semicolon.
+		for p.index < p.tokensSize {
+			last := expressions[len(expressions)-1]
+			afterBlock := isProceduralBlock(last) && (p.prev.Type == TK_END || upperText(p.prev) == "CATCH")
+			if !afterBlock && !(last.IsA(KTransaction) && p.d.Is("tsql") && tsqlStartsStatement(p)) {
+				break
+			}
 			index := p.index
 			expressions = append(expressions, parseMethod(p))
 			if p.index == index {
@@ -788,17 +792,6 @@ func (d *Dialect) ParseOneInto(kind Kind, sql string, opts *ParseOptions) (*Expr
 		return New(KBlock, "expressions", result), nil
 	}
 	return result[0], nil
-}
-
-func (p *Parser) warnUnsupported() {
-	if p.tokensSize <= 1 {
-		return
-	}
-	sql := []rune(p.findSQL(p.tokens[0], p.tokens[len(p.tokens)-1]))
-	if len(sql) > p.errorMessageContext {
-		sql = sql[:p.errorMessageContext]
-	}
-	_ = sql // No warning is logged.
 }
 
 func upperText(t *Token) string { return pyUpper(t.Text) }

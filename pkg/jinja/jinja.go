@@ -147,6 +147,13 @@ func (r *Renderer) WithRepositoryRoot(root string) *Renderer {
 	return &clone
 }
 
+// WithPipelineMacros loads the macro preamble for analysis outside a pipeline run.
+func (r *Renderer) WithPipelineMacros(pipe *pipeline.Pipeline) *Renderer {
+	clone := *r
+	clone.macroContent = pipelineMacroContent(pipe)
+	return &clone
+}
+
 // NewRendererWithStartEndDatesAndMacros creates a new Renderer with the given dates, context, and macro content.
 func NewRendererWithStartEndDatesAndMacros(startDate, endDate, executionDate *time.Time, pipelineName, runID string, vars Context, macroContent string) *Renderer {
 	ctx := defaultContext(startDate, endDate, executionDate, pipelineName, runID, false)

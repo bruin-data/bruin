@@ -96,7 +96,7 @@ func Lint(isDebug *bool) *cli.Command {
 			},
 			&cli.BoolFlag{
 				Name:  "fast",
-				Usage: "run only fast validation rules, excludes some important rules such as query validation",
+				Usage: "run fast checks including local SQL validation, skipping warehouse dry runs",
 			},
 			&cli.StringSliceFlag{
 				Name:  "exclude-paths",
