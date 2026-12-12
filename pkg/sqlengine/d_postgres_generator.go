@@ -589,6 +589,7 @@ func postgresUnnestSQL(g *Generator, expression *Expr) string {
 		this := annotateTypes(arg, g.d)
 		postgresArrayJSONTypeOnce.Do(func() {
 			postgresArrayJSONType = DataTypeBuild("array<json>", nil, true, true)
+			postgresArrayJSONType.Hash() // Cache the hash now; Equal would cache it lazily from concurrent generators.
 		})
 		if dhIsTypeAny(this, postgresArrayJSONType) {
 			for this.IsA(KCast) {

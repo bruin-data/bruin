@@ -893,6 +893,12 @@ func Run(isDebug *bool) *cli.Command {
 			if err != nil {
 				return err
 			}
+			if cm.SelectedEnvironment.Config != nil && cm.SelectedEnvironment.Config.RefreshRestricted {
+				DefaultPipelineBuilder.AddAssetMutator(func(_ context.Context, asset *pipeline.Asset, _ *pipeline.Pipeline) (*pipeline.Asset, error) {
+					applyEnvironmentRefreshRestrictionToAsset(cm.SelectedEnvironment, asset)
+					return asset, nil
+				})
+			}
 			if cm.SelectedEnvironment.SchemaPrefix != "" {
 				// schema prefix implies a developer environment being configured where different assets within this
 				// execution will be built under prefixed schemas. This requires not just modifying the queries,
@@ -953,7 +959,6 @@ func Run(isDebug *bool) *cli.Command {
 			runCtx = context.WithValue(runCtx, config.EnvironmentNameContextKey, cm.SelectedEnvironmentName)
 			runCtx = context.WithValue(runCtx, config.ConfigFilePathContextKey, configFilePath)
 			runCtx = context.WithValue(runCtx, pipeline.RunConfigRunID, runID)
-			runCtx = context.WithValue(runCtx, pipeline.RunConfigFullRefresh, runConfig.FullRefresh)
 			runCtx = context.WithValue(runCtx, pipeline.RunConfigQueryAnnotations, runConfig.Annotations)
 
 			// Preview load uses WithOnlyPipeline so we can introspect the
@@ -1079,6 +1084,13 @@ func Run(isDebug *bool) *cli.Command {
 				}
 				startDate = parsedStartDate
 				endDate = parsedEndDate
+				if childLocation != nil {
+					startDate, endDate = startDate.In(childLocation), endDate.In(childLocation)
+				}
+				runCtx = context.WithValue(runCtx, pipeline.RunConfigStartDate, startDate)
+				runCtx = context.WithValue(runCtx, pipeline.RunConfigEndDate, endDate)
+				runCtx = context.WithValue(runCtx, pipeline.RunConfigFullRefresh, runConfig.FullRefresh)
+				runCtx = context.WithValue(runCtx, pipeline.RunConfigApplyIntervalModifiers, runConfig.ApplyIntervalModifiers)
 			}
 
 			// Load macros from the pipeline's macros directory

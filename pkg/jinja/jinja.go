@@ -299,8 +299,23 @@ func hideMacroOutputMarker(err error, marker string) error {
 // Deprecated: template file access is always repository-scoped, regardless of this environment variable.
 const RestrictTemplateFilesystemEnv = "BRUIN_RESTRICT_TEMPLATE_FILESYSTEM"
 
+// RenderSQLForDependencies renders the asset using run variables when available.
+// Commands that inspect a pipeline without a run use yesterday's interval.
+func RenderSQLForDependencies(ctx context.Context, p *pipeline.Pipeline, a *pipeline.Asset) (string, error) {
+	r, err := (&Renderer{}).cloneForAsset(ctx, p, a, true)
+	if err != nil {
+		return "", err
+	}
+	return r.Render(a.ExecutableFile.Content)
+}
+
 //nolint:ireturn
 func (r *Renderer) CloneForAsset(ctx context.Context, pipe *pipeline.Pipeline, asset *pipeline.Asset) (RendererInterface, error) {
+	return r.cloneForAsset(ctx, pipe, asset, false)
+}
+
+//nolint:ireturn
+func (r *Renderer) cloneForAsset(ctx context.Context, pipe *pipeline.Pipeline, asset *pipeline.Asset, defaultInterval bool) (RendererInterface, error) {
 	// Only the current pipeline grants file access, never a reused clone's prior repository.
 	repositoryRoot := ""
 	if pipe.DefinitionFile.Path != "" {
@@ -309,21 +324,18 @@ func (r *Renderer) CloneForAsset(ctx context.Context, pipe *pipeline.Pipeline, a
 		}
 	}
 
-	startDate, ok := ctx.Value(pipeline.RunConfigStartDate).(time.Time)
-	if !ok {
-		return r.WithRepositoryRoot(repositoryRoot), nil
+	startDate, hasStart := ctx.Value(pipeline.RunConfigStartDate).(time.Time)
+	endDate, hasEnd := ctx.Value(pipeline.RunConfigEndDate).(time.Time)
+	executionDate, hasExecution := ctx.Value(pipeline.RunConfigExecutionDate).(time.Time)
+	if !hasStart || !hasEnd || !hasExecution {
+		if !defaultInterval {
+			return r.WithRepositoryRoot(repositoryRoot), nil
+		}
+		executionDate = time.Now().UTC()
+		startDate = date.StartOfYesterdayUTC(executionDate)
+		endDate = startDate.Add(24*time.Hour - time.Nanosecond)
 	}
-
-	endDate, ok := ctx.Value(pipeline.RunConfigEndDate).(time.Time)
-	if !ok {
-		return r.WithRepositoryRoot(repositoryRoot), nil
-	}
-
-	executionDate, ok := ctx.Value(pipeline.RunConfigExecutionDate).(time.Time)
-	if !ok {
-		return r.WithRepositoryRoot(repositoryRoot), nil
-	}
-
+	runID, _ := ctx.Value(pipeline.RunConfigRunID).(string)
 	runFullRefresh, _ := ctx.Value(pipeline.RunConfigFullRefresh).(bool)
 	fullRefresh := asset.FullRefreshEnabled(runFullRefresh)
 	macroContent := r.macroContent
@@ -333,7 +345,7 @@ func (r *Renderer) CloneForAsset(ctx context.Context, pipe *pipeline.Pipeline, a
 
 	applyModifiers, ok := ctx.Value(pipeline.RunConfigApplyIntervalModifiers).(bool)
 	if ok && applyModifiers {
-		tempContext := defaultContext(&startDate, &endDate, &executionDate, pipe.Name, ctx.Value(pipeline.RunConfigRunID).(string), fullRefresh)
+		tempContext := defaultContext(&startDate, &endDate, &executionDate, pipe.Name, runID, fullRefresh)
 		tempContext["this"] = asset.Name
 		tempContext["var"] = pipe.Variables.Value()
 		if pipe.SelectedVariant != "" {
@@ -359,7 +371,7 @@ func (r *Renderer) CloneForAsset(ctx context.Context, pipe *pipeline.Pipeline, a
 		endDate = pipeline.ModifyDate(endDate, resolvedEndModifier)
 	}
 
-	jinjaContext := defaultContext(&startDate, &endDate, &executionDate, pipe.Name, ctx.Value(pipeline.RunConfigRunID).(string), fullRefresh)
+	jinjaContext := defaultContext(&startDate, &endDate, &executionDate, pipe.Name, runID, fullRefresh)
 	jinjaContext["this"] = asset.Name
 	jinjaContext["var"] = pipe.Variables.Value()
 	if pipe.SelectedVariant != "" {

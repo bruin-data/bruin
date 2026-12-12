@@ -6,7 +6,7 @@ The `patch` command provides utilities for updating asset metadata and dependenc
 
 ### fill-asset-dependencies
 
-Updates the dependencies of assets based on their SQL queries. This command analyzes the SQL queries in assets and adds any missing upstream dependencies.
+Updates the dependencies of assets based on their SQL queries. This command analyzes the SQL queries in assets and adds missing upstream dependencies. If ordinary and full-refresh runs require different upstreams, the command reports the conflict and leaves the asset file unchanged. An explicit `depends: []` skips the asset. Remove the empty list to let the command fill its dependencies. For variant pipelines, pass `--variant <name>`. The command preserves templated upstream names and reports an error if other variants need different source assets.
 
 **Flags:**
 

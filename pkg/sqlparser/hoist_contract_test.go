@@ -9,7 +9,7 @@ import (
 
 func TestHoistDeclaresContractAcrossMappedDialects(t *testing.T) {
 	t.Parallel()
-	for asset := range assetTypeDialectMap {
+	for asset := range pipeline.SQLAssetDialects {
 		t.Run(string(asset), func(t *testing.T) {
 			t.Parallel()
 			in := "SELECT 'é;DECLARE fake INT' AS café;\n/* setup ; */ DECLARE first_value INT;\nDECLARE second_value STRING;\nSELECT 2;"
@@ -69,7 +69,7 @@ func TestHoistDeclaresContractNativeDialectTokens(t *testing.T) {
 
 func TestHoistDeclaresListContractAcrossMappedDialects(t *testing.T) {
 	t.Parallel()
-	for asset := range assetTypeDialectMap {
+	for asset := range pipeline.SQLAssetDialects {
 		t.Run(string(asset), func(t *testing.T) {
 			t.Parallel()
 			// An entry containing a whole script is intentionally kept whole and

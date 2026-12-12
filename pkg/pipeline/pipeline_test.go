@@ -3442,7 +3442,7 @@ func TestBuilder_SetupDefaultsFromPipelineAppliesAssetFieldDefaults(t *testing.T
 	assert.Equal(t, "target.dt >= DATE '2026-07-01'", got.Materialization.IncrementalPredicate)
 	assert.Equal(t, []pipeline.Upstream{
 		{Type: "asset", Value: "asset-upstream"},
-		{Type: "asset", Value: "default-upstream"},
+		{Type: "asset", Value: "default-upstream", Implicit: true},
 	}, got.Upstreams)
 	assert.Equal(t, "python:3.12", got.Image)
 	assert.Equal(t, "b1.small", got.Instance)

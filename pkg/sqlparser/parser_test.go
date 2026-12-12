@@ -1432,7 +1432,7 @@ func TestAssetTypeToDialect(t *testing.T) {
 		pipeline.AssetTypeTrinoQuery:        "trino",
 		pipeline.AssetTypeVerticaQuery:      "vertica",
 	}
-	require.Equal(t, tests, assetTypeDialectMap, "every registered asset must have an explicit dialect expectation")
+	require.Equal(t, tests, pipeline.SQLAssetDialects, "every registered asset must have an explicit dialect expectation")
 
 	for assetType, want := range tests {
 		t.Run(string(assetType), func(t *testing.T) {

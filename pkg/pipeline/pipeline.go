@@ -1332,6 +1332,8 @@ type Upstream struct {
 	Metadata EmptyStringMap  `json:"metadata,omitempty" yaml:"metadata,omitempty" mapstructure:"metadata"`
 	Columns  []DependsColumn `json:"columns" yaml:"columns,omitempty" mapstructure:"columns"`
 	Mode     UpstreamMode    `json:"mode" yaml:"mode,omitempty" mapstructure:"mode"`
+	// Keep provenance across internal parse-asset / patch-asset JSON round trips.
+	Implicit bool `json:"implicit,omitempty" yaml:"-" mapstructure:"-"`
 }
 
 func (u Upstream) MarshalYAML() (interface{}, error) {
@@ -1738,8 +1740,10 @@ type Asset struct { //nolint:recvcheck
 	RefreshRestricted *bool               `json:"refresh_restricted,omitempty" yaml:"refresh_restricted,omitempty" mapstructure:"refresh_restricted"`
 	Notifications     *Notifications      `json:"notifications,omitempty" yaml:"notifications,omitempty" mapstructure:"notifications"`
 
-	upstream   []*Asset
-	downstream []*Asset
+	explicitEmptyDepends bool
+	schemaPrefix         string // Applied to asset names in a development environment.
+	upstream             []*Asset
+	downstream           []*Asset
 
 	// firstRun marks a copy made by FirstRun for an incremental asset whose table does not exist yet.
 	firstRun bool
@@ -1956,7 +1960,7 @@ func (a *Asset) AddUpstream(asset *Asset) {
 	a.upstream = append(a.upstream, asset)
 
 	for _, u := range a.Upstreams {
-		if strings.EqualFold(u.Value, asset.Name) {
+		if (u.Type == "" || u.Type == selectorAssetDependencyType) && strings.EqualFold(u.Value, asset.Name) {
 			return
 		}
 	}
@@ -1976,6 +1980,9 @@ func (a *Asset) AddUpstream(asset *Asset) {
 // rewriter (see pkg/devenv). Single-component names have no schema to prefix and
 // are returned unchanged.
 func prefixSchemaComponent(name, prefix string) string {
+	if prefix == "" || containsTemplate(name) {
+		return name
+	}
 	nameParts := strings.Split(name, ".")
 	if len(nameParts) < 2 {
 		return name
@@ -1990,6 +1997,7 @@ func (a *Asset) PrefixSchema(prefix string) {
 		return
 	}
 
+	a.schemaPrefix = prefix
 	a.Name = prefixSchemaComponent(a.Name, prefix)
 	for i := range a.Columns {
 		if a.Columns[i].ForeignKey == nil {
@@ -2058,25 +2066,24 @@ func (a *Asset) clearDuplicateTags() {
 
 // clearDuplicateUpstreams removes duplicate upstream dependencies from the asset.
 func (a *Asset) clearDuplicateUpstreams() {
-	if a.Upstreams == nil {
+	if len(a.Upstreams) < 2 {
 		return
 	}
-
-	seenUpstreams := make(map[string]bool, len(a.Upstreams))
-	uniqueUpstreams := make([]*Upstream, 0, len(a.Upstreams))
-	for _, u := range a.Upstreams {
-		key := fmt.Sprintf("%s-%s", u.Type, u.Value)
-		if _, ok := seenUpstreams[key]; ok {
+	seen := make(map[string]int, len(a.Upstreams))
+	unique := make([]Upstream, 0, len(a.Upstreams))
+	for _, dep := range a.Upstreams {
+		key := upstreamIdentity(dep)
+		if i, ok := seen[key]; ok {
+			// An editor can promote an implicit edge by adding a declaration for it.
+			if unique[i].Implicit && !dep.Implicit {
+				unique[i] = dep
+			}
 			continue
 		}
-		seenUpstreams[key] = true
-		uniqueUpstreams = append(uniqueUpstreams, &u)
+		seen[key] = len(unique)
+		unique = append(unique, dep)
 	}
-
-	a.Upstreams = make([]Upstream, len(uniqueUpstreams))
-	for i, val := range uniqueUpstreams {
-		a.Upstreams[i] = *val
-	}
+	a.Upstreams = unique
 }
 
 func ClearSpacesAtLineEndings(content string) string {
@@ -2127,14 +2134,7 @@ func (a *Asset) GetUpstream() []*Asset {
 }
 
 func (a *Asset) GetFullUpstream() []*Asset {
-	upstream := make([]*Asset, 0)
-
-	for _, asset := range a.upstream {
-		upstream = append(upstream, asset)
-		upstream = append(upstream, asset.GetFullUpstream()...)
-	}
-
-	return uniqueAssets(upstream)
+	return a.reachableAssets((*Asset).GetUpstream)
 }
 
 func (a *Asset) AddDownstream(asset *Asset) {
@@ -2146,14 +2146,26 @@ func (a *Asset) GetDownstream() []*Asset {
 }
 
 func (a *Asset) GetFullDownstream() []*Asset {
-	downstream := make([]*Asset, 0)
+	return a.reachableAssets((*Asset).GetDownstream)
+}
 
-	for _, asset := range a.downstream {
-		downstream = append(downstream, asset)
-		downstream = append(downstream, asset.GetFullDownstream()...)
+// Visit each asset once, even when inspecting a pipeline that contains a cycle.
+func (a *Asset) reachableAssets(neighbors func(*Asset) []*Asset) []*Asset {
+	seen := map[string]bool{a.Name: true}
+	result := []*Asset{}
+	var visit func(*Asset)
+	visit = func(asset *Asset) {
+		for _, next := range neighbors(asset) {
+			if seen[next.Name] {
+				continue
+			}
+			seen[next.Name] = true
+			result = append(result, next)
+			visit(next)
+		}
 	}
-
-	return uniqueAssets(downstream)
+	visit(a)
+	return result
 }
 
 func (a *Asset) ColumnNames() []string {
@@ -2398,11 +2410,24 @@ func (a *Asset) FormatContent() ([]byte, error) {
 
 	a.removeRedundanciesBeforePersisting()
 
+	definition := *a
+	definition.Upstreams = a.declaredUpstreams()
+
 	buf := bytes.NewBuffer(nil)
 	enc := yaml.NewEncoder(buf)
 	enc.SetIndent(2)
 
-	err := enc.Encode(a)
+	var value any = &definition
+	if definition.explicitEmptyDepends && len(definition.Upstreams) == 0 {
+		// yaml:",omitempty" normally drops an empty slice.
+		var node yaml.Node
+		if err := node.Encode(&definition); err != nil {
+			return nil, err
+		}
+		node.Content = append(node.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: "depends"}, &yaml.Node{Kind: yaml.SequenceNode, Style: yaml.FlowStyle})
+		value = &node
+	}
+	err := enc.Encode(value)
 	if err != nil {
 		return nil, err
 	}
@@ -2477,20 +2502,6 @@ func (p *Pipeline) FormatContent() ([]byte, error) {
 	}
 
 	return []byte(stringVersion), nil
-}
-
-func uniqueAssets(assets []*Asset) []*Asset {
-	seenValues := make(map[string]bool, len(assets))
-	unique := make([]*Asset, 0, len(assets))
-	for _, value := range assets {
-		if seenValues[value.Name] {
-			continue
-		}
-
-		seenValues[value.Name] = true
-		unique = append(unique, value)
-	}
-	return unique
 }
 
 type EmptyStringMap map[string]string
@@ -3272,7 +3283,11 @@ func (p *Pipeline) GetAssetsByTag(tag string) []*Asset {
 
 type TaskCreator func(path string) (*Asset, error)
 
+type SQLDependencyRenderer func(context.Context, *Pipeline, *Asset) (string, error)
+
 type BuilderConfig struct {
+	// RenderSQL resolves templated query bodies for dependency detection. Plain SQL needs no renderer.
+	RenderSQL           SQLDependencyRenderer
 	PipelineFileName    []string
 	TasksDirectoryName  string
 	TasksDirectoryNames []string
@@ -3369,6 +3384,7 @@ type createPipelineConfig struct {
 	onlyPipeline     bool
 	variantName      string
 	skipVariantCheck bool
+	skipSQLInference bool
 }
 
 type CreatePipelineOption func(*createPipelineConfig)
@@ -3391,6 +3407,12 @@ func WithOnlyPipeline() CreatePipelineOption {
 	return func(o *createPipelineConfig) {
 		o.onlyPipeline = true
 	}
+}
+
+// WithoutSQLDependencyInference loads configured edges for commands that explicitly
+// write missing dependencies back to the asset files.
+func WithoutSQLDependencyInference() CreatePipelineOption {
+	return func(o *createPipelineConfig) { o.skipSQLInference = true }
 }
 
 // WithVariant materializes the named variant during pipeline construction.
@@ -3541,6 +3563,31 @@ func (b *Builder) CreatePipelineFromPath(ctx context.Context, pathToPipeline str
 		}
 	}
 
+	if len(entities) > 0 {
+		for _, asset := range pipeline.Assets {
+			err := asset.EnrichFromEntityAttributes(entities)
+			if err != nil {
+				return nil, errors.Wrap(err, "error enriching asset from entity attributes")
+			}
+		}
+	}
+
+	// Resolve variant identities before matching SQL references and wiring graph edges.
+	if config.variantName != "" && len(pipeline.Variants) > 0 {
+		if b.variantRenderer == nil {
+			return nil, fmt.Errorf("WithVariant(%q) requires a renderer; pass a VariantRendererFactory to NewBuilder", config.variantName)
+		}
+		variantName := config.variantName
+		if err := pipeline.RenderTemplatedFields(func(vars map[string]any) RenderFunc {
+			return b.variantRenderer(vars, variantName)
+		}); err != nil {
+			return nil, err
+		}
+	}
+
+	if !config.skipSQLInference {
+		b.inferSQLDependencies(ctx, pipeline)
+	}
 	for _, asset := range pipeline.Assets {
 		for _, upstream := range asset.Upstreams {
 			if !upstream.Mode.IsValid() {
@@ -3557,29 +3604,6 @@ func (b *Builder) CreatePipelineFromPath(ctx context.Context, pathToPipeline str
 
 			asset.AddUpstream(u)
 			u.AddDownstream(asset)
-		}
-
-		if len(entities) > 0 {
-			err := asset.EnrichFromEntityAttributes(entities)
-			if err != nil {
-				return nil, errors.Wrap(err, "error enriching asset from entity attributes")
-			}
-		}
-	}
-
-	// Final step for variant pipelines: render identity/structure string fields
-	// (asset names, dependencies, schedule, …) so the materialized pipeline has
-	// stable values. Variables.Merge ran earlier; the asset *Asset pointer graph
-	// stays valid because rendering only mutates values, not pointers.
-	if config.variantName != "" && len(pipeline.Variants) > 0 {
-		if b.variantRenderer == nil {
-			return nil, fmt.Errorf("WithVariant(%q) requires a renderer; pass a VariantRendererFactory to NewBuilder", config.variantName)
-		}
-		variantName := config.variantName
-		if err := pipeline.RenderTemplatedFields(func(vars map[string]any) RenderFunc {
-			return b.variantRenderer(vars, variantName)
-		}); err != nil {
-			return nil, err
 		}
 	}
 
@@ -3607,7 +3631,7 @@ func registerImplicitInputAssetDependencies(pipe *Pipeline) error {
 		if pipe.GetAssetByName(name) == nil {
 			return fmt.Errorf("inference input_asset %q does not exist in pipeline", name)
 		}
-		asset.Upstreams = appendMissingUpstreams(asset.Upstreams, []Upstream{{Value: name, Type: selectorAssetDependencyType, Mode: UpstreamModeFull}})
+		asset.Upstreams = appendImplicitUpstreams(asset.Upstreams, []Upstream{{Value: name, Type: selectorAssetDependencyType, Mode: UpstreamModeFull}})
 	}
 	return nil
 }
@@ -3853,7 +3877,7 @@ func (b *Builder) SetupDefaultsFromPipeline(ctx context.Context, asset *Asset, f
 		asset.Materialization.Type == MaterializationTypeTable {
 		asset.Materialization.TableFormat = MaterializationTableFormat(strings.ToLower(string(defaults.Materialization.TableFormat)))
 	}
-	asset.Upstreams = appendMissingUpstreams(asset.Upstreams, defaults.Upstreams)
+	asset.Upstreams = appendImplicitUpstreams(asset.Upstreams, defaults.Upstreams)
 	mergeColumnDefaults(asset, defaults.Columns)
 	mergeCustomCheckDefaults(asset, defaults.CustomChecks)
 
@@ -4345,7 +4369,7 @@ func mergeMaterializationDefaults(target *Materialization, defaults Materializat
 	}
 }
 
-func appendMissingUpstreams(target []Upstream, defaults []Upstream) []Upstream {
+func appendImplicitUpstreams(target []Upstream, defaults []Upstream) []Upstream {
 	if len(defaults) == 0 {
 		return target
 	}
@@ -4357,6 +4381,7 @@ func appendMissingUpstreams(target []Upstream, defaults []Upstream) []Upstream {
 	for _, upstream := range defaults {
 		key := upstreamIdentity(upstream)
 		if !existing[key] {
+			upstream.Implicit = true
 			merged = append(merged, cloneUpstream(upstream))
 			existing[key] = true
 		}
@@ -5002,34 +5027,8 @@ func (a *Asset) IsSQLAsset() bool {
 }
 
 func IsSQLAssetType(t AssetType) bool {
-	switch t {
-	case AssetTypeBigqueryQuery,
-		AssetTypeSnowflakeQuery,
-		AssetTypePostgresQuery,
-		AssetTypeMySQLQuery,
-		AssetTypeRedshiftQuery,
-		AssetTypeMsSQLQuery,
-		AssetTypeVerticaQuery,
-		AssetTypeDatabricksQuery,
-		AssetTypeSynapseQuery,
-		AssetTypeFabricQuery,
-		AssetTypeFabricSparkQuery,
-		AssetTypeFabricQueryLegacy,
-		AssetTypeAthenaQuery,
-		AssetTypeDuckDBQuery,
-		AssetTypeMotherduckQuery,
-		AssetTypeClickHouse,
-		AssetTypeDorisQuery,
-		AssetTypeStarRocksQuery,
-		AssetTypeTrinoQuery,
-		AssetTypeDremioQuery,
-		AssetTypeSailQuery,
-		AssetTypeSparkQuery,
-		AssetTypeOracleQuery:
-		return true
-	default:
-		return false
-	}
+	_, ok := SQLAssetDialects[t]
+	return ok
 }
 
 func (b *Builder) SetAssetColumnFromGlossary(asset *Asset, pathToPipeline string) error {

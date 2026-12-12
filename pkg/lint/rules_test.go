@@ -4459,7 +4459,9 @@ func TestUsedTableValidatorRule_ValidateAsset(t *testing.T) {
 				tt.setup(parser)
 			}
 
-			u := UsedTableValidatorRule{jinja.NewRendererWithYesterday("test", "test"), parser}
+			u := UsedTableValidatorRule{func(_ context.Context, p *pipeline.Pipeline, a *pipeline.Asset) ([]string, error) {
+				return parser.GetMissingDependenciesForAsset(a, p, nil)
+			}}
 			got, err := u.ValidateAsset(t.Context(), pp, tt.asset)
 			if !tt.wantErr(t, err) {
 				return

@@ -403,7 +403,10 @@ var (
 // redshiftDatatypeSQL maps TEXT without a precision to VARCHAR(max) and TEXT(n) to VARCHAR(n):
 // Redshift turns TEXT into VARCHAR(255), while TEXT generally means VARCHAR of max length.
 func redshiftDatatypeSQL(g *Generator, expression *Expr) string {
-	redshiftTextTypeOnce.Do(func() { redshiftTextType = DataTypeBuild("text", nil, true, true) })
+	redshiftTextTypeOnce.Do(func() {
+		redshiftTextType = DataTypeBuild("text", nil, true, true)
+		redshiftTextType.Hash() // Cache the hash now; Equal would cache it lazily from concurrent generators.
+	})
 	if DataTypeIsType(expression, []any{redshiftTextType}, false) {
 		expression.Set("this", DT_VARCHAR)
 		precision := expression.Arg("expressions")
