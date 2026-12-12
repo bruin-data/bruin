@@ -1,10 +1,18 @@
 package sqlengine
 
-import "sync"
+import (
+	"strings"
+	"sync"
+)
+
+var clickhouseFormatSeconds = strings.NewReplacer("%%", "%%", "%s", "%S")
 
 func clickhouseBuildDatetimeFormat(kind Kind) FuncBuilder {
 	return func(args []*Expr, d *Dialect) *Expr {
 		expr := buildFormattedTime(kind, "", nil)(args, d)
+		if f := expr.ArgE("format"); kind == KTimeToStr && f.IsString() && strings.Contains(f.ThisS(), "%s") {
+			f.Set("this", clickhouseFormatSeconds.Replace(f.ThisS()))
+		}
 
 		timezone := seqGet(args, 2)
 		if timezone != nil {
@@ -13,6 +21,25 @@ func clickhouseBuildDatetimeFormat(kind Kind) FuncBuilder {
 
 		return expr
 	}
+}
+
+func clickhouseBuildDayOfWeek(args []*Expr, _ *Dialect) *Expr {
+	if len(args) == 1 {
+		return New(KDayOfWeekIso, "this", args[0])
+	}
+	if len(args) == 2 && args[1].IsInt() {
+		switch args[1].Name() {
+		case "0":
+			return WithValidateArgs(New(KDayOfWeekIso, "this", args[0]), args[:1])
+		case "1":
+			day := New(KDayOfWeekIso, "this", args[0])
+			return WithValidateArgs(Paren(New(KSub, "this", day, "expression", LiteralInt(1))), args[:1])
+		case "2", "3":
+			return New(KDayOfWeek, "this", args[0], "zero_based", args[1].Name() == "2")
+		}
+	}
+	// Preserve dynamic modes and the overload with a time zone.
+	return New(KAnonymous, "this", "toDayOfWeek", "expressions", args)
 }
 
 func clickhouseBuildCountIf(args []*Expr, _ *Dialect) *Expr {
@@ -165,6 +192,17 @@ func customizeClickHouseParser(d *Dialect) {
 
 	delete(s.FUNCTIONS, "TRANSFORM")
 	delete(s.FUNCTIONS, "APPROX_TOP_SUM")
+	s.FUNCTIONS["ROUND"] = func(args []*Expr, d *Dialect) *Expr {
+		// A fractional literal is Float64 here but numeric in Postgres.
+		if value := seqGet(args, 0); value.IsNumber() && !value.IsInt() {
+			args[0] = CastExpr(value, DT_DOUBLE, true, nil)
+		}
+		// Only floating-point inputs use banker's rounding, including at a given scale.
+		if isFloatValue(seqGet(args, 0)) {
+			return roundHalfEven(args, d)
+		}
+		return FromArgList(KRound, args)
+	}
 	s.FUNCTIONS["ROUNDBANKERS"] = roundHalfEven
 	regexpExtract := func(args []*Expr, _ *Dialect) *Expr {
 		return New(
@@ -230,6 +268,7 @@ func customizeClickHouseParser(d *Dialect) {
 		"TIMESTAMPSUB":  buildDateDelta(KTimestampSub, nil, "", false),
 		"TIMESTAMP_ADD": buildDateDelta(KTimestampAdd, nil, "", false),
 		"TIMESTAMPADD":  buildDateDelta(KTimestampAdd, nil, "", false),
+		"TODAYOFWEEK":   clickhouseBuildDayOfWeek,
 		"TOMONDAY":      clickhouseBuildTimestampTrunc("WEEK"),
 		"UNIQ":          fromArgList(KApproxDistinct),
 		"MD5":           fromArgList(KMD5Digest),
