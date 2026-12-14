@@ -807,6 +807,7 @@ func customizeSnowflakeGenerator(d *Dialect) {
 	G.h.currentdateSQL = snowflakeCurrentdateSQL
 	G.h.dotSQL = snowflakeDotSQL
 	G.h.modelattributeSQL = snowflakeModelattributeSQL
+	G.h.cteSQL = snowflakeCteSQL
 	G.methods[KFormat] = snowflakeFormatSQL
 	G.methods[KSplitPart] = snowflakeSplitpartSQL
 	G.methods[KUniform] = snowflakeUniformSQL
@@ -1568,4 +1569,15 @@ func snowflakeWithingroupSQL(g *Generator, e *Expr) string {
 	}
 
 	return g.baseWithingroupSQL(e)
+}
+
+func snowflakeCteSQL(g *Generator, e *Expr) string {
+	if !e.ArgB("model") {
+		return g.baseCteSQL(e)
+	}
+	sql := g.sqlKey(e, "alias") + " AS MODEL " + g.sqlKey(e, "this")
+	if version := g.sqlKey(e, "version"); version != "" {
+		sql += " VERSION " + version
+	}
+	return sql
 }

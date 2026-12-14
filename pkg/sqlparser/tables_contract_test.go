@@ -71,6 +71,8 @@ func TestUsedTablesContractPlatformFeatures(t *testing.T) {
 		{"scripting block", "snowflake", "DECLARE n INT; BEGIN SELECT COUNT(*) INTO :n FROM a.s; IF (n > 0) THEN INSERT INTO a.t SELECT * FROM a.s; END IF; END; SELECT * FROM a.u", []string{"a.s", "a.t", "a.u"}},
 		{"scripting exception handler", "snowflake", "BEGIN INSERT INTO a.t SELECT * FROM a.s; EXCEPTION WHEN OTHER THEN INSERT INTO a.log VALUES (:sqlerrm); END", []string{"a.log", "a.s", "a.t"}},
 		{"pivot", "snowflake", "SELECT * FROM sales PIVOT(SUM(amount) FOR quarter IN ('Q1','Q2'))", []string{"sales"}},
+		// A model is not a table, as with a direct db.models.m!PREDICT call.
+		{"model cte", "snowflake", "WITH m AS MODEL db.models.m VERSION v1, src AS (SELECT * FROM raw.orders) SELECT m!PREDICT(INPUT_DATA => {*}) AS p FROM src", []string{"raw.orders"}},
 		{"json lateral", "postgres", "SELECT j.value FROM raw.events e CROSS JOIN LATERAL jsonb_array_elements(e.payload) j(value)", []string{"raw.events"}},
 		{"generate series empty name", "postgres", "SELECT * FROM generate_series(1, 7) AS n", []string{""}},
 		{"only parent", "postgres", "SELECT * FROM ONLY public.parent", []string{"public.parent"}},
