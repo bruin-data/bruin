@@ -31,6 +31,21 @@ func TestExclude(t *testing.T) {
 		{"regular python file is not excluded", "main.py", false},
 		{"nested python file is not excluded", "src/utils.py", false},
 		{"regular directory is not excluded", "src/", false},
+		{".bruin.cloud.yml is excluded", ".bruin.cloud.yml", true},
+		{".bruin.yaml is excluded", "config/.bruin.yaml", true},
+		{".env is excluded", ".env", true},
+		{"nested .env.local is excluded", "pipeline/.env.local", true},
+		{"pem file is excluded", "certs/server.pem", true},
+		{"key file is excluded", "tls.KEY", true},
+		{"id_rsa is excluded", "id_rsa", true},
+		{"id_ed25519 is excluded", "keys/id_ed25519", true},
+		{"credentials json is excluded", "gcp-credentials.json", true},
+		{"aws credentials file is excluded", "credentials", true},
+		{".netrc is excluded", ".netrc", true},
+		{".ssh directory is excluded", ".ssh/config", true},
+		{"nested .aws directory is excluded", "home/.aws/config", true},
+		{"python credentials module is not excluded", "lib/credentials.py", false},
+		{"environment python module is not excluded", "environment.py", false},
 	}
 
 	for _, tt := range tests {
@@ -48,13 +63,20 @@ func TestPackageContext(t *testing.T) {
 
 	// Create a mock filesystem
 	mockFS := fstest.MapFS{
-		"main.py":          &fstest.MapFile{Data: []byte("print('hello')")},
-		"utils/helper.py":  &fstest.MapFile{Data: []byte("def help(): pass")},
-		"README.md":        &fstest.MapFile{Data: []byte("# Readme")},
-		".bruin.yml":       &fstest.MapFile{Data: []byte("config: true")},
-		".venv/lib/pkg.py": &fstest.MapFile{Data: []byte("# should be excluded")},
-		".git/config":      &fstest.MapFile{Data: []byte("# should be excluded")},
-		"logs/output.log":  &fstest.MapFile{Data: []byte("# should be excluded")},
+		"main.py":                &fstest.MapFile{Data: []byte("print('hello')")},
+		"utils/helper.py":        &fstest.MapFile{Data: []byte("def help(): pass")},
+		"README.md":              &fstest.MapFile{Data: []byte("# Readme")},
+		".bruin.yml":             &fstest.MapFile{Data: []byte("config: true")},
+		".venv/lib/pkg.py":       &fstest.MapFile{Data: []byte("# should be excluded")},
+		".git/config":            &fstest.MapFile{Data: []byte("# should be excluded")},
+		"logs/output.log":        &fstest.MapFile{Data: []byte("# should be excluded")},
+		".bruin.cloud.yml":       &fstest.MapFile{Data: []byte("secret")},
+		".env":                   &fstest.MapFile{Data: []byte("secret")},
+		"assets/.env.production": &fstest.MapFile{Data: []byte("secret")},
+		"sa-credentials.json":    &fstest.MapFile{Data: []byte("secret")},
+		"certs/client.pem":       &fstest.MapFile{Data: []byte("secret")},
+		"id_rsa":                 &fstest.MapFile{Data: []byte("secret")},
+		".ssh/id_ed25519":        &fstest.MapFile{Data: []byte("secret")},
 	}
 
 	var buf bytes.Buffer
@@ -88,6 +110,17 @@ func TestPackageContext(t *testing.T) {
 	assert.False(t, fileNames[".venv/lib/pkg.py"], ".venv files should be excluded")
 	assert.False(t, fileNames[".git/config"], ".git files should be excluded")
 	assert.False(t, fileNames["logs/output.log"], "logs files should be excluded")
+	for _, secret := range []string{
+		".bruin.cloud.yml",
+		".env",
+		"assets/.env.production",
+		"sa-credentials.json",
+		"certs/client.pem",
+		"id_rsa",
+		".ssh/id_ed25519",
+	} {
+		assert.False(t, fileNames[secret], "%s should be excluded", secret)
+	}
 }
 
 func TestPackageContextWithEmptyFS(t *testing.T) {

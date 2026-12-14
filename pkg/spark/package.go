@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 )
 
 // BruinExcludes contains files that should be excluded from Spark context packages.
@@ -21,18 +22,35 @@ var BruinExcludes = []string{
 	"pipeline.yaml",
 }
 
+// SecretFileExcludes contains case-insensitive regex patterns for file names that
+// commonly hold credentials. They are never uploaded with Spark context packages,
+// even when they live in the repository (e.g. git-ignored local secrets).
+var SecretFileExcludes = []*regexp.Regexp{
+	regexp.MustCompile(`^\.bruin(\..+)?\.ya?ml$`),
+	regexp.MustCompile(`^\.env(\..+)?$`),
+	regexp.MustCompile(`\.(pem|key|p12|pfx|jks|keystore)$`),
+	regexp.MustCompile(`^id_(rsa|dsa|ecdsa|ed25519)`),
+	regexp.MustCompile(`^\.(netrc|pgpass|git-credentials)$`),
+	regexp.MustCompile(`credentials`),
+}
+
 // DirExcludes contains regex patterns for directories that should be excluded from Spark context packages.
 var DirExcludes = []*regexp.Regexp{
 	regexp.MustCompile(`(^|[/\\])\.venv([/\\]|$)`),
 	regexp.MustCompile(`(^|[/\\])venv([/\\]|$)`),
 	regexp.MustCompile(`^logs([/\\]|$)`),
 	regexp.MustCompile(`^\.git([/\\]|$)`),
+	regexp.MustCompile(`(^|[/\\])\.(ssh|aws|gnupg)([/\\]|$)`),
 }
 
 // Exclude returns true if the given path should be excluded from packaging.
 func Exclude(path string) bool {
 	fileName := filepath.Base(path)
 	if slices.Contains(BruinExcludes, fileName) {
+		return true
+	}
+
+	if isSecretFile(fileName) {
 		return true
 	}
 
@@ -46,7 +64,7 @@ func Exclude(path string) bool {
 
 // PackageContext creates a zip archive from the given filesystem, suitable for Spark execution.
 // It's a modified version of zip.AddFS() with:
-//   - Exclusion of Bruin configuration files and virtual environments
+//   - Exclusion of Bruin configuration files, credential files and virtual environments
 //   - Automatic creation of __init__.py files in directories for Python package support
 //
 // Spark requires directories to contain __init__.py to be treated as packages.
@@ -94,4 +112,18 @@ func PackageContext(zw *zip.Writer, context fs.FS) error {
 		_, err = io.Copy(fw, f)
 		return err
 	})
+}
+
+func isSecretFile(fileName string) bool {
+	name := strings.ToLower(fileName)
+	// Python modules are code, not credential stores (e.g. credentials.py).
+	if strings.HasSuffix(name, ".py") {
+		return false
+	}
+	for _, re := range SecretFileExcludes {
+		if re.MatchString(name) {
+			return true
+		}
+	}
+	return false
 }
