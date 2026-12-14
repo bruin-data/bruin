@@ -124,6 +124,8 @@ func starSource(name string, src sqlengine.SelectedSource, qualified bool) error
 		return nil
 	case errors.As(err, &nn) && nn.Star && inner.Expression.IsA(sqlengine.KSelect, sqlengine.KSetOperation):
 		return starSources(inner)
+	case errors.As(err, &nn) && nn.Star && inner.Expression.IsA(sqlengine.KLateral) && len(inner.SubqueryScopes) == 1:
+		return starSources(inner.SubqueryScopes[0])
 	case errors.As(err, &nn) && !nn.unsized && named > 0 && named >= len(query.Unnest().Selects()):
 		return nil
 	case errors.As(err, &nn):

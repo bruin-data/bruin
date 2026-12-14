@@ -91,6 +91,8 @@ func TestUpstreamsColumns(t *testing.T) {
 		{name: "count(*) in a cte fails", query: "WITH c AS (SELECT count(*) FROM ds.orders) SELECT * FROM c", wantErr: `a * reads "c"`},
 		{name: "same name twice in a subquery fails", query: "SELECT * FROM (SELECT order_id, order_id FROM ds.orders) q", wantErr: "appears twice"},
 		{name: "values without column names fails", query: "SELECT * FROM (VALUES (1, 2)) v", wantErr: "VALUES"},
+		{name: "star inside a lateral", query: "SELECT l.* FROM ds.orders o CROSS JOIN LATERAL (SELECT o.*) l", want: []string{"order_id", "amount"}},
+		{name: "star inside a lateral over another asset", query: "SELECT l.* FROM ds.orders o, LATERAL (SELECT * FROM ds.chain x WHERE x.order_id = o.order_id) l", want: []string{"order_id", "amount"}},
 		{name: "table function: no table to read", query: "SELECT * FROM range(3)", wantErr: "cannot be expanded"},
 	}
 	for _, tt := range tests {
