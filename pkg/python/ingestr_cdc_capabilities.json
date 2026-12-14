@@ -187,7 +187,7 @@
       "parameter": "page_size",
       "status": "supported",
       "type": "IntFlag",
-      "default": "25000"
+      "default": "config.DefaultPageSize"
     },
     "refresh-id": {
       "parameter": "bruin run --refresh-id",
@@ -242,6 +242,7 @@
       "DefaultCDCSnapshotChunkTimeout": "30 * time.Second",
       "DefaultCDCWALBufferBytes": "int64(64 << 20)",
       "DefaultExtractParallelism": "5",
+      "DefaultPageSize": "25000",
       "TableNamingSchemaTable": "\"schema_table\"",
       "CDCDeleteSoft": "\"soft\""
     },
