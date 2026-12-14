@@ -196,6 +196,8 @@ var defaultMapping = map[string]string{
 	"odoo":                  "odoo-default",
 	"breezyhr":              "breezyhr-default",
 	"brevo":                 "brevo-default",
+	"taskade":               "taskade-default",
+	"concur":                "concur-default",
 	"vitally":               "vitally-default",
 	"gong":                  "gong-default",
 	"outreach":              "outreach-default",
@@ -638,6 +640,7 @@ const (
 	MaterializationTypeMaterializedView MaterializationType = "materialized_view"
 	MaterializationTypeDynamicTable     MaterializationType = "dynamic_table"
 	MaterializationTypeStreamingTable   MaterializationType = "streaming_table"
+	MaterializationTypeExternal         MaterializationType = "external"
 )
 
 type (
@@ -1262,6 +1265,24 @@ type CustomCheck struct {
 	Notifications *Notifications  `json:"notifications,omitempty" yaml:"notifications,omitempty" mapstructure:"notifications"`
 }
 
+const (
+	UnitTestEngineWarehouse = "warehouse"
+	UnitTestEngineDuckDB    = "duckdb"
+)
+
+// ParseUnitTestEngine validates and normalizes a unit test engine name.
+// An empty value defaults to UnitTestEngineWarehouse.
+func ParseUnitTestEngine(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", UnitTestEngineWarehouse:
+		return UnitTestEngineWarehouse, nil
+	case UnitTestEngineDuckDB:
+		return UnitTestEngineDuckDB, nil
+	default:
+		return "", fmt.Errorf("invalid unit test engine %q (must be %q or %q)", raw, UnitTestEngineWarehouse, UnitTestEngineDuckDB)
+	}
+}
+
 // UnitTest pins an asset's transformation logic by running it against mocked
 // input rows and asserting the produced output, independent of production data.
 // Unlike quality checks (which validate real data after a run), a unit test
@@ -1270,6 +1291,7 @@ type CustomCheck struct {
 type UnitTest struct {
 	Name          string                 `json:"name" yaml:"name" mapstructure:"name"`
 	Description   string                 `json:"description,omitempty" yaml:"description,omitempty" mapstructure:"description"`
+	Engine        string                 `json:"engine,omitempty" yaml:"engine,omitempty" mapstructure:"engine"`
 	Inputs        []UnitTestInput        `json:"inputs,omitempty" yaml:"inputs,omitempty" mapstructure:"inputs"`
 	Fixtures      []string               `json:"fixtures,omitempty" yaml:"fixtures,omitempty" mapstructure:"fixtures"`
 	Variables     map[string]interface{} `json:"variables,omitempty" yaml:"variables,omitempty" mapstructure:"variables"`
@@ -1500,6 +1522,39 @@ func (d DatabricksConfig) IsZero() bool {
 		d.Schedule.IsZero() && len(d.Grants) == 0
 }
 
+type DuckDBAttach struct {
+	Path     string `json:"path" yaml:"path" mapstructure:"path"`
+	Alias    string `json:"alias,omitempty" yaml:"alias,omitempty" mapstructure:"alias"`
+	Type     string `json:"type,omitempty" yaml:"type,omitempty" mapstructure:"type"`
+	ReadOnly bool   `json:"read_only,omitempty" yaml:"read_only,omitempty" mapstructure:"read_only"`
+}
+
+type DuckDBConfig struct {
+	Location   string            `json:"location,omitempty" yaml:"location,omitempty" mapstructure:"location"`
+	Format     string            `json:"format,omitempty" yaml:"format,omitempty" mapstructure:"format"`
+	Delimiter  string            `json:"delimiter,omitempty" yaml:"delimiter,omitempty" mapstructure:"delimiter"`
+	Options    map[string]string `json:"options,omitempty" yaml:"options,omitempty" mapstructure:"options"`
+	CreateView *bool             `json:"create_view,omitempty" yaml:"create_view,omitempty" mapstructure:"create_view"`
+	Extensions []string          `json:"extensions,omitempty" yaml:"extensions,omitempty" mapstructure:"extensions"`
+	Settings   map[string]string `json:"settings,omitempty" yaml:"settings,omitempty" mapstructure:"settings"`
+	Attach     []DuckDBAttach    `json:"attach,omitempty" yaml:"attach,omitempty" mapstructure:"attach"`
+}
+
+func (d DuckDBConfig) MarshalJSON() ([]byte, error) {
+	if d.IsZero() {
+		return []byte("null"), nil
+	}
+
+	type Alias DuckDBConfig
+	return json.Marshal(Alias(d))
+}
+
+func (d DuckDBConfig) IsZero() bool {
+	return d.Location == "" && d.Format == "" && d.Delimiter == "" &&
+		len(d.Options) == 0 && d.CreateView == nil &&
+		len(d.Extensions) == 0 && len(d.Settings) == 0 && len(d.Attach) == 0
+}
+
 type ClickHouseConfig struct {
 	Engine      string                 `json:"engine,omitempty" yaml:"engine,omitempty" mapstructure:"engine"`
 	OrderBy     []string               `json:"order_by,omitempty" yaml:"order_by,omitempty" mapstructure:"order_by"`
@@ -1728,6 +1783,7 @@ type Asset struct { //nolint:recvcheck
 	Athena            AthenaConfig        `json:"athena" yaml:"athena,omitempty" mapstructure:"athena"`
 	BigQuery          BigQueryConfig      `json:"bigquery" yaml:"bigquery,omitempty" mapstructure:"bigquery"`
 	Databricks        DatabricksConfig    `json:"databricks,omitzero" yaml:"databricks,omitempty" mapstructure:"databricks"`
+	DuckDB            DuckDBConfig        `json:"duckdb,omitzero" yaml:"duckdb,omitempty" mapstructure:"duckdb"`
 	ClickHouse        ClickHouseConfig    `json:"clickhouse,omitzero" yaml:"clickhouse,omitempty" mapstructure:"clickhouse"`
 	Doris             DorisConfig         `json:"doris,omitzero" yaml:"doris,omitempty" mapstructure:"doris"`
 	StarRocks         StarRocksConfig     `json:"starrocks,omitzero" yaml:"starrocks,omitempty" mapstructure:"starrocks"`
@@ -2834,6 +2890,7 @@ type DefaultValues struct { //nolint:recvcheck
 	Athena            AthenaConfig           `json:"athena,omitempty" yaml:"athena,omitempty" mapstructure:"athena"`
 	BigQuery          BigQueryConfig         `json:"bigquery,omitempty" yaml:"bigquery,omitempty" mapstructure:"bigquery"`
 	Databricks        DatabricksConfig       `json:"databricks,omitempty,omitzero" yaml:"databricks,omitempty" mapstructure:"databricks"`
+	DuckDB            DuckDBConfig           `json:"duckdb,omitempty,omitzero" yaml:"duckdb,omitempty" mapstructure:"duckdb"`
 	ClickHouse        ClickHouseConfig       `json:"clickhouse,omitempty,omitzero" yaml:"clickhouse,omitempty" mapstructure:"clickhouse"`
 	Doris             DorisConfig            `json:"doris,omitempty,omitzero" yaml:"doris,omitempty" mapstructure:"doris"`
 	StarRocks         StarRocksConfig        `json:"starrocks,omitempty,omitzero" yaml:"starrocks,omitempty" mapstructure:"starrocks"`
@@ -2883,6 +2940,7 @@ func (d *DefaultValues) UnmarshalYAML(value *yaml.Node) error {
 		Athena:            asset.Athena,
 		BigQuery:          asset.BigQuery,
 		Databricks:        asset.Databricks,
+		DuckDB:            asset.DuckDB,
 		ClickHouse:        asset.ClickHouse,
 		Doris:             asset.Doris,
 		StarRocks:         asset.StarRocks,
@@ -3917,6 +3975,9 @@ func (b *Builder) SetupDefaultsFromPipeline(ctx context.Context, asset *Asset, f
 	if asset.Type == AssetTypeDatabricksQuery {
 		mergeDatabricksDefaults(asset, defaults.Databricks)
 	}
+	if asset.Type == AssetTypeDuckDBQuery || asset.Type == AssetTypeMotherduckQuery {
+		mergeDuckDBDefaults(&asset.DuckDB, defaults.DuckDB, asset.Materialization.Type == MaterializationTypeExternal)
+	}
 	if asset.Type == AssetTypeClickHouse && asset.Materialization.Type == MaterializationTypeTable {
 		mergeClickHouseDefaults(&asset.ClickHouse, defaults.ClickHouse)
 	}
@@ -4174,6 +4235,30 @@ func mergeDatabricksLayoutDefaults(asset *Asset, defaults DatabricksConfig, isTa
 	if len(defaults.ZOrder) > 0 {
 		target.ZOrder = append([]string(nil), defaults.ZOrder...)
 	}
+}
+
+// mergeDuckDBDefaults applies pipeline-level DuckDB defaults. Session defaults
+// (extensions, settings, attach) apply to every DuckDB asset; export defaults
+// (format, delimiter, options, create_view) only apply to
+// external assets, since other materializations reject them.
+func mergeDuckDBDefaults(target *DuckDBConfig, defaults DuckDBConfig, external bool) {
+	if external {
+		// Location is per-asset and intentionally not inherited.
+		applyStringDefault(&target.Format, defaults.Format)
+		applyStringDefault(&target.Delimiter, defaults.Delimiter)
+		if target.CreateView == nil && defaults.CreateView != nil {
+			value := *defaults.CreateView
+			target.CreateView = &value
+		}
+		mergeStringMapDefaults(&target.Options, defaults.Options)
+	}
+	if len(defaults.Extensions) > 0 {
+		appendMissingStringValues(&target.Extensions, defaults.Extensions)
+	}
+	if len(target.Attach) == 0 && len(defaults.Attach) > 0 {
+		target.Attach = append([]DuckDBAttach(nil), defaults.Attach...)
+	}
+	mergeStringMapDefaults(&target.Settings, defaults.Settings)
 }
 
 func mergeClickHouseDefaults(target *ClickHouseConfig, defaults ClickHouseConfig) {

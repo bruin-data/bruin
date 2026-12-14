@@ -248,7 +248,7 @@ func (g *Generator) baseGenerate(e *Expr, copy bool) string {
 		return sql
 	}
 	if g.verify {
-		g.verifyOutput(e, sql)
+		g.verifyOutput(sql)
 	}
 	if g.unsupportedLevel == ErrorLevelWarn {
 		for _, m := range g.unsupportedMessages {
@@ -265,8 +265,8 @@ func (g *Generator) baseGenerate(e *Expr, copy bool) string {
 }
 
 // verifyOutput reports sql when the target dialect cannot parse it, or parses it only as an
-// opaque Command although e is a parsed statement. Either means the SQL is not valid there.
-func (g *Generator) verifyOutput(e *Expr, sql string) {
+// opaque Command. A command can be valid vendor SQL, but we cannot verify it.
+func (g *Generator) verifyOutput(sql string) {
 	d := g.d
 	if g.verifyDialect != nil {
 		d = g.verifyDialect
@@ -279,9 +279,6 @@ func (g *Generator) verifyOutput(e *Expr, sql string) {
 			reason = fmt.Sprintf("%s (line %d, column %d)", pe.Errors[0].Description, pe.Errors[0].Line, pe.Errors[0].Col)
 		}
 		g.unsupported(fmt.Sprintf("The generated SQL does not parse as %s: %s", d.ClassName, reason))
-		return
-	}
-	if e.IsA(KCommand) {
 		return
 	}
 	for _, s := range stmts {
@@ -721,23 +718,29 @@ func (g *Generator) opExpressions(op string, e *Expr, flat bool) string {
 	return g.seg(op) + s + exprsSQL
 }
 
-// binary renders a chain of same-kind binary nodes iteratively (deep chains do not recurse),
-// with op between operands and any operator comments. Only nodes negated like e join the chain,
+// binary renders same-kind chains and mixed + / - chains iteratively. Parentheses still
+// render through g.sql. Only nodes negated like e join the chain,
 // except in an IS / IS NOT chain, where each non-boolean test keeps its own negation.
 func (g *Generator) binary(e *Expr, op string) string {
 	var sqls []string
 	stack := []any{e}
 	binaryType := e.kind
+	additive := binaryType == KAdd || binaryType == KSub
 	isIs := binaryType == KIs && (op == "IS" || op == "IS NOT")
 	negate := e.ArgB("negate")
 	for len(stack) > 0 {
 		node := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		// A nested node of the same kind joins the chain only when it renders the same operator
-		if n, ok := node.(*Expr); ok && n != nil && n.kind == binaryType &&
+		if n, ok := node.(*Expr); ok && n != nil &&
+			(n.kind == binaryType || additive && (n.kind == KAdd || n.kind == KSub)) &&
 			(n == e || (isIs && !n.Expression().IsA(KBoolean)) || n.ArgB("negate") == negate) {
 			if opFunc := n.Arg("operator"); truthy(opFunc) {
 				op = "OPERATOR(" + g.sql(opFunc) + ")"
+			} else if additive {
+				op = "+"
+				if n.kind == KSub {
+					op = "-"
+				}
 			} else if isIs {
 				op = "IS"
 				if n.ArgB("negate") {
@@ -785,6 +788,13 @@ func (e *Expr) SQL(dialect string, opts *GenerateOptions) (string, error) {
 // Generate renders a copy of an expression with this dialect.
 func (d *Dialect) Generate(e *Expr, opts *GenerateOptions) (string, error) {
 	return d.NewGenerator(opts).Generate(e, true)
+}
+
+// GenerateWithWarnings returns preview SQL and the diagnostics from this call only.
+func (d *Dialect) GenerateWithWarnings(e *Expr, opts *GenerateOptions) (string, []string, error) {
+	g := d.NewGenerator(opts)
+	sql, err := g.Generate(e, true)
+	return sql, g.Warnings(), err
 }
 
 // GenerateOwned is Generate for an expression the caller does not use afterwards.

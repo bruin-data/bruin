@@ -16,6 +16,23 @@ func TestBigQueryScripting(t *testing.T) {
 		want   []string
 		tables []string
 	}{
+		{"ASSERT TRUE AS 'no ' 'rows'", []string{"ASSERT TRUE AS 'no rows'"}, nil},
+		{"BEGIN ASSERT TRUE AS 'no ' 'rows'; END", []string{"BEGIN ASSERT TRUE AS 'no rows'; END"}, nil},
+		{
+			"ASSERT EXISTS (SELECT 1 FROM raw.events) AS 'no rows';",
+			[]string{"ASSERT EXISTS(SELECT 1 FROM raw.events) AS 'no rows'"},
+			[]string{"raw.events"},
+		},
+		{
+			"BEGIN ASSERT EXISTS (SELECT 1 FROM raw.events) AS 'no rows'; ASSERT x > 0 AND y IS NOT NULL; END;",
+			[]string{"BEGIN ASSERT EXISTS(SELECT 1 FROM raw.events) AS 'no rows'; ASSERT x > 0 AND NOT y IS NULL; END"},
+			[]string{"raw.events"},
+		},
+		{
+			"ASSERT (SELECT COUNT(*) > 0 FROM raw.events) AS 'no rows';",
+			[]string{"ASSERT (SELECT COUNT(*) > 0 FROM raw.events) AS 'no rows'"},
+			[]string{"raw.events"},
+		},
 		// The ELSE branch, and every statement after it, used to be dropped.
 		{
 			"IF x > 1 THEN SELECT * FROM a.t1; ELSEIF x = 0 THEN SELECT * FROM a.t2; ELSE INSERT INTO a.t3 SELECT * FROM a.t4; END IF; SELECT * FROM a.t5",
@@ -135,6 +152,12 @@ func TestBigQueryScripting(t *testing.T) {
 			} else if out, _ := d.Generate(again, nil); out != sql {
 				t.Errorf("%s: round trip gives %s", sql, out)
 			}
+		}
+	}
+
+	for _, sql := range []string{"ASSERT", "ASSERT TRUE AS", "BEGIN ASSERT TRUE AS message; END"} {
+		if _, err := d.Parse(sql, nil); err == nil {
+			t.Errorf("accepted malformed assertion: %s", sql)
 		}
 	}
 

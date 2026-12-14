@@ -3,9 +3,17 @@ package sqlparser
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/bruin-data/bruin/pkg/sqlengine"
 )
+
+// Re-parsing cannot detect clauses the generator dropped. Treat its warnings as
+// errors before returning SQL that Bruin will execute.
+func rewriteOptions() *sqlengine.GenerateOptions {
+	raise := sqlengine.ErrorLevelRaise
+	return &sqlengine.GenerateOptions{UnsupportedLevel: &raise}
+}
 
 // attrErr is the error for calling a query builder (limit, with_, ...) on a node that is not a
 // query. The message keeps its historical wording ("'<kind>' object has no attribute '<attr>'").
@@ -80,6 +88,9 @@ func replaceTableReferences(query, dialectName string, mappingAny any) (any, err
 			return nil, &pyError{"'NoneType' object has no attribute 'find_all'"}
 		}
 		for tableNode := range pq.FindAll(sqlengine.KTable) {
+			if isInArrayColumn(tableNode) {
+				continue
+			}
 			if mappingIsNil {
 				return nil, &pyError{"'NoneType' object has no attribute 'items'"}
 			}
@@ -113,7 +124,7 @@ func replaceTableReferences(query, dialectName string, mappingAny any) (any, err
 				} else if dst.schema == nil {
 					tableNode.Set("catalog", nil)
 				}
-				if tableNode.Alias() == "" && *src.table != *dst.table {
+				if tableNode.Alias() == "" && *src.table != *dst.table && !tableNode.Parent().IsA(sqlengine.KIn) {
 					tableNode.Set("alias", *src.table)
 				}
 			}
@@ -156,7 +167,7 @@ func replaceTableReferences(query, dialectName string, mappingAny any) (any, err
 
 	outs := make([]string, 0, len(parsed))
 	for _, pq := range parsed {
-		s, err := d.GenerateOwned(pq, nil)
+		s, err := d.GenerateOwned(pq, rewriteOptions())
 		if err != nil {
 			return nil, err
 		}
@@ -235,7 +246,7 @@ func addLimit(query string, limit int, dialectName string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	out, err := d.GenerateOwned(limited, nil)
+	out, err := d.GenerateOwned(limited, rewriteOptions())
 	if err != nil {
 		return nil, err
 	}
@@ -328,7 +339,7 @@ func extractSelect(query, dialectName string) map[string]any {
 	if dialectName == "fabric" {
 		preserveFabricDerivedColumnCase(inner)
 	}
-	out, err := d.GenerateOwned(inner, nil)
+	out, err := d.GenerateOwned(inner, rewriteOptions())
 	if err != nil {
 		return map[string]any{"error": err.Error()}
 	}
@@ -362,7 +373,7 @@ func selectCTE(query, dialectName, cteName string) map[string]any {
 		}
 		return map[string]any{"error": fmt.Sprintf("no CTE named %s in the query (available: [%s])", sqlengine.PyRepr(cteName), strings.Join(quoted, ", "))}
 	}
-	withSQL, err := d.Generate(with, nil)
+	withSQL, err := d.Generate(with, rewriteOptions())
 	if err != nil {
 		return map[string]any{"error": err.Error()}
 	}
@@ -371,14 +382,14 @@ func selectCTE(query, dialectName, cteName string) map[string]any {
 	if err != nil {
 		return map[string]any{"error": err.Error()}
 	}
-	out, err := d.GenerateOwned(reparsed, nil)
+	out, err := d.GenerateOwned(reparsed, rewriteOptions())
 	if err != nil {
 		return map[string]any{"error": err.Error()}
 	}
 	return map[string]any{"query": out}
 }
 
-func freezeTime(query, dialectName, executionTime string) map[string]any {
+func freezeTime(query, dialectName, executionTime string, tzAware bool) map[string]any {
 	if executionTime == "" {
 		return map[string]any{"error": "execution_time is required"}
 	}
@@ -386,7 +397,11 @@ func freezeTime(query, dialectName, executionTime string) map[string]any {
 	if errResp != nil {
 		return errResp
 	}
-	pieces := strings.Split(strings.ReplaceAll(executionTime, "T", " "), " ")
+	normalizedTime := executionTime
+	if tzAware {
+		normalizedTime = normalizeExecutionTimeUTC(executionTime)
+	}
+	pieces := strings.Split(strings.ReplaceAll(normalizedTime, "T", " "), " ")
 	datePart := pieces[0]
 	timePart := "00:00:00"
 	if len(pieces) > 1 {
@@ -394,20 +409,56 @@ func freezeTime(query, dialectName, executionTime string) map[string]any {
 	}
 	frozen := parsed.Transform(func(n *sqlengine.Expr) *sqlengine.Expr {
 		switch {
-		case n.IsA(sqlengine.KCurrentTimestamp):
+		case tzAware && n.IsA(sqlengine.KLocaltimestamp):
+			return sqlengine.CastToType(sqlengine.LiteralString(datePart+" "+timePart), "TIMESTAMP")
+		case n.IsA(sqlengine.KCurrentTimestamp) || (tzAware && isCurrentTimestampFunc(n)):
+			if tzAware {
+				return sqlengine.CastToType(sqlengine.LiteralString(datePart+" "+timePart+"+00"), "TIMESTAMPTZ")
+			}
 			return sqlengine.CastToType(sqlengine.LiteralString(executionTime), "TIMESTAMP")
 		case n.IsA(sqlengine.KCurrentDate):
 			return sqlengine.CastToType(sqlengine.LiteralString(datePart), "DATE")
-		case n.IsA(sqlengine.KCurrentTime):
+		case n.IsA(sqlengine.KCurrentTime) || (tzAware && n.IsA(sqlengine.KLocaltime)):
 			return sqlengine.CastToType(sqlengine.LiteralString(timePart), "TIME")
 		}
 		return n
 	}, true)
-	out, err := d.GenerateOwned(frozen, nil)
+	out, err := d.GenerateOwned(frozen, rewriteOptions())
 	if err != nil {
 		return map[string]any{"error": err.Error()}
 	}
 	return map[string]any{"query": out}
+}
+
+// isCurrentTimestampFunc reports whether n is a zero-argument DuckDB function
+// call that returns the current timestamp but the parser keeps as an anonymous
+// function, such as NOW() (which MySQL NOW() and ClickHouse now() transpile to).
+func isCurrentTimestampFunc(n *sqlengine.Expr) bool {
+	if !n.IsA(sqlengine.KAnonymous) || len(n.Expressions()) != 0 {
+		return false
+	}
+	switch strings.ToUpper(n.Name()) {
+	case "NOW", "GET_CURRENT_TIMESTAMP", "TRANSACTION_TIMESTAMP":
+		return true
+	}
+	return false
+}
+
+func normalizeExecutionTimeUTC(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02T15:04Z07:00",
+		"2006-01-02 15:04:05.999999999Z07:00",
+		"2006-01-02 15:04:05Z07:00",
+		"2006-01-02 15:04Z07:00",
+	} {
+		if t, err := time.Parse(layout, trimmed); err == nil {
+			return t.UTC().Format("2006-01-02 15:04:05.999999")
+		}
+	}
+	return trimmed
 }
 
 func addCTEs(query, dialectName string, ctesAny any) map[string]any {
@@ -459,7 +510,7 @@ func addCTEs(query, dialectName string, ctesAny any) map[string]any {
 	if err != nil {
 		return map[string]any{"error": err.Error()}
 	}
-	out, err := d.GenerateOwned(result, nil)
+	out, err := d.GenerateOwned(result, rewriteOptions())
 	if err != nil {
 		return map[string]any{"error": err.Error()}
 	}

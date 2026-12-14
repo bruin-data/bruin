@@ -3,11 +3,16 @@ package sqlengine
 import (
 	"encoding/hex"
 	"math/big"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"unicode/utf8"
 )
+
+// Keep strftime directives intact and quote literal words so T followed by HH24
+// cannot be read as Postgres's ordinal suffix TH.
+var postgresFormatParts = regexp.MustCompile(`%%|%f_three|%-?[a-zA-Z]|[a-zA-Z\\]+|"`)
 
 func postgresBytesHex(s string) string {
 	var b []byte
@@ -353,6 +358,12 @@ func customizePostgresGenerator(d *Dialect) {
 
 	T := G.TRANSFORMS
 	delete(T, KCommentColumnConstraint)
+	T[KTemporaryProperty] = func(_ *Generator, e *Expr) string {
+		if e.Text("this") == "LOCAL" {
+			return "LOCAL TEMPORARY"
+		}
+		return "TEMPORARY"
+	}
 
 	T[KAnyValue] = postgresVersionedAnyvalueSQL
 	T[KDayOfWeek] = dayOfWeekSQL(true, func(g *Generator, this *Expr) string {
@@ -436,6 +447,23 @@ func customizePostgresGenerator(d *Dialect) {
 		return g.arraysizeSQL(e)
 	}
 	T[KRegexpLike] = func(g *Generator, e *Expr) string { return g.binary(e, "~") }
+	T[KRegexpExtract] = func(g *Generator, e *Expr) string {
+		if e.MetaGet("empty_on_miss") != true || g.d.Name != "postgres" {
+			return g.functionFallbackSQL(e)
+		}
+		group := e.ArgE("group").Unnest()
+		if !group.IsInt() || e.ArgB("parameters") {
+			panic(&UnsupportedError{Msg: "Postgres REGEXP_SUBSTR requires a numeric capture group and compatible regex flags"})
+		}
+		// REGEXP_SUBSTR returns NULL for both a miss and a NULL input. Only
+		// the former is an empty string in DuckDB.
+		s, pattern := g.sql(e.This()), g.sql(e.Expression())
+		match := g.fn("REGEXP_SUBSTR", s, pattern)
+		if group.Name() != "0" {
+			match = g.fn("REGEXP_SUBSTR", s, pattern, LiteralInt(1), LiteralInt(1), LiteralString(""), group)
+		}
+		return "CASE WHEN (" + s + ") IS NULL OR (" + pattern + ") IS NULL THEN NULL ELSE COALESCE(" + match + ", '') END"
+	}
 	T[KRegexpILike] = func(g *Generator, e *Expr) string { return g.binary(e, "~*") }
 	T[KRegexpReplace] = func(g *Generator, e *Expr) string {
 		return g.fn(
@@ -473,6 +501,26 @@ func customizePostgresGenerator(d *Dialect) {
 	T[KTimestampSub] = postgresDateAddSQL("-")
 	T[KTimeStrToTime] = func(g *Generator, e *Expr) string { return timestrtotimeSQL(g, e, false) }
 	T[KTimeToStr] = func(g *Generator, e *Expr) string {
+		if f := e.ArgE("format"); f.IsString() {
+			if original, ok := f.MetaGet("to_char_template").(string); ok {
+				return g.fn("TO_CHAR", e.This(), LiteralString(original))
+			}
+			if f.MetaGet("strftime") == true {
+				template := postgresFormatParts.ReplaceAllStringFunc(f.ThisS(), func(part string) string {
+					if part == "%%" {
+						return "%"
+					}
+					if part == `"` {
+						return `\"`
+					}
+					if part[0] != '%' {
+						return `"` + strings.ReplaceAll(part, `\`, `\\`) + `"`
+					}
+					return part
+				})
+				e.Set("format", LiteralString(template))
+			}
+		}
 		return g.fn("TO_CHAR", e.Arg("this"), postgresOptStr(g.formatTime(e, nil, nil)))
 	}
 	T[KToChar] = func(g *Generator, e *Expr) string {

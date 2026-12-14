@@ -99,7 +99,7 @@ func TestSQLDependencyInference(t *testing.T) {
 	require.NoError(t, err)
 	var usedTables lint.Rule
 	for _, rule := range rules {
-		if rule.Name() == "used-tables" {
+		if rule.Name() == "sql-syntax" {
 			usedTables = rule
 		}
 	}
@@ -109,7 +109,13 @@ func TestSQLDependencyInference(t *testing.T) {
 	require.Len(t, issues, 1)
 	result, err := lint.RunLintRulesOnPipeline(t.Context(), editable, []lint.Rule{usedTables}, parser)
 	require.NoError(t, err)
-	require.NotEmpty(t, result.Issues[usedTables])
+	warnings := 0
+	for rule, issues := range result.Issues {
+		if rule.Name() == "used-tables" {
+			warnings += len(issues)
+		}
+	}
+	require.NotZero(t, warnings)
 	for _, name := range []string{"opted_out", "line_empty"} {
 		a := editable.GetAssetByName(name)
 		issues, err := usedTables.ValidateAsset(t.Context(), editable, a)

@@ -355,6 +355,9 @@ func (p *Parser) parseIn(this *Expr, alias bool) *Expr {
 	} else if p.matchAny(TK_L_PAREN, TK_L_BRACKET) {
 		matchedLParen := p.prev.Type == TK_L_PAREN
 		expressions := p.parseCSV(func() *Expr { return p.parseSelectOrExpression(alias) }, TK_COMMA)
+		if matchedLParen && len(expressions) == 0 && p.d.Name == "postgres" {
+			p.raiseError("Expected a value or subquery in IN list", nil)
+		}
 
 		if len(expressions) == 1 && expressions[0].IsA(KQuery) {
 			query := expressions[0]
@@ -554,12 +557,16 @@ func (p *Parser) baseParseBitwise() *Expr {
 }
 
 func (p *Parser) parseTerm() *Expr {
-	this := p.parseFactor()
+	return p.parseTermWithPercentSuffix(false)
+}
+
+func (p *Parser) parseTermWithPercentSuffix(percentSuffix bool) *Expr {
+	this := p.parseFactor(percentSuffix)
 
 	for chunkDMatchKey(p, p.s.TERM) {
 		klass := p.s.TERM[p.prev.Type]
 		comments := p.prevComments
-		expression := p.parseFactor()
+		expression := p.parseFactor(percentSuffix)
 
 		this = p.expressionC(New(klass, "this", this, "expression", expression), comments)
 
@@ -590,11 +597,16 @@ func normalizeCollate(collate *Expr) {
 // parseFactor parses left-associative FACTOR operators (*, /, DIV, ...) over parseFactorOperand
 // operands, the first with an optional AT TIME ZONE. A word operator such as DIV without an
 // operand after it is given back, since it may be an alias.
-func (p *Parser) parseFactor() *Expr {
+func (p *Parser) parseFactor(percentSuffix bool) *Expr {
 	parseMethod := p.parseFactorOperand
 	this := p.parseAtTimeZone(parseMethod())
 
+	// LIMIT and TABLESAMPLE can use % as a unit rather than an operator.
 	for chunkDMatchKey(p, p.s.FACTOR) {
+		if percentSuffix && p.prev.Type == TK_MOD && (!p.curr.ok() || p.matchAnyNoAdvance(TK_OFFSET, TK_R_PAREN, TK_COMMA, TK_MOD)) {
+			p.retreat(p.index - 1)
+			break
+		}
 		klass := p.s.FACTOR[p.prev.Type]
 		comments := p.prevComments
 		expression := parseMethod()

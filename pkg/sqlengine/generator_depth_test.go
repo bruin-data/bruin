@@ -1,6 +1,42 @@
 package sqlengine
 
-import "testing"
+import (
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func TestGenerateMixedArithmetic(t *testing.T) {
+	t.Parallel()
+	for _, query := range []string{
+		"SELECT a + /* first */ b - /* second */ c + d - e",
+		"SELECT a - (b + c) + d * (e - f) - (g - h + i)",
+		"SELECT x" + strings.Repeat(" + x - x", 1000),
+	} {
+		if got := transpileOne(t, "postgres", "duckdb", query); got != query {
+			t.Errorf("got %q, want %q", got, query)
+		}
+	}
+}
+
+func BenchmarkGenerateMixedArithmetic(b *testing.B) {
+	read, write := MustDialect("postgres"), MustDialect("duckdb")
+	for _, size := range []int{2000, 4000, 8000} {
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
+			query := "SELECT x" + strings.Repeat(" + x - x", size/2)
+			expr, err := read.ParseOne(query, nil)
+			if err != nil {
+				b.Fatal(err)
+			}
+			for b.Loop() {
+				got, err := write.Generate(expr, nil)
+				if err != nil || got != query {
+					b.Fatalf("generated %d bytes: %v", len(got), err)
+				}
+			}
+		})
+	}
+}
 
 // TestNullOrderingInsideAggregateTerminates covers ORDER BY keys inside an aggregate that share a
 // name with the aggregate's own projection alias. Trino sorts NULLs last and MySQL / T-SQL sort

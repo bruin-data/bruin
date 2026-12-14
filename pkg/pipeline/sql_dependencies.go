@@ -281,10 +281,20 @@ func (a *Asset) CheckSQLDependencies() bool {
 	return a != nil && a.IsSQLAsset() && (!a.explicitEmptyDepends || len(a.declaredUpstreams()) > 0)
 }
 
+// InvalidQueryError distinguishes render and syntax errors from incomplete dependency analysis.
+type InvalidQueryError struct{ Err error }
+
+func (e *InvalidQueryError) Error() string { return e.Err.Error() }
+func (e *InvalidQueryError) Unwrap() error { return e.Err }
+
 func (idx sqlAssetIndex) missing(a *Asset, query string) ([]string, error) {
 	names, err := sqlengine.SourceTables(query, SQLAssetDialects[a.Type])
 	if err != nil {
-		return []string{}, fmt.Errorf("failed to get used tables: %w", err)
+		err = fmt.Errorf("failed to get used tables: %w", err)
+		if sqlengine.IsSyntaxError(err) {
+			err = &InvalidQueryError{Err: err}
+		}
+		return []string{}, err
 	}
 	seen := map[string]bool{strings.ToLower(a.Name): true}
 	for _, dep := range a.Upstreams {
@@ -444,6 +454,8 @@ func (idx sqlAssetIndex) resolve(ctx context.Context, p *Pipeline, a *Asset, ren
 	var deps []string
 	if err == nil {
 		deps, err = idx.missing(a, rendered)
+	} else {
+		err = &InvalidQueryError{Err: fmt.Errorf("failed to render the query before parsing the SQL: %w", err)}
 	}
 	runFullRefresh, _ := ctx.Value(RunConfigFullRefresh).(bool)
 	if a.FullRefreshEnabled(runFullRefresh) || !a.Materialization.LoadsExistingTable() {

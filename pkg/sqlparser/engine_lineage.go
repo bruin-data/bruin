@@ -1,6 +1,7 @@
 package sqlparser
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -252,6 +253,11 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 		sqlengine.RuleQualify, sqlengine.RuleUnnestSubqueries, sqlengine.RuleMergeSubqueries, sqlengine.RuleAnnotateTypes,
 	}
 	optimized, oerr := sqlengine.OptimizeSafe(parsed, nested, d, rules)
+	diagnostics := []string{}
+	var qualification *sqlengine.OptimizeError
+	if errors.As(oerr, &qualification) && qualification.ColumnIssue != "" {
+		diagnostics = append(diagnostics, fmt.Sprintf("%s (inferred lineage is unverified): %s", qualification.ColumnIssue, oerr))
+	}
 	if oerr != nil {
 		base, _ := getDialect("")
 		optimized, oerr = sqlengine.OptimizeSafe(parsed, nested, base, nil)
@@ -269,33 +275,28 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 
 	cols, cerr := extractColumns(optimized)
 	if cerr != nil {
-		return map[string]any{"columns": []any{}, "non_selected_columns": []any{}, "errors": []string{}}, nil //nolint:nilerr // an empty result, not a command error
+		return lineageError("Failed to extract columns: " + cerr.Error()), nil //nolint:nilerr // reported in the response
 	}
 
+	recordFailure := func(stage string) {
+		if r := recover(); r != nil {
+			diagnostics = append(diagnostics, fmt.Sprintf(partialLineagePrefix+"%s: %v", stage, r))
+		}
+	}
 	scope := sqlengine.BuildScope(optimized)
 	// Lineage uses a MappingSchema built from the raw (flat) schema; if it can't be built, no
 	// column gets lineage.
 	var lineageSchema *sqlengine.MappingSchema
 	schemaOK := func() (ok bool) {
-		defer func() {
-			if recover() != nil {
-				ok = false
-			}
-		}()
+		defer recordFailure("schema")
 		lineageSchema = sqlengine.NewMappingSchema(flatSchemaMap(schema), nil, d, true, nil)
 		return true
 	}()
 
-	byColumn := map[string]*sqlengine.LineageNode{}
-	names := map[string]bool{}
-	unique := true
-	for _, c := range cols {
-		if names[c.name] {
-			unique = false
-		}
-		names[c.name] = true
-	}
-	if unique && schemaOK {
+	// Like LineageColumn, LineageAll resolves repeated names to the first
+	// projection. Keep each output's own type and position in cols below.
+	var byColumn map[string]*sqlengine.LineageNode
+	if schemaOK {
 		_, nodes, lerr := sqlengine.LineageAll(optimized, sqlengine.LineageOptions{
 			Schema: lineageSchema, Dialect: d, Scope: scope, TrimSelects: false, Copy: false,
 		})
@@ -317,7 +318,7 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 	for i, col := range cols {
 		outputName := outputNames[i]
 		func() {
-			defer func() { _ = recover() }()
+			defer recordFailure(outputName)
 			ll := byColumn[col.name]
 			if ll == nil {
 				if !schemaOK {
@@ -327,18 +328,20 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 					Schema: lineageSchema, Dialect: d, Scope: scope, TrimSelects: false, Copy: false,
 				})
 				if lerr != nil {
+					diagnostics = append(diagnostics, fmt.Sprintf(partialLineagePrefix+"%s: %v", outputName, lerr))
 					return
 				}
 				ll = n
 			}
-			var leaves []*sqlengine.LineageNode
-			findLeafNodes(ll, &leaves)
 			type pair struct{ column, table string }
 			seen := map[pair]bool{}
 			var cl []pair
-			for _, ds := range leaves {
+			for _, ds := range ll.Walk() {
+				if len(ds.Downstream) != 0 {
+					continue
+				}
 				func() {
-					defer func() { _ = recover() }()
+					defer recordFailure(outputName)
 					this := ds.Expression.This()
 					if this.IsA(sqlengine.KLiteral) || this.IsA(sqlengine.KAnonymous) {
 						return
@@ -369,7 +372,7 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 
 	nonSelected := []lineageCol{}
 	func() {
-		defer func() { _ = recover() }()
+		defer recordFailure("non-selected columns")
 		byName := map[string]int{}
 		for _, c := range extractNonSelectedColumns(optimized) {
 			idx, ok := byName[c.name]
@@ -398,7 +401,7 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 	for _, c := range nonSelected {
 		nonSelOut = append(nonSelOut, map[string]any{"name": c.Name, "upstream": c.Upstream})
 	}
-	return map[string]any{"columns": columnsOut, "non_selected_columns": nonSelOut, "errors": []string{}}, nil
+	return map[string]any{"columns": columnsOut, "non_selected_columns": nonSelOut, "errors": diagnostics}, nil
 }
 
 // unwrapWrittenQuery returns the query a CREATE ... AS, INSERT ... SELECT or MERGE statement
@@ -781,16 +784,6 @@ func containsUpstream(ups []UpstreamColumn, u UpstreamColumn) bool {
 
 func sortUpstreamByColumnLower(u []UpstreamColumn) {
 	sort.SliceStable(u, func(i, j int) bool { return pyLower(u[i].Column) < pyLower(u[j].Column) })
-}
-
-func findLeafNodes(n *sqlengine.LineageNode, out *[]*sqlengine.LineageNode) {
-	if len(n.Downstream) == 0 {
-		*out = append(*out, n)
-		return
-	}
-	for _, c := range n.Downstream {
-		findLeafNodes(c, out)
-	}
 }
 
 type selectedCol struct {

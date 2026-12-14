@@ -15,6 +15,34 @@ func TestSnowflakeScripting(t *testing.T) {
 		want   []string
 		tables []string
 	}{
+		{
+			"EXECUTE IMMEDIATE $$ BEGIN INSERT INTO dst SELECT * FROM src; END; $$;",
+			[]string{"EXECUTE IMMEDIATE $$ BEGIN INSERT INTO dst SELECT * FROM src; END; $$"},
+			[]string{".dst", ".src"},
+		},
+		{
+			"CREATE OR REPLACE PROCEDURE p() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN INSERT INTO dst SELECT * FROM src; RETURN 'ok'; END; $$;",
+			[]string{"CREATE OR REPLACE PROCEDURE p() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN INSERT INTO dst SELECT * FROM src; RETURN 'ok'; END; $$"},
+			[]string{".dst", ".src"},
+		},
+		{
+			"CREATE PROCEDURE s.p() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN RETURN 'ok'; END; $$; SELECT * FROM s.next_table",
+			[]string{"CREATE PROCEDURE s.p() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN RETURN 'ok'; END; $$", "SELECT * FROM s.next_table"},
+			[]string{"s.next_table"},
+		},
+		{"EXECUTE IMMEDIATE 'SELECT * FROM s.t'", []string{"EXECUTE IMMEDIATE 'SELECT * FROM s.t'"}, []string{"s.t"}},
+		{
+			"EXECUTE IMMEDIATE 'SELECT * FROM s.t WHERE id = ?' USING (id)",
+			[]string{"EXECUTE IMMEDIATE 'SELECT * FROM s.t WHERE id = ?' USING (id)"},
+			[]string{"s.t"},
+		},
+		{"EXECUTE IMMEDIATE 'SELECT * FROM s.t' || suffix", []string{"EXECUTE IMMEDIATE 'SELECT * FROM s.t' || suffix"}, nil},
+		{"EXECUTE IMMEDIATE $stmt", []string{"EXECUTE IMMEDIATE $stmt"}, nil},
+		{
+			"CREATE PROCEDURE p() RETURNS VARCHAR LANGUAGE JAVASCRIPT AS 'SELECT * FROM s.fake'",
+			[]string{"CREATE PROCEDURE p() RETURNS VARCHAR LANGUAGE JAVASCRIPT AS 'SELECT * FROM s.fake'"},
+			nil,
+		},
 		// Every block form failed to parse.
 		{"BEGIN INSERT INTO a.t SELECT * FROM a.s; END", []string{"BEGIN INSERT INTO a.t SELECT * FROM a.s; END"}, []string{"a.s", "a.t"}},
 		{

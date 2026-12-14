@@ -5,11 +5,42 @@ import (
 	"testing"
 )
 
+func TestTSQLTransactionBoundary(t *testing.T) {
+	t.Parallel()
+	for _, dialect := range []string{"tsql", "synapse"} {
+		d := MustDialect(dialect)
+		for _, tc := range []struct{ start, next string }{
+			{"BEGIN TRANSACTION", "INSERT INTO dst SELECT * FROM src"},
+			{"BEGIN TRANSACTION\n", "SELECT * FROM src"},
+			{"BEGIN TRANSACTION t1", "UPDATE dst SET x = 1"},
+			{"BEGIN TRANSACTION cache", "SELECT * FROM src"},
+			{"BEGIN TRANSACTION [INSERT]", "DELETE FROM dst"},
+			{"BEGIN TRANSACTION @n", "INSERT INTO dst SELECT * FROM src"},
+		} {
+			sql := tc.start + " " + tc.next + "; COMMIT TRANSACTION;"
+			stmts, err := d.Parse(sql, nil)
+			if err != nil || len(stmts) != 3 || !stmts[0].IsA(KTransaction) || !stmts[2].IsA(KCommit) {
+				t.Errorf("[%s] expected three statements for %s: %v", dialect, sql, err)
+				continue
+			}
+			for i, want := range []string{strings.TrimSpace(tc.start), tc.next} {
+				if got, err := d.Generate(stmts[i], nil); err != nil || got != want {
+					t.Errorf("[%s] got %q, want %q: %v", dialect, got, want, err)
+				}
+			}
+		}
+	}
+}
+
 // TestTSQLBlocks checks T-SQL IF, WHILE and BEGIN ... END: END closes a block (it is never an
 // alias), statements in a block need no semicolons, and the SQL written back keeps every END.
 func TestTSQLBlocks(t *testing.T) {
 	t.Parallel()
 	cases := []struct{ sql, want string }{
+		{
+			"BEGIN TRY BEGIN TRANSACTION\nINSERT INTO dst SELECT * FROM src; COMMIT TRANSACTION; END TRY BEGIN CATCH ROLLBACK; END CATCH",
+			"BEGIN TRY BEGIN TRANSACTION; INSERT INTO dst SELECT * FROM src; COMMIT TRANSACTION; END TRY BEGIN CATCH ROLLBACK TRANSACTION; END CATCH",
+		},
 		// END was read as an alias of the last table or column.
 		{"IF @x = 1 BEGIN INSERT INTO t SELECT * FROM u END", "IF @x = 1 BEGIN INSERT INTO t SELECT * FROM u; END"},
 		{"IF EXISTS (SELECT 1 FROM t) BEGIN SELECT 1 END ELSE BEGIN SELECT 2 END", "IF EXISTS(SELECT 1 FROM t) BEGIN SELECT 1; END ELSE BEGIN SELECT 2; END"},

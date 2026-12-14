@@ -1,8 +1,8 @@
 # `unit-test` Command
 
-`bruin unit-test` runs an asset's [unit tests](/quality/unit-tests) against its configured connection. Each test mocks the tables the query reads, runs one read-only `SELECT`, and compares the output to what the test expects — it never writes to your warehouse.
+`bruin unit-test` runs an asset's [unit tests](/quality/unit-tests). Each test replaces the tables the query reads with inline fixture CTEs and runs one read-only `SELECT` — either against the asset's configured warehouse connection (`engine: warehouse`, the default) or locally in an isolated in-memory DuckDB instance via SQL transpilation (`engine: duckdb`, requiring no warehouse credentials).
 
-For how to write unit tests (the `unit_tests:` block, inputs, shared fixtures, CTE assertions, and freezing time), see the [Unit Tests](/quality/unit-tests) guide. This page covers the command itself.
+For how to write unit tests (the `unit_tests:` block, `engine:`, inputs, shared fixtures, CTE assertions, and freezing time), see the [Unit Tests](/quality/unit-tests) guide. This page covers the command itself.
 
 ## Usage
 
@@ -21,7 +21,8 @@ The command exits non-zero if any test fails.
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
-| `--environment` | str | - | Environment whose connections to use, from `.bruin.yml`. |
+| `--engine` | str | - | Override the execution engine for all tests (`warehouse` or `duckdb`). When omitted, each test uses its own `engine:` setting (defaulting to `warehouse`). |
+| `--environment` | str | default environment | The environment from `.bruin.yml` to use for `warehouse`-engine tests. Loaded lazily only when a warehouse test runs. |
 | `--var` | str | - | Override a pipeline variable for the run. Same syntax as `bruin run`'s `--var`; repeatable. |
 | `--start-date` | str | Beginning of the previous UTC day | Start date passed to the asset's Jinja render. |
 | `--end-date` | str | End of the previous UTC day | End date passed to the asset's Jinja render. |

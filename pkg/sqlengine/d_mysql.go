@@ -96,8 +96,53 @@ func mysqlShowParser(this string, target any, full any, global any) parseFn {
 	}
 }
 
+// Scan unconditional /*! ... */ SQL in place so its tokens keep their original
+// offsets and interact normally with expressions outside the delimiters.
+func (t *tokenizerCore) scanMySQLExecutableComment() {
+	t.advance(2, false)
+	start := t.current
+	end := start
+	for end+1 < t.size && (t.sql[end] != '*' || t.sql[end+1] != '/') {
+		end++
+	}
+	if end+1 >= t.size {
+		t.fail("Unterminated MySQL executable comment")
+	}
+	// A five- or six-digit server version makes execution conditional. Keep
+	// the whole fragment, including the guard, rather than assuming a version.
+	i := start
+	for i < end && isDigitRune(t.sql[i]) {
+		i++
+	}
+	if i-start >= 5 {
+		for t.current < end+2 {
+			t.advance(1, false)
+		}
+		t.add0(TK_MYSQL_CONDITIONAL)
+		return
+	}
+	// A command spanning the comment captures both delimiters by source offset.
+	t.sql[start-3], t.sql[start-2], t.sql[start-1] = ' ', ' ', ' '
+	t.sql[end], t.sql[end+1] = ' ', ' '
+	// Command capture must read the edited rune buffer, not the original ASCII input.
+	t.ascii = false
+	t.peek = t.sql[start]
+}
+
 func customizeMySQL(d *Dialect) {
 	P := d.P
+	d.tok.mysqlExecutableComments = true
+	P.STATEMENT_PARSERS[TK_MYSQL_CONDITIONAL] = func(p *Parser) *Expr { return VarExpr(p.prev.Text) }
+	P.QUERY_MODIFIER_PARSERS[TK_MYSQL_CONDITIONAL] = func(p *Parser) (string, any) {
+		// A conditional WHERE must remain before GROUP BY, ORDER BY and LIMIT.
+		body := strings.TrimSpace(strings.TrimLeft(p.curr.Text[3:], "0123456789"))
+		if len(body) >= 5 && strings.EqualFold(body[:5], "WHERE") {
+			p.advance(1)
+			guard := New(KCommand, "this", p.prev.Text, "conditional_where", true)
+			return "where", p.expression(New(KWhere, "this", guard))
+		}
+		return "", nil
+	}
 
 	P.RANGE_PARSERS[TK_MEMBER_OF] = func(p *Parser, this *Expr) *Expr {
 		return p.expression(New(

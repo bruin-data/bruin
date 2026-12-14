@@ -9,6 +9,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestLineageCommandPanic(t *testing.T) {
+	t.Parallel()
+	parser, err := NewSQLParser(false)
+	require.NoError(t, err)
+	defer parser.Close()
+	var result Lineage
+	err = parser.callDirect(&result, func() (any, error) { panic("synthetic panic") })
+	require.ErrorContains(t, err, "synthetic panic")
+}
+
 // TestFastPathMatchesJSONRoundTrip checks that the in-process fast path is indistinguishable from
 // the JSON round trip it replaces, over the golden corpus.
 func TestFastPathMatchesJSONRoundTrip(t *testing.T) {
@@ -149,11 +159,16 @@ func TestDirectPathsMatchJSONRoundTrip(t *testing.T) {
 		require.Equal(t, limited.Query, gotLimited, q)
 
 		for _, sch := range []Schema{{}, schema, nil} {
-			var lineage Lineage
+			var lineage struct {
+				Lineage
+				Error string `json:"error"`
+			}
 			viaJSON("lineage", map[string]any{"query": q, "dialect": d, "schema": sch}, &lineage)
 			got, err := p.ColumnLineage(q, d, sch)
-			require.NoError(t, err, q)
-			require.Equal(t, &lineage, got, "%s %q", d, q)
+			require.Equal(t, lineage.Error, errText(err), q)
+			if err == nil {
+				require.Equal(t, &lineage.Lineage, got, "%s %q", d, q)
+			}
 		}
 	}
 }

@@ -38,7 +38,7 @@ func init() {
 		{"postgres", "Postgres", "", nil, dialectSettings_postgres, tokenizerSettings_postgres, parserSettings_postgres, generatorSettings_postgres},
 		{"redshift", "Redshift", "postgres", []string{"postgres"}, dialectSettings_redshift, tokenizerSettings_redshift, parserSettings_redshift, generatorSettings_redshift},
 		// Vertica has no generated tables of its own: it is Postgres plus the customizer in d_vertica.go.
-		{"vertica", "Vertica", "postgres", []string{"postgres"}, dialectSettings_postgres, tokenizerSettings_postgres, parserSettings_postgres, generatorSettings_postgres},
+		{"vertica", "Vertica", "postgres", []string{"postgres"}, dialectSettings_vertica, tokenizerSettings_postgres, parserSettings_postgres, generatorSettings_postgres},
 		{"presto", "Presto", "", nil, dialectSettings_presto, tokenizerSettings_presto, parserSettings_presto, generatorSettings_presto},
 		{"trino", "Trino", "presto", []string{"presto"}, dialectSettings_trino, tokenizerSettings_trino, parserSettings_trino, generatorSettings_trino},
 		// Dremio has no generated tables of its own: it is Trino plus the customizer in d_dremio.go.
@@ -63,6 +63,12 @@ func init() {
 // setupDialectSettings builds the parser/generator settings of a dialect by cloning its
 // parent's (so a child dialect inherits everything it does not override), installing the
 // generated data tables and applying the dialect's customizer. Called with dialectMu held.
+func dialectSettings_vertica() *DialectSettings {
+	s := dialectSettings_postgres()
+	s.TYPED_DIVISION = false
+	return s
+}
+
 func setupDialectSettings(d *Dialect, sp dialectSpec) {
 	if sp.name == "" {
 		d.P = newBaseParserSettings()
@@ -77,6 +83,9 @@ func setupDialectSettings(d *Dialect, sp dialectSpec) {
 		d.hooks.tokenize = nil
 	}
 	d.P.ParserData = sp.parserData()
+	// The generated tables group % with addition. It associates left with * and /.
+	delete(d.P.TERM, TK_MOD)
+	d.P.FACTOR[TK_MOD] = KMod
 	d.G.GeneratorData = sp.generatorData()
 	if fn := dialectCustomizers[sp.name]; fn != nil {
 		fn(d)

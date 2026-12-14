@@ -513,6 +513,7 @@ func customizeClickHouseGenerator(d *Dialect) {
 		s.TRANSFORMS[k] = f
 	}
 	s.TRANSFORMS[KRound] = roundSQL(func(g *Generator, this, decimals *Expr) string { return g.fn("roundBankers", this, decimals) })
+	s.TRANSFORMS[KDayOfWeekIso] = renameFunc("toDayOfWeek")
 	// Mode 2 counts Sunday as 0, mode 3 as 1.
 	s.TRANSFORMS[KDayOfWeek] = func(g *Generator, e *Expr) string {
 		mode := "3"
@@ -521,6 +522,7 @@ func customizeClickHouseGenerator(d *Dialect) {
 		}
 		return g.fn("toDayOfWeek", e.This(), mode)
 	}
+	s.TRANSFORMS[KDayOfWeekIso] = func(g *Generator, e *Expr) string { return g.fn("toDayOfWeek", e.This()) }
 
 	// Renderers for kinds that only this dialect defines a method for
 	s.methods[KGroupConcat] = clickhouseGroupconcatSQL

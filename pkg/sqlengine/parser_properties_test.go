@@ -2,6 +2,24 @@ package sqlengine
 
 import "testing"
 
+func TestLocalTemporaryTable(t *testing.T) {
+	t.Parallel()
+	const suffix = " TABLE tmp ON COMMIT PRESERVE ROWS AS SELECT * FROM src"
+	for _, dialect := range []string{"postgres", "vertica"} {
+		d := MustDialect(dialect)
+		for _, scope := range []string{"LOCAL TEMP", "LOCAL TEMPORARY"} {
+			stmt, err := d.ParseOne("CREATE "+scope+suffix+";", nil)
+			if err != nil || !stmt.IsA(KCreate) || !stmt.Expression().IsA(KSelect) {
+				t.Errorf("[%s] expected structured %s CTAS: %v", dialect, scope, err)
+				continue
+			}
+			if got, err := d.Generate(stmt, nil); err != nil || got != "CREATE LOCAL TEMPORARY"+suffix {
+				t.Errorf("[%s] generated %q: %v", dialect, got, err)
+			}
+		}
+	}
+}
+
 // TestPropertyModifierRejected checks that a property keyword given a modifier it does not take
 // (NO LOCK, DEFAULT ENGINE, ...) is a parse error naming the property.
 func TestPropertyModifierRejected(t *testing.T) {

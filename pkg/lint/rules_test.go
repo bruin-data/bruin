@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/path"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/query"
+	"github.com/bruin-data/bruin/pkg/sqldeps"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/spf13/afero"
 	"github.com/stretchr/testify/assert"
@@ -4363,6 +4365,102 @@ func (m *mockSQLParser) Close() error {
 	return args.Error(0)
 }
 
+func TestOfflineSQLValidation(t *testing.T) {
+	t.Parallel()
+	parser, err := sqlparser.NewSQLParser(false)
+	require.NoError(t, err)
+	defer parser.Close()
+	p := &pipeline.Pipeline{Assets: []*pipeline.Asset{{Name: "raw.orders"}}}
+	for name, query := range map[string]string{
+		"broken":   "{% for i in [1,2,3] %}SELECT {{ i }} AS id UNION ALL {% endfor %}SELECT 4 AS id WHERE",
+		"template": "SELECT {{ missing_fn() }} AS answer",
+		"quote":    "SELECT 'unterminated",
+		"valid":    "SELECT * FROM raw.orders",
+	} {
+		p.Assets = append(p.Assets, &pipeline.Asset{Name: name, Type: pipeline.AssetTypeBigqueryQuery, ExecutableFile: pipeline.ExecutableFile{Content: query}})
+	}
+	for _, exclude := range []bool{false, true} {
+		rules, err := GetRules(afero.NewMemMapFs(), nil, exclude, parser, false)
+		require.NoError(t, err)
+		var checks []Rule
+		for _, rule := range rules {
+			if rule.IsFast() && (rule.Name() == "sql-syntax" || rule.Name() == "used-tables") {
+				checks = append(checks, rule)
+			}
+		}
+		result, err := RunLintRulesOnPipeline(t.Context(), p, checks, parser)
+		require.NoError(t, err)
+		got := map[string]string{}
+		for rule, issues := range result.Issues {
+			for _, issue := range issues {
+				got[issue.Task.Name] = issue.Description
+				if issue.Task.Name == "valid" {
+					assert.Equal(t, ValidatorSeverityWarning, rule.GetSeverity())
+				} else {
+					assert.Equal(t, ValidatorSeverityCritical, rule.GetSeverity())
+				}
+			}
+		}
+		assert.Contains(t, got["broken"], "WHERE")
+		assert.Contains(t, got["template"], "missing_fn")
+		assert.Contains(t, got["quote"], "Error tokenizing")
+		assert.Equal(t, !exclude, got["valid"] != "")
+	}
+}
+
+func TestUsedTableValidatorPipelineNames(t *testing.T) {
+	t.Parallel()
+	parser, err := sqlparser.NewSQLParser(false)
+	require.NoError(t, err)
+	defer parser.Close()
+	rule := UsedTableValidatorRule{findMissing: func(ctx context.Context, p *pipeline.Pipeline, a *pipeline.Asset) ([]string, error) {
+		return p.MissingSQLDependenciesForAsset(ctx, a, sqldeps.Render, false)
+	}}
+	query := &pipeline.Asset{Name: "report", Type: pipeline.AssetTypeDuckDBQuery, ExecutableFile: pipeline.ExecutableFile{Content: "SELECT * FROM raw.events"}}
+	source := &pipeline.Asset{Name: "RAW.Events"}
+	pl := &pipeline.Pipeline{Assets: []*pipeline.Asset{query, source}}
+	for _, name := range []string{"RAW.Events", "other"} {
+		source.Name = name
+		got, err := rule.Validate(t.Context(), pl)
+		require.NoError(t, err)
+		want, err := rule.ValidateAsset(t.Context(), pl, query)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+		if name == "RAW.Events" {
+			require.Len(t, got, 1)
+			require.Equal(t, []string{"RAW.Events"}, got[0].Context)
+		} else {
+			require.Empty(t, got)
+		}
+	}
+}
+
+func BenchmarkUsedTableValidatorPipeline(b *testing.B) {
+	parser, err := sqlparser.NewSQLParser(false)
+	require.NoError(b, err)
+	defer parser.Close()
+	rule := UsedTableValidatorRule{findMissing: func(ctx context.Context, p *pipeline.Pipeline, a *pipeline.Asset) ([]string, error) {
+		return p.MissingSQLDependenciesForAsset(ctx, a, sqldeps.Render, false)
+	}}
+	for _, size := range []int{1000, 4000} {
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
+			pl := &pipeline.Pipeline{}
+			for i := range size {
+				pl.Assets = append(pl.Assets, &pipeline.Asset{
+					Name: fmt.Sprintf("report_%d", i), Type: pipeline.AssetTypeDuckDBQuery,
+					ExecutableFile: pipeline.ExecutableFile{Content: "SELECT * FROM raw.events"},
+				})
+			}
+			for b.Loop() {
+				issues, err := rule.Validate(b.Context(), pl)
+				if err != nil || len(issues) != 0 {
+					b.Fatalf("unexpected issues: %v, %v", issues, err)
+				}
+			}
+		})
+	}
+}
+
 func TestUsedTableValidatorRule_ValidateAsset(t *testing.T) {
 	t.Parallel()
 
@@ -4459,7 +4557,7 @@ func TestUsedTableValidatorRule_ValidateAsset(t *testing.T) {
 				tt.setup(parser)
 			}
 
-			u := UsedTableValidatorRule{func(_ context.Context, p *pipeline.Pipeline, a *pipeline.Asset) ([]string, error) {
+			u := UsedTableValidatorRule{findMissing: func(_ context.Context, p *pipeline.Pipeline, a *pipeline.Asset) ([]string, error) {
 				return parser.GetMissingDependenciesForAsset(a, p, nil)
 			}}
 			got, err := u.ValidateAsset(t.Context(), pp, tt.asset)

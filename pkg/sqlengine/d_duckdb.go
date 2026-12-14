@@ -66,7 +66,12 @@ func duckdbBuildArrayPrepend(args []*Expr, _ *Dialect) *Expr {
 }
 
 func duckdbBuildDateDiff(args []*Expr, _ *Dialect) *Expr {
-	return New(KDateDiff, "this", seqGet(args, 2), "expression", seqGet(args, 1), "unit", seqGet(args, 0))
+	diff := New(KDateDiff, "this", seqGet(args, 2), "expression", seqGet(args, 1), "unit", seqGet(args, 0))
+	// WEEK counts complete seven-day spans, not crossed Mondays.
+	if unit := diff.Text("unit"); unit != "" && !strings.EqualFold(unit, "week") {
+		diff.Set("date_part_boundary", true)
+	}
+	return diff
 }
 
 func duckdbBuildGenerateSeries(endExclusive bool) FuncBuilder {
@@ -209,7 +214,11 @@ func duckdbCustomizeParser(d *Dialect) {
 	F["QUANTILE_CONT"] = fromArgList(KPercentileCont)
 	F["QUANTILE_DISC"] = fromArgList(KPercentileDisc)
 	F["RANGE"] = duckdbBuildGenerateSeries(true)
-	F["REGEXP_EXTRACT"] = buildRegexpExtract(KRegexpExtract)
+	F["REGEXP_EXTRACT"] = func(args []*Expr, d *Dialect) *Expr {
+		e := buildRegexpExtract(KRegexpExtract)(args, d)
+		e.Meta()["empty_on_miss"] = true
+		return e
+	}
 	F["REGEXP_EXTRACT_ALL"] = buildRegexpExtract(KRegexpExtractAll)
 	F["REGEXP_MATCHES"] = fromArgList(KRegexpLike)
 	F["REGEXP_REPLACE"] = func(args []*Expr, _ *Dialect) *Expr {
@@ -225,7 +234,13 @@ func duckdbCustomizeParser(d *Dialect) {
 	F["SHA256"] = func(args []*Expr, _ *Dialect) *Expr {
 		return New(KSHA2, "this", seqGet(args, 0), "length", LiteralInt(256))
 	}
-	F["STRFTIME"] = buildFormattedTime(KTimeToStr, "", nil)
+	F["STRFTIME"] = func(args []*Expr, d *Dialect) *Expr {
+		e := buildFormattedTime(KTimeToStr, "", nil)(args, d)
+		if f := e.ArgE("format"); f.IsString() {
+			f.Meta()["strftime"] = true
+		}
+		return e
+	}
 	F["STRING_SPLIT"] = fromArgList(KSplit)
 	F["STRING_SPLIT_REGEX"] = fromArgList(KRegexpSplit)
 	F["STRING_TO_ARRAY"] = fromArgList(KSplit)
@@ -277,6 +292,13 @@ func duckdbCustomizeParser(d *Dialect) {
 
 	P.RANGE_PARSERS[TK_DAMP] = binaryRangeParser(KArrayOverlaps, false)
 	P.RANGE_PARSERS[TK_TILDE] = duckdbParseTilde
+	P.RANGE_PARSERS[TK_IN] = func(p *Parser, this *Expr) *Expr {
+		// Unlike a tuple, a DuckDB list ignores NULL when no element matches.
+		if p.matchNoAdvance(TK_L_BRACKET) {
+			return p.expression(New(KIn, "this", this, "field", p.parseBracket(nil)))
+		}
+		return p.parseIn(this, false)
+	}
 
 	// TYPE_CONVERTERS is redefined (not merged with the parent's table).
 	P.TYPE_CONVERTERS = map[DType]typeConverterFn{

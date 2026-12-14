@@ -1140,6 +1140,17 @@ func snowflakeParseRowAccessPolicy(p *Parser) *Expr {
 // snowflakeParseCreate parses CREATE, naming non-table objects with a bare identifier.
 func snowflakeParseCreate(p *Parser) *Expr {
 	expression := p.baseParseCreate()
+	if expression.IsA(KCreate) && expression.KindText() == "PROCEDURE" {
+		// The routine name is a qualified identifier, not a table dependency.
+		if name := expression.This().This(); name.IsA(KTable) {
+			name.Replace(name.ToDot(false))
+		}
+		language := expression.ArgE("properties").Find(KLanguageProperty)
+		body := expression.Expression()
+		if language != nil && pyUpperEq(language.Text("this"), "SQL") && (body.IsA(KRawString) || body.IsString()) {
+			expression.Set("expression", snowflakeQuotedSQL(p, body))
+		}
+	}
 	if expression.IsA(KCreate) && p.s.NON_TABLE_CREATABLES.Has(expression.KindText()) {
 		expression.This().Replace(expression.This().This())
 	}

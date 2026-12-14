@@ -154,6 +154,13 @@ func GetRules(fs afero.Fs, finder repoFinder, excludeWarnings bool, parser sqlpa
 			ApplicableLevels: []Level{LevelAsset},
 		},
 		&SimpleRule{
+			Identifier:       "duckdb-table-options",
+			Fast:             true,
+			Severity:         ValidatorSeverityCritical,
+			AssetValidator:   EnsureDuckDBTableOptionsAreValid,
+			ApplicableLevels: []Level{LevelAsset},
+		},
+		&SimpleRule{
 			Identifier:       "valid-snowflake-query-sensor",
 			Fast:             true,
 			Severity:         ValidatorSeverityCritical,
@@ -399,6 +406,7 @@ func GetRules(fs afero.Fs, finder repoFinder, excludeWarnings bool, parser sqlpa
 			findMissing: func(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]string, error) {
 				return p.MissingSQLDependenciesForAsset(ctx, asset, sqldeps.Render, false)
 			},
+			excludeWarnings: excludeWarnings,
 		})
 	}
 

@@ -45,7 +45,7 @@ func TestMissingDependenciesContractRenderingAndErrors(t *testing.T) {
 		{"macro renders table", "SELECT * FROM {{ source_table() }}", pipeline.AssetTypeDuckDBQuery, []pipeline.Macro{"{% macro source_table() %}raw.orders{% endmacro %}"}, []string{"raw.orders"}, ""},
 		{"jinja comment is not SQL", "SELECT 1 {# FROM raw.orders #}", pipeline.AssetTypeDuckDBQuery, nil, []string{}, ""},
 		{"cte itself is not a dependency", "WITH raw_orders AS (SELECT * FROM raw.orders) SELECT * FROM raw_orders", pipeline.AssetTypeDuckDBQuery, nil, []string{"raw.orders"}, ""},
-		{"rendering error", "SELECT {{", pipeline.AssetTypeDuckDBQuery, nil, []string{}, "failed to render the query before parsing the SQL"},
+		{"rendering error", "SELECT {{ missing_fn() }}", pipeline.AssetTypeDuckDBQuery, nil, []string{}, "missing_fn"},
 		{"parse error", "SELECT * FROM", pipeline.AssetTypeDuckDBQuery, nil, []string{}, "failed to get used tables: " + contractSelectStarFromError},
 		{"unsupported asset bypasses rendering", "SELECT {{", pipeline.AssetTypePython, nil, []string{}, ""},
 	}
@@ -56,7 +56,8 @@ func TestMissingDependenciesContractRenderingAndErrors(t *testing.T) {
 			pl := &pipeline.Pipeline{Assets: []*pipeline.Asset{asset, {Name: "raw.orders"}, {Name: "raw_orders"}}, Macros: tc.macros}
 			got, err := sharedSQLParser.GetMissingDependenciesForAsset(asset, pl, jinja.NewRendererWithYesterday("contract", "test"))
 			if tc.errorText != "" {
-				require.EqualError(t, err, tc.errorText)
+				require.ErrorContains(t, err, tc.errorText)
+				require.ErrorAs(t, err, new(*InvalidQueryError))
 			} else {
 				require.NoError(t, err)
 			}

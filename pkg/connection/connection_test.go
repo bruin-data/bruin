@@ -1288,6 +1288,55 @@ func TestManager_AddBrevoConnectionFromConfig(t *testing.T) {
 	assert.Equal(t, "brevo://?api_key=xkeysib-abc123", uri)
 }
 
+func TestManager_AddConcurConnectionFromConfig(t *testing.T) {
+	t.Parallel()
+
+	m := Manager{
+		AllConnectionDetails: map[string]any{},
+		availableConnections: make(map[string]any),
+	}
+
+	configuration := &config.ConcurConnection{
+		ConnectionMetadata: config.ConnectionMetadata{Name: "test"},
+		ClientID:           "cid",
+		ClientSecret:       "secret",
+		RefreshToken:       "rt",
+		Geolocation:        "emea",
+	}
+
+	require.NoError(t, m.AddConcurConnectionFromConfig(configuration))
+
+	res := m.GetConnection("test")
+	require.NotNil(t, res)
+	assert.Same(t, m.Concur["test"], res)
+	assert.Same(t, configuration, m.GetConnectionDetails("test"))
+
+	uri, err := m.Concur["test"].GetIngestrURI()
+	require.NoError(t, err)
+	assert.Equal(t, "concur://?client_id=cid&client_secret=secret&geolocation=emea&refresh_token=rt", uri)
+}
+
+func TestManager_AddTaskadeConnectionFromConfig(t *testing.T) {
+	t.Parallel()
+
+	m := Manager{
+		AllConnectionDetails: map[string]any{},
+		availableConnections: make(map[string]any),
+	}
+
+	configuration := &config.TaskadeConnection{
+		ConnectionMetadata: config.ConnectionMetadata{Name: "test"},
+		APIKey:             "tsk_abc",
+	}
+
+	require.NoError(t, m.AddTaskadeConnectionFromConfig(configuration))
+	assert.Same(t, m.Taskade["test"], m.GetConnection("test"))
+
+	uri, err := m.Taskade["test"].GetIngestrURI()
+	require.NoError(t, err)
+	assert.Equal(t, "taskade://?api_key=tsk_abc", uri)
+}
+
 func TestManager_AddVitallyConnectionFromConfig(t *testing.T) {
 	t.Parallel()
 

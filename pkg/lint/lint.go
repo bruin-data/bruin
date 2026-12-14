@@ -50,6 +50,7 @@ type Issue struct {
 	Task        *pipeline.Asset
 	Description string
 	Context     []string
+	warning     Rule // A critical check can also discover warnings in the same pass.
 }
 
 type Rule interface {
@@ -274,9 +275,7 @@ func (l *Linter) LintAsset(ctx context.Context, rootPath string, pipelineDefinit
 			if err != nil {
 				return nil, err
 			}
-			if len(issues) > 0 {
-				pipelineResult.Issues[rule] = issues
-			}
+			pipelineResult.addIssues(rule, issues)
 		}
 	}
 
@@ -366,6 +365,16 @@ func (p *PipelineAnalysisResult) WarningCount() int {
 type PipelineIssues struct {
 	Pipeline *pipeline.Pipeline
 	Issues   map[Rule][]*Issue
+}
+
+func (p *PipelineIssues) addIssues(rule Rule, issues []*Issue) {
+	for _, issue := range issues {
+		group := rule
+		if issue.warning != nil {
+			group = issue.warning
+		}
+		p.Issues[group] = append(p.Issues[group], issue)
+	}
 }
 
 func (p *PipelineIssues) MarshalJSON() ([]byte, error) {
@@ -502,9 +511,7 @@ func RunLintRulesOnPipeline(ctx context.Context, p *pipeline.Pipeline, rules []R
 			if err != nil {
 				return nil, err
 			}
-			if len(issues) > 0 {
-				pipelineResult.Issues[rule] = append(pipelineResult.Issues[rule], issues...)
-			}
+			pipelineResult.addIssues(rule, issues)
 		} else if slices.Contains(levels, LevelAsset) {
 			for _, asset := range assets {
 				if ContainsTag(asset.Tags, excludeTag) {
@@ -514,9 +521,7 @@ func RunLintRulesOnPipeline(ctx context.Context, p *pipeline.Pipeline, rules []R
 				if err != nil {
 					return nil, err
 				}
-				if len(issues) > 0 {
-					pipelineResult.Issues[rule] = append(pipelineResult.Issues[rule], issues...)
-				}
+				pipelineResult.addIssues(rule, issues)
 			}
 		}
 	}

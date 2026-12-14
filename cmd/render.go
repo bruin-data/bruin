@@ -388,7 +388,10 @@ func renderPlatformSettingsForRender(asset *pipeline.Asset, renderer jinja.Rende
 	if err := pipeline.RenderDatabricksConfig(renderer.Render, asset.Name, &asset.Databricks); err != nil {
 		return err
 	}
-	return pipeline.RenderStarRocksConfig(renderer.Render, asset.Name, &asset.StarRocks)
+	if err := pipeline.RenderStarRocksConfig(renderer.Render, asset.Name, &asset.StarRocks); err != nil {
+		return err
+	}
+	return pipeline.RenderDuckDBConfig(renderer.Render, asset.Name, &asset.DuckDB)
 }
 
 func clickHouseClusterForRender(cm *config.Config, pl *pipeline.Pipeline, asset *pipeline.Asset) (string, error) {

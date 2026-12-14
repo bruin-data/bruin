@@ -2,6 +2,7 @@ package unittest
 
 import (
 	"database/sql/driver"
+	"math"
 	"math/big"
 	"testing"
 	"time"
@@ -190,5 +191,73 @@ func TestCompareResult(t *testing.T) {
 			[][]interface{}{{[]byte("alice")}},
 		)
 		require.True(t, res.Passed, res.Message)
+	})
+
+	t.Run("exact uint64 and high-precision decimals avoid float rounding bugs", func(t *testing.T) {
+		t.Parallel()
+		maxU64 := uint64(18446744073709551615)
+		require.True(t, CompareResult(
+			pipeline.UnitTestExpected{Rows: []map[string]interface{}{{"id": "18446744073709551615"}}},
+			[]string{"id"},
+			[][]interface{}{{maxU64}},
+		).Passed)
+		require.False(t, CompareResult(
+			pipeline.UnitTestExpected{Rows: []map[string]interface{}{{"id": -1}}},
+			[]string{"id"},
+			[][]interface{}{{maxU64}},
+		).Passed)
+		require.False(t, CompareResult(
+			pipeline.UnitTestExpected{Rows: []map[string]interface{}{{"amt": 1000000000.01}}},
+			[]string{"amt"},
+			[][]interface{}{{1000000000.99}},
+		).Passed)
+		require.False(t, CompareResult(
+			pipeline.UnitTestExpected{Rows: []map[string]interface{}{{"amt": "1000000000.01"}}},
+			[]string{"amt"},
+			[][]interface{}{{"1000000000.99"}},
+		).Passed)
+		require.False(t, CompareResult(
+			pipeline.UnitTestExpected{Rows: []map[string]interface{}{{"id": int64(9007199254740993)}}},
+			[]string{"id"},
+			[][]interface{}{{int64(9007199254740992)}},
+		).Passed)
+		// Fraction strings and "NaN" text stay strings rather than becoming numeric matches/mismatches.
+		require.False(t, CompareResult(
+			pipeline.UnitTestExpected{Rows: []map[string]interface{}{{"ratio": 0.5}}},
+			[]string{"ratio"},
+			[][]interface{}{{"1/2"}},
+		).Passed)
+		require.True(t, CompareResult(
+			pipeline.UnitTestExpected{Rows: []map[string]interface{}{{"label": "NaN"}}},
+			[]string{"label"},
+			[][]interface{}{{"NaN"}},
+		).Passed)
+		// Large exact integers (and integer decimal strings) must not match rounded float64 values.
+		require.False(t, CompareResult(
+			pipeline.UnitTestExpected{Rows: []map[string]interface{}{{"id": maxU64}}},
+			[]string{"id"},
+			[][]interface{}{{float64(18446744073709551616)}},
+		).Passed)
+		require.False(t, CompareResult(
+			pipeline.UnitTestExpected{Rows: []map[string]interface{}{{"id": float64(9007199254740992)}}},
+			[]string{"id"},
+			[][]interface{}{{"9007199254740993"}},
+		).Passed)
+		require.False(t, CompareResult(
+			pipeline.UnitTestExpected{Rows: []map[string]interface{}{{"v": "9007199254740992.5"}}},
+			[]string{"v"},
+			[][]interface{}{{float64(9007199254740992)}},
+		).Passed)
+		// Non-finite floats must never match finite expectations.
+		require.False(t, CompareResult(
+			pipeline.UnitTestExpected{Rows: []map[string]interface{}{{"ratio": 0}}},
+			[]string{"ratio"},
+			[][]interface{}{{math.Inf(1)}},
+		).Passed)
+		require.False(t, CompareResult(
+			pipeline.UnitTestExpected{Rows: []map[string]interface{}{{"ratio": 0}}},
+			[]string{"ratio"},
+			[][]interface{}{{math.NaN()}},
+		).Passed)
 	})
 }

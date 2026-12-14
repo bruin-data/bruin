@@ -129,6 +129,20 @@ func customizeMySQLGenerator(d *Dialect) {
 	G.AFTER_HAVING_MODIFIER_TRANSFORMS_KEYS = keys
 
 	T := G.TRANSFORMS
+	T[KWhere] = func(g *Generator, e *Expr) string {
+		if e.This().ArgB("conditional_where") {
+			return g.seg(e.This().ThisS())
+		}
+		return g.whereSQL(e)
+	}
+	T[KCommand] = func(g *Generator, e *Expr) string {
+		if e.ArgB("conditional_where") {
+			// The version controls the WHERE keyword too, so it cannot be
+			// embedded as a predicate in a larger conjunction.
+			panic(&UnsupportedError{Msg: "Cannot combine a versioned MySQL WHERE with another condition"})
+		}
+		return g.commandSQL(e)
+	}
 	T[KArrayAgg] = renameFunc("GROUP_CONCAT")
 	T[KStddev] = renameFunc("STDDEV_SAMP")
 	T[KVariancePop] = renameFunc("VAR_POP")

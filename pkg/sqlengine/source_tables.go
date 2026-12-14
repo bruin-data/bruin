@@ -203,6 +203,9 @@ func isSourceTable(table *Expr, dialect *Dialect) bool {
 		return table.ArgKey() == "this" || table.ArgKey() == "query_table"
 	case parent.Is(KInsert):
 		return table.ArgKey() == "source"
+	case parent.Is(KIn):
+		// ClickHouse accepts a relation directly after [GLOBAL] IN.
+		return dialect.Name == "clickhouse" && table.ArgKey() == "field"
 	case parent.Is(KMerge):
 		return table.ArgKey() == "using"
 	case parent.Is(KCopy):
