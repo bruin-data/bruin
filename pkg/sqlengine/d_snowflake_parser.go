@@ -895,6 +895,7 @@ func customizeSnowflakeParser(d *Dialect) {
 	}
 
 	P.h.parseDescribe = snowflakeParseDescribe
+	P.h.parseCte = snowflakeParseCte
 	P.h.parseUse = snowflakeParseUse
 	P.h.negateRange = snowflakeNegateRange
 	P.h.parsePropertyBefore = snowflakeParsePropertyBefore
@@ -1616,4 +1617,19 @@ func snowflakeParseWindow(p *Parser, this *Expr, alias bool) *Expr {
 		result.Set("spec", frame)
 	}
 	return result
+}
+
+func snowflakeParseCte(p *Parser) *Expr {
+	index := p.index
+	alias := p.parseTableAlias(&p.s.ID_VAR_TOKENS)
+	if alias == nil || !truthy(alias.Arg("this")) || !p.match(TK_ALIAS) || !p.matchTextSeq("MODEL") {
+		p.retreat(index)
+		return p.baseParseCte()
+	}
+	model := p.parseColumn()
+	var version *Expr
+	if p.matchTextSeq("VERSION") {
+		version = p.parseIdVar(false, nil)
+	}
+	return p.expression(New(KCTE, "this", model, "alias", alias, "model", true, "version", version))
 }
