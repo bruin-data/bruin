@@ -549,6 +549,9 @@ func duckdbDatatypeSQL(g *Generator, e *Expr) string {
 	if duckdbIsType(e, DT_TIME, DT_TIMETZ, DT_TIMESTAMPTZ) {
 		return dtypeValues[e.DTypeOf()]
 	}
+	if duckdbIsType(e, DT_TIMESTAMPLTZ) {
+		return "TIMESTAMPTZ"
+	}
 
 	return g.datatypeSQL(e)
 }

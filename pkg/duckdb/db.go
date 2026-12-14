@@ -97,11 +97,12 @@ func normalizeTypeName(arrowType string) string {
 }
 
 type Client struct {
-	connection    connection
-	config        DuckDBConfig
-	readOnly      bool
-	schemaCreator *DuckDBSchemaCreator
-	typeMapper    *diff.DatabaseTypeMapper
+	connection         connection
+	config             DuckDBConfig
+	readOnly           bool
+	preserveExactTypes bool
+	schemaCreator      *DuckDBSchemaCreator
+	typeMapper         *diff.DatabaseTypeMapper
 }
 
 type DuckDBConfig interface {
@@ -204,7 +205,16 @@ func (w *sqlxWrapper) QueryRowContext(ctx context.Context, query string, args ..
 	return w.db.QueryRowContext(ctx, query, args...)
 }
 
+//nolint:ireturn // returns the caller's config, dereferenced when it is a pointer
+func unwrapConfig(c DuckDBConfig) DuckDBConfig {
+	if cfgPtr, ok := c.(*Config); ok && cfgPtr != nil {
+		return *cfgPtr
+	}
+	return c
+}
+
 func NewClient(c DuckDBConfig) (*Client, error) {
+	c = unwrapConfig(c)
 	readOnly := isReadOnlyMotherDuck(c)
 	if cfg, ok := c.(Config); ok {
 		readOnly = cfg.ReadOnly
@@ -222,6 +232,21 @@ func NewClient(c DuckDBConfig) (*Client, error) {
 		schemaCreator: NewDuckDBSchemaCreator(),
 		typeMapper:    diff.NewDuckDBTypeMapper(),
 	}, nil
+}
+
+// NewUnitTestClient creates an isolated in-memory UTC DuckDB client with external
+// access disabled and exact decimal/temporal string formatting for unit tests.
+func NewUnitTestClient() (*Client, error) {
+	client, err := NewClient(Config{
+		Path:                  ":memory:",
+		TimeZone:              "UTC",
+		DisableExternalAccess: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	client.preserveExactTypes = true
+	return client, nil
 }
 
 func (c *Client) RunQueryWithoutResult(ctx context.Context, query *query.Query) error {
@@ -429,19 +454,34 @@ func (c *Client) convertValueWithType(val interface{}, colType *ColumnType) inte
 		copy(cp, v)
 		return cp
 	case decimal128.Num:
+		if c.preserveExactTypes {
+			return formatDecimal128(v, colType)
+		}
 		// sqldriver returns decimal128.Num directly; convert to float64 with proper scale
 		return convertDecimal128(v, colType)
 	case time.Time:
+		if c.preserveExactTypes {
+			if colType != nil && strings.EqualFold(colType.DatabaseTypeName(), "TIME") {
+				return v.Format("15:04:05.999999999")
+			}
+			return v.Format(time.RFC3339Nano)
+		}
 		// Format to RFC3339 for consistent JSON serialization
 		return v.Format(time.RFC3339)
 	default:
-		// The sqldriver may return decimal128.Num as a struct that doesn't match the type assertion
-		// Try to handle it via reflection
-		if converted := tryConvertDecimal(val, colType); converted != nil {
-			return converted
-		}
 		return val
 	}
+}
+
+// formatDecimal128 formats a decimal128.Num as an exact decimal string without float64 rounding.
+func formatDecimal128(v decimal128.Num, colType *ColumnType) string {
+	var scale int64
+	if colType != nil {
+		if _, s, ok := colType.DecimalSize(); ok {
+			scale = s
+		}
+	}
+	return v.ToString(int32(scale))
 }
 
 // convertDecimal128 converts a decimal128.Num to float64 with proper scale.
@@ -465,15 +505,6 @@ func roundToScale(value float64, scale int64) float64 {
 		return math.Round(value*multiplier) / multiplier
 	}
 	return value
-}
-
-// tryConvertDecimal attempts to convert a value to float64 if it's a decimal struct.
-func tryConvertDecimal(val interface{}, colType *ColumnType) interface{} {
-	// Check if the value is a decimal128.Num type
-	if d, ok := val.(decimal128.Num); ok {
-		return convertDecimal128(d, colType)
-	}
-	return nil
 }
 
 // copyString creates a copy of a string to avoid ADBC memory issues.

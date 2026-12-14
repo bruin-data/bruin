@@ -765,3 +765,56 @@ func TestIsValidChecksSingleStatementsOnly(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, valid)
 }
+
+func TestConfigTimeZoneDisableExternalAccessAndUint64(t *testing.T) {
+	t.Parallel()
+
+	// Both value and pointer Config must enforce the sandbox and session settings.
+	for _, cfg := range []DuckDBConfig{
+		Config{Path: ":memory:", TimeZone: "UTC", DisableExternalAccess: true},
+		&Config{Path: ":memory:", TimeZone: "UTC", DisableExternalAccess: true},
+	} {
+		client, err := NewClient(cfg)
+		require.NoError(t, err)
+		defer client.Close()
+
+		res, err := client.SelectWithSchema(t.Context(), &query.Query{
+			Query: "SELECT current_setting('TimeZone') AS tz, CAST(18446744073709551615 AS UBIGINT) AS max_u64",
+		})
+		require.NoError(t, err)
+		require.Len(t, res.Rows, 1)
+		require.Equal(t, "UTC", res.Rows[0][0])
+		require.Equal(t, uint64(18446744073709551615), res.Rows[0][1])
+
+		// External file access must be blocked.
+		_, err = client.SelectWithSchema(t.Context(), &query.Query{Query: "SELECT * FROM read_csv_auto('/etc/hosts')"})
+		require.Error(t, err)
+	}
+
+	// Unit test client enforces sandbox, UTC timezone, and exact decimal/temporal formatting.
+	utClient, err := NewUnitTestClient()
+	require.NoError(t, err)
+	defer utClient.Close()
+
+	res, err := utClient.SelectWithSchema(t.Context(), &query.Query{
+		Query: "SELECT current_setting('TimeZone') AS tz, CAST(18446744073709551615 AS UBIGINT) AS max_u64, CAST('9007199254740993' AS DECIMAL(38, 0)) AS exact_dec, TIMESTAMP '2024-01-01 12:00:00.987654' AS ts, TIME '09:30:00' AS opens_at",
+	})
+	require.NoError(t, err)
+	require.Len(t, res.Rows, 1)
+	require.Equal(t, "UTC", res.Rows[0][0])
+	require.Equal(t, uint64(18446744073709551615), res.Rows[0][1])
+	require.Equal(t, "9007199254740993", res.Rows[0][2])
+	require.Equal(t, "2024-01-01T12:00:00.987654Z", res.Rows[0][3])
+	require.Equal(t, "09:30:00", res.Rows[0][4])
+
+	// Scanning a float into *uint64 must still convert rather than leaving a stale value.
+	var u uint64 = 99
+	require.NoError(t, convertAssign(&u, float64(42)))
+	require.Equal(t, uint64(42), u)
+
+	// Parenthesized SELECT returns rows rather than taking the ExecContext path.
+	parenRes, err := utClient.SelectWithSchema(t.Context(), &query.Query{Query: "(SELECT 42 AS answer)"})
+	require.NoError(t, err)
+	require.Len(t, parenRes.Rows, 1)
+	require.EqualValues(t, 42, parenRes.Rows[0][0])
+}

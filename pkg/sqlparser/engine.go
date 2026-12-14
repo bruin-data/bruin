@@ -75,7 +75,8 @@ func runCommandUnguarded(command string, c map[string]any) (result any, err erro
 	case "select-cte":
 		result = selectCTE(str(c["query"]), str(c["dialect"]), str(c["cte_name"]))
 	case "freeze-time":
-		result = freezeTime(str(c["query"]), str(c["dialect"]), str(c["execution_time"]))
+		tzAware, _ := c["tz_aware"].(bool)
+		result = freezeTime(str(c["query"]), str(c["dialect"]), str(c["execution_time"]), tzAware)
 	case "hoist-declares":
 		result = hoistDeclares(str(c["query"]), str(c["dialect"]))
 	case "hoist-declares-list":

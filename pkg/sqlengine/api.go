@@ -3,6 +3,7 @@ package sqlengine
 import (
 	"fmt"
 	"runtime"
+	"strings"
 )
 
 // PyUpper uppercases s with full Unicode case mapping (ß becomes SS), unlike strings.ToUpper.
@@ -129,6 +130,92 @@ func OptimizeSafeWith(e *Expr, schema *SchemaMap, d *Dialect, rules []OptimizerR
 	defer recoverToError(&err)
 	ms := NewMappingSchema(schema, nil, d, true, nil)
 	return OptimizeWith(e, &OptimizeContext{Schema: ms, Dialect: d, Kwargs: kwargs}, rules), nil
+}
+
+// TranspileOptions configures Transpile. A nil value uses the dialect defaults.
+type TranspileOptions struct {
+	Parse    *ParseOptions
+	Generate *GenerateOptions
+}
+
+// Transpile parses sql in readDialect into the shared AST and generates each
+// statement in writeDialect. Empty statements (such as trailing semicolons) are
+// skipped; if sql contains no statements, Transpile returns an empty slice.
+func Transpile(sql, readDialect, writeDialect string, opts *TranspileOptions) (out []string, err error) {
+	defer recoverToError(&err)
+	src, err := GetDialect(readDialect)
+	if err != nil {
+		return nil, err
+	}
+	dst, err := GetDialect(writeDialect)
+	if err != nil {
+		return nil, err
+	}
+	var parseOpts *ParseOptions
+	var genOpts *GenerateOptions
+	if opts != nil {
+		parseOpts = opts.Parse
+		genOpts = opts.Generate
+	}
+	stmts, err := src.Parse(sql, parseOpts)
+	if err != nil {
+		return nil, err
+	}
+	strict := genOpts != nil && genOpts.UnsupportedLevel != nil &&
+		(*genOpts.UnsupportedLevel == ErrorLevelRaise || *genOpts.UnsupportedLevel == ErrorLevelImmediate)
+	out = make([]string, 0, len(stmts))
+	for _, stmt := range stmts {
+		if stmt == nil || stmt.IsA(KSemicolon) {
+			continue
+		}
+		if dst.Name == "duckdb" && src.Name != "duckdb" {
+			var normErr error
+			stmt, normErr = normalizeForDuckDBTranspile(stmt, src, strict)
+			if normErr != nil {
+				return nil, normErr
+			}
+		}
+		rendered, err := dst.GenerateOwned(stmt, genOpts)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rendered)
+	}
+	return out, nil
+}
+
+// IsTimestampTZType reports whether a column type expression in dialect represents
+// a timezone-aware timestamp (TIMESTAMPTZ / TIMESTAMPLTZ / ClickHouse DateTime('tz')).
+func IsTimestampTZType(dialect, typ string) (ok bool) {
+	if strings.TrimSpace(typ) == "" {
+		return false
+	}
+	var err error
+	defer recoverToError(&err)
+	d, err := GetDialect(dialect)
+	if err != nil {
+		return false
+	}
+	stmt, err := d.ParseOne("SELECT CAST(NULL AS "+typ+")", nil)
+	if err != nil || stmt == nil {
+		return false
+	}
+	sel := stmt.Selects()
+	if len(sel) != 1 || !sel[0].IsA(KCast) {
+		return false
+	}
+	dt := sel[0].ArgE("to")
+	if dt == nil || !dt.IsA(KDataType) {
+		return false
+	}
+	if d.Name == "clickhouse" {
+		if dt.IsTypeOf(DT_LOWCARDINALITY) && len(dt.Expressions()) == 1 && dt.Expressions()[0].IsA(KDataType) {
+			dt = dt.Expressions()[0]
+		}
+		_, hasZone := clickHouseTimeZone(dt)
+		return hasZone
+	}
+	return dt.IsTypeOf(DT_TIMESTAMPTZ, DT_TIMESTAMPLTZ)
 }
 
 // pyTypeName names the type of a raw argument value the way Python error messages do.

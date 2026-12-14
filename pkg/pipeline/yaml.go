@@ -424,6 +424,7 @@ type unitTestExpected struct {
 type unitTest struct {
 	Name          string                 `yaml:"name"`
 	Description   string                 `yaml:"description"`
+	Engine        string                 `yaml:"engine"`
 	Inputs        []unitTestInput        `yaml:"inputs"`
 	Fixtures      []string               `yaml:"fixtures"`
 	Variables     map[string]interface{} `yaml:"variables"`
@@ -751,6 +752,7 @@ func taskDefinitionToAsset(definition taskDefinition) (*Asset, error) {
 			task.UnitTests[index] = UnitTest{
 				Name:          ut.Name,
 				Description:   ut.Description,
+				Engine:        ut.Engine,
 				Inputs:        inputs,
 				Fixtures:      ut.Fixtures,
 				Variables:     ut.Variables,
