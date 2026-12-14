@@ -367,9 +367,20 @@ func copyAssetToDefaultValues(dv *DefaultValues, asset *Asset) {
 	dv.Notifications = asset.Notifications
 }
 
+// DeclarationName returns the name to use in a dependency shared by all variants.
+func (a *Asset) DeclarationName() string {
+	if a.nameTemplate != "" {
+		return a.nameTemplate
+	}
+	return a.Name
+}
+
 func renderAssetStrings(render RenderFunc, a *Asset) error {
 	var err error
 	originalName := a.Name
+	if containsTemplate(originalName) {
+		a.nameTemplate = originalName
+	}
 	// In dev environments a templated table name gets its schema prefix once
 	// its components are known (a dot inside var.schema is not a separator).
 	renderTable := func(template string) (string, error) {

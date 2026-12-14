@@ -18,7 +18,6 @@ import (
 	"github.com/bruin-data/bruin/pkg/ansisql"
 	"github.com/bruin-data/bruin/pkg/bigquery"
 	"github.com/bruin-data/bruin/pkg/ingestruri"
-	"github.com/bruin-data/bruin/pkg/jinja"
 	"github.com/bruin-data/bruin/pkg/logger"
 	"github.com/bruin-data/bruin/pkg/mongo"
 	mongoatlas "github.com/bruin-data/bruin/pkg/mongo_atlas"
@@ -28,6 +27,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/postgres"
 	"github.com/bruin-data/bruin/pkg/query"
+	"github.com/bruin-data/bruin/pkg/sqldeps"
 	"github.com/bruin-data/bruin/pkg/tableau"
 	"github.com/bruin-data/bruin/pkg/telemetry"
 	"github.com/charmbracelet/bubbles/list"
@@ -2465,7 +2465,8 @@ func importSelectedSnowflakeTasks(ctx context.Context, pipelinePath string, task
 	}
 
 	assetsPath := filepath.Join(pipelinePath, "assets")
-	var imports []*pipeline.Asset
+	type importedTask struct{ definition, effective *pipeline.Asset }
+	var imports []importedTask
 	skippedWithoutDefinition := 0
 
 	for _, task := range tasks {
@@ -2491,32 +2492,38 @@ func importSelectedSnowflakeTasks(ctx context.Context, pipelinePath string, task
 			continue
 		}
 
-		existingAssets[existingKey] = asset
-		imports = append(imports, asset)
-		pipelineFound.Assets = append(pipelineFound.Assets, asset)
+		// Readers and sources both inherit pipeline defaults. Keep a separate
+		// copy so the generated files don't pin inherited connections or modes.
+		effective := *asset
+		resolved, err := DefaultPipelineBuilder.SetupDefaultsFromPipeline(ctx, &effective, pipelineFound)
+		if err != nil {
+			return err
+		}
+		existingAssets[existingKey] = resolved
+		imports = append(imports, importedTask{definition: asset, effective: resolved})
+		pipelineFound.Assets = append(pipelineFound.Assets, resolved)
 	}
 
-	for _, asset := range imports {
+	for _, task := range imports {
+		asset := task.definition
 		// A predecessor list disables normal SQL inference. Keep its SQL sources
 		// explicitly as well, including tasks discovered later in the same import.
 		if len(asset.Upstreams) > 0 {
-			effective := *asset
-			resolved, err := DefaultPipelineBuilder.SetupDefaultsFromPipeline(ctx, &effective, pipelineFound)
-			if err != nil {
-				return err
-			}
-			deps, err := pipelineFound.MissingSQLDependenciesForAsset(ctx, resolved, jinja.RenderSQLForDependencies, true)
+			deps, err := pipelineFound.MissingSQLDependenciesForAsset(ctx, task.effective, sqldeps.Render, true)
 			if err != nil {
 				// Keep just the predecessors so one unparsable task does not abort the batch.
 				warningPrinter.Printf("Warning: could not detect SQL dependencies for '%s', keeping only its predecessors: %v\n", asset.Name, err)
 				continue
 			}
 			for _, dep := range deps {
-				asset.Upstreams = append(asset.Upstreams, pipeline.Upstream{Type: "asset", Value: dep, Mode: pipeline.UpstreamModeFull})
+				edge := pipeline.Upstream{Type: "asset", Value: dep, Mode: pipeline.UpstreamModeFull}
+				asset.Upstreams = append(asset.Upstreams, edge)
+				task.effective.Upstreams = append(task.effective.Upstreams, edge)
 			}
 		}
 	}
-	for _, asset := range imports {
+	for _, task := range imports {
+		asset := task.definition
 		assetDir := filepath.Dir(asset.ExecutableFile.Path)
 		if err := fs.MkdirAll(assetDir, 0o755); err != nil {
 			return errors2.Wrapf(err, "failed to create directory %s", assetDir)

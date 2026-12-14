@@ -6,7 +6,11 @@ The `patch` command provides utilities for updating asset metadata and dependenc
 
 ### fill-asset-dependencies
 
-Updates the dependencies of assets based on their SQL queries. This command analyzes the SQL queries in assets and adds missing upstream dependencies. If ordinary and full-refresh runs require different upstreams, the command reports the conflict and leaves the asset file unchanged. An explicit `depends: []` skips the asset. Remove the empty list to let the command fill its dependencies. For variant pipelines, pass `--variant <name>`. The command preserves templated upstream names and reports an error if other variants need different source assets.
+The command adds missing upstream dependencies based on each asset's SQL. It skips tables that already depend on the asset through declared execution dependencies, since adding them would create a cycle. An explicit `depends: []` skips the asset. Remove the empty list to let the command fill its dependencies.
+
+If ordinary and full-refresh runs require different upstreams, the command reports the conflict and leaves the asset file unchanged. For variant pipelines, pass `--variant <name>`. The command preserves templated upstream names and reports an error if other variants need different source assets.
+
+Bruin checks that it can resolve the same dependencies without variables you can override with `--var`. If the query or an upstream name needs those values to render, the command leaves the file unchanged and reports an error. For a query such as `SELECT * FROM {{ var.source }}`, leave `depends` out so each run uses its own source. Variables set by a variant take precedence over `--var` and remain available during this check.
 
 **Flags:**
 

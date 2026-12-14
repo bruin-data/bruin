@@ -9,6 +9,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/jinja"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/python"
+	"github.com/bruin-data/bruin/pkg/sqldeps"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/samber/lo"
 	"github.com/spf13/afero"
@@ -394,9 +395,9 @@ func GetRules(fs afero.Fs, finder repoFinder, excludeWarnings bool, parser sqlpa
 	}
 
 	if parser != nil {
-		rules = append(rules, UsedTableValidatorRule{
+		rules = append(rules, &UsedTableValidatorRule{
 			findMissing: func(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]string, error) {
-				return p.MissingSQLDependenciesForAsset(ctx, asset, jinja.RenderSQLForDependencies, false)
+				return p.MissingSQLDependenciesForAsset(ctx, asset, sqldeps.Render, false)
 			},
 		})
 	}

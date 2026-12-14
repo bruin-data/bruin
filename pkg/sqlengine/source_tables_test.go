@@ -42,12 +42,59 @@ func TestSourceTables(t *testing.T) {
 		{"update and delete sources", "postgres", `
 			UPDATE dst SET id = s.id FROM changes s;
 			DELETE FROM dst USING removed r WHERE dst.id = r.id`, []string{"changes", "removed"}},
+		{"mysql delete joined target", "mysql", "DELETE d FROM staging.removals r JOIN customers d ON d.id = r.id", []string{"staging.removals"}},
+		{"mysql delete leading target", "mysql", "DELETE d FROM customers d JOIN staging.removals r ON d.id = r.id", []string{"staging.removals"}},
+		{"mysql delete multiple targets", "mysql", "DELETE d, e FROM staging.removals r JOIN customers d ON d.id = r.id JOIN emails e ON e.id = d.id", []string{"staging.removals"}},
+		{"mysql delete using", "mysql", "DELETE FROM d USING staging.removals r JOIN customers d ON d.id = r.id", []string{"staging.removals"}},
+		{"mysql delete qualified target", "mysql", "DELETE live.customers FROM old.customers JOIN live.customers ON live.customers.id = old.customers.id", []string{"old.customers"}},
+		{"mysql delete nested read", "mysql", "DELETE d FROM customers d JOIN (SELECT * FROM staging.removals d) r ON d.id = r.id", []string{"staging.removals"}},
 		{"merge source", "snowflake", `MERGE INTO dst USING
 			(SELECT id FROM staged QUALIFY ROW_NUMBER() OVER (ORDER BY id) = 1) s
 			ON dst.id = s.id WHEN MATCHED THEN DELETE`, []string{"staged"}},
 		{"read intermediate results", "postgres", "CREATE TEMP TABLE tmp AS SELECT * FROM raw.events; SELECT * INTO stage FROM tmp; SELECT * FROM stage JOIN allowed ON true", []string{"allowed", "raw.events"}},
 		{"BigQuery session temp name", "bigquery", "CREATE TEMP TABLE tmp AS SELECT * FROM src; SELECT * FROM _SESSION.tmp", []string{"src"}},
+		{"BigQuery model table input", "bigquery", "SELECT * FROM ML.PREDICT(MODEL ds.model, TABLE ds.features)", []string{"ds.features"}},
+		{"BigQuery vector table inputs", "bigquery", "SELECT * FROM VECTOR_SEARCH(TABLE ds.base, 'embedding', TABLE ds.queries)", []string{"ds.base", "ds.queries"}},
+		{"BigQuery local table in block", "bigquery", "BEGIN CREATE TEMP TABLE stage AS SELECT * FROM raw; SELECT * FROM stage; END;", []string{"raw"}},
+		{"nested blocks share local tables in order", "bigquery", `
+			BEGIN
+				CREATE TEMP TABLE stage AS SELECT * FROM raw;
+				BEGIN
+					CREATE TEMP TABLE subtotal AS SELECT * FROM stage;
+					DROP TABLE stage;
+				END;
+				SELECT * FROM stage;
+			END;
+			SELECT * FROM subtotal`, []string{"raw", "stage"}},
+		{"conditional branches have independent local tables", "bigquery", `
+			IF EXISTS (SELECT 1 FROM flags) THEN
+				CREATE TEMP TABLE stage AS SELECT * FROM raw;
+				SELECT * FROM stage;
+				CREATE TEMP TABLE optional_table AS SELECT * FROM stage;
+			ELSE
+				SELECT * FROM optional_table;
+			END IF;`, []string{"flags", "optional_table", "raw"}},
+		{"both branches create the local table", "bigquery", `
+			IF EXISTS (SELECT 1 FROM flags) THEN
+				CREATE TEMP TABLE stage AS SELECT * FROM raw;
+			ELSE
+				CREATE TEMP TABLE stage AS SELECT * FROM fallback;
+			END IF;
+			SELECT * FROM stage`, []string{"fallback", "flags", "raw"}},
+		{"conditional drop exposes a physical table", "bigquery", `
+			CREATE TEMP TABLE stage AS SELECT * FROM raw;
+			IF EXISTS (SELECT 1 FROM flags) THEN DROP TABLE stage; END IF;
+			SELECT * FROM stage`, []string{"flags", "raw", "stage"}},
+		{"exception handler reads", "bigquery", `
+			BEGIN
+				CREATE TEMP TABLE stage AS SELECT * FROM raw;
+				SELECT * FROM stage;
+			EXCEPTION WHEN ERROR THEN
+				SELECT * FROM fallback;
+			END;`, []string{"fallback", "raw"}},
 		{"copy to versus from", "postgres", "COPY src TO '/tmp/out'; COPY dst FROM '/tmp/in'", []string{"src"}},
+		{"copy with columns", "duckdb", "COPY raw.orders (id) TO 'orders.csv'; COPY dst (id) FROM 'input.csv'", []string{"raw.orders"}},
+		{"snowflake unload and load", "snowflake", "COPY INTO @stage FROM raw.orders; COPY INTO dst FROM @stage", []string{"raw.orders"}},
 		{"summarize table", "duckdb", "SUMMARIZE raw.orders", []string{"raw.orders"}},
 		{"describe as table", "duckdb", "SELECT * FROM (DESCRIBE raw.products)", []string{"raw.products"}},
 		{"direct merge source", "snowflake", "MERGE INTO dst USING staged ON dst.id = staged.id WHEN MATCHED THEN DELETE", []string{"staged"}},
@@ -68,6 +115,7 @@ func TestSourceTables(t *testing.T) {
 		{"postgres wrapped table query", "postgres", "SELECT * FROM (TABLE raw.orders) q JOIN table AS t ON true", []string{"raw.orders", "table"}},
 		{"postgres only parenthesized table", "postgres", "SELECT * FROM (TABLE ONLY (raw.orders)) AS q", []string{"raw.orders"}},
 		{"clickhouse in table operands", "clickhouse", "WITH allowed AS (SELECT id FROM src) SELECT * FROM raw WHERE a GLOBAL IN sales.allowed AND b IN allowlist AND c IN allowed", []string{"allowlist", "raw", "sales.allowed", "src"}},
+		{"clickhouse create as table", "clickhouse", "CREATE TABLE archive.orders AS raw.orders", []string{"raw.orders"}},
 		{"duckdb quoted table", "duckdb", "SELECT * FROM 'orders'", []string{"orders"}},
 		{"duckdb file scan after unicode", "duckdb", `SELECT '🦆' FROM 'orders.csv' JOIN "actual.csv" ON true`, []string{"actual.csv"}},
 		{"case-sensitive CTE", "postgres", `WITH "Orders" AS (SELECT 1) SELECT * FROM orders JOIN "Orders" ON true`, []string{"orders"}},
@@ -78,6 +126,7 @@ func TestSourceTables(t *testing.T) {
 		{"session temp hides unqualified read", "bigquery", "CREATE TEMP TABLE _SESSION.tmp AS SELECT * FROM raw.src; SELECT * FROM tmp", []string{"raw.src"}},
 		{"select into with union", "tsql", "SELECT id INTO stage FROM a UNION ALL SELECT id FROM b; SELECT * FROM stage", []string{"a", "b"}},
 		{"conditional create can read existing table", "postgres", "CREATE TABLE IF NOT EXISTS raw(id int); SELECT * FROM raw", []string{"raw"}},
+		{"conditional temp create shadows a permanent table", "postgres", "CREATE TEMP TABLE IF NOT EXISTS stage AS SELECT 1; SELECT * FROM stage JOIN public.stage ON true", []string{"public.stage"}},
 		{"nested joins", "duckdb", "SELECT * FROM (a JOIN b USING (id))", []string{"a", "b"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

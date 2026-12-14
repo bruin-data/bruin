@@ -1371,7 +1371,7 @@ func EnsurePipelineHasNoCycles(ctx context.Context, p *pipeline.Pipeline) ([]*Is
 
 	for _, task := range p.Assets {
 		for _, dep := range task.Upstreams {
-			if dep.Type == "uri" {
+			if dep.Type == "uri" || dep.Mode == pipeline.UpstreamModeSymbolic {
 				continue
 			}
 			if task.Name == dep.Value {
@@ -1391,7 +1391,7 @@ func EnsurePipelineHasNoCycles(ctx context.Context, p *pipeline.Pipeline) ([]*Is
 	g := graph.New(len(p.Assets))
 	for _, task := range p.Assets {
 		for _, dep := range task.Upstreams {
-			if dep.Type == "uri" {
+			if dep.Type == "uri" || dep.Mode == pipeline.UpstreamModeSymbolic {
 				continue
 			}
 			g.Add(taskNameToIndex[task.Name], taskNameToIndex[dep.Value])
@@ -1414,7 +1414,7 @@ func EnsurePipelineHasNoCycles(ctx context.Context, p *pipeline.Pipeline) ([]*Is
 		for _, taskIndex := range cycle {
 			task := p.Assets[taskIndex]
 			for _, dep := range task.Upstreams {
-				if dep.Type == "uri" {
+				if dep.Type == "uri" || dep.Mode == pipeline.UpstreamModeSymbolic {
 					continue
 				}
 				if _, ok := tasksInCycle[dep.Value]; !ok {
@@ -2700,27 +2700,27 @@ type UsedTableValidatorRule struct {
 	findMissing func(context.Context, *pipeline.Pipeline, *pipeline.Asset) ([]string, error)
 }
 
-func (u UsedTableValidatorRule) Name() string {
+func (u *UsedTableValidatorRule) Name() string {
 	return "used-tables"
 }
 
-func (u UsedTableValidatorRule) IsFast() bool {
+func (u *UsedTableValidatorRule) IsFast() bool {
 	return true
 }
 
-func (u UsedTableValidatorRule) GetApplicableLevels() []Level {
+func (u *UsedTableValidatorRule) GetApplicableLevels() []Level {
 	return []Level{LevelPipeline, LevelAsset}
 }
 
-func (u UsedTableValidatorRule) GetSeverity() ValidatorSeverity {
+func (u *UsedTableValidatorRule) GetSeverity() ValidatorSeverity {
 	return ValidatorSeverityWarning
 }
 
-func (u UsedTableValidatorRule) Validate(ctx context.Context, p *pipeline.Pipeline) ([]*Issue, error) {
+func (u *UsedTableValidatorRule) Validate(ctx context.Context, p *pipeline.Pipeline) ([]*Issue, error) {
 	return CallFuncForEveryAsset(u.ValidateAsset)(ctx, p)
 }
 
-func (u UsedTableValidatorRule) ValidateAsset(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
+func (u *UsedTableValidatorRule) ValidateAsset(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
 	issues := make([]*Issue, 0)
 
 	missingDeps, err := u.findMissing(ctx, p, asset)
@@ -2745,7 +2745,7 @@ func (u UsedTableValidatorRule) ValidateAsset(ctx context.Context, p *pipeline.P
 	return issues, nil
 }
 
-func (u UsedTableValidatorRule) ValidateCrossPipeline(ctx context.Context, pipelines []*pipeline.Pipeline) ([]*Issue, error) {
+func (u *UsedTableValidatorRule) ValidateCrossPipeline(ctx context.Context, pipelines []*pipeline.Pipeline) ([]*Issue, error) {
 	// This rule doesn't need cross-pipeline validation
 	return []*Issue{}, nil
 }

@@ -299,14 +299,16 @@ func hideMacroOutputMarker(err error, marker string) error {
 // Deprecated: template file access is always repository-scoped, regardless of this environment variable.
 const RestrictTemplateFilesystemEnv = "BRUIN_RESTRICT_TEMPLATE_FILESYSTEM"
 
-// RenderSQLForDependencies renders the asset using run variables when available.
+// NewSQLDependencyRenderer uses the asset's run variables when available.
 // Commands that inspect a pipeline without a run use yesterday's interval.
-func RenderSQLForDependencies(ctx context.Context, p *pipeline.Pipeline, a *pipeline.Asset) (string, error) {
-	r, err := (&Renderer{}).cloneForAsset(ctx, p, a, true)
-	if err != nil {
-		return "", err
+//
+//nolint:ireturn
+func NewSQLDependencyRenderer(ctx context.Context, p *pipeline.Pipeline, a *pipeline.Asset) (RendererInterface, error) {
+	if prefix, _ := ctx.Value(pipeline.RunConfigValidationSchemaPrefix).(string); prefix != "" {
+		// Validation keeps the logical schema for non-SQL parameters such as input_asset.
+		ctx = context.WithValue(ctx, config.EnvironmentContextKey, &config.Environment{SchemaPrefix: prefix})
 	}
-	return r.Render(a.ExecutableFile.Content)
+	return (&Renderer{}).cloneForAsset(ctx, p, a, true)
 }
 
 //nolint:ireturn

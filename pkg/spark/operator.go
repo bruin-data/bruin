@@ -175,10 +175,8 @@ func (o BasicOperator) FirstRunBlocker(ctx context.Context, p *pipeline.Pipeline
 	}
 
 	const reason = "its SQL runs session statements such as SET or USE, which can change the catalog it is created in"
-	for _, statement := range query.SplitQueriesPreservingSessionStatements(asset.ExecutableFile.Content) {
-		if changesSparkSession(statement.Query) {
-			return reason
-		}
+	if ScriptChangesSession(asset.ExecutableFile.Content) {
+		return reason
 	}
 
 	extractor, err := o.extractor.CloneForAsset(ctx, p, asset)
@@ -190,14 +188,23 @@ func (o BasicOperator) FirstRunBlocker(ctx context.Context, p *pipeline.Pipeline
 		return "its SQL could not be rendered to check it for session statements"
 	}
 	for _, queryObj := range queries {
-		for _, statement := range query.SplitQueriesPreservingSessionStatements(queryObj.Query) {
-			if changesSparkSession(statement.Query) {
-				return reason
-			}
+		if ScriptChangesSession(queryObj.Query) {
+			return reason
 		}
 	}
 
 	return ""
+}
+
+// ScriptChangesSession identifies scripts that can move an unqualified
+// first-run target away from the catalog checked by the operator.
+func ScriptChangesSession(sql string) bool {
+	for _, statement := range query.SplitQueriesPreservingSessionStatements(sql) {
+		if changesSparkSession(statement.Query) {
+			return true
+		}
+	}
+	return false
 }
 
 func changesSparkSession(statement string) bool {

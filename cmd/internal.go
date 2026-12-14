@@ -784,13 +784,29 @@ func (r *ParseCommand) Run(ctx context.Context, assetPath string, lineage bool, 
 		StartDate string            `json:"start_date"`
 	}
 
+	// A sibling can be added or removed between inspecting the asset and
+	// saving it. Let the editor echo the original inferred names, even if empty.
+	type editorAsset struct {
+		*pipeline.Asset
+		InferredUpstreams *[]string `json:"inferred_upstreams,omitempty"`
+	}
+	response := editorAsset{Asset: asset}
+	if asset.NeedsSQLDependencyInference(foundPipeline.DefaultValues) {
+		names := []string{}
+		for _, dep := range asset.Upstreams {
+			if dep.Type == "asset" && dep.Mode == pipeline.UpstreamModeFull {
+				names = append(names, dep.Value)
+			}
+		}
+		response.InferredUpstreams = &names
+	}
 	js, err := json.Marshal(struct {
-		Asset         *pipeline.Asset        `json:"asset"`
+		Asset         editorAsset            `json:"asset"`
 		Pipeline      pipelineSummary        `json:"pipeline"`
 		Repo          *git.Repo              `json:"repo"`
 		LineageIssues []*lineageIssueSummary `json:"lineage_issues,omitempty"`
 	}{
-		Asset: asset,
+		Asset: response,
 		Pipeline: pipelineSummary{
 			Name:      foundPipeline.Name,
 			Schedule:  foundPipeline.Schedule,
@@ -861,12 +877,7 @@ func PatchAsset() *cli.Command {
 			}
 
 			body := []byte(c.String("body"))
-			patchCtx, err := patchContextForAsset(ctx, assetPath, asset, body, c.String("variant"))
-			if err != nil {
-				printErrorJSON(errors2.Wrap(err, "failed to resolve pipeline context for asset patch"))
-				return cli.Exit("", 1)
-			}
-			err = asset.ApplyJSONPatch(body, patchCtx)
+			err = applyAssetPatch(ctx, assetPath, asset, body, c.String("variant"))
 			if err != nil {
 				printErrorJSON(errors2.Wrap(err, "failed to patch the asset with the given json body"))
 				return cli.Exit("", 1)
@@ -881,15 +892,6 @@ func PatchAsset() *cli.Command {
 			return nil
 		},
 	}
-}
-
-func jsonPatchHasUpstreams(body []byte) bool {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(body, &raw); err != nil {
-		return false
-	}
-	_, hasUpstreams := raw["upstreams"]
-	return hasUpstreams
 }
 
 func findRawPipelineForAsset(assetPath string) (string, string, *pipeline.Pipeline, bool) {
@@ -930,9 +932,14 @@ func inferredUpstreamsForNonVariant(ctx context.Context, pipelineDefinitionPath,
 	return inferred, true
 }
 
-func patchContextForAsset(ctx context.Context, assetPath string, asset *pipeline.Asset, body []byte, variantName string) (pipeline.JSONPatchContext, error) {
-	if !jsonPatchHasUpstreams(body) {
-		return pipeline.JSONPatchContext{}, nil
+func applyAssetPatch(ctx context.Context, assetPath string, asset *pipeline.Asset, body []byte, variantName string) error {
+	var patch map[string]json.RawMessage
+	if err := json.Unmarshal(body, &patch); err != nil {
+		return err
+	}
+	upstreams, present := patch["upstreams"]
+	if !present {
+		return asset.ApplyJSONPatch(body)
 	}
 
 	var baseDefaults []pipeline.Upstream
@@ -949,11 +956,25 @@ func patchContextForAsset(ctx context.Context, assetPath string, asset *pipeline
 	fallback := pipeline.JSONPatchContext{DefaultUpstreams: baseDefaults}
 	absoluteAssetPath, pipelineDefinitionPath, rawPipe, ok := findRawPipelineForAsset(assetPath)
 	if !ok {
-		return fallback, nil
+		return asset.ApplyJSONPatch(body, fallback)
 	}
 
 	if variantName != "" && len(rawPipe.Variants) == 0 {
-		return pipeline.JSONPatchContext{}, fmt.Errorf("pipeline %q does not declare any variants but --variant=%q was provided", rawPipe.Name, variantName)
+		return fmt.Errorf("pipeline %q does not declare any variants but --variant=%q was provided", rawPipe.Name, variantName)
+	}
+
+	// A targeted clear or reset needs no sibling graph. A full editor payload
+	// with an empty list may instead be an unchanged metadata round trip.
+	if len(patch) == 1 || (len(patch) == 2 && patch["explicit_empty_depends"] != nil) {
+		var entries []json.RawMessage
+		if json.Unmarshal(upstreams, &entries) == nil && len(entries) == 0 {
+			if variantName != "" {
+				if err := rawPipe.ApplyVariantVariables(variantName); err != nil {
+					return err
+				}
+			}
+			return asset.ApplyJSONPatch(body)
+		}
 	}
 
 	needsInference := asset.NeedsSQLDependencyInference(rawPipe.DefaultValues)
@@ -971,75 +992,95 @@ func patchContextForAsset(ctx context.Context, assetPath string, asset *pipeline
 				patchCtx.HasInferredSet = true
 			}
 		}
-		return patchCtx, nil
+		return asset.ApplyJSONPatch(body, patchCtx)
 	}
 
 	variantsToCheck := rawPipe.Variants.Names()
 	if variantName != "" {
-		if err := rawPipe.ApplyVariantVariables(variantName); err != nil {
-			return pipeline.JSONPatchContext{}, err
-		}
 		variantsToCheck = []string{variantName}
 	}
 
-	if !needsInference && !hasDefaults {
-		return fallback, nil
-	}
-
 	var resolved pipeline.JSONPatchContext
-	for i, variant := range variantsToCheck {
-		var variantDefaults []pipeline.Upstream
-		var variantInferred []pipeline.Upstream
-		variantHasInferred := false
-		if needsInference {
-			foundPipeline, loadErr := DefaultPipelineBuilder.CreatePipelineFromPath(ctx, pipelineDefinitionPath, pipeline.WithMutate(), pipeline.WithVariant(variant))
-			if loadErr != nil || foundPipeline == nil {
-				return pipeline.JSONPatchContext{}, fmt.Errorf("failed to resolve variant %q for asset %q: %w", variant, asset.Name, loadErr)
-			}
-			variantDefaults = append(variantDefaults, baseDefaults...)
-			if foundPipeline.DefaultValues != nil {
-				variantDefaults = append(variantDefaults, foundPipeline.DefaultValues.Upstreams...)
-			}
-			if graphAsset := foundPipeline.GetAssetByPath(absoluteAssetPath); graphAsset != nil {
-				variantHasInferred = true
-				for _, u := range graphAsset.Upstreams {
-					if u.Implicit {
-						variantInferred = append(variantInferred, u)
-					}
+	var selected *pipeline.Pipeline
+	for _, variant := range variantsToCheck {
+		opts := []pipeline.CreatePipelineOption{pipeline.WithMutate(), pipeline.WithVariant(variant)}
+		if !needsInference {
+			// New dependencies still need the variant's rendered asset index.
+			opts = append(opts, pipeline.WithoutSQLDependencyInference())
+		}
+		pl, err := DefaultPipelineBuilder.CreatePipelineFromPath(ctx, pipelineDefinitionPath, opts...)
+		if err != nil {
+			return fmt.Errorf("failed to resolve variant %q for asset %q: %w", variant, asset.Name, err)
+		}
+		current := fallback
+		if pl.DefaultValues != nil {
+			current.DefaultUpstreams = append(current.DefaultUpstreams, pl.DefaultValues.Upstreams...)
+		}
+		if graphAsset := pl.GetAssetByPath(absoluteAssetPath); needsInference && graphAsset != nil {
+			current.HasInferredSet = true
+			for _, u := range graphAsset.Upstreams {
+				if u.Implicit {
+					current.InferredUpstreams = append(current.InferredUpstreams, u)
 				}
 			}
-		} else {
-			foundPipeline, loadErr := DefaultPipelineBuilder.CreatePipelineFromPath(ctx, pipelineDefinitionPath, pipeline.WithMutate(), pipeline.WithOnlyPipeline(), pipeline.WithVariant(variant))
-			if loadErr != nil || foundPipeline == nil {
-				return pipeline.JSONPatchContext{}, fmt.Errorf("failed to resolve variant %q for asset %q: %w", variant, asset.Name, loadErr)
-			}
-			if err := foundPipeline.RenderTemplatedFields(func(vars map[string]any) pipeline.RenderFunc {
-				return jinja.VariantRendererFactory(vars, variant)
-			}); err != nil {
-				return pipeline.JSONPatchContext{}, fmt.Errorf("failed to render defaults for variant %q: %w", variant, err)
-			}
-			variantDefaults = append(variantDefaults, baseDefaults...)
-			if foundPipeline.DefaultValues != nil {
-				variantDefaults = append(variantDefaults, foundPipeline.DefaultValues.Upstreams...)
-			}
 		}
-
-		current := pipeline.JSONPatchContext{
-			DefaultUpstreams:  variantDefaults,
-			InferredUpstreams: variantInferred,
-			HasInferredSet:    variantHasInferred,
-		}
-		if i == 0 {
-			resolved = current
+		if selected == nil {
+			selected, resolved = pl, current
 			continue
 		}
 		if !pipeline.UpstreamsMatchSet(resolved.DefaultUpstreams, current.DefaultUpstreams) ||
 			resolved.HasInferredSet != current.HasInferredSet ||
 			!pipeline.UpstreamsMatchSet(resolved.InferredUpstreams, current.InferredUpstreams) {
-			return pipeline.JSONPatchContext{}, fmt.Errorf("pipeline %q has variant-specific dependencies for asset %q; pass --variant to patch upstreams", rawPipe.Name, asset.Name)
+			return fmt.Errorf("pipeline %q has variant-specific dependencies for asset %q; pass --variant to patch upstreams", rawPipe.Name, asset.Name)
 		}
 	}
-	return resolved, nil
+
+	// Compare declarations and defaults in the same variant as the patch.
+	// Keep their source expressions for writing the shared definition.
+	render := jinja.VariantRendererFactory(selected.Variables.Value(), selected.SelectedVariant)
+	originalName := asset.Name
+	originalValues := make(map[string]string, len(asset.Upstreams))
+	if hasDefaults {
+		for _, dep := range rawPipe.DefaultValues.Upstreams {
+			if rendered, err := render(dep.Value); err == nil {
+				originalValues[dep.Type+"\x00"+rendered] = dep.Value
+			}
+		}
+	}
+	for i := range asset.Upstreams {
+		dep := &asset.Upstreams[i]
+		if rendered, err := render(dep.Value); err == nil {
+			originalValues[dep.Type+"\x00"+rendered] = dep.Value
+			dep.Value = rendered
+		}
+	}
+	if err := asset.ApplyJSONPatch(body, resolved); err != nil {
+		return err
+	}
+	// The graph also resolves names derived from templated directory paths.
+	renderedName := ""
+	if graphAsset := selected.GetAssetByPath(absoluteAssetPath); graphAsset != nil {
+		renderedName = graphAsset.Name
+	} else {
+		renderedName, _ = render(originalName)
+	}
+	if renderedName != "" && renderedName == asset.Name {
+		asset.Name = originalName
+	}
+	for i := range asset.Upstreams {
+		dep := &asset.Upstreams[i]
+		if dep.Implicit {
+			continue
+		}
+		if value, ok := originalValues[dep.Type+"\x00"+dep.Value]; ok {
+			dep.Value = value
+		} else if dep.Type == "asset" || dep.Type == "" {
+			if source := selected.GetAssetByName(dep.Value); source != nil {
+				dep.Value = source.DeclarationName()
+			}
+		}
+	}
+	return nil
 }
 
 func PatchPipeline() *cli.Command {

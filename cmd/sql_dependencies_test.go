@@ -107,6 +107,9 @@ func TestSQLDependencyInference(t *testing.T) {
 	issues, err := usedTables.ValidateAsset(t.Context(), editable, editable.GetAssetByName("chained"))
 	require.NoError(t, err)
 	require.Len(t, issues, 1)
+	result, err := lint.RunLintRulesOnPipeline(t.Context(), editable, []lint.Rule{usedTables}, parser)
+	require.NoError(t, err)
+	require.NotEmpty(t, result.Issues[usedTables])
 	for _, name := range []string{"opted_out", "line_empty"} {
 		a := editable.GetAssetByName(name)
 		issues, err := usedTables.ValidateAsset(t.Context(), editable, a)
@@ -298,6 +301,86 @@ func TestInternalParsePatchStrippedImplicitAndUpstreamsOnly(t *testing.T) { //no
 	})
 }
 
+func TestInternalPatchKeepsInferenceAfterGraphChange(t *testing.T) { //nolint:paralleltest // Writes to the shared process stdout.
+	dir, builder := sqlDependencyPipeline(t, map[string]string{
+		".git/HEAD":         "ref: refs/heads/main",
+		"pipeline.yml":      "name: p\ndefault: {type: duckdb.sql}",
+		"assets/report.sql": "-- @bruin.name: report\nSELECT * FROM raw",
+	})
+	path := filepath.Join(dir, "assets", "report.sql")
+	out, err := captureStdout(t, func() error {
+		return ParseAsset().Run(t.Context(), []string{"parse-asset", path})
+	})
+	require.NoError(t, err, out)
+	var parsed struct {
+		Asset map[string]json.RawMessage `json:"asset"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &parsed))
+	parsed.Asset["description"] = json.RawMessage(`"Edited"`)
+	body, err := json.Marshal(parsed.Asset)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "assets", "raw.sql"), []byte("-- @bruin.name: raw\nSELECT 1"), 0o644))
+	require.NoError(t, PatchAsset().Run(t.Context(), []string{"patch-asset", "--body", string(body), path}))
+	pl, err := builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithMutate())
+	require.NoError(t, err)
+	require.Equal(t, []*pipeline.Asset{pl.GetAssetByName("raw")}, pl.GetAssetByName("report").GetUpstream())
+}
+
+func TestInternalPatchWithColumnLineageKeepsInference(t *testing.T) { //nolint:paralleltest // Writes to the shared process stdout.
+	dir, _ := sqlDependencyPipeline(t, map[string]string{
+		".git/HEAD":         "ref: refs/heads/main",
+		"pipeline.yml":      "name: p\ndefault: {type: duckdb.sql}",
+		"assets/orders.sql": "/* @bruin\nname: raw.orders\ncolumns: [{name: id, type: integer}]\n@bruin */\nSELECT 1 AS id",
+		"assets/report.sql": "-- @bruin.name: report\nSELECT id FROM raw.orders",
+	})
+	path := filepath.Join(dir, "assets", "report.sql")
+	out, err := captureStdout(t, func() error {
+		return ParseAsset().Run(t.Context(), []string{"parse-asset", "--column-lineage", path})
+	})
+	require.NoError(t, err, out)
+	var parsed struct {
+		Asset map[string]json.RawMessage `json:"asset"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &parsed))
+	require.Contains(t, string(parsed.Asset["upstreams"]), `"name":"id"`)
+	parsed.Asset["description"] = json.RawMessage(`"Edited"`)
+	body, err := json.Marshal(parsed.Asset)
+	require.NoError(t, err)
+	require.NoError(t, PatchAsset().Run(t.Context(), []string{"patch-asset", "--body", string(body), path}))
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Contains(t, string(content), "description: Edited")
+	require.NotContains(t, string(content), "depends:")
+}
+
+func TestInternalPatchPreservesVariantNames(t *testing.T) { //nolint:paralleltest // Writes to the shared process stdout.
+	dir, builder := sqlDependencyPipeline(t, map[string]string{
+		".git/HEAD":                        "ref: refs/heads/main",
+		"pipeline.yml":                     "name: p\ndefault: {type: duckdb.sql}\nvariables:\n  schema: {type: string, default: base}\nvariants:\n  preview: {schema: preview}\n  prod: {schema: prod}",
+		"assets/orders.sql":                "-- @bruin.name: {{ var.schema }}.orders\nSELECT 1",
+		"assets/manual.asset.yml":          "name: manual\ntype: empty",
+		"assets/report.sql":                "-- @bruin.name: {{ var.schema }}.report\nSELECT * FROM {{ var.schema }}.orders",
+		"assets/explicit.sql":              "-- @bruin.name: {{ var.schema }}.explicit\n-- @bruin.depends: manual\nSELECT 1",
+		"assets/opted_out.sql":             "-- @bruin.name: {{ var.schema }}.opted_out\n-- @bruin.depends: []\nSELECT 1",
+		"assets/{{ variant }}/derived.sql": "-- @bruin.type: duckdb.sql\nSELECT * FROM {{ variant }}.orders",
+	})
+	files := map[string]string{"report": "report.sql", "explicit": "explicit.sql", "opted_out": "opted_out.sql", "derived": "{{ variant }}/derived.sql"}
+	for name, file := range files {
+		path := filepath.Join(dir, "assets", file)
+		body := `{"name":"preview.` + name + `","upstreams":[{"type":"asset","value":"preview.orders"},{"type":"asset","value":"manual"}]}`
+		require.NoError(t, PatchAsset().Run(t.Context(), []string{"patch-asset", "--variant", "preview", "--body", body, path}))
+	}
+	for _, variant := range []string{"preview", "prod"} {
+		pl, err := builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithVariant(variant), pipeline.WithMutate())
+		require.NoError(t, err)
+		for name := range files {
+			report := pl.GetAssetByName(variant + "." + name)
+			require.NotNil(t, report)
+			require.ElementsMatch(t, []*pipeline.Asset{pl.GetAssetByName(variant + ".orders"), pl.GetAssetByName("manual")}, report.GetUpstream(), name)
+		}
+	}
+}
+
 func TestInternalParsePatchNonDefaultVariantKeepsInference(t *testing.T) { //nolint:paralleltest // Writes to the shared process stdout.
 	dir, builder := sqlDependencyPipeline(t, map[string]string{
 		".git/HEAD":         "ref: refs/heads/main",
@@ -406,9 +489,83 @@ func TestFillDoesNotFreezeVariantSpecificSource(t *testing.T) { //nolint:paralle
 	cmd := Patch()
 	cmd.ExitErrHandler = func(context.Context, *cli.Command, error) {}
 	require.Error(t, cmd.Run(t.Context(), []string{"patch", "fill-asset-dependencies", "--variant", "one", path}))
+	require.NoError(t, os.Remove(filepath.Join(dir, "assets", "a.sql")))
+	cmd = Patch()
+	cmd.ExitErrHandler = func(context.Context, *cli.Command, error) {}
+	require.Error(t, cmd.Run(t.Context(), []string{"patch", "fill-asset-dependencies", "--variant", "one", path}))
 	content, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, query, string(content))
+}
+
+func TestFillDoesNotFreezeRuntimeVariables(t *testing.T) {
+	t.Parallel()
+	const query = "-- @bruin.name: report\nSELECT * FROM {{ var.source }}"
+	dir, builder := sqlDependencyPipeline(t, map[string]string{
+		"pipeline.yml":      "name: p\ndefault: {type: duckdb.sql}\nvariables:\n  source: {type: string, default: a}",
+		"assets/report.sql": query,
+		"assets/a.sql":      "-- @bruin.name: a\nSELECT 1",
+		"assets/b.sql":      "-- @bruin.name: b\nSELECT 1",
+		"assets/static.sql": "-- @bruin.name: fixed\nSELECT * FROM a WHERE '{{ start_date }}' IS NOT NULL",
+	})
+	pl, err := builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithMutate(), pipeline.WithoutSQLDependencyInference())
+	require.NoError(t, err)
+	report := pl.GetAssetByName("report")
+	require.ErrorContains(t, updateAssetDependencies(t.Context(), report, pl), "runtime variables")
+	content, err := os.ReadFile(report.ExecutableFile.Path)
+	require.NoError(t, err)
+	require.Equal(t, query, string(content))
+	require.NoError(t, updateAssetDependencies(t.Context(), pl.GetAssetByName("fixed"), pl))
+	builder.AddPipelineMutator(variableOverridesMutator([]string{`source="b"`}))
+	pl, err = builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithMutate())
+	require.NoError(t, err)
+	require.Equal(t, []*pipeline.Asset{pl.GetAssetByName("b")}, pl.GetAssetByName("report").GetUpstream())
+}
+
+func TestFillChecksRuntimeVariablesInSourceNames(t *testing.T) {
+	t.Parallel()
+	const query = "-- @bruin.name: report\nSELECT * FROM raw.orders"
+	dir, builder := sqlDependencyPipeline(t, map[string]string{
+		"pipeline.yml":      "name: p\ndefault: {type: duckdb.sql}\nvariables:\n  primary: {type: string, default: raw}\n  secondary: {type: string, default: staging}\nvariants:\n  dev: {}",
+		"assets/report.sql": query,
+		"assets/first.sql":  "-- @bruin.name: {{ var.primary }}.orders\nSELECT 1",
+		"assets/second.sql": "-- @bruin.name: {{ var.secondary }}.orders\nSELECT 2",
+	})
+	pl, err := builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithVariant("dev"), pipeline.WithMutate(), pipeline.WithoutSQLDependencyInference())
+	require.NoError(t, err)
+	report := pl.GetAssetByName("report")
+	require.ErrorContains(t, updateAssetDependencies(t.Context(), report, pl), "runtime variables")
+	content, err := os.ReadFile(report.ExecutableFile.Path)
+	require.NoError(t, err)
+	require.Equal(t, query, string(content))
+	builder.AddPipelineMutator(variableOverridesMutator([]string{`primary="staging"`, `secondary="raw"`}))
+	pl, err = builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithVariant("dev"), pipeline.WithMutate())
+	require.NoError(t, err)
+	require.Equal(t, []*pipeline.Asset{pl.GetAssetByName("raw.orders")}, pl.GetAssetByName("report").GetUpstream())
+}
+
+func TestFillChecksPotentialVariantSources(t *testing.T) {
+	t.Parallel()
+	const query = "-- @bruin.name: report\nSELECT * FROM customers JOIN raw.orders ON true"
+	dir, builder := sqlDependencyPipeline(t, map[string]string{
+		"pipeline.yml":         "name: p\ndefault: {type: duckdb.sql}\nvariables:\n  schema: {type: string, default: staging}\nvariants:\n  dev: {}",
+		"assets/report.sql":    query,
+		"assets/orders.sql":    "-- @bruin.name: {{ var.schema }}.orders\nSELECT 1",
+		"assets/customers.sql": "-- @bruin.name: customers\nSELECT 2",
+		"assets/other.sql":     "-- @bruin.name: other\nSELECT * FROM customers JOIN raw.products ON true",
+	})
+	pl, err := builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithVariant("dev"), pipeline.WithMutate(), pipeline.WithoutSQLDependencyInference())
+	require.NoError(t, err)
+	report := pl.GetAssetByName("report")
+	require.ErrorContains(t, updateAssetDependencies(t.Context(), report, pl), "runtime variables")
+	content, err := os.ReadFile(report.ExecutableFile.Path)
+	require.NoError(t, err)
+	require.Equal(t, query, string(content))
+	require.NoError(t, updateAssetDependencies(t.Context(), pl.GetAssetByName("other"), pl))
+	builder.AddPipelineMutator(variableOverridesMutator([]string{`schema="raw"`}))
+	pl, err = builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithVariant("dev"), pipeline.WithMutate())
+	require.NoError(t, err)
+	require.ElementsMatch(t, []*pipeline.Asset{pl.GetAssetByName("customers"), pl.GetAssetByName("raw.orders")}, pl.GetAssetByName("report").GetUpstream())
 }
 
 func TestSQLDependencyInferenceWithVariantAndDefaults(t *testing.T) {
@@ -454,6 +611,47 @@ variants:
 	require.Contains(t, string(formatted), "depends: []")
 }
 
+func TestSQLDependencyInferenceMatchesCommentRendering(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{
+		"pipeline.yml":             "name: deps",
+		"assets/live.asset.yml":    "name: live\ntype: empty",
+		"assets/archive.asset.yml": "name: archive\ntype: empty",
+	}
+	want := map[string]string{"trino": "live", "dremio": "live", "sail": "live", "spark": "live", "fabric.spark_sql": "live", "duckdb": "archive"}
+	for platform := range want {
+		typ := platform + ".sql"
+		if platform == "fabric.spark_sql" {
+			typ = platform
+		}
+		files["assets/"+platform+".sql"] = "/* @bruin\nname: " + platform + "\ntype: " + typ + "\n@bruin */\n{% set src = 'live' %}\n-- {% set src = 'archive' %}\nSELECT * FROM {{ src }}"
+	}
+	dir, builder := sqlDependencyPipeline(t, files)
+	pl, err := builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithMutate())
+	require.NoError(t, err)
+	for name, source := range want {
+		deps := pl.GetAssetByName(name).Upstreams
+		require.Len(t, deps, 1, name)
+		require.Equal(t, source, deps[0].Value, name)
+	}
+}
+
+func TestInternalClearVariantUpstreamsWithBrokenSibling(t *testing.T) { //nolint:paralleltest // Writes to the shared process stdout.
+	dir, _ := sqlDependencyPipeline(t, map[string]string{
+		".git/HEAD":               "ref: refs/heads/main",
+		"pipeline.yml":            "name: deps\nvariants:\n  one: {}\n  two: {}",
+		"assets/report.sql":       "-- @bruin.name: report\n-- @bruin.type: duckdb.sql\nSELECT * FROM raw",
+		"assets/broken.asset.yml": "name: [",
+	})
+	path := filepath.Join(dir, "assets", "report.sql")
+	cmd := PatchAsset()
+	cmd.ExitErrHandler = func(context.Context, *cli.Command, error) {}
+	require.NoError(t, cmd.Run(t.Context(), []string{"patch-asset", "--variant", "one", "--body", `{"upstreams":[]}`, path}))
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Contains(t, string(content), "depends: []")
+}
+
 func TestConditionalSQLDependencyInference(t *testing.T) {
 	t.Parallel()
 	dir, builder := sqlDependencyPipeline(t, map[string]string{
@@ -461,11 +659,17 @@ func TestConditionalSQLDependencyInference(t *testing.T) {
 		"assets/live.asset.yml":    "name: raw.live\ntype: empty",
 		"assets/history.asset.yml": "name: raw.history\ntype: empty",
 		"assets/consumer.sql":      "-- @bruin.name: result\nSELECT * FROM {% if full_refresh %}raw.history{% else %}raw.live{% endif %}",
+		"assets/forced.sql":        "/* @bruin\nname: forced\nparameters: {full_refresh: true}\nmaterialization: {type: table, strategy: append}\n@bruin */\nSELECT * FROM {% if full_refresh %}raw.history{% else %}raw.live{% endif %}",
 		"assets/incremental.sql":   "/* @bruin\nname: incremental\nmaterialization: {type: table, strategy: append}\n@bruin */\nSELECT * FROM {% if full_refresh %}raw.history{% else %}raw.live{% endif %}",
 		"assets/pg.sql":            "/* @bruin\nname: pg_incremental\ntype: pg.sql\nmaterialization: {type: table, strategy: append}\n@bruin */\nSELECT * FROM {% if full_refresh %}raw.history{% else %}raw.live{% endif %}",
 		"assets/starrocks.sql":     "/* @bruin\nname: starrocks_incremental\ntype: starrocks.sql\nmaterialization: {type: table, strategy: append}\nhooks:\n  pre:\n    - query: SET insert_timeout = 28800\n@bruin */\nSELECT * FROM {% if full_refresh %}raw.history{% else %}raw.live{% endif %}",
 		"assets/pg_hooked.sql":     "/* @bruin\nname: pg_hooked\ntype: pg.sql\nmaterialization: {type: table, strategy: append}\nhooks:\n  pre:\n    - query: SET search_path = staging\n@bruin */\nSELECT * FROM {% if full_refresh %}raw.history{% else %}raw.live{% endif %}",
 		"assets/dremio.sql":        "/* @bruin\nname: dremio_incremental\ntype: dremio.sql\nmaterialization: {type: table, strategy: append}\n@bruin */\nSELECT * FROM {% if full_refresh %}raw.history{% else %}raw.live{% endif %}",
+		"assets/dremio_path.sql":   "/* @bruin\nname: analytics.orders\ntype: dremio.sql\nmaterialization: {type: table, strategy: append}\n@bruin */\nSELECT * FROM {% if full_refresh %}raw.history{% else %}raw.live{% endif %}",
+		"assets/spark.sql":         "/* @bruin\nname: analytics.sales\ntype: spark.sql\nmaterialization: {type: table, strategy: append}\n@bruin */\nSET spark.sql.shuffle.partitions = 8; SELECT * FROM {% if full_refresh %}raw.history{% else %}raw.live{% endif %}",
+		"assets/fabric_spark.sql":  "/* @bruin\nname: analytics.events\ntype: fabric.spark_sql\nmaterialization: {type: table, strategy: append}\n@bruin */\n{% if full_refresh %}SET spark.sql.shuffle.partitions = 8; SELECT * FROM raw.history{% else %}SELECT * FROM raw.live{% endif %}",
+		"assets/spark_catalog.sql": "/* @bruin\nname: lake.analytics.sales\ntype: spark.sql\nmaterialization: {type: table, strategy: append}\n@bruin */\nSET spark.sql.shuffle.partitions = 8; SELECT * FROM {% if full_refresh %}raw.history{% else %}raw.live{% endif %}",
+		"assets/starrocks_use.sql": "/* @bruin\nname: starrocks_use\ntype: starrocks.sql\nmaterialization: {type: table, strategy: append}\nhooks:\n  pre:\n    - query: USE staging\n@bruin */\nSELECT * FROM {% if full_refresh %}raw.history{% else %}raw.live{% endif %}",
 	})
 	for _, tc := range []struct {
 		fullRefresh bool
@@ -482,17 +686,80 @@ func TestConditionalSQLDependencyInference(t *testing.T) {
 		require.Equal(t, want, pl.GetAssetByName("incremental").GetUpstream())
 		require.Equal(t, want, pl.GetAssetByName("pg_incremental").GetUpstream())
 		require.Equal(t, want, pl.GetAssetByName("starrocks_incremental").GetUpstream())
-		// Pre hooks block a PostgreSQL first run, and Dremio runs never switch.
-		require.Equal(t, []*pipeline.Asset{pl.GetAssetByName(tc.want)}, pl.GetAssetByName("pg_hooked").GetUpstream())
-		require.Equal(t, []*pipeline.Asset{pl.GetAssetByName(tc.want)}, pl.GetAssetByName("dremio_incremental").GetUpstream())
+		require.Equal(t, want, pl.GetAssetByName("analytics.orders").GetUpstream())
+		require.Equal(t, want, pl.GetAssetByName("lake.analytics.sales").GetUpstream())
+		// Session changes can block automatic creation, and Dremio cannot
+		// check a table without its folder.
+		for _, name := range []string{"pg_hooked", "dremio_incremental", "analytics.sales", "analytics.events", "starrocks_use"} {
+			require.Equal(t, []*pipeline.Asset{pl.GetAssetByName(tc.want)}, pl.GetAssetByName(name).GetUpstream(), name)
+		}
 	}
 	editable, err := builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithMutate(), pipeline.WithoutSQLDependencyInference())
 	require.NoError(t, err)
-	asset := editable.GetAssetByName("result")
-	require.ErrorContains(t, updateAssetDependencies(t.Context(), asset, editable), "different dependencies")
-	content, err := os.ReadFile(asset.ExecutableFile.Path)
+	for _, name := range []string{"result", "forced"} {
+		asset := editable.GetAssetByName(name)
+		require.ErrorContains(t, updateAssetDependencies(t.Context(), asset, editable), "different dependencies", name)
+		content, err := os.ReadFile(asset.ExecutableFile.Path)
+		require.NoError(t, err)
+		require.NotContains(t, string(content), "depends:")
+	}
+}
+
+func TestSQLDependencyInferenceWithPreHooks(t *testing.T) {
+	t.Parallel()
+	dir, builder := sqlDependencyPipeline(t, map[string]string{
+		"pipeline.yml":     "name: deps\ndefault: {type: duckdb.sql}",
+		"assets/raw.sql":   "-- @bruin.name: raw\nSELECT 1 AS id",
+		"assets/stage.sql": "-- @bruin.name: stage\nSELECT * FROM report",
+		"assets/report.sql": `/* @bruin
+name: report
+hooks:
+  pre:
+    - query: CREATE TEMP TABLE stage AS SELECT * FROM raw
+@bruin */
+SELECT * FROM stage`,
+		"assets/templated.sql": `/* @bruin
+name: templated
+hooks:
+  pre:
+    - query: CREATE TEMP TABLE {{ 'stage' }} AS SELECT * FROM raw
+    - query: CREATE TEMP VIEW intermediate AS SELECT * FROM stage
+@bruin */
+SELECT * FROM intermediate JOIN stage USING (id)`,
+		"assets/extensions.sql": `/* @bruin
+name: extensions
+hooks:
+  pre:
+    - query: INSTALL httpfs
+    - query: LOAD httpfs
+@bruin */
+SELECT * FROM raw`,
+	})
+	pl, err := builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithMutate())
 	require.NoError(t, err)
-	require.NotContains(t, string(content), "depends:")
+	for _, name := range []string{"report", "templated", "extensions"} {
+		deps := pl.GetAssetByName(name).Upstreams
+		require.Len(t, deps, 1, name)
+		require.Equal(t, "raw", deps[0].Value, name)
+	}
+	issues, err := lint.EnsurePipelineHasNoCycles(t.Context(), pl)
+	require.NoError(t, err)
+	require.Empty(t, issues)
+}
+
+func TestSQLInferenceRespectsConnections(t *testing.T) {
+	t.Parallel()
+	dir, builder := sqlDependencyPipeline(t, map[string]string{
+		"pipeline.yml": "name: deps\ndefault: {type: duckdb.sql}\ndefault_connections: {duckdb: local}",
+		"assets/a.sql": "-- @bruin.name: a\nSELECT * FROM b",
+		"assets/b.sql": "-- @bruin.name: b\n-- @bruin.connection: other\nSELECT * FROM a",
+		"assets/c.sql": "-- @bruin.name: c\n-- @bruin.connection: local\nSELECT * FROM a JOIN b ON true",
+	})
+	pl, err := builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithMutate())
+	require.NoError(t, err)
+	require.Empty(t, pl.GetAssetByName("a").Upstreams)
+	require.Empty(t, pl.GetAssetByName("b").Upstreams)
+	require.Equal(t, []*pipeline.Asset{pl.GetAssetByName("a")}, pl.GetAssetByName("c").GetUpstream())
 }
 
 func TestSQLInferredCycle(t *testing.T) {
@@ -537,6 +804,28 @@ func TestSQLInferenceSkipsCycleWithDeclaredDependencies(t *testing.T) {
 	require.Equal(t, []*pipeline.Asset{pl.GetAssetByName("mid"), pl.GetAssetByName("floor"), raw}, pl.GetAssetByName("snapshot").GetFullUpstream())
 }
 
+func TestFillSkipsDeclaredDownstreamInVariant(t *testing.T) {
+	t.Parallel()
+	dir, builder := sqlDependencyPipeline(t, map[string]string{
+		"pipeline.yml":        "name: deps\ndefault: {type: duckdb.sql}\nvariables:\n  schema: {type: string, default: base}\nvariants:\n  dev: {schema: raw}",
+		"assets/orders.sql":   "-- @bruin.name: raw.orders\nSELECT 1 AS id",
+		"assets/floor.sql":    "-- @bruin.name: floor\nSELECT * FROM raw.orders WHERE NOT EXISTS (SELECT 1 FROM {{ var.schema }}.snapshot)",
+		"assets/mid.sql":      "-- @bruin.name: mid\n-- @bruin.depends: floor\nSELECT * FROM floor",
+		"assets/snapshot.sql": "-- @bruin.name: raw.snapshot\n-- @bruin.depends: mid\nSELECT * FROM mid",
+	})
+	pl, err := builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithVariant("dev"), pipeline.WithMutate(), pipeline.WithoutSQLDependencyInference())
+	require.NoError(t, err)
+	require.NoError(t, updateAssetDependencies(t.Context(), pl.GetAssetByName("floor"), pl))
+	pl, err = builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithVariant("dev"), pipeline.WithMutate())
+	require.NoError(t, err)
+	floor := pl.GetAssetByName("floor")
+	require.Equal(t, []*pipeline.Asset{pl.GetAssetByName("raw.orders")}, floor.GetUpstream())
+	require.False(t, floor.Upstreams[0].Implicit)
+	issues, err := lint.EnsurePipelineHasNoCycles(t.Context(), pl)
+	require.NoError(t, err)
+	require.Empty(t, issues)
+}
+
 func TestSQLInferenceDoesNotSkipSymbolicDeclaredReverseEdge(t *testing.T) {
 	t.Parallel()
 	dir, builder := sqlDependencyPipeline(t, map[string]string{
@@ -558,5 +847,5 @@ func TestSQLInferenceDoesNotSkipSymbolicDeclaredReverseEdge(t *testing.T) {
 
 	issues, err := lint.EnsurePipelineHasNoCycles(t.Context(), pl)
 	require.NoError(t, err)
-	require.Len(t, issues, 1)
+	require.Empty(t, issues)
 }

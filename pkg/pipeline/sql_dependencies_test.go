@@ -116,7 +116,7 @@ func TestInferSQLDependenciesHandlesPreExistingDeclaredCycles(t *testing.T) {
 		Upstreams: []Upstream{{Type: selectorAssetDependencyType, Value: "cyc_a"}},
 	}
 	p := &Pipeline{Assets: []*Asset{raw, view, cycA, cycB}}
-	(&Builder{}).inferSQLDependencies(context.Background(), p)
+	(&Builder{}).InferSQLDependencies(context.Background(), p)
 	require.Len(t, view.Upstreams, 1)
 	require.Equal(t, "raw", view.Upstreams[0].Value)
 	require.True(t, view.Upstreams[0].Implicit)
@@ -153,6 +153,18 @@ func TestApplyJSONPatchWithPipelineContext(t *testing.T) {
 			name: "upstreams-only overriding default mode persists override",
 			body: `{"upstreams":[{"type":"uri","value":"other/gate","mode":"symbolic"}]}`,
 			want: "depends: [{uri: other/gate, mode: symbolic}]",
+		},
+		{
+			name:    "multi-field renaming inherited URI with existing declaration",
+			initial: []Upstream{rawOrders},
+			body:    `{"description":"edited","upstreams":[{"type":"asset","value":"raw.orders"},{"type":"uri","value":"other/new_gate","mode":"full","implicit":true}]}`,
+			want:    "description: edited\ndepends: [raw.orders, {uri: other/new_gate}]",
+		},
+		{
+			name:    "multi-field overriding inherited mode with existing declaration",
+			initial: []Upstream{rawOrders},
+			body:    `{"description":"edited","upstreams":[{"type":"asset","value":"raw.orders","mode":"full"},{"type":"uri","value":"other/gate","mode":"symbolic","implicit":true}]}`,
+			want:    "description: edited\ndepends: [raw.orders, {uri: other/gate, mode: symbolic}]",
 		},
 		{
 			name:    "existing explicit declaration matching default is preserved",
