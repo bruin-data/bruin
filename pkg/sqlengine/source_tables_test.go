@@ -92,6 +92,25 @@ func TestSourceTables(t *testing.T) {
 			EXCEPTION WHEN ERROR THEN
 				SELECT * FROM fallback;
 			END;`, []string{"fallback", "raw"}},
+		{"handled block drop exposes a physical table", "bigquery", `
+			BEGIN CREATE TEMP TABLE stage AS SELECT 1; END;
+			BEGIN DROP TABLE stage; EXCEPTION WHEN ERROR THEN SELECT 1; END;
+			SELECT * FROM stage`, []string{"stage"}},
+		{"handler reads after a dropped table", "bigquery", `
+			CREATE TEMP TABLE stage AS SELECT 1;
+			BEGIN DROP TABLE stage; SELECT 1/0; EXCEPTION WHEN ERROR THEN SELECT * FROM stage; END`, []string{"stage"}},
+		{"handler drop exposes a physical table", "bigquery", `
+			CREATE TEMP TABLE stage AS SELECT 1;
+			BEGIN SELECT 1; EXCEPTION WHEN ERROR THEN DROP TABLE stage; END;
+			SELECT * FROM stage`, []string{"stage"}},
+		{"untouched table stays local after a handled block", "bigquery", `
+			CREATE TEMP TABLE stage AS SELECT * FROM raw;
+			BEGIN SELECT 1; EXCEPTION WHEN ERROR THEN SELECT 2; END;
+			SELECT * FROM stage`, []string{"raw"}},
+		{"tsql catch drop exposes a physical table", "tsql", `
+			SELECT * INTO stage FROM a;
+			BEGIN TRY DROP TABLE stage; END TRY BEGIN CATCH SELECT 1; END CATCH;
+			SELECT * FROM stage`, []string{"a", "stage"}},
 		{"copy to versus from", "postgres", "COPY src TO '/tmp/out'; COPY dst FROM '/tmp/in'", []string{"src"}},
 		{"copy with columns", "duckdb", "COPY raw.orders (id) TO 'orders.csv'; COPY dst (id) FROM 'input.csv'", []string{"raw.orders"}},
 		{"snowflake unload and load", "snowflake", "COPY INTO @stage FROM raw.orders; COPY INTO dst FROM @stage", []string{"raw.orders"}},
