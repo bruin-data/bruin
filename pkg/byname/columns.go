@@ -55,8 +55,8 @@ func QueryColumns(query, dialect string) (names []string, err error) {
 		return nil, &NoNamesError{Reason: "not a SELECT"}
 	}
 
-	// Selects() gives the leftmost SELECT; BY NAME (and BigQuery's CORRESPONDING) also takes the other branches' columns.
-	leftmost := parsed
+	// Selects() unwraps parentheses and gives the leftmost SELECT; BY NAME (and CORRESPONDING) also takes the other branches' columns.
+	leftmost := parsed.Unnest()
 	for ; leftmost.IsA(sqlengine.KSetOperation); leftmost = leftmost.This().Unnest() {
 		if leftmost.ArgB("by_name") {
 			return nil, &NoNamesError{Reason: "a set operation BY NAME or CORRESPONDING (select the columns by name around it)"}
@@ -67,9 +67,15 @@ func QueryColumns(query, dialect string) (names []string, err error) {
 	}
 
 	for _, sel := range parsed.Selects() {
+		inner := sel
+		if sel.IsA(sqlengine.KAlias) {
+			inner = sel.This()
+		}
 		switch {
-		case sel.IsStar():
+		case sel.IsStar() || inner.IsStar():
 			return nil, &NoNamesError{Reason: "a * in the final SELECT", Star: true}
+		case inner.IsA(sqlengine.KColumns) || (inner.IsA(sqlengine.KAnonymous) && strings.EqualFold(inner.Name(), "UNPACK")):
+			return nil, &NoNamesError{Reason: "COLUMNS(...) or UNPACK(...) gives several columns (list them instead)"}
 		case sel.IsA(sqlengine.KAlias) && sel.Alias() != "":
 			names = append(names, sel.Alias())
 		case sel.IsA(sqlengine.KColumn) && sel.Name() != "":
