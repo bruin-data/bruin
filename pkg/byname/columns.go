@@ -72,7 +72,7 @@ func QueryColumns(query, dialect string) (names []string, err error) {
 			inner = sel.This()
 		}
 		switch {
-		case sel.IsStar() || inner.IsStar():
+		case expandsStar(sel) || expandsStar(inner):
 			return nil, &NoNamesError{Reason: "a * in the final SELECT", Star: true}
 		case inner.IsA(sqlengine.KColumns) || (inner.IsA(sqlengine.KAnonymous) && strings.EqualFold(inner.Name(), "UNPACK")):
 			return nil, &NoNamesError{Reason: "COLUMNS(...) or UNPACK(...) gives several columns (list them instead)"}
@@ -95,4 +95,9 @@ func QueryColumns(query, dialect string) (names []string, err error) {
 		seen[strings.ToLower(n)] = true
 	}
 	return names, nil
+}
+
+// expandsStar reports a * the outer SELECT expands (*, t.*, s.*); IsStar() also looks inside scalar subqueries.
+func expandsStar(e *sqlengine.Expr) bool {
+	return !e.IsA(sqlengine.KSubquery) && e.IsStar()
 }
