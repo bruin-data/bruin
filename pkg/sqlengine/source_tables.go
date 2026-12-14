@@ -35,7 +35,10 @@ type sourceTableScan struct {
 	removed map[string]bool
 	// exits records the local tables at each BREAK or CONTINUE in the
 	// current loop body.
-	exits                 *[]loopExit
+	exits *[]loopExit
+	// stopped reports that a BREAK, CONTINUE or RETURN made the rest of the
+	// current body unreachable.
+	stopped               bool
 	database, databaseKey string
 }
 
@@ -111,26 +114,35 @@ func (s *sourceTableScan) remove(name string) {
 
 type loopExit struct {
 	created map[string]bool
+	ends    bool // BREAK and LEAVE end the loop; CONTINUE starts another iteration.
 	labeled bool // A labeled exit can also leave an enclosing loop.
 }
 
-// A nested body such as a loop can run zero or more times and exit at any
-// BREAK or CONTINUE. A table stays local afterwards, and at the start of
-// another iteration, only if it is local on every exit.
+// A nested body such as a loop can run zero or more times. Another iteration
+// starts from the end of the body or a CONTINUE, and the loop can end there
+// or at a BREAK. A table stays local only if it is local on every such path.
 func (s *sourceTableScan) repeatedBlock(body *Expr) {
 	start := s.created
+	var ends []map[string]bool
 	for {
 		var exits []loopExit
 		run := *s
 		run.created = maps.Clone(start)
 		run.exits = &exits
+		run.stopped = false
 		run.statement(body)
+		if !run.stopped {
+			exits = append(exits, loopExit{created: run.created})
+		}
 		next := maps.Clone(start)
-		exits = append(exits, loopExit{created: run.created})
 		for _, exit := range exits {
-			maps.DeleteFunc(next, func(name string, _ bool) bool { return !exit.created[name] })
 			if exit.labeled && s.exits != nil {
 				*s.exits = append(*s.exits, exit)
+			}
+			if exit.ends {
+				ends = append(ends, exit.created)
+			} else {
+				maps.DeleteFunc(next, func(name string, _ bool) bool { return !exit.created[name] })
 			}
 		}
 		if len(next) == len(start) {
@@ -138,31 +150,48 @@ func (s *sourceTableScan) repeatedBlock(body *Expr) {
 		}
 		start = next
 	}
-	s.created = start
+	after := maps.Clone(start)
+	for _, end := range ends {
+		maps.DeleteFunc(after, func(name string, _ bool) bool { return !end[name] })
+	}
+	s.created = after
 }
 
+// loopExit records a statement that leaves the rest of the body unreachable.
 func (s *sourceTableScan) loopExit(stmt *Expr) bool {
-	labeled := false
+	tsql := s.dialect.Name == "tsql" || s.dialect.Name == "fabric" || s.dialect.Name == "synapse"
+	exit := loopExit{ends: true}
 	switch {
+	case stmt.Is(KReturn):
+		s.stopped = true
+		return true
 	case stmt.IsA(KLeave, KIterate):
-		labeled = stmt.This() != nil && !stmt.This().Is(KVar)
-	case stmt.Is(KColumn) && (s.dialect.Name == "tsql" || s.dialect.Name == "fabric" || s.dialect.Name == "synapse") &&
-		(strings.EqualFold(stmt.Name(), "BREAK") || strings.EqualFold(stmt.Name(), "CONTINUE")):
+		exit.ends = stmt.Is(KLeave)
+		exit.labeled = stmt.This() != nil && !stmt.This().Is(KVar)
+	case tsql && stmt.Is(KColumn) && strings.EqualFold(stmt.Name(), "BREAK"):
+	case tsql && stmt.Is(KColumn) && strings.EqualFold(stmt.Name(), "CONTINUE"):
+		exit.ends = false
 	default:
 		return false
 	}
 	if s.exits != nil {
-		*s.exits = append(*s.exits, loopExit{created: maps.Clone(s.created), labeled: labeled})
+		exit.created = maps.Clone(s.created)
+		*s.exits = append(*s.exits, exit)
 	}
+	s.stopped = true
 	return true
 }
 
 // Branches share the set of reads, but their local tables may never be created.
 func (s *sourceTableScan) branch(stmt *Expr) map[string]bool {
+	return s.branchScan(stmt).created
+}
+
+func (s *sourceTableScan) branchScan(stmt *Expr) sourceTableScan {
 	branch := *s
 	branch.created = maps.Clone(s.created)
 	branch.statement(stmt)
-	return branch.created
+	return branch
 }
 
 func (s *sourceTableScan) statement(stmt *Expr) {
@@ -173,10 +202,20 @@ func (s *sourceTableScan) statement(stmt *Expr) {
 		s.statement(stmt.This())
 		// A subsequent read is local only if it is local on every path.
 		// Without ELSE, the false path keeps the incoming tables.
-		thenTables := s.branch(stmt.ArgE("true"))
-		elseTables := s.branch(stmt.ArgE("false"))
-		maps.DeleteFunc(thenTables, func(name string, _ bool) bool { return !elseTables[name] })
-		s.created = thenTables
+		// A path that leaves the body does not reach the next statement.
+		thenScan := s.branchScan(stmt.ArgE("true"))
+		elseScan := s.branchScan(stmt.ArgE("false"))
+		switch {
+		case thenScan.stopped && elseScan.stopped:
+			s.stopped = true
+		case thenScan.stopped:
+			s.created = elseScan.created
+		case elseScan.stopped:
+			s.created = thenScan.created
+		default:
+			maps.DeleteFunc(thenScan.created, func(name string, _ bool) bool { return !elseScan.created[name] })
+			s.created = thenScan.created
+		}
 		return
 	}
 	if stmt.Is(KBlock) {
