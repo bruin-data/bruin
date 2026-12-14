@@ -400,9 +400,8 @@ func GetRules(fs afero.Fs, finder repoFinder, excludeWarnings bool, parser sqlpa
 
 	if parser != nil {
 		rules = append(rules, UsedTableValidatorRule{
-			renderer:        jinja.NewRendererWithYesterday("your-pipeline", "some-run-id"),
-			parser:          parser,
-			excludeWarnings: excludeWarnings,
+			renderer: jinja.NewRendererWithYesterday("your-pipeline", "some-run-id"),
+			parser:   parser,
 		})
 	}
 

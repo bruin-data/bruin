@@ -2804,15 +2804,12 @@ func (g *GlossaryChecker) EnsureParentDomainsExistInGlossary(ctx context.Context
 var ansiEscape = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 
 type UsedTableValidatorRule struct {
-	renderer        jinja.RendererInterface
-	parser          sqlparser.Parser
-	excludeWarnings bool
+	renderer jinja.RendererInterface
+	parser   sqlparser.Parser
 }
 
-var usedTablesWarning = &SimpleRule{Identifier: "used-tables", Fast: true, Severity: ValidatorSeverityWarning}
-
 func (u UsedTableValidatorRule) Name() string {
-	return "sql-syntax"
+	return "used-tables"
 }
 
 func (u UsedTableValidatorRule) IsFast() bool {
@@ -2824,28 +2821,14 @@ func (u UsedTableValidatorRule) GetApplicableLevels() []Level {
 }
 
 func (u UsedTableValidatorRule) GetSeverity() ValidatorSeverity {
-	return ValidatorSeverityCritical
+	return ValidatorSeverityWarning
 }
 
 func (u UsedTableValidatorRule) Validate(ctx context.Context, p *pipeline.Pipeline) ([]*Issue, error) {
 	checker := sqlparser.NewDependencyChecker(u.parser, p)
-	assets, ok := ctx.Value(AssetsToValidateKey).([]*pipeline.Asset)
-	if !ok {
-		assets = p.Assets
-	}
-	excludeTag, _ := ctx.Value(excludeTagKey).(string)
-	issues := make([]*Issue, 0)
-	for _, asset := range assets {
-		if ContainsTag(asset.Tags, excludeTag) {
-			continue
-		}
-		found, err := u.validateAsset(ctx, p, asset, checker)
-		if err != nil {
-			return issues, err
-		}
-		issues = append(issues, found...)
-	}
-	return issues, nil
+	return CallFuncForEveryAsset(func(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
+		return u.validateAsset(ctx, p, asset, checker)
+	})(ctx, p)
 }
 
 func (u UsedTableValidatorRule) ValidateAsset(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
@@ -2861,16 +2844,8 @@ func (u UsedTableValidatorRule) validateAsset(ctx context.Context, p *pipeline.P
 	}
 
 	missingDeps, err := checker.MissingDependencies(asset, assetRenderer)
-	var invalid *sqlparser.InvalidQueryError
-	if errors.As(err, &invalid) {
-		return []*Issue{{Task: asset, Description: ansiEscape.ReplaceAllString(invalid.Error(), "")}}, nil
-	}
-	if u.excludeWarnings {
-		return nil, nil
-	}
 	if err != nil {
 		issues = append(issues, &Issue{
-			warning:     usedTablesWarning,
 			Task:        asset,
 			Description: "failed to get missing dependencies: " + ansiEscape.ReplaceAllString(err.Error(), ""),
 		})
@@ -2882,7 +2857,6 @@ func (u UsedTableValidatorRule) validateAsset(ctx context.Context, p *pipeline.P
 	}
 
 	issues = append(issues, &Issue{
-		warning:     usedTablesWarning,
 		Task:        asset,
 		Description: "There are some tables that are referenced in the query but not included in the 'depends' list.",
 		Context:     missingDeps,
