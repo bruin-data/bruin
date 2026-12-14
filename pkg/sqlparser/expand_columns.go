@@ -50,20 +50,10 @@ func ExpandColumnNames(query, dialectName string, tables []TableColumns) (names 
 		schema.keys = append(schema.keys, t.Name)
 		schema.tables[t.Name] = cols
 	}
-	nested := schemaDictToSchemaObject(alignSchemaCasing(schema, parsed))
-
 	rules := []sqlengine.OptimizerRule{sqlengine.RuleQualify}
-	optimized, oerr := sqlengine.OptimizeSafe(parsed, nested, d, rules)
+	optimized, _, oerr := optimizeWithFallbacks(parsed, schema, d, rules, rules)
 	if oerr != nil {
-		base, _ := getDialect("")
-		optimized, oerr = sqlengine.OptimizeSafe(parsed, nested, base, rules)
-	}
-	if oerr != nil {
-		lenient, lerr := sqlengine.OptimizeSafeWith(parsed, nested, d, rules, map[string]any{"validate_qualify_columns": false, "allow_partial_qualification": true})
-		if lerr != nil {
-			return nil, errors.Wrap(oerr, "schema error")
-		}
-		optimized = lenient
+		return nil, errors.Wrap(oerr, "schema error")
 	}
 
 	cols, err := extractColumns(optimized)

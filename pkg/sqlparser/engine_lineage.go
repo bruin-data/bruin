@@ -22,6 +22,29 @@ func cmdLineage(c map[string]any) (any, error) {
 	return getColumnLineage(query, schema, dialect)
 }
 
+// optimizeWithFallbacks runs rules with the schema in the query's dialect, then baseRules in the base dialect,
+// then rules leniently. strictErr is the first attempt's error; err is set only when all three fail.
+func optimizeWithFallbacks(parsed *sqlengine.Expr, schema *rawSchema, d *sqlengine.Dialect, rules, baseRules []sqlengine.OptimizerRule) (optimized *sqlengine.Expr, strictErr, err error) {
+	nested := schemaDictToSchemaObject(alignSchemaCasing(schema, parsed))
+	optimized, strictErr = sqlengine.OptimizeSafe(parsed, nested, d, rules)
+	if strictErr == nil {
+		return optimized, nil, nil
+	}
+	base, _ := getDialect("")
+	optimized, err = sqlengine.OptimizeSafe(parsed, nested, base, baseRules)
+	if err == nil {
+		return optimized, strictErr, nil
+	}
+	// A column that can't be placed, such as one from an upstream asset that declares no
+	// columns, keeps empty upstreams instead of failing the whole query, as in sqlglot's
+	// lineage. This runs last so queries the strict passes handle keep their results.
+	lenient, lerr := sqlengine.OptimizeSafeWith(parsed, nested, d, rules, map[string]any{"validate_qualify_columns": false, "allow_partial_qualification": true})
+	if lerr != nil {
+		return nil, strictErr, err
+	}
+	return lenient, strictErr, nil
+}
+
 // rawSchema is the {"table.path": {"col": "type"}} mapping Bruin passes, preserving order.
 type rawSchema struct {
 	keys   []string
@@ -246,31 +269,17 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 		return lineageError("Failed to parse query"), nil
 	}
 
-	aligned := alignSchemaCasing(schema, parsed)
-	nested := schemaDictToSchemaObject(aligned)
-
 	rules := []sqlengine.OptimizerRule{
 		sqlengine.RuleQualify, sqlengine.RuleUnnestSubqueries, sqlengine.RuleMergeSubqueries, sqlengine.RuleAnnotateTypes,
 	}
-	optimized, oerr := sqlengine.OptimizeSafe(parsed, nested, d, rules)
+	optimized, strictErr, oerr := optimizeWithFallbacks(parsed, schema, d, rules, nil)
 	diagnostics := []string{}
 	var qualification *sqlengine.OptimizeError
-	if errors.As(oerr, &qualification) && qualification.ColumnIssue != "" {
-		diagnostics = append(diagnostics, fmt.Sprintf("%s (inferred lineage is unverified): %s", qualification.ColumnIssue, oerr))
+	if errors.As(strictErr, &qualification) && qualification.ColumnIssue != "" {
+		diagnostics = append(diagnostics, fmt.Sprintf("%s (inferred lineage is unverified): %s", qualification.ColumnIssue, strictErr))
 	}
 	if oerr != nil {
-		base, _ := getDialect("")
-		optimized, oerr = sqlengine.OptimizeSafe(parsed, nested, base, nil)
-	}
-	if oerr != nil {
-		// A column that can't be placed, such as one from an upstream asset that declares no
-		// columns, keeps empty upstreams instead of failing the whole query, as in sqlglot's
-		// lineage. This runs last so queries the strict passes handle keep their results.
-		lenient, lerr := sqlengine.OptimizeSafeWith(parsed, nested, d, rules, map[string]any{"validate_qualify_columns": false, "allow_partial_qualification": true})
-		if lerr != nil {
-			return lineageError("Schema Error: " + oerr.Error()), nil //nolint:nilerr // reported in the response's errors field
-		}
-		optimized = lenient
+		return lineageError("Schema Error: " + oerr.Error()), nil //nolint:nilerr // reported in the response's errors field
 	}
 
 	cols, cerr := extractColumns(optimized)

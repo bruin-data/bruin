@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
-	"github.com/bruin-data/bruin/pkg/sqlengine"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
@@ -60,7 +59,8 @@ func (w *walk) columns(ctx context.Context, query, dialect string) ([]string, er
 	var known []sqlparser.TableColumns
 	var missing []string
 	var upstreamErr error
-	for _, table := range readTables(query, dialect) {
+	tables, _ := sqlparser.QueryTables(query, dialect)
+	for _, table := range tables {
 		a := w.asset(table)
 		if a == nil || w.onPath[a] || !isSQL(a) {
 			missing = append(missing, table)
@@ -134,43 +134,4 @@ func (w *walk) asset(table string) *pipeline.Asset {
 func isSQL(a *pipeline.Asset) bool {
 	_, err := sqlparser.AssetTypeToDialect(a.Type)
 	return err == nil
-}
-
-// readTables returns the tables the query reads, without its CTEs, in the order they appear.
-func readTables(query, dialect string) []string {
-	d, err := sqlengine.GetDialect(dialect)
-	if err != nil {
-		return nil
-	}
-	parsed, err := d.ParseOne(query, nil)
-	if err != nil {
-		return nil
-	}
-	ctes := map[string]bool{}
-	for cte := range parsed.FindAll(sqlengine.KCTE) {
-		if a := cte.Alias(); a != "" {
-			ctes[strings.ToLower(a)] = true
-		}
-	}
-	seen := map[string]bool{}
-	var out []string
-	for t := range parsed.FindAll(sqlengine.KTable) {
-		var parts []string
-		for _, p := range t.Parts() {
-			if n := p.Name(); n != "" {
-				parts = append(parts, n)
-			}
-		}
-		if len(parts) == 0 {
-			continue
-		}
-		name := strings.Join(parts, ".")
-		key := strings.ToLower(name)
-		if (len(parts) == 1 && ctes[key]) || seen[key] {
-			continue
-		}
-		seen[key] = true
-		out = append(out, name)
-	}
-	return out
 }

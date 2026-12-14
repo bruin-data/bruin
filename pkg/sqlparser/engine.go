@@ -479,6 +479,11 @@ func getTables(query, dialect string) map[string]any {
 	return map[string]any{"tables": names}
 }
 
+// QueryTables returns the tables a query reads, without its CTEs, as UsedTables does without a running parser.
+func QueryTables(query, dialect string) ([]string, error) {
+	return queryTables(query, dialect)
+}
+
 // queryTables preserves typed errors for the in-process caller before command serialization.
 func queryTables(query, dialect string) ([]string, error) {
 	d, err := getDialect(dialect)
