@@ -196,6 +196,8 @@ type Connections struct {
 	PeeringDB           []PeeringDBConnection           `yaml:"peeringdb,omitempty" json:"peeringdb,omitempty" mapstructure:"peeringdb"`
 	BreezyHR            []BreezyHRConnection            `yaml:"breezyhr,omitempty" json:"breezyhr,omitempty" mapstructure:"breezyhr"`
 	Brevo               []BrevoConnection               `yaml:"brevo,omitempty" json:"brevo,omitempty" mapstructure:"brevo"`
+	Taskade             []TaskadeConnection             `yaml:"taskade,omitempty" json:"taskade,omitempty" mapstructure:"taskade"`
+	Concur              []ConcurConnection              `yaml:"concur,omitempty" json:"concur,omitempty" mapstructure:"concur"`
 	Vitally             []VitallyConnection             `yaml:"vitally,omitempty" json:"vitally,omitempty" mapstructure:"vitally"`
 	Gong                []GongConnection                `yaml:"gong,omitempty" json:"gong,omitempty" mapstructure:"gong"`
 	Outreach            []OutreachConnection            `yaml:"outreach,omitempty" json:"outreach,omitempty" mapstructure:"outreach"`
@@ -2176,6 +2178,20 @@ func (c *Config) AddConnection(environmentName, name, connType string, creds map
 		}
 		conn.Name = name
 		env.Connections.Brevo = append(env.Connections.Brevo, conn)
+	case "taskade":
+		var conn TaskadeConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Taskade = append(env.Connections.Taskade, conn)
+	case "concur":
+		var conn ConcurConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Concur = append(env.Connections.Concur, conn)
 	case "vitally":
 		var conn VitallyConnection
 		if err := mapstructure.Decode(creds, &conn); err != nil {
@@ -2685,6 +2701,10 @@ func (c *Config) DeleteConnection(environmentName, connectionName string) error 
 		env.Connections.PeeringDB = removeConnection(env.Connections.PeeringDB, connectionName)
 	case "brevo":
 		env.Connections.Brevo = removeConnection(env.Connections.Brevo, connectionName)
+	case "taskade":
+		env.Connections.Taskade = removeConnection(env.Connections.Taskade, connectionName)
+	case "concur":
+		env.Connections.Concur = removeConnection(env.Connections.Concur, connectionName)
 	case "vitally":
 		env.Connections.Vitally = removeConnection(env.Connections.Vitally, connectionName)
 	case "gong":
@@ -2986,6 +3006,8 @@ func (c *Connections) MergeFrom(source *Connections) error {
 	mergeConnectionList(&c.PeeringDB, source.PeeringDB)
 	mergeConnectionList(&c.BreezyHR, source.BreezyHR)
 	mergeConnectionList(&c.Brevo, source.Brevo)
+	mergeConnectionList(&c.Taskade, source.Taskade)
+	mergeConnectionList(&c.Concur, source.Concur)
 	mergeConnectionList(&c.Vitally, source.Vitally)
 	mergeConnectionList(&c.Gong, source.Gong)
 	mergeConnectionList(&c.Outreach, source.Outreach)

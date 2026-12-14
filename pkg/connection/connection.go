@@ -41,6 +41,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/clickhouse"
 	"github.com/bruin-data/bruin/pkg/clickup"
 	"github.com/bruin-data/bruin/pkg/cloudflareradar"
+	"github.com/bruin-data/bruin/pkg/concur"
 	"github.com/bruin-data/bruin/pkg/config"
 	"github.com/bruin-data/bruin/pkg/confluence"
 	"github.com/bruin-data/bruin/pkg/couchbase"
@@ -163,6 +164,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/sumble"
 	"github.com/bruin-data/bruin/pkg/surveymonkey"
 	"github.com/bruin-data/bruin/pkg/tableau"
+	"github.com/bruin-data/bruin/pkg/taskade"
 	"github.com/bruin-data/bruin/pkg/tiktokads"
 	"github.com/bruin-data/bruin/pkg/trello"
 	"github.com/bruin-data/bruin/pkg/trino"
@@ -337,6 +339,8 @@ type Manager struct {
 	PeeringDB            map[string]*peeringdb.Client
 	BreezyHR             map[string]*breezyhr.Client
 	Brevo                map[string]*brevo.Client
+	Taskade              map[string]*taskade.Client
+	Concur               map[string]*concur.Client
 	Vitally              map[string]*vitally.Client
 	Gong                 map[string]*gong.Client
 	Outreach             map[string]*outreach.Client
@@ -4411,6 +4415,58 @@ func (m *Manager) AddBrevoConnectionFromConfig(connection *config.BrevoConnectio
 	return nil
 }
 
+func (m *Manager) AddTaskadeConnectionFromConfig(connection *config.TaskadeConnection) error {
+	m.mutex.Lock()
+	if m.Taskade == nil {
+		m.Taskade = make(map[string]*taskade.Client)
+	}
+	m.mutex.Unlock()
+
+	client, err := taskade.NewClient(&taskade.Config{
+		APIKey: connection.APIKey,
+	})
+	if err != nil {
+		return err
+	}
+
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	m.Taskade[connection.Name] = client
+	m.availableConnections[connection.Name] = client
+	m.AllConnectionDetails[connection.Name] = connection
+
+	return nil
+}
+
+func (m *Manager) AddConcurConnectionFromConfig(connection *config.ConcurConnection) error {
+	m.mutex.Lock()
+	if m.Concur == nil {
+		m.Concur = make(map[string]*concur.Client)
+	}
+	m.mutex.Unlock()
+
+	client, err := concur.NewClient(&concur.Config{
+		ClientID:     connection.ClientID,
+		ClientSecret: connection.ClientSecret,
+		RefreshToken: connection.RefreshToken,
+		AccessToken:  connection.AccessToken,
+		Geolocation:  connection.Geolocation,
+		Lang:         connection.Lang,
+		BaseURL:      connection.BaseURL,
+	})
+	if err != nil {
+		return err
+	}
+
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	m.Concur[connection.Name] = client
+	m.availableConnections[connection.Name] = client
+	m.AllConnectionDetails[connection.Name] = connection
+
+	return nil
+}
+
 func (m *Manager) AddVitallyConnectionFromConfig(connection *config.VitallyConnection) error {
 	m.mutex.Lock()
 	if m.Vitally == nil {
@@ -5173,6 +5229,8 @@ func buildManager(ctx context.Context, cm *config.Config) (config.ConnectionAndD
 	processConnections(cm.SelectedEnvironment.Connections.PeeringDB, connectionManager.AddPeeringDBConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.BreezyHR, connectionManager.AddBreezyHRConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.Brevo, connectionManager.AddBrevoConnectionFromConfig, &wg, &errList, &mu)
+	processConnections(cm.SelectedEnvironment.Connections.Taskade, connectionManager.AddTaskadeConnectionFromConfig, &wg, &errList, &mu)
+	processConnections(cm.SelectedEnvironment.Connections.Concur, connectionManager.AddConcurConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.Vitally, connectionManager.AddVitallyConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.Gong, connectionManager.AddGongConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.Outreach, connectionManager.AddOutreachConnectionFromConfig, &wg, &errList, &mu)

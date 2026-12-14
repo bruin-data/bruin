@@ -195,6 +195,8 @@ var defaultMapping = map[string]string{
 	"odoo":                  "odoo-default",
 	"breezyhr":              "breezyhr-default",
 	"brevo":                 "brevo-default",
+	"taskade":               "taskade-default",
+	"concur":                "concur-default",
 	"vitally":               "vitally-default",
 	"gong":                  "gong-default",
 	"outreach":              "outreach-default",

@@ -367,6 +367,22 @@ func TestLoadFromFile(t *testing.T) {
 					APIKey:             "brevo-api-key-123",
 				},
 			},
+			Taskade: []TaskadeConnection{
+				{
+					ConnectionMetadata: ConnectionMetadata{Name: "taskade-1"},
+					APIKey:             "taskade-api-key-123",
+				},
+			},
+			Concur: []ConcurConnection{
+				{
+					ConnectionMetadata: ConnectionMetadata{Name: "concur-1"},
+					ClientID:           "concur-client-id",
+					ClientSecret:       "concur-client-secret",
+					RefreshToken:       "concur-refresh-token",
+					Geolocation:        "emea",
+					Lang:               "de",
+				},
+			},
 			Vitally: []VitallyConnection{
 				{
 					ConnectionMetadata: ConnectionMetadata{Name: "vitally-1"},
@@ -2032,6 +2048,20 @@ func TestConfig_AddConnection(t *testing.T) {
 			expectedErr: false,
 		},
 		{
+			name:     "Add Concur connection",
+			envName:  "default",
+			connType: "concur",
+			connName: "concur-conn",
+			creds: map[string]interface{}{
+				"client_id":     "cid",
+				"client_secret": "secret",
+				"refresh_token": "rt",
+				"geolocation":   "emea",
+				"lang":          "de",
+			},
+			expectedErr: false,
+		},
+		{
 			name:     "Add Gong connection",
 			envName:  "default",
 			connType: "gong",
@@ -2456,6 +2486,13 @@ func TestConfig_AddConnection(t *testing.T) {
 					assert.Len(t, env.Connections.Brevo, 1)
 					assert.Equal(t, tt.connName, env.Connections.Brevo[0].Name)
 					assert.Equal(t, tt.creds["api_key"], env.Connections.Brevo[0].APIKey)
+				case "concur":
+					assert.Len(t, env.Connections.Concur, 1)
+					assert.Equal(t, tt.connName, env.Connections.Concur[0].Name)
+					assert.Equal(t, tt.creds["client_id"], env.Connections.Concur[0].ClientID)
+					assert.Equal(t, tt.creds["refresh_token"], env.Connections.Concur[0].RefreshToken)
+					assert.Equal(t, tt.creds["geolocation"], env.Connections.Concur[0].Geolocation)
+					assert.Equal(t, tt.creds["lang"], env.Connections.Concur[0].Lang)
 				case "gong":
 					assert.Len(t, env.Connections.Gong, 1)
 					assert.Equal(t, tt.connName, env.Connections.Gong[0].Name)

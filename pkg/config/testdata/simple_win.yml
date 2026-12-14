@@ -223,6 +223,16 @@ environments:
       brevo:
         - name: "brevo-1"
           api_key: "brevo-api-key-123"
+      taskade:
+        - name: "taskade-1"
+          api_key: "taskade-api-key-123"
+      concur:
+        - name: "concur-1"
+          client_id: "concur-client-id"
+          client_secret: "concur-client-secret"
+          refresh_token: "concur-refresh-token"
+          geolocation: "emea"
+          lang: "de"
       vitally:
         - name: "vitally-1"
           api_key: "sk_live_123"
