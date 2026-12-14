@@ -163,6 +163,8 @@ func (s *sourceTableScan) loopExit(stmt *Expr) bool {
 	exit := loopExit{ends: true}
 	switch {
 	case stmt.Is(KReturn):
+		// RETURN (SELECT ...) still reads its tables.
+		s.visitSourceTables(stmt, map[string]bool{})
 		s.stopped = true
 		return true
 	case stmt.IsA(KLeave, KIterate):

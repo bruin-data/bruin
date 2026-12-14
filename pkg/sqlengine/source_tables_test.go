@@ -151,6 +151,8 @@ func TestSourceTables(t *testing.T) {
 		{"tsql break before another iteration", "tsql", `
 			SELECT * INTO stage FROM a;
 			WHILE 1=1 BEGIN SELECT * FROM stage; DROP TABLE stage; BREAK; END;`, []string{"a"}},
+		{"return reads its expression", "snowflake", "BEGIN RETURN (SELECT COUNT(*) FROM raw.orders); END;", []string{"raw.orders"}},
+		{"bigquery return ends the script", "bigquery", "SELECT * FROM a; RETURN;", []string{"a"}},
 		{"tsql while drop exposes a physical table", "tsql", `
 			SELECT * INTO stage FROM a;
 			WHILE 1=1 BEGIN DROP TABLE stage; BREAK; END;
