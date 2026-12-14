@@ -72,7 +72,9 @@ func QueryColumns(query, dialect string) (names []string, err error) {
 			inner = sel.This()
 		}
 		switch {
-		case expandsStar(sel) || expandsStar(inner):
+		case sel.IsA(sqlengine.KAlias) && expandsStar(inner):
+			return nil, &NoNamesError{Reason: "a * with an alias gives every column the same name (remove the alias)"}
+		case expandsStar(sel):
 			return nil, &NoNamesError{Reason: "a * in the final SELECT", Star: true}
 		case inner.IsA(sqlengine.KColumns) || (inner.IsA(sqlengine.KAnonymous) && strings.EqualFold(inner.Name(), "UNPACK")):
 			return nil, &NoNamesError{Reason: "COLUMNS(...) or UNPACK(...) gives several columns (list them instead)"}
