@@ -513,6 +513,8 @@ func TestFillDoesNotFreezeRuntimeVariables(t *testing.T) {
 		"assets/a.sql":      "-- @bruin.name: a\nSELECT 1",
 		"assets/b.sql":      "-- @bruin.name: b\nSELECT 1",
 		"assets/static.sql": "-- @bruin.name: fixed\nSELECT * FROM a WHERE '{{ start_date }}' IS NOT NULL",
+		// The fallback renders the same table as the default, but --var can still change it.
+		"assets/defaulted.sql": "-- @bruin.name: defaulted\nSELECT * FROM {{ var.source | default('a') }}",
 	})
 	pl, err := builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithMutate(), pipeline.WithoutSQLDependencyInference())
 	require.NoError(t, err)
@@ -522,6 +524,7 @@ func TestFillDoesNotFreezeRuntimeVariables(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, query, string(content))
 	require.NoError(t, updateAssetDependencies(t.Context(), pl.GetAssetByName("fixed"), pl))
+	require.ErrorContains(t, updateAssetDependencies(t.Context(), pl.GetAssetByName("defaulted"), pl), "runtime variables")
 	builder.AddPipelineMutator(variableOverridesMutator([]string{`source="b"`}))
 	pl, err = builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithMutate())
 	require.NoError(t, err)

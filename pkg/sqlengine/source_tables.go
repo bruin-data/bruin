@@ -27,10 +27,12 @@ func SourceTables(query, dialect string) (tables []string, err error) {
 }
 
 type sourceTableScan struct {
-	query                 string
-	queryRunes            []rune
-	dialect               *Dialect
-	found, created        map[string]bool
+	query          string
+	queryRunes     []rune
+	dialect        *Dialect
+	found, created map[string]bool
+	// removed records local tables the current block body drops or renames.
+	removed               map[string]bool
 	database, databaseKey string
 }
 
@@ -58,6 +60,52 @@ func (s *sourceTableScan) read(table *Expr) {
 	}
 }
 
+// A handler can run after any prefix of the body, so a table is local there
+// only if no body statement could have removed it. After the block, a table
+// is local only if it is local on every exit path.
+func (s *sourceTableScan) handledBlock(stmt *Expr, isHandler func(*Expr) bool) {
+	removed := map[string]bool{}
+	body := *s
+	body.created = maps.Clone(s.created)
+	body.removed = removed
+	for _, child := range stmt.Expressions() {
+		body.statement(child)
+	}
+	start := maps.Clone(s.created)
+	maps.DeleteFunc(start, func(name string, _ bool) bool { return removed[name] })
+	handler := *s
+	handler.removed = removed
+	var handled map[string]bool
+	for _, child := range stmt.IterExpressions(false) {
+		if !isHandler(child) {
+			continue
+		}
+		// Each handler is an alternative path.
+		handler.created = start
+		tables := handler.branch(child)
+		if handled == nil {
+			handled = tables
+		} else {
+			maps.DeleteFunc(handled, func(name string, _ bool) bool { return !tables[name] })
+		}
+	}
+	if handled == nil {
+		handled = start
+	}
+	maps.DeleteFunc(body.created, func(name string, _ bool) bool { return !handled[name] })
+	s.created = body.created
+	for name := range removed {
+		s.remove(name)
+	}
+}
+
+func (s *sourceTableScan) remove(name string) {
+	delete(s.created, name)
+	if s.removed != nil {
+		s.removed[name] = true
+	}
+}
+
 // Branches share the set of reads, but their local tables may never be created.
 func (s *sourceTableScan) branch(stmt *Expr) map[string]bool {
 	branch := *s
@@ -81,22 +129,20 @@ func (s *sourceTableScan) statement(stmt *Expr) {
 		return
 	}
 	if stmt.Is(KBlock) {
-		// Declarations and exception handlers can read tables too. A handler
-		// can run before any of the body's CREATE statements have succeeded.
+		isHandler := func(child *Expr) bool { return child.ArgKey() == "exception" || child.ArgKey() == "catch" }
+		// Declarations can read tables too.
 		for _, child := range stmt.IterExpressions(false) {
-			if child.ArgKey() != "expressions" {
+			if child.ArgKey() != "expressions" && !isHandler(child) {
 				s.branch(child)
 			}
 		}
-		if stmt.ArgB("exception") || stmt.ArgB("catch") {
-			// The handler can skip the rest of the body.
-			body := *s
-			body.created = maps.Clone(s.created)
-			s = &body
+		if !stmt.ArgB("exception") && !stmt.ArgB("catch") {
+			for _, child := range stmt.Expressions() {
+				s.statement(child)
+			}
+			return
 		}
-		for _, child := range stmt.Expressions() {
-			s.statement(child)
-		}
+		s.handledBlock(stmt, isHandler)
 		return
 	}
 	if stmt.Is(KUse) && (s.dialect.Name == "tsql" || s.dialect.Name == "fabric" || s.dialect.Name == "synapse") {
@@ -121,7 +167,7 @@ func (s *sourceTableScan) statement(stmt *Expr) {
 		if target.Is(KTable) {
 			name := s.localKey(target)
 			if stmt.Is(KDrop) {
-				delete(s.created, name)
+				s.remove(name)
 			} else if !stmt.ArgB("exists") || stmt.ArgE("properties").Find(KTemporaryProperty) != nil {
 				// IF NOT EXISTS may reuse a permanent table, but TEMP still
 				// leaves a session-local relation shadowing the permanent one.
@@ -141,7 +187,7 @@ func (s *sourceTableScan) statement(stmt *Expr) {
 				renamed = stmt.This().Copy()
 				renamed.Set("this", action.This().This().Copy())
 			}
-			delete(s.created, s.localKey(stmt.This()))
+			s.remove(s.localKey(stmt.This()))
 			s.created[s.localKey(renamed)] = true
 		}
 	}

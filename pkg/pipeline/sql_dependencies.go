@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -384,7 +385,11 @@ func (p *Pipeline) SQLDependenciesForFill(ctx context.Context, a *Asset, render 
 			}
 		}
 	}
+	if p.readsRunVariables(a, pinned) {
+		return nil, fmt.Errorf("cannot verify dependencies for asset %q without runtime variables; keep SQL inference or declare the intended upstreams", a.Name)
+	}
 	if a.hasSQLDependencyTemplates() {
+		// Templates can still reach variables indirectly.
 		fixed := *p
 		fixed.Variables = make(Variables, len(pinned))
 		for name := range pinned {
@@ -427,6 +432,36 @@ func (idx sqlAssetIndex) dependenciesForAsset(ctx context.Context, p *Pipeline, 
 		return nil, fmt.Errorf("asset %q needs different dependencies on ordinary and full-refresh runs; keep SQL inference or declare the intended upstreams", a.Name)
 	}
 	return ordinary, nil
+}
+
+var (
+	templateTag      = regexp.MustCompile(`(?s)\{\{.*?\}\}|\{%.*?%\}`)
+	variableAccess   = regexp.MustCompile(`\bvar\b(\s*\.\s*([A-Za-z_]\w*)|\s*\[\s*["']([^"']+)["']\s*\])?`)
+	variableAccessor = map[string]bool{"get": true, "items": true, "keys": true, "values": true}
+)
+
+// readsRunVariables reports whether the asset's templates can read a variable
+// that --var overrides. Rendering one fallback value cannot show that every
+// other value selects the same tables.
+func (p *Pipeline) readsRunVariables(a *Asset, pinned map[string]any) bool {
+	sources := []string{a.ExecutableFile.Content}
+	for _, hook := range a.Hooks.Pre {
+		sources = append(sources, hook.Query)
+	}
+	for _, macro := range p.Macros {
+		sources = append(sources, string(macro))
+	}
+	for _, source := range sources {
+		for _, tag := range templateTag.FindAllString(source, -1) {
+			for _, m := range variableAccess.FindAllStringSubmatch(tag, -1) {
+				name := cmp.Or(m[2], m[3])
+				if _, ok := pinned[name]; !ok || name == "" || variableAccessor[name] {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (a *Asset) hasSQLDependencyTemplates() bool {
