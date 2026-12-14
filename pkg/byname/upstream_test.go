@@ -82,6 +82,16 @@ func TestUpstreamsColumns(t *testing.T) {
 		{name: "same name twice after the star", query: "SELECT *, order_id FROM ds.orders", wantErr: `"order_id" appears twice`},
 		{name: "unnamed column next to a star", query: "SELECT *, count(*) FROM ds.orders", wantErr: "without a name"},
 		{name: "star with an alias", query: "SELECT o.* AS x FROM ds.orders o", wantErr: "a * with an alias"},
+		{name: "union: names from the parenthesized first branch", query: "(SELECT * FROM ds.orders) UNION ALL SELECT id, ts FROM raw.events", want: []string{"order_id", "amount"}},
+		{name: "union of stars: names from the first branch", query: "(SELECT * FROM ds.orders) UNION ALL SELECT * FROM ds.chain", want: []string{"order_id", "amount"}},
+		{name: "star over a union in a subquery", query: "SELECT * FROM ((SELECT * FROM ds.orders) UNION ALL SELECT id, ts FROM raw.events) q", want: []string{"order_id", "amount"}},
+		{name: "star next to a column over a union", query: "SELECT *, 'x' AS src FROM ds.orders UNION ALL SELECT *, 'y' FROM raw.events", want: []string{"order_id", "amount", "src"}},
+		{name: "column list over an unnamed column", query: "SELECT * FROM (SELECT count(*) FROM ds.orders) q(n)", want: []string{"n"}},
+		{name: "unnamed column in a subquery fails", query: "SELECT * FROM (SELECT order_id + 1 FROM ds.orders) q", wantErr: `a * reads "q": an expression without a name`},
+		{name: "count(*) in a cte fails", query: "WITH c AS (SELECT count(*) FROM ds.orders) SELECT * FROM c", wantErr: `a * reads "c"`},
+		{name: "same name twice in a subquery fails", query: "SELECT * FROM (SELECT order_id, order_id FROM ds.orders) q", wantErr: "appears twice"},
+		{name: "values without column names fails", query: "SELECT * FROM (VALUES (1, 2)) v", wantErr: "VALUES"},
+		{name: "table function: no table to read", query: "SELECT * FROM range(3)", wantErr: "cannot be expanded"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

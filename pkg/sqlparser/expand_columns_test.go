@@ -52,6 +52,27 @@ func TestExpandColumnNames(t *testing.T) {
 			want:    []string{"order_id", "country", "amount"},
 		},
 		{
+			name:    "union takes the parenthesized first branch",
+			query:   "(SELECT * FROM raw.orders) UNION ALL SELECT customer_id, city, 1 FROM raw.customers",
+			dialect: "duckdb",
+			tables:  tables,
+			want:    []string{"order_id", "country", "amount"},
+		},
+		{
+			name:    "union of stars takes the first branch",
+			query:   "(SELECT * FROM raw.customers) UNION ALL SELECT * FROM raw.orders",
+			dialect: "duckdb",
+			tables:  tables,
+			want:    []string{"customer_id", "city"},
+		},
+		{
+			name:    "star over a union in a subquery",
+			query:   "SELECT * FROM ((SELECT * FROM raw.customers) UNION ALL SELECT order_id, country FROM raw.orders) q",
+			dialect: "duckdb",
+			tables:  tables,
+			want:    []string{"customer_id", "city"},
+		},
+		{
 			name:    "star over an unknown table",
 			query:   "SELECT * FROM raw.unknown",
 			dialect: "duckdb",

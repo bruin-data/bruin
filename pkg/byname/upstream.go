@@ -61,6 +61,9 @@ func (w *walk) columns(ctx context.Context, query, dialect string) ([]string, er
 	var upstreamErr error
 	tables, _ := sqlparser.QueryTables(query, dialect)
 	for _, table := range tables {
+		if table == "" {
+			continue // a table function such as range(3): nothing to read
+		}
 		a := w.asset(table)
 		if a == nil || w.onPath[a] || !isSQL(a) {
 			missing = append(missing, table)

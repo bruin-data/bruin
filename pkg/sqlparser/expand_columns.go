@@ -56,7 +56,12 @@ func ExpandColumnNames(query, dialectName string, tables []TableColumns) (names 
 		return nil, errors.Wrap(oerr, "schema error")
 	}
 
-	cols, err := extractColumns(optimized)
+	// The leftmost branch names a set operation's columns; extractColumns alone may find another branch first.
+	leftmost := optimized.Unnest()
+	for leftmost.IsA(sqlengine.KSetOperation) {
+		leftmost = leftmost.This().Unnest()
+	}
+	cols, err := extractColumns(leftmost)
 	if err != nil {
 		return nil, err
 	}
