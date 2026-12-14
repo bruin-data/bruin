@@ -114,6 +114,29 @@ func TestSourceTables(t *testing.T) {
 		{"loop create stays non-local", "bigquery", `
 			LOOP CREATE TEMP TABLE stage AS SELECT 1; BREAK; END LOOP;
 			SELECT * FROM stage`, []string{"stage"}},
+		{"loop recreating a table keeps it local", "bigquery", `
+			CREATE TEMP TABLE stage AS SELECT 1;
+			WHILE flag DO DROP TABLE stage; CREATE TEMP TABLE stage AS SELECT 1; END WHILE;
+			SELECT * FROM stage`, nil},
+		{"break between drop and create exposes a physical table", "bigquery", `
+			CREATE TEMP TABLE stage AS SELECT 1;
+			WHILE flag DO DROP TABLE stage; IF done THEN BREAK; END IF; CREATE TEMP TABLE stage AS SELECT 1; END WHILE;
+			SELECT * FROM stage`, []string{"stage"}},
+		{"later iteration reads a dropped table", "bigquery", `
+			CREATE TEMP TABLE stage AS SELECT 1;
+			WHILE flag DO SELECT * FROM stage; DROP TABLE stage; END WHILE`, []string{"stage"}},
+		{"labeled leave exits the outer loop", "bigquery", `
+			CREATE TEMP TABLE stage AS SELECT 1;
+			outer: LOOP
+				LOOP DROP TABLE stage; LEAVE outer; END LOOP;
+				CREATE TEMP TABLE stage AS SELECT 1;
+				BREAK;
+			END LOOP;
+			SELECT * FROM stage`, []string{"stage"}},
+		{"tsql break between drop and create", "tsql", `
+			SELECT * INTO stage FROM a;
+			WHILE 1=1 BEGIN DROP TABLE stage; IF @done = 1 BREAK; SELECT * INTO stage FROM a; END;
+			SELECT * FROM stage`, []string{"a", "stage"}},
 		{"tsql while drop exposes a physical table", "tsql", `
 			SELECT * INTO stage FROM a;
 			WHILE 1=1 BEGIN DROP TABLE stage; BREAK; END;
