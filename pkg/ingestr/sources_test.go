@@ -603,6 +603,8 @@ func TestNewIngestrSourceTables(t *testing.T) {
 		{"pitchapi", 17, "match_stats", "match_id,period,group_name,key", "date", "delete+insert"},
 		{"vitally", 14, "custom_fields", "", "", "replace"},
 		{"jira", 12, "worklogs", "id", "updated", "merge"},
+		{"taskade", 4, "tasks", "projectId,id", "", "replace"},
+		{"concur", 7, "purchase_order_receipts", "PurchaseOrderNumber,LineItemExternalID,GoodsReceiptNumber", "", "replace"},
 	}
 
 	for _, tt := range tests {

@@ -1104,6 +1104,27 @@ var SourceTablesRegistry = map[string][]*SourceTable{
 		{Name: "breakdown:<dimension>", PrimaryKey: "site_id,date,value", IncKey: "date", IncStrategy: "delete+insert"},
 	},
 
+	// Taskade - AI workspace with projects and tasks. The API has no change timestamps, so every table
+	// reloads in full.
+	"taskade": {
+		{Name: "workspaces", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "folders", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "projects", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "tasks", PrimaryKey: "projectId,id", IncKey: "", IncStrategy: "replace"},
+	},
+
+	// SAP Concur - Invoice data. Purchase orders and receipts are reached through invoices, since
+	// Concur has no endpoint that lists them, so they reload in full.
+	"concur": {
+		{Name: "invoice_digests", PrimaryKey: "ID", IncKey: "LastModifiedDate", IncStrategy: "merge"},
+		{Name: "invoices", PrimaryKey: "ID", IncKey: "LastModifiedDate", IncStrategy: "merge"},
+		{Name: "purchase_orders", PrimaryKey: "ID", IncKey: "", IncStrategy: "replace"},
+		{Name: "purchase_order_receipts", PrimaryKey: "PurchaseOrderNumber,LineItemExternalID,GoodsReceiptNumber", IncKey: "", IncStrategy: "replace"},
+		{Name: "vendors", PrimaryKey: "ID", IncKey: "", IncStrategy: "replace"},
+		{Name: "invoice_payments", PrimaryKey: "requestId", IncKey: "paymentStatusDate", IncStrategy: "merge"},
+		{Name: "localized_data", PrimaryKey: "Type,Code,LangCode", IncKey: "", IncStrategy: "replace"},
+	},
+
 	// Brevo - Email, SMS, and WhatsApp marketing platform with CRM and ecommerce objects. Event and
 	// report tables have no primary key and replace whole days by their date column.
 	"brevo": {
