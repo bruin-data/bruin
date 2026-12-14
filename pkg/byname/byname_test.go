@@ -32,7 +32,7 @@ func fetchedTables(t *testing.T, f *countingFetcher, want int) []string {
 	time.Sleep(20 * time.Millisecond) // nothing else arrives
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var keys []string
+	keys := make([]string, 0, len(f.calls))
 	for k := range f.calls {
 		keys = append(keys, k)
 	}
