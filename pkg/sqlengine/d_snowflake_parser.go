@@ -1630,6 +1630,9 @@ func snowflakeParseCte(p *Parser) *Expr {
 	var version *Expr
 	if p.matchTextSeq("VERSION") {
 		version = p.parseIdVar(false, nil)
+		if version == nil {
+			p.raiseError("Expected model version after VERSION", nil)
+		}
 	}
 	return p.expression(New(KCTE, "this", model, "alias", alias, "model", true, "version", version))
 }

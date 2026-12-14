@@ -20,7 +20,14 @@ func TestSnowflakeModelCTE(t *testing.T) {
 			t.Errorf("%s:\n got %s\nwant %s", c.sql, got, want)
 		}
 	}
-	if _, err := MustDialect("snowflake").Parse("WITH m AS SELECT 1", nil); err == nil {
-		t.Error("a CTE body without parentheses should still fail to parse")
+	for _, sql := range []string{
+		"WITH m AS SELECT 1",
+		"WITH m AS MODEL my_model VERSION, src AS (SELECT * FROM t) SELECT * FROM src",
+		"WITH m AS MODEL my_model VERSION SELECT m!PREDICT(x => 1) AS p",
+		"WITH m AS MODEL SELECT 1",
+	} {
+		if _, err := MustDialect("snowflake").Parse(sql, nil); err == nil {
+			t.Errorf("%s: expected a parse error", sql)
+		}
 	}
 }
