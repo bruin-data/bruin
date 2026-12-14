@@ -2,6 +2,7 @@ package byname
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -23,7 +24,7 @@ type Cache struct {
 	mu       sync.Mutex
 	entries  map[cacheKey][]string
 	inflight singleflight.Group
-	// versions counts the Forgets per table name, so a read that started before one is not stored.
+	// versions counts the Forgets per table name: a read started before one is neither joined nor stored.
 	versions map[string]int
 }
 
@@ -60,15 +61,23 @@ func (c *Cache) Columns(ctx context.Context, connection, table string) ([]string
 	}
 }
 
-// read starts the table's read, or joins the one in flight. It is detached from the caller's
-// context, so one asset's cancel or timeout can't fail the read for the others.
+// read starts the table's read, or joins the one in flight for the table's current version. It is
+// detached from the caller's context, so one asset's cancel or timeout can't fail the read for the others.
 func (c *Cache) read(ctx context.Context, connection, table string) <-chan singleflight.Result {
 	k := cacheKey{connection, table}
+	c.mu.Lock()
+	version := c.versions[lastPart(table)]
+	c.mu.Unlock()
 	fetchCtx := context.WithoutCancel(ctx)
-	return c.inflight.DoChan(connection+"\x00"+table, func() (any, error) {
+	key := fmt.Sprintf("%s\x00%s\x00%d", connection, table, version)
+	return c.inflight.DoChan(key, func() (any, error) {
+		// A read that finished just before this flight started may have stored the table already.
 		c.mu.Lock()
-		version := c.versions[lastPart(table)]
+		cols, ok := c.entries[k]
 		c.mu.Unlock()
+		if ok {
+			return cols, nil
+		}
 		reqCtx, cancel := context.WithTimeout(fetchCtx, c.timeout)
 		defer cancel()
 		cols, err := c.fetch(reqCtx, connection, table)

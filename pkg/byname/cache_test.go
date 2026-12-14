@@ -226,6 +226,35 @@ func TestCache_ForgetDuringAReadDoesNotKeepOldColumns(t *testing.T) {
 	assert.Equal(t, []string{"new"}, cols)
 }
 
+func TestCache_ReaderAfterForgetDoesNotJoinTheOldRead(t *testing.T) {
+	t.Parallel()
+	oldRead := make(chan struct{})
+	var calls atomic.Int32
+	c := NewCache(func(context.Context, string, string) ([]string, error) {
+		if calls.Add(1) == 1 {
+			<-oldRead // the read started before the asset wrote its table
+			return []string{"old"}, nil
+		}
+		return []string{"new"}, nil
+	})
+	ctx := context.Background()
+
+	c.Prefetch(ctx, "c", []string{"ds.t"})
+	require.Eventually(t, func() bool { return calls.Load() == 1 }, time.Second, time.Millisecond)
+	c.Forget("ds.t")
+
+	cols, err := c.Columns(ctx, "c", "ds.t") // returns while the old read is still blocked
+	require.NoError(t, err)
+	assert.Equal(t, []string{"new"}, cols)
+	close(oldRead)
+
+	time.Sleep(20 * time.Millisecond) // the old read finishes
+	cols, err = c.Columns(ctx, "c", "ds.t")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"new"}, cols, "the old read is not stored after it finishes")
+	assert.Equal(t, int32(2), calls.Load())
+}
+
 func TestCache_Context(t *testing.T) {
 	t.Parallel()
 	assert.Nil(t, CacheFromContext(context.Background()))
