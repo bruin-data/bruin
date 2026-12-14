@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 )
 
 // BruinExcludes contains files that should be excluded from Spark context packages.
@@ -21,18 +22,38 @@ var BruinExcludes = []string{
 	"pipeline.yaml",
 }
 
+// SecretFileExcludes contains case-insensitive regex patterns, matched against the
+// slash-separated file path, for files that commonly hold credentials. They are
+// never uploaded with Spark context packages, even when they live in the repository
+// (e.g. git-ignored local secrets).
+var SecretFileExcludes = []*regexp.Regexp{
+	regexp.MustCompile(`(^|/)\.bruin(\.[^/]+)?\.ya?ml$`),
+	regexp.MustCompile(`(^|/)\.env(\.[^/]+)?$`),
+	regexp.MustCompile(`\.(pem|key|p12|pfx|jks|keystore)$`),
+	regexp.MustCompile(`(^|/)id_(rsa|dsa|ecdsa|ed25519)[^/]*$`),
+	regexp.MustCompile(`(^|/)\.(netrc|pgpass|git-credentials)$`),
+	regexp.MustCompile(`credentials`),
+}
+
 // DirExcludes contains regex patterns for directories that should be excluded from Spark context packages.
 var DirExcludes = []*regexp.Regexp{
 	regexp.MustCompile(`(^|[/\\])\.venv([/\\]|$)`),
 	regexp.MustCompile(`(^|[/\\])venv([/\\]|$)`),
 	regexp.MustCompile(`^logs([/\\]|$)`),
 	regexp.MustCompile(`^\.git([/\\]|$)`),
+	regexp.MustCompile(`(^|[/\\])\.(ssh|aws|gnupg)([/\\]|$)`),
 }
 
 // Exclude returns true if the given path should be excluded from packaging.
-func Exclude(path string) bool {
+// Secret file patterns only apply to files, so that directories such as a
+// `credentials/` Python package are still packaged.
+func Exclude(path string, isDir bool) bool {
 	fileName := filepath.Base(path)
 	if slices.Contains(BruinExcludes, fileName) {
+		return true
+	}
+
+	if !isDir && isSecretFile(path) {
 		return true
 	}
 
@@ -46,7 +67,7 @@ func Exclude(path string) bool {
 
 // PackageContext creates a zip archive from the given filesystem, suitable for Spark execution.
 // It's a modified version of zip.AddFS() with:
-//   - Exclusion of Bruin configuration files and virtual environments
+//   - Exclusion of Bruin configuration files, credential files and virtual environments
 //   - Automatic creation of __init__.py files in directories for Python package support
 //
 // Spark requires directories to contain __init__.py to be treated as packages.
@@ -55,7 +76,7 @@ func PackageContext(zw *zip.Writer, context fs.FS) error {
 		if err != nil {
 			return err
 		}
-		if Exclude(name) {
+		if Exclude(name, d.IsDir()) {
 			if d.IsDir() {
 				return fs.SkipDir
 			}
@@ -94,4 +115,18 @@ func PackageContext(zw *zip.Writer, context fs.FS) error {
 		_, err = io.Copy(fw, f)
 		return err
 	})
+}
+
+func isSecretFile(filePath string) bool {
+	name := strings.ToLower(filepath.ToSlash(filePath))
+	// Python modules are code, not credential stores (e.g. credentials.py).
+	if strings.HasSuffix(name, ".py") {
+		return false
+	}
+	for _, re := range SecretFileExcludes {
+		if re.MatchString(name) {
+			return true
+		}
+	}
+	return false
 }
