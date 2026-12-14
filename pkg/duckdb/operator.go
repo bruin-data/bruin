@@ -119,7 +119,8 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		return errors.Errorf("connection '%s' uses quack: true, which supports ingestr assets and quality checks but not duckdb.sql assets yet", connName)
 	}
 
-	if t.Materialization.Type != pipeline.MaterializationTypeNone {
+	createsRelation := CreatesRelation(t)
+	if createsRelation {
 		err = conn.CreateSchemaIfNotExist(ctx, t)
 		if err != nil {
 			return err
@@ -152,7 +153,9 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		return nil
 	}
 
-	if lastQuery == nil {
+	// A plain external export only writes files; registering it would point
+	// development-environment lookups at a table that does not exist.
+	if lastQuery == nil || (t.Materialization.Type == pipeline.MaterializationTypeExternal && !createsRelation) {
 		return nil
 	}
 

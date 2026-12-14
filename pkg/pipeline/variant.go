@@ -306,6 +306,7 @@ func assetFromDefaultValues(dv *DefaultValues) *Asset {
 		Athena:            dv.Athena,
 		BigQuery:          dv.BigQuery,
 		Databricks:        dv.Databricks,
+		DuckDB:            dv.DuckDB,
 		ClickHouse:        dv.ClickHouse,
 		Doris:             dv.Doris,
 		StarRocks:         dv.StarRocks,
@@ -350,6 +351,7 @@ func copyAssetToDefaultValues(dv *DefaultValues, asset *Asset) {
 	dv.Athena = asset.Athena
 	dv.BigQuery = asset.BigQuery
 	dv.Databricks = asset.Databricks
+	dv.DuckDB = asset.DuckDB
 	dv.ClickHouse = asset.ClickHouse
 	dv.Doris = asset.Doris
 	dv.StarRocks = asset.StarRocks
@@ -488,6 +490,9 @@ func renderAssetStrings(render RenderFunc, a *Asset) error {
 		return err
 	}
 	if err = renderDatabricksBuildTimeConfig(render, originalName, &a.Databricks); err != nil {
+		return err
+	}
+	if err = renderDuckDBBuildTimeConfig(render, originalName, &a.DuckDB); err != nil {
 		return err
 	}
 	if a.ClickHouse.Engine, err = maybeRender(render, fmt.Sprintf("asset[%s].clickhouse.engine", originalName), a.ClickHouse.Engine); err != nil {

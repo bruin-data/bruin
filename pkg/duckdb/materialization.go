@@ -2,6 +2,8 @@ package duck
 
 import (
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
@@ -10,11 +12,44 @@ import (
 	"github.com/pkg/errors"
 )
 
-func NewMaterializer(fullRefresh bool) *pipeline.Materializer {
-	return &pipeline.Materializer{
-		MaterializationMap: matMap,
-		FullRefresh:        fullRefresh,
+// Materializer wraps pipeline.Materializer to validate DuckDB options and prepend
+// per-asset DuckDB session statements (extensions, settings, attach). It wraps
+// hooks itself so pre-hooks run after the session setup and can use attachments.
+type Materializer struct {
+	*pipeline.Materializer
+	Hoister pipeline.DeclareHoister
+}
+
+func NewMaterializer(fullRefresh bool) *Materializer {
+	return &Materializer{
+		Materializer: &pipeline.Materializer{
+			MaterializationMap: matMap,
+			FullRefresh:        fullRefresh,
+		},
 	}
+}
+
+// WrapsHooks tells callers not to wrap hooks around the rendered query again.
+func (m *Materializer) WrapsHooks() bool {
+	return true
+}
+
+func (m *Materializer) Render(asset *pipeline.Asset, query string) (string, error) {
+	if err := ValidateTableOptions(asset); err != nil {
+		return "", err
+	}
+
+	rendered, err := m.Materializer.Render(asset, query)
+	if err != nil {
+		return "", err
+	}
+	rendered = pipeline.WrapHooks(rendered, asset.Hooks, m.Hoister, asset.Type)
+
+	preamble := SessionPreamble(asset.DuckDB)
+	if preamble == "" {
+		return rendered, nil
+	}
+	return preamble + "\n" + rendered, nil
 }
 
 var matMap = pipeline.AssetMaterializationMap{
@@ -23,6 +58,18 @@ var matMap = pipeline.AssetMaterializationMap{
 		pipeline.MaterializationStrategyAppend:        errorMaterializer,
 		pipeline.MaterializationStrategyCreateReplace: errorMaterializer,
 		pipeline.MaterializationStrategyDeleteInsert:  errorMaterializer,
+	},
+	pipeline.MaterializationTypeExternal: {
+		pipeline.MaterializationStrategyNone:           externalMaterializer,
+		pipeline.MaterializationStrategyAppend:         errorMaterializer,
+		pipeline.MaterializationStrategyCreateReplace:  errorMaterializer,
+		pipeline.MaterializationStrategyDeleteInsert:   errorMaterializer,
+		pipeline.MaterializationStrategyTruncateInsert: errorMaterializer,
+		pipeline.MaterializationStrategyMerge:          errorMaterializer,
+		pipeline.MaterializationStrategyTimeInterval:   errorMaterializer,
+		pipeline.MaterializationStrategyDDL:            errorMaterializer,
+		pipeline.MaterializationStrategySCD2ByTime:     errorMaterializer,
+		pipeline.MaterializationStrategySCD2ByColumn:   errorMaterializer,
 	},
 	pipeline.MaterializationTypeTable: {
 		pipeline.MaterializationStrategyNone:               buildCreateReplaceQuery,
@@ -76,6 +123,217 @@ func duckDBIncrementalKeyType(asset *pipeline.Asset, strategy string) (string, e
 
 func errorMaterializer(asset *pipeline.Asset, query string) (string, error) {
 	return "", fmt.Errorf("materialization strategy %s is not supported for materialization type %s and asset type %s", asset.Materialization.Strategy, asset.Materialization.Type, asset.Type)
+}
+
+var validDuckDBExternalFormats = map[string]bool{
+	"PARQUET": true,
+	"CSV":     true,
+	"JSON":    true,
+}
+
+func escapeDuckDBString(s string) string {
+	return strings.ReplaceAll(s, "'", "''")
+}
+
+// ValidateTableOptions validates DuckDB-specific asset configuration options so `bruin validate`
+// and `bruin run` agree on which configurations are supported.
+func ValidateTableOptions(asset *pipeline.Asset) error {
+	if asset.DuckDB.IsZero() {
+		return nil
+	}
+
+	cfg := asset.DuckDB
+	for i, ext := range cfg.Extensions {
+		if strings.TrimSpace(ext) == "" {
+			return errors.Errorf("duckdb.extensions[%d] must not be empty", i)
+		}
+	}
+	for k := range cfg.Settings {
+		if strings.TrimSpace(k) == "" {
+			return errors.New("duckdb.settings keys must not be empty")
+		}
+	}
+	for i, att := range cfg.Attach {
+		if strings.TrimSpace(att.Path) == "" {
+			return errors.Errorf("duckdb.attach[%d].path is required", i)
+		}
+	}
+	for k := range cfg.Options {
+		if strings.TrimSpace(k) == "" {
+			return errors.New("duckdb.options keys must not be empty")
+		}
+	}
+
+	if asset.Materialization.Type != pipeline.MaterializationTypeExternal {
+		if cfg.Location != "" || cfg.Format != "" || cfg.Delimiter != "" ||
+			len(cfg.Options) > 0 || cfg.CreateView != nil {
+			return errors.New("duckdb external export options (location, format, delimiter, options, create_view) are only supported with materialization.type: external")
+		}
+		return nil
+	}
+
+	format := strings.ToUpper(strings.TrimSpace(cfg.Format))
+	if format == "" {
+		format = "PARQUET"
+	}
+	if !validDuckDBExternalFormats[format] {
+		return errors.Errorf("duckdb.format %q is not supported; supported formats are parquet, csv, json", cfg.Format)
+	}
+	if cfg.Delimiter != "" && format != "CSV" {
+		return errors.New("duckdb.delimiter is only supported when duckdb.format is 'csv'")
+	}
+
+	return nil
+}
+
+func formatDuckDBOptionValue(val string) string {
+	trimmed := strings.TrimSpace(val)
+	if trimmed == "" {
+		return "''"
+	}
+	lower := strings.ToLower(trimmed)
+	if lower == "true" || lower == "false" {
+		return lower
+	}
+	if _, err := strconv.ParseFloat(trimmed, 64); err == nil {
+		return trimmed
+	}
+	if (strings.HasPrefix(trimmed, "'") && strings.HasSuffix(trimmed, "'")) ||
+		(strings.HasPrefix(trimmed, "(") && strings.HasSuffix(trimmed, ")")) {
+		return trimmed
+	}
+	return fmt.Sprintf("'%s'", escapeDuckDBString(trimmed))
+}
+
+// SessionPreamble returns the per-asset DuckDB session statements (INSTALL/LOAD,
+// SET, ATTACH). Every query runs on a fresh session, so these must be prepended
+// to each script that depends on them, including schema creation.
+func SessionPreamble(cfg pipeline.DuckDBConfig) string {
+	var stmts []string
+
+	for _, ext := range cfg.Extensions {
+		name := strings.TrimSpace(ext)
+		if name == "" {
+			continue
+		}
+		stmts = append(stmts, fmt.Sprintf("INSTALL %s;", name), fmt.Sprintf("LOAD %s;", name))
+	}
+
+	if len(cfg.Settings) > 0 {
+		keys := make([]string, 0, len(cfg.Settings))
+		for k := range cfg.Settings {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			stmts = append(stmts, fmt.Sprintf("SET %s = %s;", k, formatDuckDBOptionValue(cfg.Settings[k])))
+		}
+	}
+
+	for _, att := range cfg.Attach {
+		stmt := fmt.Sprintf("ATTACH IF NOT EXISTS '%s'", escapeDuckDBString(strings.TrimSpace(att.Path)))
+		if alias := strings.TrimSpace(att.Alias); alias != "" {
+			stmt += " AS " + alias
+		}
+		var opts []string
+		if t := strings.TrimSpace(att.Type); t != "" {
+			opts = append(opts, "TYPE "+strings.ToUpper(t))
+		}
+		if att.ReadOnly {
+			opts = append(opts, "READ_ONLY")
+		}
+		if len(opts) > 0 {
+			stmt += " (" + strings.Join(opts, ", ") + ")"
+		}
+		stmts = append(stmts, stmt+";")
+	}
+
+	return strings.Join(stmts, "\n")
+}
+
+// CreatesRelation reports whether running the asset creates a table or view.
+// External exports only write files unless duckdb.create_view is enabled.
+func CreatesRelation(asset *pipeline.Asset) bool {
+	switch asset.Materialization.Type {
+	case pipeline.MaterializationTypeNone:
+		return false
+	case pipeline.MaterializationTypeExternal:
+		return asset.DuckDB.CreateView != nil && *asset.DuckDB.CreateView
+	default:
+		return true
+	}
+}
+
+func externalMaterializer(asset *pipeline.Asset, query string) (string, error) {
+	cfg := asset.DuckDB
+	format := strings.ToUpper(strings.TrimSpace(cfg.Format))
+	if format == "" {
+		format = "PARQUET"
+	}
+	formatLower := strings.ToLower(format)
+
+	location := strings.TrimSpace(cfg.Location)
+	if location == "" {
+		location = asset.Name + "." + formatLower
+	}
+
+	copyOpts := []string{"FORMAT " + format}
+	if cfg.Delimiter != "" {
+		copyOpts = append(copyOpts, fmt.Sprintf("DELIMITER '%s'", escapeDuckDBString(cfg.Delimiter)))
+	}
+
+	var partitionCols []string
+	if pb := strings.TrimSpace(asset.Materialization.PartitionBy); pb != "" {
+		for _, part := range strings.Split(pb, ",") {
+			if col := strings.TrimSpace(part); col != "" {
+				partitionCols = append(partitionCols, col)
+			}
+		}
+	}
+	if len(partitionCols) > 0 {
+		copyOpts = append(copyOpts, fmt.Sprintf("PARTITION_BY (%s)", strings.Join(partitionCols, ", ")))
+	}
+
+	if len(cfg.Options) > 0 {
+		keys := make([]string, 0, len(cfg.Options))
+		for k := range cfg.Options {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			copyOpts = append(copyOpts, fmt.Sprintf("%s %s", strings.ToUpper(strings.TrimSpace(k)), formatDuckDBOptionValue(cfg.Options[k])))
+		}
+	}
+
+	trimmedQuery := strings.TrimSuffix(strings.TrimSpace(query), ";")
+	copyStmt := fmt.Sprintf(
+		"COPY (%s) TO '%s' (%s);",
+		trimmedQuery,
+		escapeDuckDBString(location),
+		strings.Join(copyOpts, ", "),
+	)
+
+	if cfg.CreateView != nil && *cfg.CreateView {
+		readFunc := "read_" + formatLower
+		readPath := location
+		readArgs := ""
+		if len(partitionCols) > 0 {
+			if !strings.Contains(readPath, "*") {
+				readPath = strings.TrimRight(readPath, "/") + "/**/*." + formatLower
+			}
+			readArgs = ", hive_partitioning = true"
+		}
+		viewStmt := fmt.Sprintf(
+			"CREATE OR REPLACE VIEW %s AS SELECT * FROM %s('%s'%s);",
+			asset.Name,
+			readFunc,
+			escapeDuckDBString(readPath),
+			readArgs,
+		)
+		return copyStmt + "\n" + viewStmt, nil
+	}
+
+	return copyStmt, nil
 }
 
 func viewMaterializer(asset *pipeline.Asset, query string) (string, error) {
@@ -238,6 +496,9 @@ func buildDDLQuery(asset *pipeline.Asset, query string) (string, error) {
 
 	for _, col := range asset.Columns {
 		def := fmt.Sprintf("%s %s", col.Name, col.SQLType())
+		if !col.Nullable.Bool() {
+			def += " NOT NULL"
+		}
 		if col.Collation != "" {
 			def += " COLLATE " + col.Collation
 		}
