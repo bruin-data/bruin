@@ -4443,11 +4443,14 @@ func TestUsedTableValidatorCustomCheckTables(t *testing.T) {
 		ExecutableFile: pipeline.ExecutableFile{Content: "SELECT * FROM raw.events"},
 		Upstreams:      []pipeline.Upstream{{Type: "asset", Value: "raw.events"}},
 		CustomChecks: []pipeline.CustomCheck{
-			{Name: "orders_match", Query: "SELECT count(*) FROM mart.report r LEFT JOIN raw.orders o ON r.id = o.id WHERE o.id IS NULL"},
+			{Name: "orders_match", Query: "SELECT count(*) FROM mart.report r LEFT JOIN {{ orders() }} o ON r.id = o.id WHERE o.id IS NULL"},
 			{Name: "broken", Query: "SELECT 'unterminated"},
 		},
 	}
-	pl := &pipeline.Pipeline{Assets: []*pipeline.Asset{report, {Name: "raw.events"}, {Name: "raw.orders"}}}
+	pl := &pipeline.Pipeline{
+		Assets: []*pipeline.Asset{report, {Name: "raw.events"}, {Name: "raw.orders"}},
+		Macros: []pipeline.Macro{"{% macro orders() %}raw.orders{% endmacro %}"},
+	}
 
 	issues, err := rule.ValidateAsset(t.Context(), pl, report)
 	require.NoError(t, err)

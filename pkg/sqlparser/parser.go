@@ -579,7 +579,7 @@ func (c *DependencyChecker) customCheckTables(asset *pipeline.Asset, renderer ji
 			continue
 		}
 		// Broken check queries are skipped so they cannot fail the asset's dependency lint.
-		rendered, err := renderer.Render(check.Query)
+		rendered, err := renderWithPipelineMacros(renderer, c.pipeline, check.Query)
 		if err != nil {
 			continue
 		}
@@ -594,7 +594,10 @@ func (c *DependencyChecker) customCheckTables(asset *pipeline.Asset, renderer ji
 
 // RenderAssetQuery applies the same pipeline macros to dependency and column analysis.
 func RenderAssetQuery(renderer jinja.RendererInterface, pl *pipeline.Pipeline, asset *pipeline.Asset) (string, error) {
-	query := asset.ExecutableFile.Content
+	return renderWithPipelineMacros(renderer, pl, asset.ExecutableFile.Content)
+}
+
+func renderWithPipelineMacros(renderer jinja.RendererInterface, pl *pipeline.Pipeline, query string) (string, error) {
 	if len(pl.Macros) == 0 {
 		return renderer.Render(query)
 	}
