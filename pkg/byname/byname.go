@@ -8,13 +8,14 @@ import (
 )
 
 // AppliesTo reports whether the asset inserts into its existing table by position: every strategy that
-// loads an existing table, except merge and SCD2, which already match columns by name.
+// loads an existing table, except SCD2 and merge, which match columns by name; ClickHouse merge inserts by position.
 func AppliesTo(asset *pipeline.Asset) bool {
 	if asset == nil {
 		return false
 	}
 	m := asset.Materialization
-	return m.LoadsExistingTable() && m.Strategy != pipeline.MaterializationStrategyMerge && !m.IsSCD2()
+	merge := m.Strategy == pipeline.MaterializationStrategyMerge
+	return m.LoadsExistingTable() && !m.IsSCD2() && (!merge || asset.Type == pipeline.AssetTypeClickHouse)
 }
 
 // prefetchTypes are the asset types whose destinations the run prefetches.

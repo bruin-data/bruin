@@ -40,6 +40,36 @@ func fetchedTables(t *testing.T, f *countingFetcher, want int) []string {
 	return keys
 }
 
+func TestAppliesTo(t *testing.T) {
+	t.Parallel()
+	asset := func(typ pipeline.AssetType, mat pipeline.MaterializationType, strategy pipeline.MaterializationStrategy) *pipeline.Asset {
+		return &pipeline.Asset{Type: typ, Materialization: pipeline.Materialization{Type: mat, Strategy: strategy}}
+	}
+	table := pipeline.MaterializationTypeTable
+	tests := []struct {
+		name  string
+		asset *pipeline.Asset
+		want  bool
+	}{
+		{"append", asset(pipeline.AssetTypeDuckDBQuery, table, pipeline.MaterializationStrategyAppend), true},
+		{"delete+insert", asset(pipeline.AssetTypeDuckDBQuery, table, pipeline.MaterializationStrategyDeleteInsert), true},
+		{"truncate+insert", asset(pipeline.AssetTypeDuckDBQuery, table, pipeline.MaterializationStrategyTruncateInsert), true},
+		{"time_interval", asset(pipeline.AssetTypeDuckDBQuery, table, pipeline.MaterializationStrategyTimeInterval), true},
+		{"merge matches by name", asset(pipeline.AssetTypeDuckDBQuery, table, pipeline.MaterializationStrategyMerge), false},
+		{"clickhouse merge inserts by position", asset(pipeline.AssetTypeClickHouse, table, pipeline.MaterializationStrategyMerge), true},
+		{"scd2", asset(pipeline.AssetTypeDuckDBQuery, table, pipeline.MaterializationStrategySCD2ByColumn), false},
+		{"create+replace", asset(pipeline.AssetTypeDuckDBQuery, table, pipeline.MaterializationStrategyCreateReplace), false},
+		{"view", asset(pipeline.AssetTypeDuckDBQuery, pipeline.MaterializationTypeView, ""), false},
+		{"nil", nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, AppliesTo(tt.asset))
+		})
+	}
+}
+
 func TestPrefetch(t *testing.T) {
 	t.Parallel()
 	assets := []*pipeline.Asset{
