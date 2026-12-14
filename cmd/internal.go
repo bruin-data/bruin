@@ -1062,7 +1062,7 @@ func applyAssetPatch(ctx context.Context, assetPath string, asset *pipeline.Asse
 		return err
 	}
 	// The graph also resolves names derived from templated directory paths.
-	renderedName := ""
+	var renderedName string
 	if graphAsset := selected.GetAssetByPath(absoluteAssetPath); graphAsset != nil {
 		renderedName = graphAsset.Name
 	} else {

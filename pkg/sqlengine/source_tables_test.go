@@ -107,6 +107,17 @@ func TestSourceTables(t *testing.T) {
 			CREATE TEMP TABLE stage AS SELECT * FROM raw;
 			BEGIN SELECT 1; EXCEPTION WHEN ERROR THEN SELECT 2; END;
 			SELECT * FROM stage`, []string{"raw"}},
+		{"loop drop exposes a physical table", "bigquery", `
+			CREATE TEMP TABLE stage AS SELECT 1;
+			WHILE TRUE DO DROP TABLE stage; BREAK; END WHILE;
+			SELECT * FROM stage`, []string{"stage"}},
+		{"loop create stays non-local", "bigquery", `
+			LOOP CREATE TEMP TABLE stage AS SELECT 1; BREAK; END LOOP;
+			SELECT * FROM stage`, []string{"stage"}},
+		{"tsql while drop exposes a physical table", "tsql", `
+			SELECT * INTO stage FROM a;
+			WHILE 1=1 BEGIN DROP TABLE stage; BREAK; END;
+			SELECT * FROM stage`, []string{"a", "stage"}},
 		{"tsql catch drop exposes a physical table", "tsql", `
 			SELECT * INTO stage FROM a;
 			BEGIN TRY DROP TABLE stage; END TRY BEGIN CATCH SELECT 1; END CATCH;
