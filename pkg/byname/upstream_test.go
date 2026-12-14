@@ -1,0 +1,110 @@
+package byname
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func sqlAsset(name, query string) *pipeline.Asset {
+	return &pipeline.Asset{Name: name, Type: pipeline.AssetTypeDuckDBQuery, ExecutableFile: pipeline.ExecutableFile{Content: query}}
+}
+
+func upstreams(renders map[string]int, assets ...*pipeline.Asset) Upstreams {
+	return Upstreams{
+		Pipeline: &pipeline.Pipeline{Assets: assets},
+		Render: func(_ context.Context, a *pipeline.Asset) (string, error) {
+			if renders != nil {
+				renders[a.Name]++
+			}
+			if a.ExecutableFile.Content == "" {
+				return "", errors.New("missing variable")
+			}
+			return a.ExecutableFile.Content, nil
+		},
+	}
+}
+
+func TestUpstreamsColumns(t *testing.T) {
+	t.Parallel()
+	self := sqlAsset("ds.target", "")
+	assets := []*pipeline.Asset{
+		self,
+		sqlAsset("ds.orders", "SELECT order_id, amount FROM raw.src"),
+		sqlAsset("ds.chain", "SELECT * FROM ds.orders"),
+		sqlAsset("ds.from_events", "SELECT * FROM raw.events"),
+		sqlAsset("ds.unnamed", "SELECT order_id, count(*) FROM raw.src GROUP BY 1"),
+		sqlAsset("ds.norender", ""),
+		sqlAsset("ds.loop_a", "SELECT * FROM ds.loop_b"),
+		sqlAsset("ds.loop_b", "SELECT * FROM ds.loop_a"),
+		{Name: "ds.ingested", Type: pipeline.AssetTypeIngestr},
+		{Name: "ds.py", Type: pipeline.AssetTypePython},
+	}
+
+	tests := []struct {
+		name       string
+		query      string
+		want       []string
+		wantTables []string
+		wantErr    string
+	}{
+		{name: "named columns need no upstream", query: "SELECT order_id, amount FROM ds.orders", want: []string{"order_id", "amount"}},
+		{name: "SQL asset: names from its query", query: "SELECT * FROM ds.orders", want: []string{"order_id", "amount"}},
+		{name: "asset name in another case", query: "SELECT * FROM DS.Orders", want: []string{"order_id", "amount"}},
+		{name: "through an upstream's *", query: "SELECT * FROM ds.chain", want: []string{"order_id", "amount"}},
+		{name: "star over a CTE", query: "WITH c AS (SELECT id, city FROM raw.src) SELECT * FROM c", want: []string{"id", "city"}},
+		{name: "star over a subquery", query: "SELECT * FROM (SELECT id AS k, 1 AS one FROM raw.src) q", want: []string{"k", "one"}},
+		{name: "star exclude", query: "SELECT * EXCLUDE (amount) FROM ds.orders", want: []string{"order_id"}},
+		{name: "table star next to a column", query: "SELECT o.*, e.ts FROM ds.orders o JOIN raw.events e ON o.order_id = e.id", want: []string{"order_id", "amount", "ts"}},
+		{name: "an unreadable upstream the star doesn't need", query: "SELECT o.* FROM ds.orders o JOIN ds.unnamed u USING (order_id)", want: []string{"order_id", "amount"}},
+		{name: "not an asset: 4c", query: "SELECT * FROM raw.events", wantTables: []string{"raw.events"}},
+		{name: "upstream's star over an external table: 4c", query: "SELECT * FROM ds.from_events", wantTables: []string{"raw.events"}},
+		{name: "ingestr asset: 4c", query: "SELECT * FROM ds.ingested", wantTables: []string{"ds.ingested"}},
+		{name: "python asset: 4c", query: "SELECT * FROM ds.py", wantTables: []string{"ds.py"}},
+		{name: "the asset's own table: 4c", query: "SELECT * FROM ds.target", wantTables: []string{"ds.target"}},
+		{name: "a loop between upstreams: 4c", query: "SELECT * FROM ds.loop_a", wantTables: []string{"ds.loop_a"}},
+		{name: "upstream without names fails", query: "SELECT * FROM ds.unnamed", wantErr: "upstream asset 'ds.unnamed': query column names unknown: an expression without a name"},
+		{name: "upstream that doesn't render fails", query: "SELECT * FROM ds.norender", wantErr: "upstream asset 'ds.norender': render: missing variable"},
+		{name: "same name twice after the star", query: "SELECT *, order_id FROM ds.orders", wantErr: `"order_id" appears twice`},
+		{name: "unnamed column next to a star", query: "SELECT *, count(*) FROM ds.orders", wantErr: "without a name"},
+		{name: "star with an alias", query: "SELECT o.* AS x FROM ds.orders o", wantErr: "a * with an alias"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := upstreams(nil, assets...).Columns(context.Background(), self, tt.query, "duckdb")
+			switch {
+			case tt.wantTables != nil:
+				var needs *NeedsTablesError
+				require.ErrorAs(t, err, &needs)
+				assert.Equal(t, tt.wantTables, needs.Tables)
+			case tt.wantErr != "":
+				require.ErrorContains(t, err, tt.wantErr)
+			default:
+				require.NoError(t, err)
+				assert.Equal(t, tt.want, got)
+				return
+			}
+			assert.Nil(t, got)
+		})
+	}
+}
+
+func TestUpstreamsColumnsRendersEachUpstreamOnce(t *testing.T) {
+	t.Parallel()
+	renders := map[string]int{}
+	up := upstreams(
+		renders,
+		sqlAsset("ds.base", "SELECT id, city FROM raw.src"),
+		sqlAsset("ds.left", "SELECT * FROM ds.base"),
+		sqlAsset("ds.right", "SELECT * FROM ds.base"),
+	)
+	got, err := up.Columns(context.Background(), nil, "SELECT l.*, r.city AS city2 FROM ds.left l JOIN ds.right r USING (id)", "duckdb")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"id", "city", "city2"}, got)
+	assert.Equal(t, map[string]int{"ds.base": 1, "ds.left": 1, "ds.right": 1}, renders)
+}

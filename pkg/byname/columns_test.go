@@ -46,6 +46,7 @@ func TestQueryColumns(t *testing.T) {
 		{name: "aliased table star", query: "SELECT t.* AS x FROM t", dialect: "duckdb", wantErr: "a * with an alias"},
 		{name: "scalar subquery with a star inside, aliased", query: "SELECT (SELECT * FROM (SELECT 1 AS a) q) AS x", dialect: "duckdb", want: []string{"x"}},
 		{name: "scalar subquery with a star inside, no alias", query: "SELECT (SELECT * FROM (SELECT 1 AS a) q)", dialect: "duckdb", wantErr: "without a name"},
+		{name: "unnamed column next to a star", query: "SELECT *, count(*) FROM t", dialect: "duckdb", wantErr: "without a name"},
 		{name: "star", query: "SELECT * FROM t", dialect: "duckdb", wantErr: "a * in the final SELECT", wantStar: true},
 		{name: "table star next to columns", query: "SELECT t.*, u.x FROM t JOIN u USING (id)", dialect: "bigquery", wantErr: "a * in the final SELECT", wantStar: true},
 		{name: "count(*) without a name", query: "SELECT id, count(*) FROM t GROUP BY 1", dialect: "duckdb", wantErr: "without a name"},

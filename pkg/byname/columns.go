@@ -66,6 +66,7 @@ func QueryColumns(query, dialect string) (names []string, err error) {
 		return nil, &NoNamesError{Reason: "SELECT AS " + leftmost.Text("kind") + " (select the columns instead)"}
 	}
 
+	star := false
 	for _, sel := range parsed.Selects() {
 		inner := sel
 		if sel.IsA(sqlengine.KAlias) {
@@ -75,7 +76,7 @@ func QueryColumns(query, dialect string) (names []string, err error) {
 		case sel.IsA(sqlengine.KAlias) && expandsStar(inner):
 			return nil, &NoNamesError{Reason: "a * with an alias gives every column the same name (remove the alias)"}
 		case expandsStar(sel):
-			return nil, &NoNamesError{Reason: "a * in the final SELECT", Star: true}
+			star = true // the other columns are still checked
 		case inner.IsA(sqlengine.KColumns) || (inner.IsA(sqlengine.KAnonymous) && strings.EqualFold(inner.Name(), "UNPACK")):
 			return nil, &NoNamesError{Reason: "COLUMNS(...) or UNPACK(...) gives several columns (list them instead)"}
 		case sel.IsA(sqlengine.KAlias) && sel.Alias() != "":
@@ -86,17 +87,28 @@ func QueryColumns(query, dialect string) (names []string, err error) {
 			return nil, &NoNamesError{Reason: "an expression without a name (add AS <name>)"}
 		}
 	}
+	if star {
+		return nil, &NoNamesError{Reason: "a * in the final SELECT", Star: true}
+	}
 	if len(names) == 0 {
 		return nil, &NoNamesError{Reason: "no output columns"}
 	}
+	if err := duplicateName(names); err != nil {
+		return nil, err
+	}
+	return names, nil
+}
+
+// duplicateName fails on a name that appears twice, ignoring case: it can't be inserted by name.
+func duplicateName(names []string) error {
 	seen := make(map[string]bool, len(names))
 	for _, n := range names {
 		if seen[strings.ToLower(n)] {
-			return nil, &NoNamesError{Reason: fmt.Sprintf("the column name %q appears twice (give one of them an alias)", n)}
+			return &NoNamesError{Reason: fmt.Sprintf("the column name %q appears twice (give one of them an alias)", n)}
 		}
 		seen[strings.ToLower(n)] = true
 	}
-	return names, nil
+	return nil
 }
 
 // expandsStar reports a * the outer SELECT expands (*, t.*, s.*); IsStar() also looks inside scalar subqueries.
