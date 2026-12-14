@@ -129,7 +129,7 @@ When `--backfill-id` is set, the `run_id` is composed as `<backfill-id>__<start-
 
 ### Continue from the last failed asset
 
-If you want to continue from the last failed asset, you can use the `--continue` flag. This will run the pipeline/asset from the last failed asset. Bruin will automatically retrieve all the flags used in the last run. The skipped assets are printed in a warning.
+Use `--continue` to resume a failed run. Bruin restores the saved run parameters, including the original execution timestamp and variable overrides, before inferring SQL dependencies. A warning lists the assets skipped because they already succeeded. Variable overrides are stored in the run log, so use connections for secrets.
 
 ```bash
 bruin run --continue 

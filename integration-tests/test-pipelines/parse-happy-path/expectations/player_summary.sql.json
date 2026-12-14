@@ -5,6 +5,10 @@
     "name": "chess_playground.player_summary",
     "type": "duckdb.sql",
     "description": "",
+    "inferred_upstreams": [
+      "chess_playground.games",
+      "chess_playground.profiles"
+    ],
     "start_date": "",
     "connection": "",
     "tags": [],

@@ -1,7 +1,7 @@
 # `validate` Command
 
 The `validate` command checks the Bruin pipeline configurations for all pipelines in a specified directory or validates a single asset.
-It ensures that the configurations meet specific requirements and are properly configured for the selected environment.
+SQL dependency inference uses the selected environment's schema prefix and full refresh restrictions, just as `bruin run` does. Policies and `input_asset` references still use the names declared in the pipeline.
 
 ## Usage
 
@@ -29,7 +29,7 @@ Defaults to the current directory (".") if not provided.
 | `--var`                  |            | Override pipeline variables with custom values.                              |
 | `--fast`                 |            | Checks SQL locally and skips warehouse dry runs and [agent rules](../getting-started/policies.md#agent-rules). |
 | `--exclude-paths`        |            | Excludes the given paths from the folders that are searched during validation. |
-| `--full-refresh`         |            | Validate with full refresh mode enabled.                                     |
+| `--full-refresh`         |            | Validate in full refresh mode. SQL dependency inference respects the selected environment's `full_refresh_restricted` setting. |
 
 For supported SQL assets, template rendering failures and SQL syntax errors fail validation even with `--fast --exclude-warnings`. Missing dependencies and syntax the parser cannot classify remain warnings. Use `bruin render` to inspect the rendered SQL before fixing it.
 

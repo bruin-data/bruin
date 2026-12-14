@@ -13,6 +13,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/lint"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/python"
+	"github.com/bruin-data/bruin/pkg/sqldeps"
 	"github.com/fatih/color"
 	"github.com/spf13/afero"
 )
@@ -33,7 +34,7 @@ var (
 	assetsDirectoryNames = []string{"tasks", "assets"}
 
 	builderConfig = pipeline.BuilderConfig{
-		RenderSQL:           jinja.RenderSQLForDependencies,
+		RenderSQL:           sqldeps.Render,
 		PipelineFileName:    PipelineDefinitionFiles,
 		TasksDirectoryNames: assetsDirectoryNames,
 		TasksFileSuffixes:   []string{"task.yml", "task.yaml", "asset.yml", "asset.yaml"},

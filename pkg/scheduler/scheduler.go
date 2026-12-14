@@ -152,6 +152,9 @@ type RunConfig struct {
 	SensorMode             string   `json:"sensorMode"`
 	ApplyIntervalModifiers bool     `json:"applyIntervalModifiers"`
 	Annotations            string   `json:"annotations"`
+	VariableOverrides      []string `json:"variableOverrides,omitempty"`
+	// ExecutionDate keeps time-dependent templates stable across retries.
+	ExecutionDate time.Time `json:"executionDate,omitzero"`
 	// ConnectionOverride is the connection the asset was run on instead of its own, so continuing
 	// the run doesn't go back to its own connection.
 	ConnectionOverride string `json:"connectionOverride,omitempty"`
@@ -867,6 +870,39 @@ func (s *Scheduler) constructInstanceRelationships() {
 			}
 		}
 	}
+}
+
+// CheckPendingCycles checks the execution graph after filtering. Even when
+// lint is disabled, a cycle would leave pending tasks waiting indefinitely.
+func (s *Scheduler) CheckPendingCycles() error {
+	// An entry is true while visiting a task and false once it is complete.
+	visiting := make(map[TaskInstance]bool, len(s.taskInstances))
+	var visit func(TaskInstance) error
+	visit = func(task TaskInstance) error {
+		if task.GetStatus() != Pending {
+			return nil
+		}
+		if active, seen := visiting[task]; seen {
+			if active {
+				return fmt.Errorf("dependency cycle involving %q", task.GetHumanID())
+			}
+			return nil
+		}
+		visiting[task] = true
+		for _, dep := range task.GetUpstream() {
+			if err := visit(dep); err != nil {
+				return err
+			}
+		}
+		visiting[task] = false
+		return nil
+	}
+	for _, task := range s.taskInstances {
+		if err := visit(task); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Scheduler) Run(ctx context.Context) []*TaskExecutionResult {

@@ -18,6 +18,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/postgres"
 	"github.com/bruin-data/bruin/pkg/query"
+	"github.com/bruin-data/bruin/pkg/sqldeps"
 	"github.com/pkg/errors"
 	"github.com/spf13/afero"
 	"github.com/urfave/cli/v3"
@@ -30,13 +31,9 @@ const (
 )
 
 func updateAssetDependencies(ctx context.Context, asset *pipeline.Asset, p *pipeline.Pipeline, otherVariants ...*pipeline.Pipeline) error {
-	missingDeps, err := p.MissingSQLDependenciesForAsset(ctx, asset, jinja.RenderSQLForDependencies, true)
+	missingDeps, err := p.SQLDependenciesForFill(ctx, asset, sqldeps.Render, jinja.VariantRendererFactory)
 	if err != nil {
 		return fmt.Errorf("failed to get missing dependencies for asset '%s': %w", asset.Name, err)
-	}
-
-	if len(missingDeps) == 0 {
-		return nil
 	}
 
 	// The declaration will apply to every variant. A name template can follow
@@ -54,13 +51,17 @@ func updateAssetDependencies(ctx context.Context, asset *pipeline.Asset, p *pipe
 		if err != nil {
 			return err
 		}
-		deps, err := variant.MissingSQLDependenciesForAsset(ctx, other, jinja.RenderSQLForDependencies, true)
+		deps, err := variant.SQLDependenciesForFill(ctx, other, sqldeps.Render, jinja.VariantRendererFactory)
 		if err != nil {
 			return fmt.Errorf("checking dependencies in variant %q: %w", variant.SelectedVariant, err)
 		}
 		if !slices.Equal(sourcePaths(p, missingDeps), sourcePaths(variant, deps)) {
 			return fmt.Errorf("asset %q reads different upstreams in variants %q and %q; keep SQL inference or declare dependencies using a template", asset.Name, p.SelectedVariant, variant.SelectedVariant)
 		}
+	}
+
+	if len(missingDeps) == 0 {
+		return nil
 	}
 
 	// Write only the new declarations to the source definition. The graph
@@ -70,18 +71,8 @@ func updateAssetDependencies(ctx context.Context, asset *pipeline.Asset, p *pipe
 		return err
 	}
 	for _, dep := range missingDeps {
-		if p.SelectedVariant != "" {
-			upstream, err := readDependencyDefinition(p.GetAssetByName(dep), p)
-			if err != nil {
-				return err
-			}
-			upstream, err = DefaultPipelineBuilder.SetNameFromPath(ctx, upstream, p)
-			if err != nil {
-				return err
-			}
-			dep = upstream.Name
-		}
-		definition.Upstreams = append(definition.Upstreams, pipeline.Upstream{Value: dep, Type: "asset", Mode: pipeline.UpstreamModeFull})
+		name := p.GetAssetByName(dep).DeclarationName()
+		definition.Upstreams = append(definition.Upstreams, pipeline.Upstream{Value: name, Type: "asset", Mode: pipeline.UpstreamModeFull})
 	}
 
 	err = definition.Persist(afero.NewOsFs())

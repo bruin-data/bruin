@@ -175,6 +175,7 @@ const (
 	RunConfigRunID                     = RunConfig("run-id")
 	RunConfigStartDate                 = RunConfig("start-date")
 	RunConfigExecutionDate             = RunConfig("execution-date")
+	RunConfigValidationSchemaPrefix    = RunConfig("validation-schema-prefix")
 )
 
 var defaultMapping = map[string]string{
@@ -1814,6 +1815,7 @@ type Asset struct { //nolint:recvcheck
 	SchemaEvolution   *SchemaEvolution    `json:"schema_evolution,omitempty" yaml:"schema_evolution,omitempty" mapstructure:"schema_evolution"`
 
 	explicitEmptyDepends bool
+	nameTemplate         string // Name before variant rendering, including names derived from paths.
 	schemaPrefix         string // Applied to asset names in a development environment.
 	upstream             []*Asset
 	downstream           []*Asset
@@ -3385,7 +3387,9 @@ func (p *Pipeline) GetAssetsByTag(tag string) []*Asset {
 
 type TaskCreator func(path string) (*Asset, error)
 
-type SQLDependencyRenderer func(context.Context, *Pipeline, *Asset) (string, error)
+// SQLDependencyRenderer returns the query for a run, or an empty string if
+// the requested automatic first run is unavailable for this asset.
+type SQLDependencyRenderer func(ctx context.Context, p *Pipeline, a *Asset, firstRun bool) (string, error)
 
 type BuilderConfig struct {
 	// RenderSQL resolves templated query bodies for dependency detection. Plain SQL needs no renderer.
@@ -3511,8 +3515,8 @@ func WithOnlyPipeline() CreatePipelineOption {
 	}
 }
 
-// WithoutSQLDependencyInference loads configured edges for commands that explicitly
-// write missing dependencies back to the asset files.
+// WithoutSQLDependencyInference loads configured edges only. Callers can
+// infer after applying connection overrides or write missing dependencies.
 func WithoutSQLDependencyInference() CreatePipelineOption {
 	return func(o *createPipelineConfig) { o.skipSQLInference = true }
 }
@@ -3687,9 +3691,6 @@ func (b *Builder) CreatePipelineFromPath(ctx context.Context, pathToPipeline str
 		}
 	}
 
-	if !config.skipSQLInference {
-		b.inferSQLDependencies(ctx, pipeline)
-	}
 	for _, asset := range pipeline.Assets {
 		for _, upstream := range asset.Upstreams {
 			if !upstream.Mode.IsValid() {
@@ -3707,6 +3708,9 @@ func (b *Builder) CreatePipelineFromPath(ctx context.Context, pathToPipeline str
 			asset.AddUpstream(u)
 			u.AddDownstream(asset)
 		}
+	}
+	if !config.skipSQLInference {
+		b.InferSQLDependencies(ctx, pipeline)
 	}
 
 	return pipeline, nil

@@ -1120,7 +1120,7 @@ func TestImportSnowflakeTasksLeavesSQLDependenciesImplicit(t *testing.T) {
 	t.Parallel()
 	dir, builder := sqlDependencyPipeline(t, map[string]string{
 		".git/HEAD":    "ref: refs/heads/main",
-		"pipeline.yml": "name: tasks",
+		"pipeline.yml": "name: tasks\ndefault: {connection: warehouse}",
 	})
 	err := importSelectedSnowflakeTasks(t.Context(), dir, []SnowflakeTask{
 		{Schema: "analytics", Name: "report", Definition: "SELECT * FROM analytics.raw"},
@@ -1132,6 +1132,7 @@ func TestImportSnowflakeTasksLeavesSQLDependenciesImplicit(t *testing.T) {
 	content, err := os.ReadFile(filepath.Join(dir, "assets", "analytics", "report.sql"))
 	require.NoError(t, err)
 	require.NotContains(t, string(content), "depends:")
+	require.NotContains(t, string(content), "connection:")
 	pl, err := builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithMutate())
 	require.NoError(t, err)
 	require.Equal(t, []*pipeline.Asset{pl.GetAssetByName("analytics.raw")}, pl.GetAssetByName("analytics.report").GetUpstream())

@@ -2240,6 +2240,114 @@ func TestIndividualTasks(t *testing.T) {
 	}
 }
 
+func TestWorkflowTasksValidateRestrictedSQLDependencies(t *testing.T) {
+	t.Parallel()
+	f := newBackfillFixture(t)
+	f.asset(t, "a", "-- @bruin.name: a\n-- @bruin.type: duckdb.sql\nSELECT * FROM b")
+	f.asset(t, "b", "-- @bruin.name: b\n-- @bruin.type: duckdb.sql\n{% if full_refresh %}SELECT * FROM a{% else %}SELECT 1{% endif %}")
+	validate := func() ([]byte, error) {
+		return f.command(t.Context(), "validate", "--fast", "--full-refresh", f.pipeline).CombinedOutput()
+	}
+	out, err := validate()
+	require.Error(t, err)
+	require.Contains(t, string(out), "acyclic-pipeline")
+	f.write(t, f.config, "default_environment: test\nenvironments:\n  test:\n    config: {full_refresh_restricted: true}\n    connections:\n      duckdb:\n        - name: local\n          path: data.duckdb\n")
+	out, err = validate()
+	require.NoError(t, err, string(out))
+}
+
+func TestWorkflowTasksValidateSchemaPrefixDependencies(t *testing.T) {
+	t.Parallel()
+	f := newBackfillFixture(t)
+	f.write(t, f.config, "default_environment: test\nenvironments:\n  test:\n    schema_prefix: dev_\n    connections:\n      duckdb:\n        - name: local\n          path: data.duckdb\n")
+	f.write(t, filepath.Join(f.dir, "policy.yml"), `custom_rules:
+  - name: raw-schema
+    description: Assets belong in the raw schema
+    criteria: 'asset.Name startsWith "raw."'
+rulesets:
+  - name: naming
+    rules: [raw-schema]
+`)
+	f.asset(t, "a", "-- @bruin.name: raw.a\n-- @bruin.type: duckdb.sql\nSELECT * FROM raw.b")
+	f.asset(t, "b", "-- @bruin.name: raw.b\n-- @bruin.type: duckdb.sql\n{% if schema_prefix and this == 'dev_raw.b' %}SELECT 1{% else %}SELECT * FROM raw.a{% endif %}")
+	out, err := f.command(t.Context(), "validate", "--fast", f.pipeline).CombinedOutput()
+	require.NoError(t, err, string(out))
+	const classify = `name: raw.classify
+type: inference
+connection: local
+parameters:
+  provider: openai
+  model: test
+  input_asset: raw.a
+  context: '{{ row.body }}'
+materialization: {type: table, strategy: merge}
+columns:
+  - {name: id, primary_key: true}
+  - {name: urgent, type: boolean, inference: {prompt: "Is this urgent?"}}
+`
+	for _, input := range []string{"raw.a", "'{{ schema_prefix }}raw.a'"} {
+		f.write(t, filepath.Join(f.pipeline, "assets", "classify.asset.yml"), strings.Replace(classify, "raw.a", input, 1))
+		out, err = f.command(t.Context(), "validate", "--fast", f.pipeline).CombinedOutput()
+		require.NoError(t, err, string(out))
+	}
+	f.asset(t, "b", "-- @bruin.name: raw.b\n-- @bruin.type: duckdb.sql\nSELECT * FROM {{ schema_prefix }}raw.a")
+	out, err = f.command(t.Context(), "validate", "--fast", f.pipeline).CombinedOutput()
+	require.Error(t, err)
+	require.Contains(t, string(out), "acyclic-pipeline")
+}
+
+func TestWorkflowTasksSQLDependenciesWithConnectionOverride(t *testing.T) {
+	t.Parallel()
+	f := newBackfillFixture(t)
+	f.write(t, f.config, `default_environment: test
+environments:
+  test:
+    connections:
+      duckdb:
+        - {name: local, path: data.duckdb}
+        - {name: staging, path: staging.duckdb}
+`)
+	f.asset(t, "raw", "-- @bruin.name: raw\n-- @bruin.type: duckdb.sql\nCREATE TABLE raw AS SELECT 1 AS id")
+	f.asset(t, "prod_report", "-- @bruin.name: prod_report\n-- @bruin.type: duckdb.sql\nSELECT * FROM raw")
+	f.asset(t, "stage_report", "-- @bruin.name: stage_report\n-- @bruin.type: duckdb.sql\n-- @bruin.connection: staging\nSELECT * FROM raw")
+	out, err := f.command(t.Context(), "run", "--no-validation", "--connection-override", "staging", "--downstream", filepath.Join(f.pipeline, "assets", "raw.sql")).CombinedOutput()
+	require.NoError(t, err, string(out))
+	require.Contains(t, string(out), "Finished: stage_report")
+	require.NotContains(t, string(out), "Running:  prod_report")
+}
+
+func TestWorkflowTasksInferredCycleWithoutValidation(t *testing.T) {
+	t.Parallel()
+	f := newBackfillFixture(t)
+	f.asset(t, "a", "-- @bruin.name: a\n-- @bruin.type: duckdb.sql\nSELECT * FROM b")
+	f.asset(t, "b", "-- @bruin.name: b\n-- @bruin.type: duckdb.sql\nSELECT * FROM a")
+	out, err := f.command(t.Context(), "run", "--no-validation", "--timeout", "3", f.pipeline).CombinedOutput()
+	require.Error(t, err)
+	require.Contains(t, string(out), "dependency cycle")
+
+	// Selecting just one side breaks the cycle.
+	f.query(t, "CREATE TABLE b AS SELECT 1 AS id")
+	out, err = f.command(t.Context(), "run", "--no-validation", "--timeout", "3", filepath.Join(f.pipeline, "assets", "a.sql")).CombinedOutput()
+	require.NoError(t, err, string(out))
+}
+
+func TestWorkflowTasksResumeInferredVariables(t *testing.T) {
+	t.Parallel()
+	f := newBackfillFixture(t)
+	f.write(t, filepath.Join(f.pipeline, "pipeline.yml"), "name: resume\ndefault: {type: duckdb.sql}\ndefault_connections: {duckdb: local}\nvariables:\n  source: {type: string, default: a}\n")
+	f.asset(t, "a", "-- @bruin.name: a\nCREATE TABLE a AS SELECT 1 AS id")
+	f.asset(t, "b", "-- @bruin.name: b\nCREATE TABLE b AS SELECT 2 AS id, '{{ execution_timestamp }}' AS started")
+	f.asset(t, "report", "-- @bruin.name: report\nCREATE TABLE report AS SELECT id, started, '{{ execution_timestamp }}' AS resumed FROM {{ var.source }} CROSS JOIN gate")
+	out, err := f.command(t.Context(), "run", "--no-validation", "--var", `source="b"`, f.pipeline).CombinedOutput()
+	require.Error(t, err)
+	require.Contains(t, string(out), "gate")
+	f.query(t, "CREATE TABLE gate AS SELECT 1 AS ready")
+	out, err = f.command(t.Context(), "run", "--no-validation", "--continue", f.pipeline).CombinedOutput()
+	require.NoError(t, err, string(out))
+	require.Equal(t, "id\n2", f.query(t, "SELECT id FROM report"))
+	require.Equal(t, "same_execution\n1", f.query(t, "SELECT CAST(started = resumed AS INT) AS same_execution FROM report"))
+}
+
 //nolint:paralleltest
 func TestWorkflowTasks(t *testing.T) {
 	cleanupDuckDBFiles(t)

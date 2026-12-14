@@ -135,7 +135,6 @@ func Lint(isDebug *bool) *cli.Command {
 			defer closeDuckDB()
 
 			renderer := jinja.NewRendererWithStartEndDates(&defaultStartDate, &defaultEndDate, &defaultExecutionDate, "<bruin-validation>", runID, nil)
-			DefaultPipelineBuilder.AddAssetMutator(renderAssetParamsMutator(renderer))
 
 			logger := makeLogger(*isDebug)
 
@@ -183,6 +182,10 @@ func Lint(isDebug *bool) *cli.Command {
 			}
 
 			logger.Debugf("switched to the environment '%s'", cm.SelectedEnvironmentName)
+			// Policies and input_asset lookups use the declared names during validation.
+			lintCtx = context.WithValue(lintCtx, pipeline.RunConfigValidationSchemaPrefix, cm.SelectedEnvironment.SchemaPrefix)
+			addEnvironmentRefreshRestriction(DefaultPipelineBuilder, cm.SelectedEnvironment)
+			DefaultPipelineBuilder.AddAssetMutator(renderAssetParamsMutator(renderer))
 
 			ctx = context.WithValue(ctx, config.ConfigFilePathContextKey, configFilePath)
 			ctx = context.WithValue(ctx, config.EnvironmentNameContextKey, cm.SelectedEnvironmentName)
