@@ -22,15 +22,16 @@ var BruinExcludes = []string{
 	"pipeline.yaml",
 }
 
-// SecretFileExcludes contains case-insensitive regex patterns for file names that
-// commonly hold credentials. They are never uploaded with Spark context packages,
-// even when they live in the repository (e.g. git-ignored local secrets).
+// SecretFileExcludes contains case-insensitive regex patterns, matched against the
+// slash-separated file path, for files that commonly hold credentials. They are
+// never uploaded with Spark context packages, even when they live in the repository
+// (e.g. git-ignored local secrets).
 var SecretFileExcludes = []*regexp.Regexp{
-	regexp.MustCompile(`^\.bruin(\..+)?\.ya?ml$`),
-	regexp.MustCompile(`^\.env(\..+)?$`),
+	regexp.MustCompile(`(^|/)\.bruin(\.[^/]+)?\.ya?ml$`),
+	regexp.MustCompile(`(^|/)\.env(\.[^/]+)?$`),
 	regexp.MustCompile(`\.(pem|key|p12|pfx|jks|keystore)$`),
-	regexp.MustCompile(`^id_(rsa|dsa|ecdsa|ed25519)`),
-	regexp.MustCompile(`^\.(netrc|pgpass|git-credentials)$`),
+	regexp.MustCompile(`(^|/)id_(rsa|dsa|ecdsa|ed25519)[^/]*$`),
+	regexp.MustCompile(`(^|/)\.(netrc|pgpass|git-credentials)$`),
 	regexp.MustCompile(`credentials`),
 }
 
@@ -44,13 +45,15 @@ var DirExcludes = []*regexp.Regexp{
 }
 
 // Exclude returns true if the given path should be excluded from packaging.
-func Exclude(path string) bool {
+// Secret file patterns only apply to files, so that directories such as a
+// `credentials/` Python package are still packaged.
+func Exclude(path string, isDir bool) bool {
 	fileName := filepath.Base(path)
 	if slices.Contains(BruinExcludes, fileName) {
 		return true
 	}
 
-	if isSecretFile(fileName) {
+	if !isDir && isSecretFile(path) {
 		return true
 	}
 
@@ -73,7 +76,7 @@ func PackageContext(zw *zip.Writer, context fs.FS) error {
 		if err != nil {
 			return err
 		}
-		if Exclude(name) {
+		if Exclude(name, d.IsDir()) {
 			if d.IsDir() {
 				return fs.SkipDir
 			}
@@ -114,8 +117,8 @@ func PackageContext(zw *zip.Writer, context fs.FS) error {
 	})
 }
 
-func isSecretFile(fileName string) bool {
-	name := strings.ToLower(fileName)
+func isSecretFile(filePath string) bool {
+	name := strings.ToLower(filepath.ToSlash(filePath))
 	// Python modules are code, not credential stores (e.g. credentials.py).
 	if strings.HasSuffix(name, ".py") {
 		return false
