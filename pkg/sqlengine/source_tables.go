@@ -32,7 +32,10 @@ type sourceTableScan struct {
 	dialect        *Dialect
 	found, created map[string]bool
 	// removed records local tables the current block body drops or renames.
-	removed               map[string]bool
+	removed map[string]bool
+	// exits records the local tables at each BREAK or CONTINUE in the
+	// current loop body.
+	exits                 *[]loopExit
 	database, databaseKey string
 }
 
@@ -106,6 +109,54 @@ func (s *sourceTableScan) remove(name string) {
 	}
 }
 
+type loopExit struct {
+	created map[string]bool
+	labeled bool // A labeled exit can also leave an enclosing loop.
+}
+
+// A nested body such as a loop can run zero or more times and exit at any
+// BREAK or CONTINUE. A table stays local afterwards, and at the start of
+// another iteration, only if it is local on every exit.
+func (s *sourceTableScan) repeatedBlock(body *Expr) {
+	start := s.created
+	for {
+		var exits []loopExit
+		run := *s
+		run.created = maps.Clone(start)
+		run.exits = &exits
+		run.statement(body)
+		next := maps.Clone(start)
+		exits = append(exits, loopExit{created: run.created})
+		for _, exit := range exits {
+			maps.DeleteFunc(next, func(name string, _ bool) bool { return !exit.created[name] })
+			if exit.labeled && s.exits != nil {
+				*s.exits = append(*s.exits, exit)
+			}
+		}
+		if len(next) == len(start) {
+			break
+		}
+		start = next
+	}
+	s.created = start
+}
+
+func (s *sourceTableScan) loopExit(stmt *Expr) bool {
+	labeled := false
+	switch {
+	case stmt.IsA(KLeave, KIterate):
+		labeled = stmt.This() != nil && !stmt.This().Is(KVar)
+	case stmt.Is(KColumn) && (s.dialect.Name == "tsql" || s.dialect.Name == "fabric" || s.dialect.Name == "synapse") &&
+		(strings.EqualFold(stmt.Name(), "BREAK") || strings.EqualFold(stmt.Name(), "CONTINUE")):
+	default:
+		return false
+	}
+	if s.exits != nil {
+		*s.exits = append(*s.exits, loopExit{created: maps.Clone(s.created), labeled: labeled})
+	}
+	return true
+}
+
 // Branches share the set of reads, but their local tables may never be created.
 func (s *sourceTableScan) branch(stmt *Expr) map[string]bool {
 	branch := *s
@@ -143,6 +194,9 @@ func (s *sourceTableScan) statement(stmt *Expr) {
 			return
 		}
 		s.handledBlock(stmt, isHandler)
+		return
+	}
+	if s.loopExit(stmt) {
 		return
 	}
 	if stmt.Is(KUse) && (s.dialect.Name == "tsql" || s.dialect.Name == "fabric" || s.dialect.Name == "synapse") {
@@ -312,15 +366,7 @@ func (s *sourceTableScan) visitSourceTables(root *Expr, visible map[string]bool)
 	nestedScope := func(n *Expr) bool { return n.Is(KBlock) || n.ArgE("with_") != nil }
 	for node := range root.DFS(nestedScope) {
 		if node.Is(KBlock) {
-			// A nested body such as a loop can run any number of times, so
-			// its drops apply afterwards but its creations may not.
-			removed := map[string]bool{}
-			nested := *s
-			nested.removed = removed
-			nested.branch(node)
-			for name := range removed {
-				s.remove(name)
-			}
+			s.repeatedBlock(node)
 			continue
 		}
 		with := node.ArgE("with_")
