@@ -42,6 +42,13 @@ func TestUpstreamsColumns(t *testing.T) {
 		sqlAsset("ds.loop_a", "SELECT * FROM ds.loop_b"),
 		sqlAsset("ds.loop_b", "SELECT * FROM ds.loop_a"),
 		{Name: "ds.ingested", Type: pipeline.AssetTypeIngestr},
+		{
+			Name: "ds.ddl", Type: pipeline.AssetTypeDuckDBQuery,
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyDDL},
+			Columns:         []pipeline.Column{{Name: "product_id"}, {Name: "product_name"}, {Name: "price"}},
+		},
+		{Name: "ds.ddl_empty", Type: pipeline.AssetTypeDuckDBQuery, Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyDDL}},
+		sqlAsset("ds.over_ddl", "SELECT * FROM ds.ddl"),
 		{Name: "ds.py", Type: pipeline.AssetTypePython},
 	}
 
@@ -67,6 +74,9 @@ func TestUpstreamsColumns(t *testing.T) {
 		{name: "python asset: 4c", query: "SELECT * FROM ds.py", wantTables: []string{"ds.py"}},
 		{name: "the asset's own table: 4c", query: "SELECT * FROM ds.target", wantTables: []string{"ds.target"}},
 		{name: "a loop between upstreams: 4c", query: "SELECT * FROM ds.loop_a", wantTables: []string{"ds.loop_a"}},
+		{name: "ddl asset: its declared columns", query: "SELECT * FROM ds.ddl", want: []string{"product_id", "product_name", "price"}},
+		{name: "through an upstream's * over a ddl asset", query: "SELECT * EXCLUDE (price) FROM ds.over_ddl", want: []string{"product_id", "product_name"}},
+		{name: "ddl asset without declared columns fails", query: "SELECT * FROM ds.ddl_empty", wantErr: "upstream asset 'ds.ddl_empty': a ddl asset without declared columns"},
 		{name: "upstream without names fails", query: "SELECT * FROM ds.unnamed", wantErr: "upstream asset 'ds.unnamed': query column names unknown: an expression without a name"},
 		{name: "upstream that doesn't render fails", query: "SELECT * FROM ds.norender", wantErr: "upstream asset 'ds.norender': render: missing variable"},
 		{name: "same name twice after the star", query: "SELECT *, order_id FROM ds.orders", wantErr: `"order_id" appears twice`},

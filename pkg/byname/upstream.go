@@ -100,7 +100,15 @@ func (w *walk) assetColumns(ctx context.Context, a *pipeline.Asset) ([]string, e
 	w.onPath[a] = true
 	defer delete(w.onPath, a)
 	var r result
-	if w.u.Render == nil {
+	if a.Materialization.Strategy == pipeline.MaterializationStrategyDDL {
+		// A ddl asset has no SELECT: its table is created from the declared columns, in that order.
+		for _, c := range a.Columns {
+			r.names = append(r.names, c.Name)
+		}
+		if len(r.names) == 0 {
+			r.err = errors.New("a ddl asset without declared columns")
+		}
+	} else if w.u.Render == nil {
 		r.err = errors.New("cannot render the asset")
 	} else if query, err := w.u.Render(ctx, a); err != nil {
 		r.err = fmt.Errorf("render: %w", err)
