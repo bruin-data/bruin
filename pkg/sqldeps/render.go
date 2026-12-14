@@ -32,7 +32,7 @@ func Render(ctx context.Context, p *pipeline.Pipeline, a *pipeline.Asset, firstR
 		return "", err
 	}
 	render := r.Render
-	switch a.Type {
+	switch a.Type { //nolint:exhaustive // Other types render the query as one statement.
 	case pipeline.AssetTypeTrinoQuery, pipeline.AssetTypeDremioQuery:
 		render = query.FileQuerySplitterExtractor{Renderer: r}.RenderScript
 	case pipeline.AssetTypeSailQuery, pipeline.AssetTypeSparkQuery, pipeline.AssetTypeFabricSparkQuery:

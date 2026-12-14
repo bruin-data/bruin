@@ -312,7 +312,15 @@ func (s *sourceTableScan) visitSourceTables(root *Expr, visible map[string]bool)
 	nestedScope := func(n *Expr) bool { return n.Is(KBlock) || n.ArgE("with_") != nil }
 	for node := range root.DFS(nestedScope) {
 		if node.Is(KBlock) {
-			s.branch(node)
+			// A nested body such as a loop can run any number of times, so
+			// its drops apply afterwards but its creations may not.
+			removed := map[string]bool{}
+			nested := *s
+			nested.removed = removed
+			nested.branch(node)
+			for name := range removed {
+				s.remove(name)
+			}
 			continue
 		}
 		with := node.ArgE("with_")

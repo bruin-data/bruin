@@ -444,7 +444,8 @@ var (
 // that --var overrides. Rendering one fallback value cannot show that every
 // other value selects the same tables.
 func (p *Pipeline) readsRunVariables(a *Asset, pinned map[string]any) bool {
-	sources := []string{a.ExecutableFile.Content}
+	sources := make([]string, 0, 1+len(a.Hooks.Pre)+len(p.Macros))
+	sources = append(sources, a.ExecutableFile.Content)
 	for _, hook := range a.Hooks.Pre {
 		sources = append(sources, hook.Query)
 	}
