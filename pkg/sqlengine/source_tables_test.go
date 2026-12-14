@@ -137,6 +137,20 @@ func TestSourceTables(t *testing.T) {
 			SELECT * INTO stage FROM a;
 			WHILE 1=1 BEGIN DROP TABLE stage; IF @done = 1 BREAK; SELECT * INTO stage FROM a; END;
 			SELECT * FROM stage`, []string{"a", "stage"}},
+		{"break before another iteration keeps a read local", "bigquery", `
+			CREATE TEMP TABLE stage AS SELECT 1;
+			WHILE TRUE DO SELECT * FROM stage; DROP TABLE stage; BREAK; END WHILE`, nil},
+		{"continue starts another iteration", "bigquery", `
+			CREATE TEMP TABLE stage AS SELECT 1;
+			WHILE flag DO SELECT * FROM stage; DROP TABLE stage; CONTINUE; END WHILE`, []string{"stage"}},
+		{"conditional break keeps the other path", "bigquery", `
+			WHILE flag DO
+				IF done THEN BREAK; ELSE CREATE TEMP TABLE stage AS SELECT 1; END IF;
+				SELECT * FROM stage;
+			END WHILE`, nil},
+		{"tsql break before another iteration", "tsql", `
+			SELECT * INTO stage FROM a;
+			WHILE 1=1 BEGIN SELECT * FROM stage; DROP TABLE stage; BREAK; END;`, []string{"a"}},
 		{"tsql while drop exposes a physical table", "tsql", `
 			SELECT * INTO stage FROM a;
 			WHILE 1=1 BEGIN DROP TABLE stage; BREAK; END;
