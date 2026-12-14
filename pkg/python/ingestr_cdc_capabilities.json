@@ -187,7 +187,7 @@
       "parameter": "page_size",
       "status": "supported",
       "type": "IntFlag",
-      "default": "25000"
+      "default": "config.DefaultPageSize"
     },
     "refresh-id": {
       "parameter": "bruin run --refresh-id",
