@@ -11,6 +11,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/config"
 	"github.com/bruin-data/bruin/pkg/lint"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/spf13/afero"
 	"github.com/stretchr/testify/require"
 )
 
@@ -76,10 +77,29 @@ case "$input" in *'Check the grain'*'select 42'*) echo '{"issues":["Missing key"
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "claude"), []byte(`#!/bin/sh
 set -eu
 test "$ANTHROPIC_API_KEY" = test-team
-case "$(cat)" in *'Compare units'*'select 42'*'hidden'*) echo '{"is_error":false,"structured_output":{"issues":["Mixed units"]}}';; *) exit 1;; esac
+input=$(cat)
+case "$input" in *private*) exit 1;; esac
+case "$input" in *'Compare units'*'select 42'*'hidden'*) echo '{"is_error":false,"structured_output":{"issues":["Mixed units"]}}';; *) exit 1;; esac
 `), 0o700))
-	asset := &pipeline.Asset{Name: "orders", Tags: []string{"public"}, ExecutableFile: pipeline.ExecutableFile{Content: "select 42"}, Parameters: pipeline.ParameterMap{"password": "private"}}
-	p := &pipeline.Pipeline{Name: "sales", DefinitionFile: pipeline.DefinitionFile{Path: filepath.Join(dir, "pipeline.yml")}, Assets: []*pipeline.Asset{asset, {Name: "hidden"}}}
+	yamlPath := filepath.Join(dir, "hidden.asset.yml")
+	require.NoError(t, os.WriteFile(yamlPath, []byte(`
+name: hidden
+type: ingestr
+parameters:
+  token: private-value
+secrets:
+  - key: private-key
+    inject_as: TOKEN
+`), 0o600))
+	hidden, err := pipeline.CreateTaskFromYamlDefinition(afero.NewOsFs())(yamlPath)
+	require.NoError(t, err)
+	hidden.DefinitionFile.Type = pipeline.YamlTask
+	asset := &pipeline.Asset{
+		Name: "orders", Tags: []string{"public"}, Parameters: pipeline.ParameterMap{"password": "private"},
+		DefinitionFile: pipeline.TaskDefinitionFile{Type: pipeline.CommentTask},
+		ExecutableFile: pipeline.ExecutableFile{Content: "select 42"},
+	}
+	p := &pipeline.Pipeline{Name: "sales", DefinitionFile: pipeline.DefinitionFile{Path: filepath.Join(dir, "pipeline.yml")}, Assets: []*pipeline.Asset{asset, hidden}}
 	linter := lint.NewLinter(nil, nil, nil, nil, nil)
 	ctx := lint.WithAgentPolicies(t.Context(), agentConnections{"reviewer": "openai", "team": "anthropic"})
 	result, err := linter.LintPipelines(ctx, []*pipeline.Pipeline{p})

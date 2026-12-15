@@ -58,11 +58,16 @@ func agentInput(p *pipeline.Pipeline, asset *pipeline.Asset) ([]byte, error) {
 	}
 	items := make([]map[string]any, 0, len(assets))
 	for _, a := range assets {
-		items = append(items, map[string]any{
+		item := map[string]any{
 			"name": a.Name, "type": a.Type, "description": a.Description, "owner": a.Owner,
 			"tags": a.Tags, "domains": a.Domains, "columns": a.Columns, "depends": a.Upstreams,
-			"materialization": a.Materialization, "custom_checks": a.CustomChecks, "source": a.ExecutableFile.Content,
-		})
+			"materialization": a.Materialization, "custom_checks": a.CustomChecks,
+		}
+		// Only the comment parser strips the asset definition from the source.
+		if a.DefinitionFile.Type == pipeline.CommentTask {
+			item["source"] = a.ExecutableFile.Content
+		}
+		items = append(items, item)
 	}
 	input["assets"] = items
 	return json.Marshal(input)
@@ -167,7 +172,7 @@ func agentFindings(provider string, output []byte) ([]string, error) {
 			StructuredOutput json.RawMessage `json:"structured_output"`
 		}
 		if json.Unmarshal(output, &result) != nil || result.IsError {
-			return nil, errors.New("Claude Code did not complete the review")
+			return nil, errors.New("incomplete review from Claude Code")
 		}
 		output = result.StructuredOutput
 	case "opencode":
