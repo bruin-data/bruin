@@ -224,13 +224,14 @@ type usingColumnTables = omap[*omap[struct{}]]
 // those of earlier joins; empty when they keep their position).
 func qcExpandUsing(scope *Scope, resolver *Resolver) (*usingColumnTables, []string) {
 	columns := newOMap[string]()
-	// The nearest left source whose columns are unknown; it may hold any USING column
-	unknownSource := ""
+	// Visible left sources whose columns are unknown; a USING column no known source has must be in one of them
+	var unknownSources []string
+	hidden := newStrSet() // the right side of a SEMI or ANTI join isn't visible after it
 
 	updateSourceColumns := func(sourceName string) {
 		sourceColumns := resolver.GetSourceColumns(sourceName, false)
-		if len(sourceColumns) == 0 {
-			unknownSource = sourceName
+		if len(sourceColumns) == 0 && !hidden.Has(sourceName) && !containsStr(unknownSources, sourceName) {
+			unknownSources = append(unknownSources, sourceName)
 		}
 		for _, columnName := range sourceColumns {
 			if !columns.Has(columnName) {
@@ -242,6 +243,9 @@ func qcExpandUsing(scope *Scope, resolver *Resolver) (*usingColumnTables, []stri
 	var joins []*Expr
 	for j := range scope.FindAll(KJoin) {
 		joins = append(joins, j)
+		if j.IsSemiOrAntiJoin() {
+			hidden.Add(j.AliasOrName())
+		}
 	}
 	if len(joins) == 0 {
 		return newOMap[*omap[struct{}]](), nil
@@ -368,8 +372,9 @@ func qcExpandUsing(scope *Scope, resolver *Resolver) (*usingColumnTables, []stri
 		for _, identifierExpr := range using {
 			identifier := identifierExpr.Name()
 			table, _ := columns.Get(identifier)
-			if table == "" && unknownSource != "" && columns.Len() > 0 && !columns.Has("*") {
-				table = unknownSource
+			// With one unknown source it must hold the column; with several it's ambiguous and stays an error
+			if table == "" && len(unknownSources) == 1 && columns.Len() > 0 && !columns.Has("*") {
+				table = unknownSources[0]
 			}
 
 			if table == "" || !containsStr(joinColumns, identifier) {
