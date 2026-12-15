@@ -21,6 +21,33 @@ func (e *NeedsTablesError) Error() string {
 	return "query column names unknown: a * reads tables with no SQL in the pipeline: " + strings.Join(e.Tables, ", ")
 }
 
+// StarError says the columns behind a `*` couldn't be found; Detail says which table or why.
+type StarError struct {
+	Detail string
+	Err    error
+}
+
+func (e *StarError) Error() string {
+	return "Bruin can't find the columns behind the SELECT * yet (" + e.Detail + ")"
+}
+
+func (e *StarError) Unwrap() error { return e.Err }
+
+// shortReason is an upstream's own failure without the "query column names unknown" prefix.
+func shortReason(err error) string {
+	var se *StarError
+	var nn *NoNamesError
+	switch {
+	case errors.As(err, &se):
+		return se.Detail
+	case errors.As(err, &nn) && nn.Err != nil:
+		return nn.Reason + ": " + nn.Err.Error()
+	case errors.As(err, &nn):
+		return nn.Reason
+	}
+	return err.Error()
+}
+
 // Upstreams expands a `*` from SQL: the query's own CTEs and subqueries, and the pipeline SQL assets it reads,
 // each from its own query (as zz_starcols, analysis step 3d).
 type Upstreams struct {
@@ -77,9 +104,9 @@ func (w *walk) columns(ctx context.Context, query, dialect string) ([]string, er
 			cols, err := w.u.ReadTable(ctx, table)
 			switch {
 			case err != nil && readErr == nil:
-				readErr = fmt.Errorf("reading the columns of table '%s': %w", table, err)
+				readErr = &StarError{Detail: fmt.Sprintf("reading table %q failed: %v", table, err), Err: err}
 			case err == nil && len(cols) == 0 && readErr == nil:
-				readErr = fmt.Errorf("table '%s' not found in the database", table)
+				readErr = &StarError{Detail: fmt.Sprintf("table %q was not found", table)}
 			case err == nil && len(cols) > 0:
 				known = append(known, sqlparser.TableColumns{Name: table, Columns: cols})
 			}
@@ -88,7 +115,7 @@ func (w *walk) columns(ctx context.Context, query, dialect string) ([]string, er
 		cols, err := w.assetColumns(ctx, a)
 		if err != nil {
 			if upstreamErr == nil {
-				upstreamErr = fmt.Errorf("upstream asset '%s': %w", a.Name, err)
+				upstreamErr = &StarError{Detail: fmt.Sprintf("it needs the columns of %q, which can't be read from its SQL: %s", a.Name, shortReason(err)), Err: err}
 			}
 			continue
 		}
@@ -112,7 +139,7 @@ func (w *walk) columns(ctx context.Context, query, dialect string) ([]string, er
 	case len(missing) > 0:
 		return nil, &NeedsTablesError{Tables: missing}
 	default:
-		return nil, &NoNamesError{Reason: "a * that cannot be expanded", Err: err}
+		return nil, &StarError{Detail: err.Error(), Err: err}
 	}
 }
 

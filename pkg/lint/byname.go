@@ -31,7 +31,12 @@ func WarnColumnsWithoutNames(renderer jinja.RendererInterface) AssetValidator {
 		err = byname.NameProblem(q, dialect)
 		var nn *byname.NoNamesError
 		if errors.As(err, &nn) {
-			return []*Issue{{Task: asset, Description: "Bruin will insert this asset's rows by column name, which needs a name for every column: " + nn.Reason}}, nil
+			p := byname.Explain(err)
+			msg := p.What + "."
+			if p.Todo != "" {
+				msg += " " + p.Todo
+			}
+			return []*Issue{{Task: asset, Description: msg + " " + byname.MoreInfo}}, nil
 		}
 		return nil, nil
 	}

@@ -1,6 +1,7 @@
 package lint
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"regexp"
@@ -8,10 +9,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/jinja"
 	"github.com/bruin-data/bruin/pkg/logger"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/query"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
 type queryValidator interface {
@@ -163,7 +166,10 @@ func (q *QueryValidatorRule) ValidateAsset(ctx context.Context, p *pipeline.Pipe
 		}
 		renderAsset, issue := q.byName(ctx, p, asset, q.assetForRender(p, materializedAsset), foundQuery.Query)
 		if issue != nil {
-			return append(issues, issue), nil
+			issues = append(issues, issue)
+			if issue.warning == nil {
+				return issues, nil
+			}
 		}
 		materialized, err := q.Materializer.Render(renderAsset, foundQuery.Query)
 		if err != nil {
@@ -245,21 +251,56 @@ func (q *QueryValidatorRule) assetForRender(p *pipeline.Pipeline, asset *pipelin
 	return preparer.PrepareAssetForRender(asset)
 }
 
-// byName gives the asset the names the run would insert by (flag on), so the dry run checks the same INSERT;
-// a failing check is the issue the run would fail with.
+// insertByNameWarning groups the by-name check's warnings (flag off) apart from the dry-run errors.
+var insertByNameWarning = &SimpleRule{Identifier: "insert-by-name", Severity: ValidatorSeverityWarning}
+
+// byName runs the run's by-name check. Flag on: the asset gets the names to insert by, so the dry run checks the
+// same INSERT, and a failing check is the run's error. Flag off: the run's warning, and the INSERT stays positional.
 func (q *QueryValidatorRule) byName(ctx context.Context, p *pipeline.Pipeline, asset, renderAsset *pipeline.Asset, rawQuery string) (*pipeline.Asset, *Issue) {
+	if !byname.Switches(asset.Type) || !byname.AppliesTo(asset) {
+		return renderAsset, nil
+	}
 	if !asset.SchemaEvolution.IsEnabled() {
-		return renderAsset, nil // flag off: positional INSERT, nothing to read
+		// a column without a name or a name twice: already reported by insert-by-name-columns
+		if dialect, err := sqlparser.AssetTypeToDialect(asset.Type); err != nil || byname.NameProblem(rawQuery, dialect) != nil {
+			return renderAsset, nil
+		}
 	}
 	connName, err := p.GetConnectionNameForAsset(asset)
 	if err != nil {
 		return renderAsset, nil
 	}
-	names, err := query.CheckByName(ctx, nil, q.Extractor, nil, p, asset, connName, rawQuery)
+	var warning bytes.Buffer
+	names, err := query.CheckByName(ctx, &warning, q.Extractor, nil, p, asset, connName, rawQuery)
 	if err != nil {
 		return nil, &Issue{Task: asset, Description: err.Error()}
 	}
+	if warning.Len() > 0 {
+		text := oneLine(strings.TrimPrefix(strings.TrimSpace(warning.String()), "warning: "))
+		return renderAsset, &Issue{Task: asset, Description: text, warning: insertByNameWarning}
+	}
 	return renderAsset.WithInsertColumns(names), nil
+}
+
+// oneLine fits a run warning in one validate line; its "  - " list becomes a comma-separated one.
+func oneLine(text string) string {
+	var parts, list []string
+	flush := func() {
+		if len(list) > 0 && len(parts) > 0 {
+			parts[len(parts)-1] += " " + strings.Join(list, ", ") + "."
+		}
+		list = nil
+	}
+	for _, l := range strings.Split(text, "\n") {
+		if item, ok := strings.CutPrefix(l, "  - "); ok {
+			list = append(list, item)
+			continue
+		}
+		flush()
+		parts = append(parts, l)
+	}
+	flush()
+	return strings.Join(parts, " ")
 }
 
 func (q *QueryValidatorRule) validateTask(ctx context.Context, p *pipeline.Pipeline, task *pipeline.Asset, done chan<- []*Issue) {
@@ -345,7 +386,9 @@ func (q *QueryValidatorRule) validateTask(ctx context.Context, p *pipeline.Pipel
 					mu.Lock()
 					issues = append(issues, issue)
 					mu.Unlock()
-					return
+					if issue.warning == nil {
+						return
+					}
 				}
 				materialized, err := q.Materializer.Render(renderAsset, foundQuery.Query)
 				if err != nil {

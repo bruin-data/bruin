@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const MoreInfoSuffix = "More info: https://getbruin.com/changelog/insert-by-column-name/"
+
 func TestWarnColumnsWithoutNames(t *testing.T) {
 	t.Parallel()
 	asset := func(typ pipeline.AssetType, strategy pipeline.MaterializationStrategy, q string) *pipeline.Asset {
@@ -26,9 +28,9 @@ func TestWarnColumnsWithoutNames(t *testing.T) {
 		asset *pipeline.Asset
 		want  string
 	}{
-		{"no AS", asset(pipeline.AssetTypeBigqueryQuery, pipeline.MaterializationStrategyAppend, "SELECT id, count(*) FROM t GROUP BY id"), "an expression without a name (add AS <name>)"},
-		{"name twice", asset(pipeline.AssetTypeDuckDBQuery, pipeline.MaterializationStrategyDeleteInsert, "SELECT a.id, b.id FROM a JOIN b USING (x)"), `"id" appears twice`},
-		{"jinja rendered first", asset(pipeline.AssetTypeDuckDBQuery, pipeline.MaterializationStrategyAppend, "SELECT {{ 'id' }}, sum(x) FROM t GROUP BY 1"), "without a name"},
+		{"no AS", asset(pipeline.AssetTypeBigqueryQuery, pipeline.MaterializationStrategyAppend, "SELECT id, count(*) FROM t GROUP BY id"), "a column has no name. Add AS <name> to it, using the table's column name."},
+		{"name twice", asset(pipeline.AssetTypeDuckDBQuery, pipeline.MaterializationStrategyDeleteInsert, "SELECT a.id, b.id FROM a JOIN b USING (x)"), `the column "id" appears twice. Alias one of them with the table's column name.`},
+		{"jinja rendered first", asset(pipeline.AssetTypeDuckDBQuery, pipeline.MaterializationStrategyAppend, "SELECT {{ 'id' }}, sum(x) FROM t GROUP BY 1"), "a column has no name"},
 		{"all named", asset(pipeline.AssetTypeBigqueryQuery, pipeline.MaterializationStrategyAppend, "SELECT id, count(*) AS n FROM t GROUP BY id"), ""},
 		{"create+replace makes its table from the query", asset(pipeline.AssetTypeBigqueryQuery, pipeline.MaterializationStrategyCreateReplace, "SELECT count(*) FROM t"), ""},
 		{"platform not switching yet", asset(pipeline.AssetTypeSnowflakeQuery, pipeline.MaterializationStrategyAppend, "SELECT count(*) FROM t"), ""},
@@ -46,7 +48,7 @@ func TestWarnColumnsWithoutNames(t *testing.T) {
 			}
 			require.Len(t, issues, 1)
 			assert.Contains(t, issues[0].Description, tt.want)
-			assert.Contains(t, issues[0].Description, "Bruin will insert this asset's rows by column name")
+			assert.Contains(t, issues[0].Description, MoreInfoSuffix)
 		})
 	}
 }
