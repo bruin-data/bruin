@@ -101,3 +101,14 @@ func TestExpandColumnNames(t *testing.T) {
 		})
 	}
 }
+
+func TestExpandColumnNamesMixedDepth(t *testing.T) {
+	t.Parallel()
+	q := "SELECT a.*, b.* FROM `proj-x.ds1.t1` a JOIN ds2.t2 b ON a.id = b.id"
+	got, err := ExpandColumnNames(q, "bigquery", []TableColumns{
+		{Name: "proj-x.ds1.t1", Columns: []string{"id", "x"}},
+		{Name: "ds2.t2", Columns: []string{"id", "y"}},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"id", "x", "id", "y"}, got)
+}

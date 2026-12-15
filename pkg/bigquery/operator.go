@@ -104,11 +104,15 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		return errors.Errorf("asset '%s' is an Iceberg table but has no storage URI, set bigquery.storage_uri on the asset or storage_uri on the '%s' connection", t.Name, connName)
 	}
 
-	materialized, err := o.materializer.Render(renderAsset, q.String())
+	writer := ctx.Value(executor.KeyPrinter)
+	insertNames, err := query.CheckByName(ctx, writer, o.extractor, o.devEnv, p, t, connName, q.String())
 	if err != nil {
 		return err
 	}
-	writer := ctx.Value(executor.KeyPrinter)
+	materialized, err := o.materializer.Render(renderAsset.WithInsertColumns(insertNames), q.String())
+	if err != nil {
+		return err
+	}
 	err = o.materializer.LogIfFullRefreshAndDDL(writer, t)
 	if err != nil {
 		return err

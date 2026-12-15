@@ -34,7 +34,7 @@ func ExpandColumnNames(query, dialectName string, tables []TableColumns) (names 
 	}
 
 	schema := &rawSchema{tables: make(map[string]*sqlengine.SchemaMap, len(tables)), nested: map[string]any{}}
-	for _, t := range tables {
+	for _, t := range sameDepth(tables) {
 		if t.Name == "" || len(t.Columns) == 0 {
 			continue
 		}
@@ -76,4 +76,21 @@ func ExpandColumnNames(query, dialectName string, tables []TableColumns) (names 
 		names = append(names, c.name)
 	}
 	return names, nil
+}
+
+// sameDepth gives shorter names (BigQuery's dataset.table next to project.dataset.table) a placeholder
+// catalog, as the schema takes one nesting level; the query's short name still finds its table.
+func sameDepth(tables []TableColumns) []TableColumns {
+	depth := 0
+	for _, t := range tables {
+		depth = max(depth, strings.Count(t.Name, ".")+1)
+	}
+	out := make([]TableColumns, len(tables))
+	for i, t := range tables {
+		out[i] = t
+		if t.Name != "" {
+			out[i].Name = strings.Repeat("__bruin_default.", depth-strings.Count(t.Name, ".")-1) + t.Name
+		}
+	}
+	return out
 }
