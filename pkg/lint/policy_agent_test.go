@@ -1,0 +1,152 @@
+package lint_test
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+
+	"github.com/bruin-data/bruin/pkg/config"
+	"github.com/bruin-data/bruin/pkg/lint"
+	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/stretchr/testify/require"
+)
+
+type agentConnections map[string]string
+
+func (c agentConnections) GetConnectionType(name string) string { return c[name] }
+
+func (c agentConnections) GetConnectionDetails(name string) any {
+	return config.APIKeyConnection{APIKey: "test-" + name}
+}
+
+func TestInvalidAgentRule(t *testing.T) {
+	t.Parallel()
+	for _, def := range []*lint.RuleDefinition{
+		{Prompt: "Check grain"},
+		{Prompt: "  ", Connection: "ci"},
+		{Prompt: "Check grain", Connection: "ci", Criteria: "true"},
+		{Criteria: "true", Connection: "ci"},
+		{Criteria: "true", Model: "example"},
+	} {
+		def.Name, def.Description = "check", "Check grain"
+		spec := lint.PolicySpecification{Definitions: []*lint.RuleDefinition{def}}
+		_, err := spec.Rules(nil)
+		require.Error(t, err)
+	}
+}
+
+func TestAgentPolicy(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses shell CLI fixtures")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("UNRELATED_SECRET", "private")
+	require.NoError(t, os.Mkdir(filepath.Join(dir, ".git"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "policy.yml"), []byte(`
+custom_rules:
+  - name: explain
+    description: Explain the grain
+    prompt: Check the grain
+    connection: reviewer
+  - name: consistent
+    target: pipeline
+    description: Use consistent units
+    prompt: Compare units
+    connection: team
+rulesets:
+  - name: sales
+    selector:
+      - pipeline: sales
+      - tag: public
+    rules: [explain, consistent]
+`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "codex"), []byte(`#!/bin/sh
+set -eu
+test "$CODEX_API_KEY" = test-reviewer
+test -z "${UNRELATED_SECRET:-}"
+test -s schema.json
+input=$(cat)
+case "$input" in *hidden*|*private*|*test-reviewer*) exit 1;; esac
+case "$input" in *'Check the grain'*'select 42'*) echo '{"issues":["Missing key","Missing time period"]}';; *) exit 1;; esac
+`), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "claude"), []byte(`#!/bin/sh
+set -eu
+test "$ANTHROPIC_API_KEY" = test-team
+case "$(cat)" in *'Compare units'*'select 42'*'hidden'*) echo '{"is_error":false,"structured_output":{"issues":["Mixed units"]}}';; *) exit 1;; esac
+`), 0o700))
+	asset := &pipeline.Asset{Name: "orders", Tags: []string{"public"}, ExecutableFile: pipeline.ExecutableFile{Content: "select 42"}, Parameters: pipeline.ParameterMap{"password": "private"}}
+	p := &pipeline.Pipeline{Name: "sales", DefinitionFile: pipeline.DefinitionFile{Path: filepath.Join(dir, "pipeline.yml")}, Assets: []*pipeline.Asset{asset, {Name: "hidden"}}}
+	linter := lint.NewLinter(nil, nil, nil, nil, nil)
+	ctx := lint.WithAgentPolicies(t.Context(), agentConnections{"reviewer": "openai", "team": "anthropic"})
+	result, err := linter.LintPipelines(ctx, []*pipeline.Pipeline{p})
+	require.NoError(t, err)
+	require.Equal(t, 3, result.ErrorCount())
+	data, err := json.Marshal(result)
+	require.NoError(t, err)
+	require.JSONEq(t, `[{"pipeline":"sales","issues":{
+		"orders":[{"asset":"orders","description":"Explain the grain","context":["Missing key"],"severity":"critical"},
+		          {"asset":"orders","description":"Explain the grain","context":["Missing time period"],"severity":"critical"}],
+		"_pipeline":[{"asset":"_pipeline","description":"Use consistent units","context":["Mixed units"],"severity":"critical"}]
+	}}]`, string(data))
+	fast, err := linter.LintPipeline(t.Context(), p)
+	require.NoError(t, err)
+	require.Empty(t, fast.Issues)
+	_, err = linter.LintPipeline(lint.WithAgentPolicies(t.Context(), agentConnections{}), p)
+	require.ErrorContains(t, err, `policy rule "explain" on asset "orders" (connection "reviewer"): connection not found`)
+	p.Name = "other"
+	skipped, err := linter.LintPipeline(ctx, p)
+	require.NoError(t, err)
+	require.Empty(t, skipped.Issues)
+}
+
+func TestAgentRuleResponses(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses shell CLI fixtures")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	spec := lint.PolicySpecification{
+		Definitions: []*lint.RuleDefinition{{Name: "check", Description: "Check", Prompt: "Review", Connection: "ci", Model: "opencode/example"}},
+		RuleSets:    []lint.RuleSet{{Name: "ci", Rules: []string{"check"}}},
+	}
+	rules, err := spec.Rules(nil)
+	require.NoError(t, err)
+	require.False(t, rules[0].IsFast())
+	ctx := lint.WithAgentPolicies(t.Context(), agentConnections{"ci": "opencode"})
+	validate := func(ctx context.Context) ([]*lint.Issue, error) {
+		return rules[0].ValidateAsset(ctx, &pipeline.Pipeline{}, &pipeline.Asset{Name: "orders"})
+	}
+	for _, response := range []string{
+		`{}`, `{"issues":null}`, `{"issues":[" "]}`, `{"issues":[],"extra":[]}`,
+		`{"issues":["error"],"issues":[]}`, `{"issues":[]} trailing`, `not json`, `{"issues":[]}`,
+	} {
+		event, err := json.Marshal(map[string]any{"type": "text", "part": map[string]string{"text": response}})
+		require.NoError(t, err)
+		script := `#!/bin/sh
+set -eu
+test "$OPENCODE_API_KEY" = test-ci
+test "$*" = 'run --pure --format json --model opencode/example'
+printf '%s\n' '` + string(event) + `'
+echo '{"type":"step_finish","part":{"reason":"stop"}}'`
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "opencode"), []byte(script), 0o700))
+		issues, err := validate(ctx)
+		if response == `{"issues":[]}` {
+			require.NoError(t, err)
+		} else {
+			require.ErrorContains(t, err, "invalid output")
+		}
+		require.Empty(t, issues)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	_, err = validate(canceled)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "opencode"), []byte("#!/bin/sh\necho private >&2\nexit 1"), 0o700))
+	_, err = validate(ctx)
+	require.ErrorContains(t, err, "running opencode")
+	require.NotContains(t, err.Error(), "private")
+}
