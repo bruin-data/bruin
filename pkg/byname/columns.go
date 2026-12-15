@@ -64,22 +64,25 @@ func QueryColumns(query, dialect string) (names []string, err error) {
 	names, err = selectColumns(parsed)
 	var nn *NoNamesError
 	if errors.As(err, &nn) && nn.Star {
-		if serr := starSources(sqlengine.BuildScope(parsed), false, &nn.listed); serr != nil {
+		w := &starWalk{seen: map[starVisit]bool{}}
+		if serr := starSources(sqlengine.BuildScope(parsed), false, w); serr != nil {
 			return nil, serr
 		}
+		nn.listed = w.listed
 	}
 	return names, err
 }
 
 // starSources applies selectColumns to each CTE and subquery a `*` reads: qualify would invent the names it refuses
 // (_col_0 for count(*), x for CAST(x AS INT)). A column list (q(n)) names them instead; listed gets the tables under one.
-func starSources(scope *sqlengine.Scope, underList bool, listed *[]string) error {
+func starSources(scope *sqlengine.Scope, underList bool, w *starWalk) error {
 	for scope != nil && scope.Expression.IsA(sqlengine.KSetOperation) && len(scope.UnionScopes) > 0 {
 		scope = scope.UnionScopes[0]
 	}
-	if scope == nil || !scope.Expression.IsA(sqlengine.KSelect) {
+	if scope == nil || !scope.Expression.IsA(sqlengine.KSelect) || w.seen[starVisit{scope, underList}] {
 		return nil
 	}
+	w.seen[starVisit{scope, underList}] = true
 	for _, sel := range scope.Expression.Selects() {
 		if !expandsStar(sel) {
 			continue
@@ -91,7 +94,11 @@ func starSources(scope *sqlengine.Scope, underList bool, listed *[]string) error
 		from := scope
 		if table != "" && sourceName(scope, table) == "" {
 			// t.* over a source of an enclosing query, as in LATERAL (SELECT t.*): the nearest one that selects it
-			for from = scope.Parent; from != nil && sourceName(from, table) == ""; from = from.Parent {
+			from = nil
+			for s := scope; from == nil && s.CanBeCorrelated && s.Parent != nil; s = s.Parent {
+				if sourceName(s.Parent, table) != "" {
+					from = s.Parent
+				}
 			}
 			if from == nil {
 				continue // not a source, e.g. a STRUCT column (s.*): left to the expansion
@@ -109,16 +116,27 @@ func starSources(scope *sqlengine.Scope, underList bool, listed *[]string) error
 					return &NoNamesError{Reason: fmt.Sprintf("a * reads %q, a joined table with a column list (rename the columns in a subquery)", name)}
 				}
 				if t != nil && (underList || len(t.AliasColumnNames()) > 0) {
-					*listed = append(*listed, sqlparser.TableName(t))
+					w.listed = append(w.listed, sqlparser.TableName(t))
 				}
 				continue
 			}
-			if err := starSource(name, src, table != "", underList, listed); err != nil {
+			if err := starSource(name, src, table != "", underList, w); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// starWalk is one walk of starSources: the tables under a column list, and the scopes already checked.
+type starWalk struct {
+	listed []string
+	seen   map[starVisit]bool
+}
+
+type starVisit struct {
+	scope     *sqlengine.Scope
+	underList bool
 }
 
 // sourceName is the name under which scope selects the source table, ignoring case, or "".
@@ -132,7 +150,7 @@ func sourceName(scope *sqlengine.Scope, table string) string {
 }
 
 // starSource checks one CTE, subquery, VALUES or UNNEST that a `*` (or name.* when qualified) reads.
-func starSource(name string, src sqlengine.SelectedSource, qualified, underList bool, listed *[]string) error {
+func starSource(name string, src sqlengine.SelectedSource, qualified, underList bool, w *starWalk) error {
 	inner := src.Source.Scope
 	query := inner.Expression
 	if query.IsA(sqlengine.KLateral) {
@@ -160,9 +178,9 @@ func starSource(name string, src sqlengine.SelectedSource, qualified, underList 
 	case err == nil:
 		return nil
 	case errors.As(err, &nn) && nn.Star && inner.Expression.IsA(sqlengine.KSelect, sqlengine.KSetOperation):
-		return starSources(inner, underList, listed)
+		return starSources(inner, underList, w)
 	case errors.As(err, &nn) && nn.Star && inner.Expression.IsA(sqlengine.KLateral) && len(inner.SubqueryScopes) == 1:
-		return starSources(inner.SubqueryScopes[0], underList, listed)
+		return starSources(inner.SubqueryScopes[0], underList, w)
 	case errors.As(err, &nn) && !nn.unsized && named > 0 && slices.ContainsFunc(query.Unnest().Selects(), expandsStar):
 		// a * next to the unnamed column has its tables' width, so the list may not reach that column
 		return &NoNamesError{Reason: fmt.Sprintf("a * reads %q: a column list over a * and a column without a name (add AS <name>)", name)}
