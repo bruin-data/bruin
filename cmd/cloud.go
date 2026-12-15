@@ -8494,12 +8494,12 @@ func cloudBackfillMark() *cli.Command {
 }
 
 func cloudBackfillSkip() *cli.Command {
-	return cloudBackfillOperation("skip-assets", "Skip assets in a backfill", []cli.Flag{&cli.StringSliceFlag{Name: cloudAssetFlag, Required: true, Usage: "asset names"}, &cli.BoolFlag{Name: "downstream", Usage: "also mark all downstream assets successful without executing them"}}, (*bruincloud.APIClient).SkipBackfillAssets)
+	return cloudBackfillOperation("skip-assets", "Skip assets in a backfill", []cli.Flag{&cli.StringSliceFlag{Name: cloudAssetFlag, Required: true, Usage: "asset names"}}, (*bruincloud.APIClient).SkipBackfillAssets)
 }
 
 func cloudBackfillOperation(name, usage string, flags []cli.Flag, call func(*bruincloud.APIClient, context.Context, string, map[string]any) (json.RawMessage, error)) *cli.Command {
 	flags = append(flags, &cli.StringFlag{Name: "id", Required: true, Usage: "backfill ID"})
-	return cloudOperation(name, usage, flags, map[string]string{"id": "id", "status": "status", "assets": cloudAssetFlag, "downstream": "downstream"}, true, func(client *bruincloud.APIClient, ctx context.Context, input map[string]any) (json.RawMessage, error) {
+	return cloudOperation(name, usage, flags, map[string]string{"id": "id", "status": "status", "assets": cloudAssetFlag}, true, func(client *bruincloud.APIClient, ctx context.Context, input map[string]any) (json.RawMessage, error) {
 		id := input["id"].(string)
 		delete(input, "id")
 		return call(client, ctx, id, input)
