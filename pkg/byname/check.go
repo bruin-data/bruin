@@ -14,10 +14,10 @@ import (
 // query returns the asset's query as the run executes it; it is called only when the check runs.
 func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a *pipeline.Asset, query func(context.Context) (string, error)) error {
 	c := CacheFromContext(ctx)
-	dialect, err := sqlparser.AssetTypeToDialect(a.Type)
-	if c == nil || err != nil || !Switching(ctx, a) {
+	if c == nil || !isSQL(a) || !Switching(ctx, a) {
 		return nil
 	}
+	dialect, _ := sqlparser.AssetTypeToDialect(a.Type)
 	fail := func(err error) error {
 		if a.SchemaEvolution.IsEnabled() {
 			return fmt.Errorf("cannot insert into '%s' by column name: %w", a.Name, err)
