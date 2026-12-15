@@ -452,4 +452,4 @@ custom_checks:
 | `description` | str | `""` | A human-readable description of what the check validates. |
 | `query` | str | - | The SQL query to execute. |
 | `value` | int | `0` | The expected integer value the query should return to pass. |
-| `blocking` | bool | `false` | Whether a failure of this check should block downstream assets. |
+| `blocking` | bool | `true` | Whether a failure of this check should block downstream assets. |
