@@ -3995,9 +3995,9 @@ func (b *Builder) SetupDefaultsFromPipeline(ctx context.Context, asset *Asset, f
 		asset.RefreshRestricted = cloneBoolPtr(defaults.RefreshRestricted)
 	}
 	asset.Notifications = mergeNotificationDefaults(asset.Notifications, defaults.Notifications)
-	if asset.SchemaEvolution == nil && defaults.SchemaEvolution != nil {
-		se := *defaults.SchemaEvolution
-		asset.SchemaEvolution = &se
+	if defaults.SchemaEvolution != nil && (asset.SchemaEvolution == nil || asset.SchemaEvolution.Enabled == nil) {
+		// an asset's own enabled wins; each asset gets its own copy of the default's value
+		asset.SchemaEvolution = &SchemaEvolution{Enabled: cloneBoolPtr(defaults.SchemaEvolution.Enabled)}
 	}
 
 	return asset, nil

@@ -68,10 +68,17 @@ func TestPipelineSchemaEvolutionDefault(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, own.SchemaEvolution.IsEnabled(), "the asset's own setting wins")
 
-	inherited.SchemaEvolution.Enabled = &off
-	again, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{Name: "c"}, &p)
+	other, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{Name: "c"}, &p)
 	require.NoError(t, err)
-	assert.True(t, again.SchemaEvolution.IsEnabled(), "each asset gets its own copy of the default")
+	*inherited.SchemaEvolution.Enabled = false
+	assert.True(t, other.SchemaEvolution.IsEnabled(), "changing one asset's value leaves the others")
+	again, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{Name: "e"}, &p)
+	require.NoError(t, err)
+	assert.True(t, again.SchemaEvolution.IsEnabled(), "and leaves the pipeline default")
+
+	empty, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{Name: "f", SchemaEvolution: &pipeline.SchemaEvolution{}}, &p)
+	require.NoError(t, err)
+	assert.True(t, empty.SchemaEvolution.IsEnabled(), "an empty schema_evolution inherits the default")
 
 	var none pipeline.Pipeline
 	require.NoError(t, yaml.Unmarshal([]byte("name: p\n"), &none))
