@@ -202,6 +202,8 @@ func TestUpstreamsColumnsReadTable(t *testing.T) {
 		{name: "table not in the database", query: "SELECT * FROM raw.missing", wantErr: "table 'raw.missing' not found in the database"},
 		{name: "a missing table the star doesn't need", query: "SELECT e.* FROM raw.events e JOIN raw.missing m ON e.id = m.id", want: []string{"id", "kind", "payload"}},
 		{name: "SQL upstream whose * reads a database table", query: "SELECT * FROM ds.over_events", want: []string{"id", "kind"}},
+		{name: "column list over a database table", query: "SELECT * FROM raw.events t(a)", want: []string{"a", "kind", "payload"}, wantReads: []string{"raw.events"}},
+		{name: "column list over a table not in the database fails", query: "WITH c(a) AS (SELECT * FROM raw.missing) SELECT * FROM c", wantErr: "table 'raw.missing' not found in the database"},
 		{name: "database error", query: "SELECT * FROM raw.broken", wantErr: "reading the columns of table 'raw.broken': connection refused"},
 		{name: "same name twice after reading", query: "SELECT *, id FROM raw.events", wantErr: `"id" appears twice`},
 		{name: "unnamed upstream still fails", query: "SELECT * FROM ds.unnamed", wantErr: "upstream asset 'ds.unnamed'"},
