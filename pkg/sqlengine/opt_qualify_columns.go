@@ -372,9 +372,13 @@ func qcExpandUsing(scope *Scope, resolver *Resolver) (*usingColumnTables, []stri
 		for _, identifierExpr := range using {
 			identifier := identifierExpr.Name()
 			table, _ := columns.Get(identifier)
-			// With one unknown source it must hold the column; with several it's ambiguous and stays an error
-			if table == "" && len(unknownSources) == 1 && columns.Len() > 0 && !columns.Has("*") {
-				table = unknownSources[0]
+			if table == "" && columns.Len() > 0 && !columns.Has("*") {
+				// A key merged by an earlier USING exists; otherwise only a single unknown source can hold it
+				if merged, ok := columnTables.Get(identifier); ok && merged.Len() > 0 {
+					table = merged.Keys()[0]
+				} else if len(unknownSources) == 1 {
+					table = unknownSources[0]
+				}
 			}
 
 			if table == "" || !containsStr(joinColumns, identifier) {
