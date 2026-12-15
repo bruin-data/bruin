@@ -150,6 +150,7 @@ echo '{"type":"text","part":{"text":"{\"issues\":[]}"}}'
 echo '{"type":"step_finish","part":{"reason":"stop"}}'`},
 	} {
 		t.Run(tc.provider, func(t *testing.T) {
+			t.Parallel()
 			script := `#!/bin/sh
 set -eu
 test "$HOME" = "$PATH"
