@@ -25,6 +25,11 @@ var types = map[pipeline.AssetType]bool{
 	pipeline.AssetTypeBigqueryQuery: true,
 }
 
+// Switches reports whether assets of this type insert by column name when the flag is on.
+func Switches(t pipeline.AssetType) bool {
+	return types[t]
+}
+
 // Switching reports whether the run reads the asset's table: it inserts by position and it is not a
 // full refresh (the table is recreated from the query then). In a dev run the asset's name is already prefixed.
 func Switching(ctx context.Context, a *pipeline.Asset) bool {

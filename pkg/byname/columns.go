@@ -278,3 +278,18 @@ func duplicateName(names []string) error {
 func expandsStar(e *sqlengine.Expr) bool {
 	return !e.IsA(sqlengine.KSubquery) && e.IsStar()
 }
+
+// NameProblem is why the query's own columns can't be inserted by name (a column without a name, a name
+// twice), or nil. A `*` and anything that isn't one SELECT are left to the run's check.
+func NameProblem(query, dialect string) error {
+	names, err := QueryColumns(query, dialect)
+	var nn *NoNamesError
+	if errors.As(err, &nn) && (nn.Star || nn.Err != nil || strings.HasPrefix(nn.Reason, "parser panic") ||
+		nn.Reason == "more than one statement" || nn.Reason == "not a SELECT") {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return duplicateName(names)
+}

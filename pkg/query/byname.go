@@ -15,7 +15,7 @@ type Modifier interface {
 
 // CheckByName is the by-name check (4d) on the query as the run executes it, with a dev run's table names.
 // It returns the names to insert by, or nil to insert by position.
-func CheckByName(ctx context.Context, writer any, extractor QueryExtractor, dev Modifier, p *pipeline.Pipeline, t *pipeline.Asset, connName, rawQuery string) ([]string, error) {
+func CheckByName(ctx context.Context, writer any, extractor AssetCloner, dev Modifier, p *pipeline.Pipeline, t *pipeline.Asset, connName, rawQuery string) ([]string, error) {
 	devNames := func(ctx context.Context, a *pipeline.Asset, q string) (string, error) {
 		if dev == nil {
 			return q, nil

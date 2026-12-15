@@ -55,6 +55,11 @@ func TestCheck(t *testing.T) {
 		{name: "first run: nothing to check", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT count(*) FROM raw.src", missingDest: true, wantNoQuery: true},
 		{name: "full refresh: nothing to check", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT count(*) FROM raw.src", fullRefresh: true, wantNoQuery: true},
 		{name: "create+replace: nothing to check", asset: asset(&on, pipeline.MaterializationStrategyCreateReplace), query: "SELECT count(*) FROM raw.src", wantNoQuery: true},
+		{name: "platform not switching yet: nothing to check", asset: func() *pipeline.Asset {
+			a := asset(&on, pipeline.MaterializationStrategyAppend)
+			a.Type = pipeline.AssetTypeSnowflakeQuery
+			return a
+		}(), query: "SELECT count(*) FROM raw.src", wantNoQuery: true},
 		{name: "merge: nothing to check", asset: asset(&on, pipeline.MaterializationStrategyMerge), query: "SELECT count(*) FROM raw.src", wantNoQuery: true},
 		{name: "flag on, same names: no warning", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT ID, City FROM raw.src", wantNames: []string{"ID", "City"}},
 		{name: "flag on, same names in another order", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT city, id FROM raw.src", wantNames: []string{"city", "id"}},
