@@ -12,7 +12,7 @@ import (
 )
 
 // NeedsTablesError says a `*` reads tables with no SQL in the pipeline (ingestr, Python, external, the asset's
-// own table); their columns come from the database.
+// own table) and there is no ReadTable to read them from the database.
 type NeedsTablesError struct {
 	Tables []string
 }
@@ -27,9 +27,12 @@ type Upstreams struct {
 	Pipeline *pipeline.Pipeline
 	// Render returns the asset's query rendered the way bruin run renders it.
 	Render func(ctx context.Context, a *pipeline.Asset) (string, error)
+	// ReadTable returns a table's columns from the database in table order (4c); empty means it does not exist.
+	ReadTable func(ctx context.Context, table string) ([]string, error)
 }
 
-// Columns returns the names of the query the asset runs: its final SELECT's names, with a `*` expanded from SQL.
+// Columns returns the names of the query the asset runs: its final SELECT's names, with a `*` expanded from SQL,
+// and from the database for the tables it reads that have no SQL in the pipeline.
 func (u Upstreams) Columns(ctx context.Context, self *pipeline.Asset, query, dialect string) ([]string, error) {
 	w := &walk{u: u, memo: map[*pipeline.Asset]result{}, onPath: map[*pipeline.Asset]bool{}}
 	if self != nil {
@@ -59,7 +62,7 @@ func (w *walk) columns(ctx context.Context, query, dialect string) ([]string, er
 
 	var known []sqlparser.TableColumns
 	var missing []string
-	var upstreamErr error
+	var upstreamErr, readErr error
 	tables, _ := sqlparser.QueryTables(query, dialect)
 	for _, table := range tables {
 		if table == "" {
@@ -67,7 +70,19 @@ func (w *walk) columns(ctx context.Context, query, dialect string) ([]string, er
 		}
 		a := w.asset(table)
 		if a == nil || w.onPath[a] || !isSQL(a) {
-			missing = append(missing, table)
+			if w.u.ReadTable == nil {
+				missing = append(missing, table)
+				continue
+			}
+			cols, err := w.u.ReadTable(ctx, table)
+			switch {
+			case err != nil && readErr == nil:
+				readErr = fmt.Errorf("reading the columns of table '%s': %w", table, err)
+			case err == nil && len(cols) == 0 && readErr == nil:
+				readErr = fmt.Errorf("table '%s' not found in the database", table)
+			case err == nil && len(cols) > 0:
+				known = append(known, sqlparser.TableColumns{Name: table, Columns: cols})
+			}
 			continue
 		}
 		cols, err := w.assetColumns(ctx, a)
@@ -92,6 +107,8 @@ func (w *walk) columns(ctx context.Context, query, dialect string) ([]string, er
 		return names, nil
 	case upstreamErr != nil:
 		return nil, upstreamErr
+	case readErr != nil:
+		return nil, readErr
 	case len(missing) > 0:
 		return nil, &NeedsTablesError{Tables: missing}
 	default:

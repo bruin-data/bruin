@@ -159,3 +159,77 @@ func TestUpstreamsColumnsRendersEachUpstreamOnce(t *testing.T) {
 	assert.Equal(t, []string{"id", "city", "city2"}, got)
 	assert.Equal(t, map[string]int{"ds.base": 1, "ds.left": 1, "ds.right": 1}, renders)
 }
+
+func TestUpstreamsColumnsReadTable(t *testing.T) {
+	t.Parallel()
+	self := sqlAsset("ds.target", "SELECT * FROM ds.target")
+	assets := []*pipeline.Asset{
+		self,
+		sqlAsset("ds.orders", "SELECT order_id, amount FROM raw.events"),
+		sqlAsset("ds.over_events", "SELECT * EXCLUDE (payload) FROM raw.events"),
+		sqlAsset("ds.unnamed", "SELECT count(*) FROM raw.events"),
+		sqlAsset("ds.loop_a", "SELECT * FROM ds.loop_b"),
+		sqlAsset("ds.loop_b", "SELECT * FROM ds.loop_a"),
+		{Name: "raw.ingested", Type: pipeline.AssetTypeIngestr},
+		{Name: "raw.py", Type: pipeline.AssetTypePython},
+	}
+	database := map[string][]string{
+		"raw.events":   {"id", "kind", "payload"},
+		"raw.ingested": {"user_id", "Email"},
+		"raw.py":       {"score"},
+		"ds.target":    {"old_a", "old_b"},
+		"ds.loop_a":    {"x"},
+		"ds.loop_b":    {"y"},
+	}
+
+	tests := []struct {
+		name      string
+		query     string
+		want      []string
+		wantErr   string
+		wantReads []string
+	}{
+		{name: "external table", query: "SELECT * FROM raw.events", want: []string{"id", "kind", "payload"}, wantReads: []string{"raw.events"}},
+		{name: "ingestr asset (names in the platform's case)", query: "SELECT * FROM raw.ingested", want: []string{"user_id", "email"}, wantReads: []string{"raw.ingested"}},
+		{name: "python asset", query: "SELECT * FROM raw.py", want: []string{"score"}, wantReads: []string{"raw.py"}},
+		{name: "exclude and replace over a database table", query: "SELECT * EXCLUDE (payload) REPLACE (id + 1 AS id) FROM raw.events", want: []string{"id", "kind"}},
+		{name: "join of a database table and a SQL asset", query: "SELECT o.*, e.* EXCLUDE (id) FROM ds.orders o JOIN raw.events e ON o.order_id = e.id", want: []string{"order_id", "amount", "kind", "payload"}},
+		{name: "database table in a CTE", query: "WITH e AS (SELECT * FROM raw.events) SELECT e.*, 1 AS one FROM e", want: []string{"id", "kind", "payload", "one"}},
+		{name: "the asset's own table", query: "SELECT * FROM ds.target", want: []string{"old_a", "old_b"}},
+		{name: "a loop reads the table where it closes", query: "SELECT * FROM ds.loop_a", want: []string{"x"}},
+		{name: "named columns read nothing", query: "SELECT id, kind FROM raw.events", want: []string{"id", "kind"}, wantReads: []string{}},
+		{name: "SQL asset reads nothing", query: "SELECT order_id FROM ds.orders", want: []string{"order_id"}, wantReads: []string{}},
+		{name: "table not in the database", query: "SELECT * FROM raw.missing", wantErr: "table 'raw.missing' not found in the database"},
+		{name: "a missing table the star doesn't need", query: "SELECT e.* FROM raw.events e JOIN raw.missing m ON e.id = m.id", want: []string{"id", "kind", "payload"}},
+		{name: "SQL upstream whose * reads a database table", query: "SELECT * FROM ds.over_events", want: []string{"id", "kind"}},
+		{name: "database error", query: "SELECT * FROM raw.broken", wantErr: "reading the columns of table 'raw.broken': connection refused"},
+		{name: "same name twice after reading", query: "SELECT *, id FROM raw.events", wantErr: `"id" appears twice`},
+		{name: "unnamed upstream still fails", query: "SELECT * FROM ds.unnamed", wantErr: "upstream asset 'ds.unnamed'"},
+		{name: "unnamed column in a source still fails", query: "SELECT * FROM (SELECT count(*) FROM raw.events) q", wantErr: `a * reads "q"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var reads []string
+			u := upstreams(nil, assets...)
+			u.ReadTable = func(_ context.Context, table string) ([]string, error) {
+				reads = append(reads, table)
+				if table == "raw.broken" {
+					return nil, errors.New("connection refused")
+				}
+				return database[table], nil
+			}
+			got, err := u.Columns(context.Background(), self, tt.query, "duckdb")
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				assert.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+			if tt.wantReads != nil {
+				assert.ElementsMatch(t, tt.wantReads, reads)
+			}
+		})
+	}
+}
