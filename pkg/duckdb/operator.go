@@ -83,7 +83,15 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		return err
 	}
 	rawQuery := q.String()
-	materialized, err := o.materializer.Render(t, rawQuery)
+	connName, err := p.GetConnectionNameForAsset(t)
+	if err != nil {
+		return err
+	}
+	insertNames, err := o.checkByName(ctx, writer, p, t, connName, rawQuery)
+	if err != nil {
+		return err
+	}
+	materialized, err := o.materializer.Render(t.WithInsertColumns(insertNames), rawQuery)
 	if err != nil {
 		return err
 	}
@@ -103,10 +111,6 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	}
 
 	materializedQueries := []string{q.Query}
-	connName, err := p.GetConnectionNameForAsset(t)
-	if err != nil {
-		return err
-	}
 
 	rawConn := o.connection.GetConnection(connName)
 	if rawConn == nil {
@@ -131,10 +135,6 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	}
 
 	defer conn.Close()
-
-	if err := o.checkByName(ctx, writer, p, t, connName, rawQuery); err != nil {
-		return err
-	}
 
 	var lastQuery *query.Query
 	for _, queryString := range materializedQueries {
@@ -175,7 +175,8 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 }
 
 // checkByName is the by-name check (4d) on the query as the run executes it, with a dev run's table names.
-func (o BasicOperator) checkByName(ctx context.Context, writer any, p *pipeline.Pipeline, t *pipeline.Asset, connName, rawQuery string) error {
+// It returns the names to insert by, or nil to insert by position.
+func (o BasicOperator) checkByName(ctx context.Context, writer any, p *pipeline.Pipeline, t *pipeline.Asset, connName, rawQuery string) ([]string, error) {
 	devNames := func(ctx context.Context, a *pipeline.Asset, q string) (string, error) {
 		if o.devEnv == nil {
 			return q, nil
