@@ -183,19 +183,20 @@ In the future we will create dedicated schemas for custom rules with standards a
 
 Use a prompt when the rule requires judgment. For example, an expression can check that an asset has a description, while an agent can check whether that description agrees with the SQL. Prefer expressions for exact checks: agent results can vary and each review can incur a cost.
 
-Add a connection to the environment you validate in `.bruin.yml`. Supply the API key through your CI secret store:
+Install the agent CLI on your `PATH` and sign in. For local reviews, omit `api_key` in `.bruin.yml` to use the CLI's saved login. For example, if you're signed in to Claude Code with a subscription, this connection uses that plan:
 
 ```yaml
 default_environment: default
 environments:
   default:
     connections:
-      openai:
+      anthropic:
         - name: policy-reviewer
-          api_key: ${OPENAI_API_KEY}
 ```
 
-Install the matching CLI on the runner's `PATH`. Bruin selects it by connection type and uses the connection's API key rather than a local login.
+The same setup works for Codex and OpenCode Zen. Run `claude auth login`, `codex login` or `opencode auth login` if needed. Bruin runs the CLI locally, but the CLI still sends review data to the provider. Usage counts against the account the CLI uses.
+
+For CI, set `api_key` on the connection through your secret store, for example `api_key: ${ANTHROPIC_API_KEY}`. A configured key takes precedence over the local login. Bruin does not forward API keys from your shell unless you reference them in the connection. If the key is empty, Bruin uses local authentication even on CI runners.
 
 | Connection type | CLI | `model` on the rule |
 | --- | --- | --- |

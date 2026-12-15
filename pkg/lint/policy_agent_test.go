@@ -20,6 +20,9 @@ type agentConnections map[string]string
 func (c agentConnections) GetConnectionType(name string) string { return c[name] }
 
 func (c agentConnections) GetConnectionDetails(name string) any {
+	if name == "local" {
+		return config.APIKeyConnection{}
+	}
 	return config.APIKeyConnection{APIKey: "test-" + name}
 }
 
@@ -121,6 +124,51 @@ secrets:
 	skipped, err := linter.LintPipeline(ctx, p)
 	require.NoError(t, err)
 	require.Empty(t, skipped.Issues)
+}
+
+func TestAgentLocalLogin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses shell CLI fixtures")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	t.Setenv("HOME", dir)
+	for _, key := range []string{"ANTHROPIC_API_KEY", "CODEX_API_KEY", "OPENAI_API_KEY", "OPENCODE_API_KEY", "UNRELATED_SECRET"} {
+		t.Setenv(key, "ambient")
+	}
+	for _, tc := range []struct{ provider, binary, model, script string }{
+		{"anthropic", "claude", "", `
+case "$*" in *--bare*) exit 1;; *--safe-mode*--restricted*--no-session-persistence*) ;; *) exit 1;; esac
+echo '{"structured_output":{"issues":[]}}'`},
+		{"openai", "codex", "", `
+case "$*" in *--ignore-user-config*--ignore-rules*) ;; *) exit 1;; esac
+echo '{"issues":[]}'`},
+		{"opencode", "opencode", "opencode/example", `
+test "$*" = 'run --pure --format json --model opencode/example'
+test "$OPENCODE_CONFIG_CONTENT" = '{"permission":"deny"}'
+echo '{"type":"text","part":{"text":"{\"issues\":[]}"}}'
+echo '{"type":"step_finish","part":{"reason":"stop"}}'`},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			script := `#!/bin/sh
+set -eu
+test "$HOME" = "$PATH"
+test "$PWD" != "$HOME"
+test -z "${ANTHROPIC_API_KEY+x}${CODEX_API_KEY+x}${OPENAI_API_KEY+x}${OPENCODE_API_KEY+x}${UNRELATED_SECRET+x}"
+` + tc.script
+			require.NoError(t, os.WriteFile(filepath.Join(dir, tc.binary), []byte(script), 0o700))
+			spec := lint.PolicySpecification{
+				Definitions: []*lint.RuleDefinition{{Name: "check", Description: "Check", Prompt: "Review", Connection: "local", Model: tc.model}},
+				RuleSets:    []lint.RuleSet{{Name: "ci", Rules: []string{"check"}}},
+			}
+			rules, err := spec.Rules(nil)
+			require.NoError(t, err)
+			ctx := lint.WithAgentPolicies(t.Context(), agentConnections{"local": tc.provider})
+			issues, err := rules[0].ValidateAsset(ctx, &pipeline.Pipeline{}, &pipeline.Asset{Name: "orders"})
+			require.NoError(t, err)
+			require.Empty(t, issues)
+		})
+	}
 }
 
 func TestAgentRuleResponses(t *testing.T) {

@@ -98,15 +98,15 @@ func (def *RuleDefinition) review(ctx context.Context, connections config.Connec
 		return nil, errors.New("expected an anthropic, openai or opencode connection")
 	}
 	credential, ok := connections.GetConnectionDetails(def.Connection).(interface{ GetAPIKey() string })
-	if !ok || strings.TrimSpace(credential.GetAPIKey()) == "" {
-		return nil, errors.New("connection requires an API key")
+	if !ok {
+		return nil, errors.New("invalid agent connection")
 	}
 	input, err := agentInput(p, asset)
 	if err != nil {
 		return nil, fmt.Errorf("encoding agent input: %w", err)
 	}
 	prompt := fmt.Sprintf(reviewPrompt, def.RuleTarget, def.Prompt, input)
-	return runPolicyAgent(ctx, provider, def.Model, credential.GetAPIKey(), prompt)
+	return runPolicyAgent(ctx, provider, def.Model, strings.TrimSpace(credential.GetAPIKey()), prompt)
 }
 
 func runPolicyAgent(ctx context.Context, provider, model, apiKey, prompt string) ([]string, error) {
@@ -116,17 +116,35 @@ func runPolicyAgent(ctx context.Context, provider, model, apiKey, prompt string)
 	}
 	defer os.RemoveAll(dir)
 
-	// Keep project plugins, user sessions and unrelated CI secrets out of the CLI.
-	env := []string{"HOME=" + dir, "PATH=" + os.Getenv("PATH"), "CI=true"}
-	var binary string
+	// Let the CLI find its own login without inheriting ambient API keys.
+	home := dir
+	env := []string{"PATH=" + os.Getenv("PATH")}
+	if apiKey == "" {
+		home, err = os.UserHomeDir()
+		if err != nil {
+			return nil, err
+		}
+		for _, key := range []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_DATA_HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"} {
+			if value := os.Getenv(key); value != "" {
+				env = append(env, key+"="+value)
+			}
+		}
+	}
+	env = append(env, "HOME="+home)
+	var binary, keyEnv string
 	var args []string
 	switch provider {
 	case "anthropic":
-		binary = "claude"
-		args = []string{"-p", "--bare", "--tools", "", "--strict-mcp-config", "--output-format", "json", "--json-schema", agentSchema}
-		env = append(env, "ANTHROPIC_API_KEY="+apiKey)
+		binary, keyEnv = "claude", "ANTHROPIC_API_KEY"
+		args = []string{"-p", "--tools", "", "--strict-mcp-config", "--output-format", "json", "--json-schema", agentSchema}
+		if apiKey == "" {
+			// --bare disables subscription login as well as customizations.
+			args = append(args, "--safe-mode", "--restricted", "--no-session-persistence")
+		} else {
+			args = append(args, "--bare")
+		}
 	case "openai":
-		binary = "codex"
+		binary, keyEnv = "codex", "CODEX_API_KEY"
 		schema := filepath.Join(dir, "schema.json")
 		if err := os.WriteFile(schema, []byte(agentSchema), 0o600); err != nil {
 			return nil, err
@@ -135,14 +153,19 @@ func runPolicyAgent(ctx context.Context, provider, model, apiKey, prompt string)
 			"exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "--output-schema", schema,
 			"--disable", "shell_tool", "--disable", "view_image", "--disable", "multi_agent", "-c", `web_search="disabled"`,
 		}
-		env = append(env, "CODEX_API_KEY="+apiKey)
+		if apiKey == "" {
+			args = append(args, "--ignore-user-config", "--ignore-rules")
+		}
 	case "opencode":
 		if !strings.HasPrefix(model, "opencode/") || model == "opencode/" {
 			return nil, errors.New("OpenCode requires model: opencode/<model>")
 		}
-		binary = "opencode"
+		binary, keyEnv = "opencode", "OPENCODE_API_KEY"
 		args = []string{"run", "--pure", "--format", "json"}
-		env = append(env, "OPENCODE_API_KEY="+apiKey, `OPENCODE_CONFIG_CONTENT={"permission":"deny"}`)
+		env = append(env, `OPENCODE_CONFIG_CONTENT={"permission":"deny"}`, "XDG_CONFIG_HOME="+dir)
+	}
+	if apiKey != "" {
+		env = append(env, keyEnv+"="+apiKey, "CI=true")
 	}
 	if model != "" {
 		args = append(args, "--model", model)
@@ -158,6 +181,9 @@ func runPolicyAgent(ctx context.Context, provider, model, apiKey, prompt string)
 		return nil, ctx.Err()
 	}
 	if err != nil {
+		if apiKey == "" {
+			return nil, fmt.Errorf("running %s with local authentication (check your CLI installation and login or set api_key): %w", binary, err)
+		}
 		return nil, fmt.Errorf("running %s: %w", binary, err)
 	}
 	return agentFindings(provider, output)
