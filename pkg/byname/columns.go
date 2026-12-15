@@ -88,14 +88,23 @@ func starSources(scope *sqlengine.Scope, underList bool, listed *[]string) error
 		if sel.IsA(sqlengine.KColumn) {
 			table = sel.Text("table")
 		}
-		for _, name := range scope.SelectedSources().Keys() {
-			src, _ := scope.SelectedSources().Get(name)
+		from := scope
+		if table != "" && sourceName(scope, table) == "" {
+			// t.* over a source of an enclosing query, as in LATERAL (SELECT t.*): the nearest one that selects it
+			for from = scope.Parent; from != nil && sourceName(from, table) == ""; from = from.Parent {
+			}
+			if from == nil {
+				continue // not a source, e.g. a STRUCT column (s.*): left to the expansion
+			}
+		}
+		for _, name := range from.SelectedSources().Keys() {
+			src, _ := from.SelectedSources().Get(name)
 			if table != "" && !strings.EqualFold(table, name) {
 				continue
 			}
 			if !src.Source.IsScope() {
 				t := src.Source.Table
-				if t != nil && len(t.AliasColumnNames()) > 0 && len(scope.SelectedSources().Keys()) > 1 {
+				if t != nil && len(t.AliasColumnNames()) > 0 && len(from.SelectedSources().Keys()) > 1 {
 					// qualify isolates each joined table in a subquery and drops its column list
 					return &NoNamesError{Reason: fmt.Sprintf("a * reads %q, a joined table with a column list (rename the columns in a subquery)", name)}
 				}
@@ -110,6 +119,16 @@ func starSources(scope *sqlengine.Scope, underList bool, listed *[]string) error
 		}
 	}
 	return nil
+}
+
+// sourceName is the name under which scope selects the source table, ignoring case, or "".
+func sourceName(scope *sqlengine.Scope, table string) string {
+	for _, name := range scope.SelectedSources().Keys() {
+		if strings.EqualFold(name, table) {
+			return name
+		}
+	}
+	return ""
 }
 
 // starSource checks one CTE, subquery, VALUES or UNNEST that a `*` (or name.* when qualified) reads.
