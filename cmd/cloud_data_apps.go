@@ -487,7 +487,8 @@ func cloudDataAppsPush() *cli.Command {
 		Description: "Point at the folder pull wrote (--dir), or at the files directly (--html, --queries, --http).\n" +
 			"Only the files you give are saved; the others stay as they are in Bruin Cloud.\n" +
 			"After a pull, the push fails if someone saved the app since; pull again, re-apply\n" +
-			"your change and push, or pass --force to overwrite their change.",
+			"your change and push, or pass --force to overwrite their change.\n" +
+			"A push is published; pass --draft to save it as a draft and publish it from Bruin Cloud.",
 		Flags: []cli.Flag{
 			apiKeyFlag(),
 			outputFlag(),
@@ -498,6 +499,7 @@ func cloudDataAppsPush() *cli.Command {
 			&cli.StringFlag{Name: "http", Usage: "the HTTP requests manifest (a JSON array)"},
 			&cli.StringFlag{Name: "expected-version", Usage: "fail if the app is no longer at this version (defaults to the version pull recorded in --dir)"},
 			&cli.BoolFlag{Name: "force", Usage: "save even if the app changed since your pull"},
+			&cli.BoolFlag{Name: "draft", Usage: "save as a draft instead of publishing"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			defer RecoverFromPanic()
@@ -544,7 +546,7 @@ func cloudDataAppsPush() *cli.Command {
 				}
 			}
 
-			var input bruincloud.DataAppSaveInput
+			input := bruincloud.DataAppSaveInput{Draft: c.Bool("draft")}
 			if htmlPath != "" {
 				data, err := os.ReadFile(htmlPath)
 				if err != nil {
@@ -605,7 +607,11 @@ func cloudDataAppsPush() *cli.Command {
 				return nil
 			}
 
-			successPrinter.Printf("Pushed data app %d (version %s)\n", id, result.Version)
+			if result.HasDraft {
+				successPrinter.Printf("Saved data app %d as a draft (version %s); publish it from Bruin Cloud\n", id, result.Version)
+			} else {
+				successPrinter.Printf("Pushed data app %d (version %s)\n", id, result.Version)
+			}
 			for _, w := range result.Warnings {
 				warningPrinter.Printf("warning: %s\n", w)
 			}
