@@ -484,6 +484,9 @@ func QueryTables(query, dialect string) ([]string, error) {
 	return queryTables(query, dialect)
 }
 
+// TableName is the name QueryTables gives a table reference.
+func TableName(table *sqlengine.Expr) string { return getTableName(table) }
+
 // queryTables preserves typed errors for the in-process caller before command serialization.
 func queryTables(query, dialect string) ([]string, error) {
 	d, err := getDialect(dialect)

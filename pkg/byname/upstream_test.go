@@ -94,6 +94,19 @@ func TestUpstreamsColumns(t *testing.T) {
 		{name: "star inside a lateral", query: "SELECT l.* FROM ds.orders o CROSS JOIN LATERAL (SELECT o.*) l", want: []string{"order_id", "amount"}},
 		{name: "star inside a lateral over another asset", query: "SELECT l.* FROM ds.orders o, LATERAL (SELECT * FROM ds.chain x WHERE x.order_id = o.order_id) l", want: []string{"order_id", "amount"}},
 		{name: "table function: no table to read", query: "SELECT * FROM range(3)", wantErr: "cannot be expanded"},
+		{name: "column list over a known asset", query: "SELECT * FROM ds.orders t(a)", want: []string{"a", "amount"}},
+		{name: "cte column list over a known asset", query: "WITH c(a, b) AS (SELECT * FROM ds.orders) SELECT * FROM c", want: []string{"a", "b"}},
+		{name: "column list covering a star and a named column", query: "SELECT * FROM (SELECT *, 1 AS one FROM ds.orders) q(a, b, c)", want: []string{"a", "b", "c"}},
+		{name: "column list over an unnamed upstream fails", query: "SELECT * FROM ds.unnamed t(a)", wantErr: "upstream asset 'ds.unnamed'"},
+		{name: "cte column list over an unnamed upstream fails", query: "WITH c(a, b, x) AS (SELECT * FROM ds.unnamed) SELECT * FROM c", wantErr: "upstream asset 'ds.unnamed'"},
+		{name: "column list two levels over an unnamed upstream fails", query: "SELECT * FROM (SELECT * FROM (SELECT * FROM ds.unnamed) i) q(a)", wantErr: "upstream asset 'ds.unnamed'"},
+		{name: "column list over a table with no SQL: 4c", query: "SELECT * FROM raw.events t(a)", wantTables: []string{"raw.events"}},
+		{name: "column list over a table function fails", query: "WITH c(k1, k2) AS (SELECT * FROM range(3)) SELECT * FROM c", wantErr: "reads a table function"},
+		{name: "column list over UNNEST from above fails", query: "WITH c(k1, k2) AS (SELECT * FROM unnest([1, 2])) SELECT * FROM c", wantErr: "column list over a * that reads UNNEST"},
+		{name: "column list over a star and an unnamed column fails", query: "SELECT * FROM (SELECT *, count(*) OVER () FROM ds.orders) q(a, b)", wantErr: "a column list over a * and a column without a name"},
+		{name: "joined table with a column list fails", query: "SELECT t.* FROM ds.orders t(a) JOIN ds.chain c ON t.a = c.order_id", wantErr: "a joined table with a column list"},
+		{name: "column list on a table the star doesn't read", query: "SELECT o.* FROM ds.orders o JOIN ds.chain c(x) ON o.order_id = c.x", want: []string{"order_id", "amount"}},
+		{name: "unreadable upstream next to a column-listed known one", query: "SELECT t.* FROM (SELECT * FROM ds.orders) t(a) JOIN ds.unnamed u ON t.a = u.order_id", want: []string{"a", "amount"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

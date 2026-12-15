@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
@@ -80,6 +81,9 @@ func (w *walk) columns(ctx context.Context, query, dialect string) ([]string, er
 	}
 
 	names, err = sqlparser.ExpandColumnNames(query, dialect, known)
+	if err == nil {
+		err = unknownUnderList(nn.listed, known)
+	}
 	switch {
 	case err == nil:
 		if err := duplicateName(names); err != nil {
@@ -93,6 +97,20 @@ func (w *walk) columns(ctx context.Context, query, dialect string) ([]string, er
 	default:
 		return nil, &NoNamesError{Reason: "a * that cannot be expanded", Err: err}
 	}
+}
+
+// unknownUnderList fails when a column list sits over a `*` whose table's columns are unknown: qualify then
+// names the result from the list alone, without the table's other columns.
+func unknownUnderList(listed []string, known []sqlparser.TableColumns) error {
+	for _, t := range listed {
+		switch {
+		case t == "":
+			return errors.New("a column list over a * that reads a table function, whose columns are unknown")
+		case !slices.ContainsFunc(known, func(k sqlparser.TableColumns) bool { return k.Name == t }):
+			return fmt.Errorf("a column list over a * that reads '%s', whose columns are unknown", t)
+		}
+	}
+	return nil
 }
 
 // assetColumns is 4a / 4b on an upstream asset's own query, once per asset.
