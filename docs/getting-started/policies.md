@@ -35,7 +35,7 @@ bruin validate /path/to/pipelines
 ```
 
 > [!tip]
-> `bruin run` normally runs lint before pipeline execution. So you can rest assured that any non-compliant resources will get stopped in it's tracks.
+> `bruin run` normally runs fast lint checks before pipeline execution. Run `bruin validate` first to enforce [agent rules](#agent-rules) too.
 
 ## Rulesets
 
@@ -103,7 +103,7 @@ Each rule must include:
 
 - **name**: A unique name for the rule.
 - **description**: A human-readable description of the rule.
-- **criteria**: An [expr](https://expr-lang.org/) boolean expression. If the expression evalutes to `true` then the resource passes validation.
+- Either **criteria**, an [expr](https://expr-lang.org/) boolean expression that must evaluate to `true`, or **prompt** and **connection** for an [agent rule](#agent-rules).
 
 ### Example
 
@@ -178,6 +178,68 @@ The variables exposed here are direct Go structs, therefore it is recommended to
 
 In the future we will create dedicated schemas for custom rules with standards around them.
 :::
+
+### Agent rules
+
+Use a prompt when the rule requires judgment. For example, an expression can check that an asset has a description, while an agent can check whether that description agrees with the SQL. Prefer expressions for exact checks: agent results can vary and each review can incur a cost.
+
+Add a connection to the environment you validate in `.bruin.yml`. Supply the API key through your CI secret store:
+
+```yaml
+default_environment: default
+environments:
+  default:
+    connections:
+      openai:
+        - name: policy-reviewer
+          api_key: ${OPENAI_API_KEY}
+```
+
+Install the matching CLI on the runner's `PATH`. Bruin selects it by connection type and uses the connection's API key rather than a local login.
+
+| Connection type | CLI | `model` on the rule |
+| --- | --- | --- |
+| `openai` | Codex (`codex`) | Optional, defaults to the CLI's model |
+| `anthropic` | Claude Code (`claude`) | Optional, defaults to the CLI's model |
+| `opencode` | OpenCode (`opencode`) | Required, use `opencode/<model>` for OpenCode Zen |
+
+In `policy.yml`, use the same selectors as for other rules:
+
+```yaml
+custom_rules:
+  - name: describe-grain
+    description: The description must explain what one row represents.
+    connection: policy-reviewer
+    prompt: |
+      Compare the description with the SQL grouping keys. Report any missing
+      or contradictory keys, including the time period for time-based groups.
+  - name: consistent-units
+    target: pipeline
+    description: Revenue columns must use consistent units.
+    connection: policy-reviewer
+    prompt: Compare revenue calculations across assets. Flag any mix of cents and dollars under the same column name.
+
+rulesets:
+  - name: sales
+    selector:
+      - pipeline: sales
+    rules: [describe-grain, consistent-units]
+```
+
+Bruin calls the agent once per matching rule and target. An asset review includes pipeline metadata and just that asset. A pipeline review includes **all assets in the matched pipeline**, even when you use asset selectors or `--exclude-tag`. Validating a single asset skips pipeline rules.
+
+Bruin wraps your prompt with examples and asks the agent to report all proven violations in one response, skip suggestions and pass when the evidence is ambiguous. Bruin does not retry findings. Before making a rule block CI, pin a model and run the rule several times on a known violation, a minimal fix and a compliant example. If the fix still fails, narrow the rule or change the model.
+
+The provider receives source code, descriptions, columns, dependencies, checks, materialization and selected metadata. Bruin omits connection configuration, secret mappings, asset parameters and the pipeline variables map. Keep sensitive values out of source and metadata, and only run policies you trust.
+
+Run `bruin validate` in CI. Each string in the agent's `{"issues":["..."]}` response becomes a critical issue with the rule description and the finding as context. An empty array passes. A missing connection or CLI, failed command, two-minute timeout or invalid response fails validation. `bruin validate --fast` and `bruin run` skip agent calls.
+
+By default, critical issues make `bruin validate` exit nonzero. As with other rules, `--output json` reports findings without changing the exit code. To save the report and enforce it in CI:
+
+```sh
+bruin validate --output json > validation.json &&
+  jq -e 'all(.[].issues[][]; .severity != "critical")' validation.json
+```
 
 ## Built-in Rules
 

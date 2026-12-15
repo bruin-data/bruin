@@ -96,7 +96,7 @@ func Lint(isDebug *bool) *cli.Command {
 			},
 			&cli.BoolFlag{
 				Name:  "fast",
-				Usage: "run fast checks including local SQL validation, skipping warehouse dry runs",
+				Usage: "run fast checks including local SQL validation, skipping warehouse dry runs and agent policies",
 			},
 			&cli.StringSliceFlag{
 				Name:  "exclude-paths",
@@ -222,6 +222,7 @@ func Lint(isDebug *bool) *cli.Command {
 				rules = lint.FilterRulesBySpeed(rules, true)
 				logger.Debugf("filtered to %d fast rules", len(rules))
 			} else {
+				lintCtx = lint.WithAgentPolicies(lintCtx, connectionManager)
 				logger.Debugf("successfully loaded %d rules", len(rules))
 			}
 
