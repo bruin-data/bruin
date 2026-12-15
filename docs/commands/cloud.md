@@ -1413,6 +1413,8 @@ bruin cloud data-apps push --data-app-id 42 --html report.html --queries queries
 
 After a `pull`, the push sends the version it was based on: if someone saved the app since, it fails instead of overwriting their change. Pull again, re-apply your change and push — or pass `--force` to overwrite.
 
+A push is published. Pass `--draft` to save it as a draft instead and publish it from Bruin Cloud.
+
 #### `update`
 
 Rename an app or set its agent. Changing the agent is limited to the app's creator and team admins, and an agent can be changed but not removed.

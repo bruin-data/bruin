@@ -702,6 +702,7 @@ type DataAppSaveInput struct {
 	Queries         json.RawMessage `json:"queries,omitempty"`
 	HTTPRequests    json.RawMessage `json:"http_requests,omitempty"`
 	ExpectedVersion string          `json:"expected_version,omitempty"`
+	Draft           bool            `json:"draft,omitempty"`
 }
 
 // DataAppSaveResult is the response to a push.
@@ -710,6 +711,7 @@ type DataAppSaveResult struct {
 	Title     *string          `json:"title"`
 	UpdatedAt *string          `json:"updated_at"`
 	Version   string           `json:"version"`
+	HasDraft  bool             `json:"has_draft"`
 	Warnings  []string         `json:"warnings,omitempty"`
 	Guide     *DataAppGuideRef `json:"guide,omitempty"`
 }
