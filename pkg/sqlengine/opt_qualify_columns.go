@@ -224,9 +224,15 @@ type usingColumnTables = omap[*omap[struct{}]]
 // those of earlier joins; empty when they keep their position).
 func qcExpandUsing(scope *Scope, resolver *Resolver) (*usingColumnTables, []string) {
 	columns := newOMap[string]()
+	// The nearest left source whose columns are unknown; it may hold any USING column
+	unknownSource := ""
 
 	updateSourceColumns := func(sourceName string) {
-		for _, columnName := range resolver.GetSourceColumns(sourceName, false) {
+		sourceColumns := resolver.GetSourceColumns(sourceName, false)
+		if len(sourceColumns) == 0 {
+			unknownSource = sourceName
+		}
+		for _, columnName := range sourceColumns {
 			if !columns.Has(columnName) {
 				columns.Set(columnName, sourceName)
 			}
@@ -362,6 +368,9 @@ func qcExpandUsing(scope *Scope, resolver *Resolver) (*usingColumnTables, []stri
 		for _, identifierExpr := range using {
 			identifier := identifierExpr.Name()
 			table, _ := columns.Get(identifier)
+			if table == "" && unknownSource != "" && columns.Len() > 0 && !columns.Has("*") {
+				table = unknownSource
+			}
 
 			if table == "" || !containsStr(joinColumns, identifier) {
 				if (columns.Len() > 0 && !columns.Has("*")) && len(joinColumns) > 0 {

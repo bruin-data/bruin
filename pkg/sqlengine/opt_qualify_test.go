@@ -89,6 +89,7 @@ func TestQualifyCases(t *testing.T) {
 	cases := []qualifyTestCase{
 		{dialect: "", sql: "SELECT a FROM t", schema: s1, want: "SELECT \"t\".\"a\" AS \"a\" FROM \"t\" AS \"t\""},
 		{dialect: "", sql: "SELECT * FROM t JOIN u USING (a)", schema: s1, want: "SELECT COALESCE(\"t\".\"a\", \"u\".\"a\") AS \"a\", \"t\".\"b\" AS \"b\", \"u\".\"c\" AS \"c\" FROM \"t\" AS \"t\" JOIN \"u\" AS \"u\" ON \"t\".\"a\" = \"u\".\"a\""},
+		{dialect: "", sql: "SELECT c FROM t JOIN unk ON unk.x = t.b JOIN u USING (c)", schema: s1, noValidate: true, want: "SELECT COALESCE(\"unk\".\"c\", \"u\".\"c\") AS \"c\" FROM \"t\" AS \"t\" JOIN \"unk\" AS \"unk\" ON \"unk\".\"x\" = \"t\".\"b\" JOIN \"u\" AS \"u\" ON \"unk\".\"c\" = \"u\".\"c\""},
 		{dialect: "", sql: "SELECT a AS x, x + 1 AS y FROM t WHERE x > 1 GROUP BY 1 ORDER BY 2", schema: s1, want: "SELECT \"t\".\"a\" AS \"x\", \"t\".\"a\" + 1 AS \"y\" FROM \"t\" AS \"t\" WHERE \"t\".\"a\" > 1 GROUP BY \"t\".\"a\" ORDER BY \"y\""},
 		{dialect: "", sql: "WITH c(x) AS (SELECT a FROM t) SELECT * FROM c", schema: s1, want: "WITH \"c\" AS (SELECT \"t\".\"a\" AS \"x\" FROM \"t\" AS \"t\") SELECT \"c\".\"x\" AS \"x\" FROM \"c\" AS \"c\""},
 		{dialect: "", sql: "SELECT s.a FROM (SELECT a FROM t) AS s JOIN u ON s.a = u.a", schema: s1, want: "SELECT \"s\".\"a\" AS \"a\" FROM (SELECT \"t\".\"a\" AS \"a\" FROM \"t\" AS \"t\") AS \"s\" JOIN \"u\" AS \"u\" ON \"s\".\"a\" = \"u\".\"a\""},
