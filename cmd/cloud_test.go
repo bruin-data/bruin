@@ -2308,6 +2308,7 @@ func TestCloudOperationalCommands(t *testing.T) {
 		{"delete backfill", []string{"backfills", "delete", "--id", "group", "--yes"}, "DELETE", "/backfills/group", nil, map[string]any{"confirm": true}},
 		{"mark backfill", []string{"backfills", "mark", "--id", "group", "--status", "failed", "--yes"}, "POST", "/backfills/group/mark", nil, map[string]any{"status": "failed"}},
 		{"skip assets", []string{"backfills", "skip-assets", "--id", "group", "--asset", "orders", "--yes"}, "POST", "/backfills/group/skip-assets", nil, map[string]any{"assets": []any{"orders"}}},
+		{"skip downstream assets", []string{"backfills", "skip-assets", "--id", "group", "--asset", "orders", "--downstream", "--yes"}, "POST", "/backfills/group/skip-assets", nil, map[string]any{"assets": []any{"orders"}, "downstream": true}},
 		{"types", []string{"connections", "types"}, "GET", "/connection-types", nil, nil},
 		{"guide", []string{"dashboards", "guide"}, "GET", "/dashboards/guide", nil, nil},
 		{"models", []string{"semantic-models", "list"}, "GET", "/semantic-models", nil, nil},
