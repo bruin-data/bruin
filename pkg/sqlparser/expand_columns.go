@@ -44,7 +44,8 @@ func ExpandColumnNames(query, dialectName string, tables []TableColumns) (names 
 		cols := sqlengine.NewSchemaMapSize(len(t.Columns))
 		for _, c := range t.Columns {
 			if _, seen := cols.Get(c); !seen {
-				cols.AppendNew(c, "")
+				// only names are known; BigQuery fails to parse an empty type
+				cols.AppendNew(c, "UNKNOWN")
 			}
 		}
 		schema.keys = append(schema.keys, t.Name)

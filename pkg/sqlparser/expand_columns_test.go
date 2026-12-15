@@ -80,6 +80,20 @@ func TestExpandColumnNames(t *testing.T) {
 			wantErr: "could not be expanded",
 		},
 		{
+			name:    "bigquery: a column without a table prefix from a table with unknown columns",
+			query:   "SELECT o.*, city FROM raw.orders o JOIN raw.unknown u ON o.order_id = u.id",
+			dialect: "bigquery",
+			tables:  tables,
+			want:    []string{"order_id", "country", "amount", "city"},
+		},
+		{
+			name:    "bigquery: star over an unknown table",
+			query:   "SELECT * FROM raw.orders o JOIN raw.unknown u ON o.order_id = u.id",
+			dialect: "bigquery",
+			tables:  tables,
+			wantErr: "could not be expanded",
+		},
+		{
 			name:    "not a query",
 			query:   "DELETE FROM raw.orders",
 			dialect: "duckdb",
