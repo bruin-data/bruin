@@ -1793,6 +1793,7 @@ type Asset struct { //nolint:recvcheck
 	RetriesDelay      *int                `json:"retries_delay,omitempty" yaml:"-" mapstructure:"-"`
 	RefreshRestricted *bool               `json:"refresh_restricted,omitempty" yaml:"refresh_restricted,omitempty" mapstructure:"refresh_restricted"`
 	Notifications     *Notifications      `json:"notifications,omitempty" yaml:"notifications,omitempty" mapstructure:"notifications"`
+	SchemaEvolution   *SchemaEvolution    `json:"schema_evolution,omitempty" yaml:"schema_evolution,omitempty" mapstructure:"schema_evolution"`
 
 	upstream   []*Asset
 	downstream []*Asset
@@ -1843,6 +1844,15 @@ func (a *Asset) FullRefreshEnabled(runFullRefresh bool) bool {
 	}
 
 	return a == nil || a.RefreshRestricted == nil || !*a.RefreshRestricted
+}
+
+// SchemaEvolution is the asset's schema evolution setting; when enabled, rows are inserted by column name.
+type SchemaEvolution struct {
+	Enabled *bool `json:"enabled,omitempty" yaml:"enabled,omitempty" mapstructure:"enabled"`
+}
+
+func (s *SchemaEvolution) IsEnabled() bool {
+	return s != nil && s.Enabled != nil && *s.Enabled
 }
 
 // FirstRun returns a copy of the asset to run when its table does not exist yet.
@@ -2888,6 +2898,7 @@ type DefaultValues struct { //nolint:recvcheck
 	SmartRetries      *SmartRetriesConfig    `json:"smart_retries,omitempty" yaml:"smart_retries,omitempty" mapstructure:"smart_retries"`
 	Timeout           DurationSeconds        `json:"timeout,omitempty" yaml:"timeout,omitempty" mapstructure:"timeout"`
 	RefreshRestricted *bool                  `json:"refresh_restricted,omitempty" yaml:"refresh_restricted,omitempty" mapstructure:"refresh_restricted"`
+	SchemaEvolution   *SchemaEvolution       `json:"schema_evolution,omitempty" yaml:"schema_evolution,omitempty" mapstructure:"schema_evolution"`
 	Notifications     *Notifications         `json:"notifications,omitempty" yaml:"notifications,omitempty" mapstructure:"notifications"`
 }
 
@@ -2939,6 +2950,7 @@ func (d *DefaultValues) UnmarshalYAML(value *yaml.Node) error {
 		Timeout:           asset.Timeout,
 		RefreshRestricted: asset.RefreshRestricted,
 		Notifications:     asset.Notifications,
+		SchemaEvolution:   asset.SchemaEvolution,
 	}
 
 	return nil
@@ -3983,6 +3995,10 @@ func (b *Builder) SetupDefaultsFromPipeline(ctx context.Context, asset *Asset, f
 		asset.RefreshRestricted = cloneBoolPtr(defaults.RefreshRestricted)
 	}
 	asset.Notifications = mergeNotificationDefaults(asset.Notifications, defaults.Notifications)
+	if asset.SchemaEvolution == nil && defaults.SchemaEvolution != nil {
+		se := *defaults.SchemaEvolution
+		asset.SchemaEvolution = &se
+	}
 
 	return asset, nil
 }
