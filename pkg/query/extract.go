@@ -829,3 +829,21 @@ func (f *WholeFileExtractor) CloneForAsset(ctx context.Context, p *pipeline.Pipe
 		Fs:       f.Fs,
 	}, nil
 }
+
+// AssetRenderer returns an asset's query rendered the way its run renders it.
+func AssetRenderer(extractor QueryExtractor, p *pipeline.Pipeline) func(ctx context.Context, a *pipeline.Asset) (string, error) {
+	return func(ctx context.Context, a *pipeline.Asset) (string, error) {
+		ex, err := extractor.CloneForAsset(ctx, p, a)
+		if err != nil {
+			return "", err
+		}
+		queries, err := ex.ExtractQueriesFromString(a.ExecutableFile.Content)
+		if err != nil {
+			return "", err
+		}
+		if len(queries) != 1 {
+			return "", errors.Errorf("asset '%s' has %d queries", a.Name, len(queries))
+		}
+		return queries[0].Query, nil
+	}
+}

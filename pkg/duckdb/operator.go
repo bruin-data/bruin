@@ -2,8 +2,10 @@ package duck
 
 import (
 	"context"
+	"io"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/config"
 	"github.com/bruin-data/bruin/pkg/devenv"
 	"github.com/bruin-data/bruin/pkg/executor"
@@ -80,7 +82,8 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	if err != nil {
 		return err
 	}
-	materialized, err := o.materializer.Render(t, q.String())
+	rawQuery := q.String()
+	materialized, err := o.materializer.Render(t, rawQuery)
 	if err != nil {
 		return err
 	}
@@ -129,6 +132,10 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 
 	defer conn.Close()
 
+	if err := o.checkByName(ctx, writer, p, t, connName, rawQuery); err != nil {
+		return err
+	}
+
 	var lastQuery *query.Query
 	for _, queryString := range materializedQueries {
 		queryObj := &query.Query{Query: queryString}
@@ -165,6 +172,30 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	}
 
 	return nil
+}
+
+// checkByName is the by-name check (4d) on the query as the run executes it, with a dev run's table names.
+func (o BasicOperator) checkByName(ctx context.Context, writer any, p *pipeline.Pipeline, t *pipeline.Asset, connName, rawQuery string) error {
+	devNames := func(ctx context.Context, a *pipeline.Asset, q string) (string, error) {
+		if o.devEnv == nil {
+			return q, nil
+		}
+		m, err := o.devEnv.Modify(ctx, p, a, &query.Query{Query: q})
+		if err != nil {
+			return "", err
+		}
+		return m.Query, nil
+	}
+	render := query.AssetRenderer(o.extractor, p)
+	up := byname.Upstreams{Pipeline: p, Render: func(ctx context.Context, a *pipeline.Asset) (string, error) {
+		q, err := render(ctx, a)
+		if err != nil {
+			return "", err
+		}
+		return devNames(ctx, a, q)
+	}}
+	w, _ := writer.(io.Writer)
+	return byname.Check(ctx, w, up, connName, t, func(ctx context.Context) (string, error) { return devNames(ctx, t, rawQuery) })
 }
 
 func NewColumnCheckOperator(manager config.ConnectionGetter) *ansisql.ColumnCheckOperator {
