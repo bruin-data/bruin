@@ -137,7 +137,7 @@ func (w *walk) columns(ctx context.Context, query, dialect string) ([]string, er
 	}
 	switch {
 	case err == nil:
-		if err := duplicateName(names, foldsCaseName(dialect)); err != nil {
+		if err := duplicateName(names, exactNamesFor(dialect)); err != nil {
 			return nil, err
 		}
 		return names, nil

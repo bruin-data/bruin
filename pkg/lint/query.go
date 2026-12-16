@@ -47,6 +47,8 @@ type QueryValidatorRule struct {
 	Logger       logger.Logger
 	// ExcludeWarnings drops the by-name check's warnings, as --exclude-warnings drops warning rules.
 	ExcludeWarnings bool
+	// ByNameOnly: the platform can't check a query without running it (ClickHouse), so only the by-name check runs.
+	ByNameOnly bool
 }
 
 func (q *QueryValidatorRule) Name() string {
@@ -187,6 +189,9 @@ func (q *QueryValidatorRule) ValidateAsset(ctx context.Context, p *pipeline.Pipe
 		if issue.warning == nil {
 			return issues, nil
 		}
+	}
+	if q.ByNameOnly {
+		return issues, nil
 	}
 
 	queryWithHooks, err := q.wrapRenderedHooks(ctx, p, asset, foundQuery.Query)
@@ -416,6 +421,9 @@ func (q *QueryValidatorRule) validateTask(ctx context.Context, p *pipeline.Pipel
 				if issue.warning == nil {
 					return
 				}
+			}
+			if q.ByNameOnly {
+				return
 			}
 
 			queryWithHooks, err := q.wrapRenderedHooks(ctx, p, task, foundQuery.Query)
