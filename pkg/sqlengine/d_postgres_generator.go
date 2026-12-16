@@ -411,6 +411,12 @@ func customizePostgresGenerator(d *Dialect) {
 		return groupconcatSQL(g, e, "STRING_AGG", ",", false, false)
 	}
 	T[KIntDiv] = renameFunc("DIV")
+	T[KLength] = func(g *Generator, e *Expr) string {
+		if e.MetaGet("counts_string_bytes") == true && !e.This().IsA(KArray, KArrayConcat) {
+			return g.fn("OCTET_LENGTH", e.This())
+		}
+		return g.functionFallbackSQL(e)
+	}
 	T[KJSONArrayAgg] = func(g *Generator, e *Expr) string {
 		return g.funcFull("JSON_AGG", "(", g.sqlKey(e, "order")+")", true, g.sqlKey(e, "this"))
 	}

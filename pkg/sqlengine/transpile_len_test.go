@@ -2,6 +2,19 @@ package sqlengine
 
 import "testing"
 
+func TestMySQLByteLength(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ dialect, want string }{
+		{"duckdb", "SELECT STRLEN('café'), LENGTH('café'), STRLEN(s)"},
+		{"postgres", "SELECT OCTET_LENGTH('café'), LENGTH('café'), OCTET_LENGTH(s)"},
+		{"mysql", "SELECT LENGTH('café'), CHAR_LENGTH('café'), LENGTH(s)"},
+	} {
+		if got := transpileOne(t, "mysql", c.dialect, "SELECT LENGTH('café'), CHAR_LENGTH('café'), LENGTH(s)"); got != c.want {
+			t.Errorf("got %s, want %s", got, c.want)
+		}
+	}
+}
+
 func TestClickHouseLengthToDuckDB(t *testing.T) {
 	t.Parallel()
 	sql := "SELECT length('café'), lengthUTF8('café'), length(s), length([1, 2])"
