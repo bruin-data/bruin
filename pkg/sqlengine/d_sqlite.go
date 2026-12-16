@@ -132,6 +132,17 @@ func customizeSQLite(d *Dialect) {
 	T[KTableSample] = noTablesampleSQL
 	T[KTimeStrToTime] = func(g *Generator, e *Expr) string { return g.sqlKey(e, "this") }
 	T[KTimeToStr] = func(g *Generator, e *Expr) string {
+		if f := e.ArgE("format"); f.IsString() {
+			if original, ok := f.MetaGet("sqlite_format").(string); ok {
+				return g.fn("STRFTIME", LiteralString(original), e.This())
+			}
+			// SQLite %f includes the seconds, not just the fractional digits.
+			if f.ThisS() == "%f_three" {
+				return g.fn("SUBSTR", g.fn("STRFTIME", LiteralString("%f"), e.This()), LiteralInt(4))
+			}
+			format := strings.NewReplacer("%%", "%%", "%S.%f_three", "%f", "%S.%f", "%f").Replace(f.ThisS())
+			return g.fn("STRFTIME", LiteralString(format), e.This())
+		}
 		return g.fn("STRFTIME", e.Arg("format"), e.Arg("this"))
 	}
 	T[KTryCast] = noTrycastSQL
@@ -172,6 +183,13 @@ func customizeSQLite(d *Dialect) {
 // sqliteBuildStrftime builds STRFTIME(format[, value]) as TimeToStr, defaulting the value to the
 // current timestamp (arity is then validated against the extended argument list).
 func sqliteBuildStrftime(args []*Expr, _ *Dialect) *Expr {
+	if len(args) > 0 && len(args) <= 2 && args[0].IsString() {
+		original := args[0].ThisS()
+		format := strings.NewReplacer("%%", "%%", "%f", "%S.%f_three", "%F", "%Y-%m-%d", "%R", "%H:%M", "%T", "%H:%M:%S", "%e", "%-d", "%k", "%-H", "%l", "%-I").Replace(original)
+		args[0] = LiteralString(format)
+		args[0].Meta()["strftime"] = true
+		args[0].Meta()["sqlite_format"] = original
+	}
 	if len(args) == 1 {
 		args = append(append(make([]*Expr, 0, 2), args...), New(KCurrentTimestamp))
 		return WithValidateArgs(New(KTimeToStr, "this", New(KTsOrDsToTimestamp, "this", args[1]), "format", args[0]), args)

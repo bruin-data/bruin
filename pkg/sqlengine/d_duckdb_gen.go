@@ -292,6 +292,10 @@ func duckdbCustomizeGenerator(d *Dialect) {
 			}
 			return g.fn("STRFTIME", g.fn("TIMEZONE", zone, instant), duckdbOptStr(g.formatTime(e, nil, nil)))
 		}
+		if f := e.ArgE("format"); f.IsString() && f.MetaGet("sqlite_format") == "%s" {
+			seconds := New(KFloor, "this", New(KTimeToUnix, "this", e.This()))
+			return g.sql(CastExpr(CastExpr(seconds, DT_BIGINT, true, nil), DT_TEXT, true, nil))
+		}
 		return g.fn("STRFTIME", e.Arg("this"), duckdbOptStr(g.formatTime(e, nil, nil)))
 	}
 	T[KToBoolean] = duckdbToBooleanSQL

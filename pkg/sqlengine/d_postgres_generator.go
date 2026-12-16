@@ -502,6 +502,9 @@ func customizePostgresGenerator(d *Dialect) {
 	T[KTimeStrToTime] = func(g *Generator, e *Expr) string { return timestrtotimeSQL(g, e, false) }
 	T[KTimeToStr] = func(g *Generator, e *Expr) string {
 		if f := e.ArgE("format"); f.IsString() {
+			if f.MetaGet("sqlite_format") == "%s" {
+				return g.sql(CastExpr(New(KFloor, "this", New(KTimeToUnix, "this", e.This())), DT_TEXT, true, nil))
+			}
 			if original, ok := f.MetaGet("to_char_template").(string); ok {
 				return g.fn("TO_CHAR", e.This(), LiteralString(original))
 			}

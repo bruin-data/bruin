@@ -30,6 +30,8 @@ func TestTranspileRows(t *testing.T) {
 		{"duckdb", "postgres", `SELECT regexp_extract('abc','z'), regexp_extract(NULL,'z'), regexp_extract('abc',NULL), regexp_extract('abc','a(b)',1)`},
 		{"postgres", "duckdb", `SELECT 'a_c' LIKE 'a\_c', 'abc' LIKE 'a\_c'`},
 		{"clickhouse", "duckdb", `SELECT length('café'), lengthUTF8('café')`},
+		{"sqlite", "duckdb", `SELECT strftime('%Y-%m-%dT%H:%M:%f', '2024-03-03 11:22:33.456'), strftime('%s','1969-12-31 23:59:59.500')`},
+		{"sqlite", "postgres", `SELECT strftime('%Y-%m-%dT%H:%M:%f', '2024-03-03 11:22:33.456'), strftime('%s','1969-12-31 23:59:59.500')`},
 		{"sqlite", "duckdb", `SELECT 7 / 2, NULL, ''`},
 	} {
 		out := transpileOne(t, c.read, c.write, c.sql)
