@@ -495,6 +495,7 @@ func TableName(table *sqlengine.Expr, d *sqlengine.Dialect) string {
 		return getTableName(table)
 	}
 	var parts []string
+	unquoted := false
 	for _, key := range []string{"catalog", "db", "this"} {
 		p := table.ArgE(key)
 		switch {
@@ -502,20 +503,17 @@ func TableName(table *sqlengine.Expr, d *sqlengine.Dialect) string {
 			continue
 		case !p.IsA(sqlengine.KIdentifier):
 			return getTableName(table)
-		case p.ArgB("quoted") && p.Name() != foldCase(p.Name(), d):
-			parts = append(parts, `"`+strings.ReplaceAll(p.Name(), `"`, `""`)+`"`)
+		case p.ArgB("quoted") && p.Name() != d.NormalizeIdentifier(sqlengine.ToIdentifier(p.Name(), &unquoted)).Name():
+			quoted, err := p.SQL(d.Name, nil)
+			if err != nil {
+				return getTableName(table)
+			}
+			parts = append(parts, quoted)
 		default:
 			parts = append(parts, p.Name())
 		}
 	}
 	return strings.Join(parts, ".")
-}
-
-func foldCase(name string, d *sqlengine.Dialect) string {
-	if d.NormalizationStrategy == sqlengine.NormUppercase {
-		return strings.ToUpper(name)
-	}
-	return strings.ToLower(name)
 }
 
 // queryTables preserves typed errors for the in-process caller before command serialization.

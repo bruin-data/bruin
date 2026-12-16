@@ -723,7 +723,7 @@ func (db *DB) RelationExists(ctx context.Context, tableName string) (bool, error
 	}
 	// `IN SCHEMA` without a name is the session's schema. LIKE ignores case, and `_` matches any
 	// character, so the listed names are compared again below.
-	showQuery := strings.TrimSpace(fmt.Sprintf("SHOW TERSE OBJECTS LIKE '%s' IN SCHEMA %s", sqlString(pattern), strings.Join(written[:len(written)-1], ".")))
+	showQuery := strings.TrimSpace(fmt.Sprintf("SHOW TERSE OBJECTS LIKE '%s' IN SCHEMA %s", escapeSQLString(pattern), strings.Join(written[:len(written)-1], ".")))
 	listed, err := db.SelectWithSchema(ctx, &query.Query{Query: showQuery})
 	switch {
 	case err != nil && missingNamespace.MatchString(err.Error()):
@@ -747,12 +747,12 @@ func (db *DB) RelationExists(ctx context.Context, tableName string) (bool, error
 	schemaFilter := "TABLE_SCHEMA = CURRENT_SCHEMA()"
 	switch len(parts) {
 	case 2:
-		schemaFilter = fmt.Sprintf("TABLE_SCHEMA = '%s'", sqlString(parts[0].stored))
+		schemaFilter = fmt.Sprintf("TABLE_SCHEMA = '%s'", escapeSQLString(parts[0].stored))
 	case 3:
 		from = parts[0].written + ".INFORMATION_SCHEMA.TABLES"
-		schemaFilter = fmt.Sprintf("TABLE_SCHEMA = '%s'", sqlString(parts[1].stored))
+		schemaFilter = fmt.Sprintf("TABLE_SCHEMA = '%s'", escapeSQLString(parts[1].stored))
 	}
-	countQuery := fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE %s AND TABLE_NAME = '%s'", from, schemaFilter, sqlString(target))
+	countQuery := fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE %s AND TABLE_NAME = '%s'", from, schemaFilter, escapeSQLString(target))
 	rows, err := db.Select(ctx, &query.Query{Query: countQuery})
 	if err != nil {
 		if missingNamespace.MatchString(err.Error()) {
@@ -809,7 +809,11 @@ func splitTableName(tableName string) ([]namePart, error) {
 		case !id.IsA(sqlengine.KIdentifier) || id.Name() == "":
 			return nil, invalid
 		case id.ArgB("quoted"):
-			parts = append(parts, namePart{written: `"` + strings.ReplaceAll(id.Name(), `"`, `""`) + `"`, stored: id.Name()})
+			written, err := id.SQL("snowflake", nil)
+			if err != nil {
+				return nil, invalid
+			}
+			parts = append(parts, namePart{written: written, stored: id.Name()})
 		case !unquotedIdentifier.MatchString(id.Name()):
 			return nil, invalid
 		default:
@@ -821,9 +825,6 @@ func splitTableName(tableName string) ([]namePart, error) {
 	}
 	return parts, nil
 }
-
-// sqlString escapes a value for a single-quoted SQL string.
-func sqlString(s string) string { return strings.ReplaceAll(s, "'", "''") }
 
 func (db *DB) PushColumnDescriptions(ctx context.Context, asset *pipeline.Asset) error {
 	tableComponents := strings.Split(asset.Name, ".")
