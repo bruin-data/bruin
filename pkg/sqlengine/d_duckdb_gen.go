@@ -7,6 +7,8 @@ import (
 	"strings"
 )
 
+var duckdbNameField = regexp.MustCompile(`%%|%[AB]`)
+
 func duckdbCustomizeGenerator(d *Dialect) {
 	G := d.G
 
@@ -276,6 +278,35 @@ func duckdbCustomizeGenerator(d *Dialect) {
 		return g.fn("EPOCH", CastExpr(e.This(), DT_TIMESTAMP, true, nil))
 	}
 	T[KTimeToStr] = func(g *Generator, e *Expr) string {
+		if f := e.ArgE("format"); f != nil {
+			if pads, _ := f.MetaGet("pg_padding").([]bool); len(pads) > 0 {
+				var parts []string
+				format := f.ThisS()
+				start := 0
+				for _, pos := range duckdbNameField.FindAllStringIndex(format, -1) {
+					field := format[pos[0]:pos[1]]
+					if field == "%%" || len(pads) == 0 {
+						continue
+					}
+					pad := pads[0]
+					pads = pads[1:]
+					if !pad {
+						continue
+					}
+					if pos[0] > start {
+						parts = append(parts, g.fn("STRFTIME", e.This(), LiteralString(format[start:pos[0]])))
+					}
+					parts = append(parts, g.fn("RPAD", g.fn("STRFTIME", e.This(), LiteralString(field)), LiteralInt(9), LiteralString(" ")))
+					start = pos[1]
+				}
+				if start > 0 {
+					if start < len(format) {
+						parts = append(parts, g.fn("STRFTIME", e.This(), LiteralString(format[start:])))
+					}
+					return "(" + strings.Join(parts, " || ") + ")"
+				}
+			}
+		}
 		if zone := e.ArgE("zone"); zone != nil && e.MetaGet("clickhouse_timezone") == true {
 			format := strings.ReplaceAll(e.Text("format"), "%%", "")
 			if strings.Contains(format, "%z") || strings.Contains(format, "%Z") {

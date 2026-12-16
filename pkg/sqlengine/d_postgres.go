@@ -1,6 +1,7 @@
 package sqlengine
 
 import (
+	"maps"
 	"math/big"
 	"regexp"
 	"strings"
@@ -176,6 +177,8 @@ func postgresOutputIdentifier(item *Expr) *Expr {
 	return item.ArgE("alias")
 }
 
+var postgresTitleField = regexp.MustCompile(`(?:FM|TM)?(?:Month|Mon|Day|Dy)`)
+
 func customizePostgresParser(d *Dialect) {
 	P := d.P
 	if d.Name == "postgres" {
@@ -242,16 +245,25 @@ func customizePostgresParser(d *Dialect) {
 		return e
 	}
 	P.FUNCTIONS["REGEXP_REPLACE"] = postgresBuildRegexpReplace
+	fields := maps.Clone(d.S.TIME_MAPPING)
+	maps.Copy(fields, map[string]string{"Mon": "%b", "Dy": "%a", "Month": "%B", "Day": "%A", "FMMonth": "%B", "FMDay": "%A"})
+	fieldTrie := newTrieFromStrings(mapKeys(fields)...)
 	P.FUNCTIONS["TO_CHAR"] = func(args []*Expr, d *Dialect) *Expr {
 		f := seqGet(args, 1)
-		if !f.IsString() || !strings.Contains(f.ThisS(), `"`) {
+		if !f.IsString() || !strings.Contains(f.ThisS(), `"`) && !postgresTitleField.MatchString(f.ThisS()) {
 			return buildFormattedTime(KTimeToStr, "", nil)(args, d)
 		}
 		// Quoted text is literal even when it spells a field like YYYY.
 		var b strings.Builder
+		var padded []bool
 		for i, part := range strings.Split(f.ThisS(), `"`) {
 			if i%2 == 0 {
-				mapped, _ := formatTime(part, d.S.TIME_MAPPING, d.timeTrie)
+				for _, field := range postgresTitleField.FindAllString(part, -1) {
+					if strings.HasSuffix(field, "Month") || strings.HasSuffix(field, "Day") {
+						padded = append(padded, field == "Month" || field == "Day")
+					}
+				}
+				mapped, _ := formatTime(part, fields, fieldTrie)
 				b.WriteString(mapped)
 			} else {
 				b.WriteString(strings.ReplaceAll(part, "%", "%%"))
@@ -259,6 +271,7 @@ func customizePostgresParser(d *Dialect) {
 		}
 		format := LiteralString(b.String())
 		format.Meta()["to_char_template"] = f.ThisS()
+		format.Meta()["pg_padding"] = padded
 		return New(KTimeToStr, "this", seqGet(args, 0), "format", format)
 	}
 	P.FUNCTIONS["TO_DATE"] = buildFormattedTime(KStrToDate, "", nil)
