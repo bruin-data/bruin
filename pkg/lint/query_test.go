@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/jinja"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/query"
@@ -566,4 +567,37 @@ func TestQueryValidatorRule_Validate(t *testing.T) {
 			conn.AssertExpectations(t)
 		})
 	}
+}
+
+func TestQueryValidatorRule_ByNameWithoutMaterializer(t *testing.T) {
+	t.Parallel()
+
+	asset := &pipeline.Asset{
+		Name:            "ds.users",
+		Type:            pipeline.AssetTypeDuckDBQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+		ExecutableFile:  pipeline.ExecutableFile{Content: "asset query"},
+	}
+	p := &pipeline.Pipeline{Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{"duckdb": "duck"}}
+	extractor := new(mockExtractor)
+	extractor.On("CloneForAsset", mock.Anything, p, asset).Return(extractor, nil)
+	extractor.On("ExtractQueriesFromString", "asset query").Return([]*query.Query{{Query: "SELECT country, city FROM raw.users"}}, nil)
+	validator := new(mockValidator)
+	validator.On("IsValid", mock.Anything, mock.Anything).Return(true, nil)
+	connections := new(mockConnectionManager)
+	connections.On("GetConnection", "duck").Return(validator)
+	fetch := func(context.Context, string, string) ([]string, error) { return []string{"city", "country"}, nil }
+	ctx := byname.WithCache(t.Context(), byname.NewCache(fetch))
+
+	rule := &QueryValidatorRule{
+		TaskType:     pipeline.AssetTypeDuckDBQuery,
+		Connections:  connections,
+		Extractor:    extractor,
+		HookRenderer: jinja.NewRendererWithYesterday("test-pipeline", "test-run-id"),
+		Logger:       zap.NewNop().Sugar(),
+	}
+	issues, err := rule.ValidateAsset(ctx, p, asset)
+	require.NoError(t, err)
+	require.Len(t, issues, 1)
+	assert.Contains(t, issues[0].Description, `"country" is written into "city"`)
 }

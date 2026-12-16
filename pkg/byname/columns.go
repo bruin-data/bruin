@@ -10,6 +10,8 @@ import (
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
+const noName = "an expression without a name (add AS <name>)"
+
 // NoNamesError says why a query's column names can't be read from its SQL.
 type NoNamesError struct {
 	Reason string
@@ -20,6 +22,8 @@ type NoNamesError struct {
 	unsized bool
 	// listed: tables a `*` under a column list (t(a), c(a, b)) reads; with one unknown, the list alone would name it.
 	listed []string
+	// duplicate: the name that appears twice
+	duplicate string
 }
 
 func (e *NoNamesError) Error() string {
@@ -247,7 +251,7 @@ func selectColumns(parsed *sqlengine.Expr) (names []string, err error) {
 		case sel.IsA(sqlengine.KColumn) && sel.Name() != "":
 			names = append(names, sel.Name())
 		default:
-			return nil, &NoNamesError{Reason: "an expression without a name (add AS <name>)"}
+			return nil, &NoNamesError{Reason: noName}
 		}
 	}
 	if star {
@@ -267,7 +271,7 @@ func duplicateName(names []string) error {
 	seen := make(map[string]bool, len(names))
 	for _, n := range names {
 		if seen[strings.ToLower(n)] {
-			return &NoNamesError{Reason: fmt.Sprintf("the column name %q appears twice (give one of them an alias)", n)}
+			return &NoNamesError{Reason: fmt.Sprintf("the column name %q appears twice (give one of them an alias)", n), duplicate: n}
 		}
 		seen[strings.ToLower(n)] = true
 	}

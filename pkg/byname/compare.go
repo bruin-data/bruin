@@ -17,11 +17,12 @@ type Mismatch struct {
 	Pairs               []Pair
 	SameNamesOtherOrder bool
 	NotInTable          []string
+	Table               []string
 }
 
 // Compare pairs the columns by position, as the positional INSERT does; nil when all names match.
 func Compare(query, table []string) *Mismatch {
-	m := &Mismatch{}
+	m := &Mismatch{Table: table}
 	for i := 0; i < len(query) && i < len(table); i++ {
 		if !strings.EqualFold(query[i], table[i]) {
 			m.Pairs = append(m.Pairs, Pair{Position: i + 1, Query: query[i], Table: table[i]})
@@ -47,31 +48,51 @@ func Compare(query, table []string) *Mismatch {
 	return m
 }
 
-// Warning is the message for the asset owner.
-func (m *Mismatch) Warning(table string) string {
+// Warning is the text printed after "warning: " when the query and the table have as many columns.
+func (m *Mismatch) Warning() string {
 	if m == nil {
 		return ""
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Bruin will soon insert the rows of %s by column name instead of by position, and the query's columns do not match the table's:\n", table)
-
 	if m.SameNamesOtherOrder {
-		b.WriteString("the query has the same columns as the table, in a different order. Today each value goes to the column at the same position:\n")
+		b.WriteString("the query's columns are in a different order than the table's, so today values go to the wrong columns:\n")
 		for _, p := range m.Pairs {
 			fmt.Fprintf(&b, "  - %q is written into %q\n", p.Query, p.Table)
 		}
-		b.WriteString("With the by-name insert each value will go to the column with its name instead. If today's result is the one you want, reorder the SELECT or alias the columns to the table's names.")
-		return b.String()
+		fmt.Fprintf(&b, "Reorder the SELECT to match the table (%s) to fix this now, and check the rows already in the table.\n", strings.Join(m.Table, ", "))
+		return b.String() + MoreInfo
 	}
-
+	notInTable := make(map[string]bool, len(m.NotInTable))
+	for _, n := range m.NotInTable {
+		notInTable[n] = true
+	}
+	var renamed, moved []Pair
 	for _, p := range m.Pairs {
-		fmt.Fprintf(&b, "  - position %d: the query's %q is written into the table's %q\n", p.Position, p.Query, p.Table)
+		if notInTable[p.Query] {
+			renamed = append(renamed, p)
+		} else {
+			moved = append(moved, p)
+		}
 	}
-	if len(m.NotInTable) > 0 {
-		fmt.Fprintf(&b, "The table has no column named %s, so the by-name insert would fail.\n", quoteList(m.NotInTable))
+	for _, p := range renamed {
+		fmt.Fprintf(&b, "the table has no column named %q (today it is written into %q).\n", p.Query, p.Table)
 	}
-	b.WriteString("Rename the table column or alias the query column (for example SELECT c AS city) so the names match.")
-	return b.String()
+	if len(moved) > 0 {
+		b.WriteString("Today these values also go to the wrong columns:\n")
+		for _, p := range moved {
+			fmt.Fprintf(&b, "  - %q is written into %q\n", p.Query, p.Table)
+		}
+	}
+	switch {
+	case len(moved) > 0:
+		// an "AS <table column>" here could repeat a name the query already has
+		fmt.Fprintf(&b, "Rename the query's columns to the table's names, then reorder the SELECT to match the table (%s).\n", strings.Join(m.Table, ", "))
+	case len(renamed) == 1:
+		fmt.Fprintf(&b, "Rename it in the query (AS %s) or in the table so the names match.\n", renamed[0].Table)
+	default:
+		b.WriteString("Rename them in the query or in the table so the names match.\n")
+	}
+	return b.String() + MoreInfo
 }
 
 func quoteList(names []string) string {

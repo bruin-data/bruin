@@ -212,7 +212,7 @@ func Lint(isDebug *bool) *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			rules = append(rules, queryValidatorRules(logger, cm, connectionManager, fullRefresh, hookHoister)...)
+			rules = append(rules, queryValidatorRules(logger, cm, connectionManager, fullRefresh, hookHoister, c.Bool("exclude-warnings"))...)
 			rules = append(rules, lint.GetCustomCheckQueryDryRunRule(connectionManager, renderer))
 			rules = append(rules, lint.GetHookQueryDryRunRule(connectionManager))
 			rules = append(rules, lint.GetSemanticQueryDryRunRule(fs, &git.RepoFinder{}, connectionManager))
@@ -231,7 +231,9 @@ func Lint(isDebug *bool) *cli.Command {
 			lintCtx = context.WithValue(lintCtx, pipeline.RunConfigEndDate, defaultEndDate)
 			lintCtx = context.WithValue(lintCtx, pipeline.RunConfigExecutionDate, defaultExecutionDate)
 			lintCtx = context.WithValue(lintCtx, pipeline.RunConfigRunID, runID)
-			lintCtx = byname.WithCache(lintCtx, byname.NewCache(tableColumnsFetcher(connectionManager)))
+			bynameCache := byname.NewCache(tableColumnsFetcher(connectionManager))
+			bynameCache.Validating = true
+			lintCtx = byname.WithCache(lintCtx, bynameCache)
 
 			// Create a pipeline finder that respects exclude paths
 			excludePaths := c.StringSlice("exclude-paths")
@@ -488,7 +490,7 @@ func flattenErrors(err error) []string {
 	return foundErrors
 }
 
-func queryValidatorRules(logger logger.Logger, cfg *config.Config, connectionManager config.ConnectionGetter, fullRefresh bool, hookHoister pipeline.DeclareHoister) []lint.Rule {
+func queryValidatorRules(logger logger.Logger, cfg *config.Config, connectionManager config.ConnectionGetter, fullRefresh bool, hookHoister pipeline.DeclareHoister, excludeWarnings bool) []lint.Rule {
 	rules := []lint.Rule{}
 	renderer := jinja.NewRendererWithYesterday("your-pipeline-name", "your-run-id")
 	if len(cfg.SelectedEnvironment.Connections.GoogleCloudPlatform) > 0 {
@@ -589,5 +591,10 @@ func queryValidatorRules(logger logger.Logger, cfg *config.Config, connectionMan
 		})
 	}
 
+	for _, r := range rules {
+		if q, ok := r.(*lint.QueryValidatorRule); ok {
+			q.ExcludeWarnings = excludeWarnings
+		}
+	}
 	return rules
 }

@@ -29,6 +29,7 @@ func TestCompare(t *testing.T) {
 			want: &Mismatch{
 				Pairs:      []Pair{{Position: 2, Query: "c", Table: "city"}},
 				NotInTable: []string{"c"},
+				Table:      []string{"id", "city"},
 			},
 		},
 		{
@@ -41,6 +42,7 @@ func TestCompare(t *testing.T) {
 					{Position: 3, Query: "city", Table: "country"},
 				},
 				SameNamesOtherOrder: true,
+				Table:               []string{"id", "city", "country"},
 			},
 		},
 		{
@@ -53,7 +55,7 @@ func TestCompare(t *testing.T) {
 			name:  "more query columns than the table",
 			query: []string{"id", "city"},
 			table: []string{"id"},
-			want:  &Mismatch{NotInTable: []string{"city"}},
+			want:  &Mismatch{NotInTable: []string{"city"}, Table: []string{"id"}},
 		},
 	}
 
@@ -68,20 +70,27 @@ func TestCompare(t *testing.T) {
 func TestMismatchWarning(t *testing.T) {
 	t.Parallel()
 
-	assert.Empty(t, (*Mismatch)(nil).Warning("t"))
+	assert.Empty(t, (*Mismatch)(nil).Warning())
 
-	renamed := Compare([]string{"id", "c"}, []string{"id", "city"})
+	renamed := Compare([]string{"id", "town"}, []string{"id", "city"})
 	require.NotNil(t, renamed)
-	w := renamed.Warning("analytics.orders")
-	assert.Contains(t, w, "analytics.orders")
-	assert.Contains(t, w, `position 2: the query's "c" is written into the table's "city"`)
-	assert.Contains(t, w, `The table has no column named "c"`)
-	assert.Contains(t, w, "Rename the table column or alias the query column")
+	assert.Equal(t, `the table has no column named "town" (today it is written into "city").
+Rename it in the query (AS city) or in the table so the names match.
+`+MoreInfo, renamed.Warning())
 
-	reordered := Compare([]string{"id", "country", "city"}, []string{"id", "city", "country"})
+	reordered := Compare([]string{"city", "id"}, []string{"id", "city"})
 	require.NotNil(t, reordered)
-	w = reordered.Warning("analytics.orders")
-	assert.Contains(t, w, "same columns as the table, in a different order")
-	assert.Contains(t, w, `"country" is written into "city"`)
-	assert.Contains(t, w, "reorder the SELECT")
+	assert.Equal(t, `the query's columns are in a different order than the table's, so today values go to the wrong columns:
+  - "city" is written into "id"
+  - "id" is written into "city"
+Reorder the SELECT to match the table (id, city) to fix this now, and check the rows already in the table.
+`+MoreInfo, reordered.Warning())
+
+	both := Compare([]string{"town", "id", "x"}, []string{"id", "city", "x"})
+	require.NotNil(t, both)
+	assert.Equal(t, `the table has no column named "town" (today it is written into "id").
+Today these values also go to the wrong columns:
+  - "id" is written into "city"
+Rename the query's columns to the table's names, then reorder the SELECT to match the table (id, city, x).
+`+MoreInfo, both.Warning())
 }

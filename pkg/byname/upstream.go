@@ -21,6 +21,42 @@ func (e *NeedsTablesError) Error() string {
 	return "query column names unknown: a * reads tables with no SQL in the pipeline: " + strings.Join(e.Tables, ", ")
 }
 
+// StarError says the columns behind a `*` couldn't be found; Detail says which table or why.
+type StarError struct {
+	Detail string
+	Err    error
+}
+
+func (e *StarError) Error() string {
+	return "Bruin can't find the columns behind the SELECT * yet (" + e.Detail + ")"
+}
+
+func (e *StarError) Unwrap() error { return e.Err }
+
+// NotBuiltError is a table read by a `*` that doesn't exist yet and that another pipeline asset builds.
+type NotBuiltError struct {
+	Table string
+}
+
+func (e *NotBuiltError) Error() string {
+	return fmt.Sprintf("table %q was not found; the pipeline builds it before this asset runs", e.Table)
+}
+
+// shortReason is an upstream's own failure without the "query column names unknown" prefix.
+func shortReason(err error) string {
+	var se *StarError
+	var nn *NoNamesError
+	switch {
+	case errors.As(err, &se):
+		return se.Detail
+	case errors.As(err, &nn) && nn.Err != nil:
+		return nn.Reason + ": " + nn.Err.Error()
+	case errors.As(err, &nn):
+		return nn.Reason
+	}
+	return err.Error()
+}
+
 // Upstreams expands a `*` from SQL: the query's own CTEs and subqueries, and the pipeline SQL assets it reads,
 // each from its own query (as zz_starcols, analysis step 3d).
 type Upstreams struct {
@@ -76,20 +112,20 @@ func (w *walk) columns(ctx context.Context, query, dialect string) ([]string, er
 			}
 			cols, err := w.u.ReadTable(ctx, table)
 			switch {
-			case err != nil && readErr == nil:
-				readErr = fmt.Errorf("reading the columns of table '%s': %w", table, err)
-			case err == nil && len(cols) == 0 && readErr == nil:
-				readErr = fmt.Errorf("table '%s' not found in the database", table)
-			case err == nil && len(cols) > 0:
+			case err != nil:
+				readErr = keepReal(readErr, &StarError{Detail: fmt.Sprintf("reading table %q failed: %v", table, err), Err: err})
+			case len(cols) == 0 && builds(a) && !w.onPath[a]:
+				readErr = keepReal(readErr, &StarError{Detail: fmt.Sprintf("table %q was not found", table), Err: &NotBuiltError{Table: table}})
+			case len(cols) == 0:
+				readErr = keepReal(readErr, &StarError{Detail: fmt.Sprintf("table %q was not found", table)})
+			default:
 				known = append(known, sqlparser.TableColumns{Name: table, Columns: cols})
 			}
 			continue
 		}
 		cols, err := w.assetColumns(ctx, a)
 		if err != nil {
-			if upstreamErr == nil {
-				upstreamErr = fmt.Errorf("upstream asset '%s': %w", a.Name, err)
-			}
+			upstreamErr = keepReal(upstreamErr, &StarError{Detail: fmt.Sprintf("it needs the columns of %q, which can't be read from its SQL: %s", a.Name, shortReason(err)), Err: err})
 			continue
 		}
 		known = append(known, sqlparser.TableColumns{Name: table, Columns: cols})
@@ -105,15 +141,22 @@ func (w *walk) columns(ctx context.Context, query, dialect string) ([]string, er
 			return nil, err
 		}
 		return names, nil
-	case upstreamErr != nil:
-		return nil, upstreamErr
-	case readErr != nil:
-		return nil, readErr
+	case upstreamErr != nil || readErr != nil:
+		return nil, keepReal(upstreamErr, readErr)
 	case len(missing) > 0:
 		return nil, &NeedsTablesError{Tables: missing}
 	default:
-		return nil, &NoNamesError{Reason: "a * that cannot be expanded", Err: err}
+		return nil, &StarError{Detail: err.Error(), Err: err}
 	}
+}
+
+// keepReal keeps the first error, unless it is only a table not built yet (which validate skips) and next is real.
+func keepReal(first, next error) error {
+	var nb *NotBuiltError
+	if first == nil || (next != nil && errors.As(first, &nb) && !errors.As(next, &nb)) {
+		return next
+	}
+	return first
 }
 
 // unknownUnderList fails when a column list sits over a `*` whose table's columns are unknown: qualify then
@@ -170,6 +213,11 @@ func (w *walk) asset(table string) *pipeline.Asset {
 		return a
 	}
 	return w.u.Pipeline.GetAssetByNameCaseInsensitive(table)
+}
+
+// builds reports whether a pipeline asset creates the table (a Python or ingestr one); a source asset only describes it.
+func builds(a *pipeline.Asset) bool {
+	return a != nil && !strings.HasSuffix(string(a.Type), ".source")
 }
 
 func isSQL(a *pipeline.Asset) bool {
