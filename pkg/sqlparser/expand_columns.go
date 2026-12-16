@@ -34,7 +34,16 @@ func ExpandColumnNames(query, dialectName string, tables []TableColumns) (names 
 	}
 
 	schema := &rawSchema{tables: make(map[string]*sqlengine.SchemaMap, len(tables)), nested: map[string]any{}}
-	for _, t := range sameDepth(tables) {
+	padded, depth := sameDepth(tables)
+	if depth == 3 {
+		// the query's dataset.table gets the same placeholder project, or it matches every project's table
+		for tbl := range parsed.FindAll(sqlengine.KTable) {
+			if tbl.Text("db") != "" && tbl.Text("catalog") == "" {
+				tbl.Set("catalog", sqlengine.ToIdentifier(defaultCatalog, nil))
+			}
+		}
+	}
+	for _, t := range padded {
 		if t.Name == "" || len(t.Columns) == 0 {
 			continue
 		}
@@ -81,7 +90,7 @@ func ExpandColumnNames(query, dialectName string, tables []TableColumns) (names 
 
 // sameDepth gives shorter names (BigQuery's dataset.table next to project.dataset.table) a placeholder
 // catalog, as the schema takes one nesting level; the query's short name still finds its table.
-func sameDepth(tables []TableColumns) []TableColumns {
+func sameDepth(tables []TableColumns) ([]TableColumns, int) {
 	depth := 0
 	for _, t := range tables {
 		depth = max(depth, strings.Count(t.Name, ".")+1)
@@ -90,8 +99,10 @@ func sameDepth(tables []TableColumns) []TableColumns {
 	for i, t := range tables {
 		out[i] = t
 		if t.Name != "" {
-			out[i].Name = strings.Repeat("__bruin_default.", depth-strings.Count(t.Name, ".")-1) + t.Name
+			out[i].Name = strings.Repeat(defaultCatalog+".", depth-strings.Count(t.Name, ".")-1) + t.Name
 		}
 	}
-	return out
+	return out, depth
 }
+
+const defaultCatalog = "__bruin_default"
