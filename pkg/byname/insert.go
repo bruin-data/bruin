@@ -46,7 +46,11 @@ func InsertIntoWithSettings(a *pipeline.Asset, settings, source string) (string,
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("INSERT INTO %s SELECT %s FROM (\n%s\n) AS q", target, list, body), nil
+	alias := "AS q"
+	if a.Type == pipeline.AssetTypeOracleQuery {
+		alias = "q" // Oracle rejects AS before a table alias
+	}
+	return fmt.Sprintf("INSERT INTO %s SELECT %s FROM (\n%s\n) %s", target, list, body, alias), nil
 }
 
 // withoutTerminator cuts the query at its trailing ";" tokens, so a comment after them goes too and it fits in
