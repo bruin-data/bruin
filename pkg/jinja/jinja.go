@@ -24,6 +24,7 @@ type Renderer struct {
 	queryRenderLock *sync.Mutex
 	macroContent    string
 	repositoryRoot  string
+	sourceMap       *SourceMap
 }
 
 func init() { //nolint: gochecknoinits
@@ -246,8 +247,10 @@ func (r *Renderer) Render(query string) (string, error) {
 	}
 	r.queryRenderLock.Unlock()
 
-	// Now you can render the template with the given
-	// gonja.context how often you want to.
+	if r.sourceMap != nil {
+		*r.sourceMap = SourceMap{preamble: len(fullQuery) - len(query)}
+		r.sourceMap.trace(tpl.Root().Nodes)
+	}
 	out, err := tpl.ExecuteToString(r.context)
 	if err != nil {
 		customError := findRenderErrorType(err)
@@ -264,9 +267,15 @@ func (r *Renderer) Render(query string) (string, error) {
 			return "", errors.New("failed to isolate the rendered query from the macro output, please ensure every block opened in your macros is also closed there")
 		}
 
+		if r.sourceMap != nil {
+			r.sourceMap.skipped = len(out) - len(renderedQuery)
+		}
 		out = renderedQuery
 	}
 
+	if r.sourceMap != nil {
+		r.sourceMap.Rendered = out
+	}
 	return out, nil
 }
 

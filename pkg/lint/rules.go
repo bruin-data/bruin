@@ -2919,10 +2919,14 @@ func (u UsedTableValidatorRule) validateAsset(ctx context.Context, p *pipeline.P
 		return nil, err
 	}
 
+	var source jinja.SourceMap
+	if r, ok := assetRenderer.(*jinja.Renderer); ok && asset.ExecutableFile.Name != "" {
+		assetRenderer = r.WithSourceMap(&source)
+	}
 	missingDeps, err := checker.MissingDependencies(asset, assetRenderer)
 	var invalid *sqlparser.InvalidQueryError
 	if errors.As(err, &invalid) {
-		return []*Issue{{Task: asset, Description: ansiEscape.ReplaceAllString(invalid.Error(), "")}}, nil
+		return []*Issue{{Task: asset, Description: sqlLocation(asset.ExecutableFile, &source, invalid)}}, nil
 	}
 	if u.excludeWarnings {
 		return nil, nil
