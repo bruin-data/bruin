@@ -294,9 +294,18 @@ func customizeTSQLGenerator(d *Dialect) {
 	delete(T, KReturnsProperty)
 	T[KAnyValue] = anyValueToMaxSQL
 	T[KRtrimmedLength] = func(g *Generator, e *Expr) string { return tsqlUncastText(g, e, "LEN") }
-	// WEEKDAY counts Sunday as 1 with the default DATEFIRST of 7.
-	T[KDayOfWeek] = dayOfWeekSQL(false, func(g *Generator, this *Expr) string { return g.fn("DATEPART", "WEEKDAY", this) })
-	T[KDayOfWeekIso] = dayOfWeekIsoSQL(false)
+	// DATEPART returns 1 for the session's first day. @@DATEFIRST is Monday=1 to Sunday=7.
+	T[KDayOfWeek] = func(g *Generator, e *Expr) string {
+		part := g.fn("DATEPART", "WEEKDAY", e.This())
+		if e.IsA(KDayOfWeekIso) {
+			return "((" + part + " + @@DATEFIRST - 2) % 7 + 1)"
+		}
+		if e.ArgB("zero_based") {
+			return "((" + part + " + @@DATEFIRST - 1) % 7)"
+		}
+		return "((" + part + " + @@DATEFIRST - 1) % 7 + 1)"
+	}
+	T[KDayOfWeekIso] = T[KDayOfWeek]
 	T[KAtan2] = renameFunc("ATN2")
 	T[KArrayToString] = renameFunc("STRING_AGG")
 	T[KAutoIncrementColumnConstraint] = func(g *Generator, e *Expr) string { return "IDENTITY" }

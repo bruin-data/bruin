@@ -2,6 +2,18 @@ package sqlengine
 
 import "testing"
 
+func TestDateFirstAssumption(t *testing.T) {
+	t.Parallel()
+	e, err := MustDialect("tsql").ParseOne("SELECT DATEPART(dw, d)", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	level := ErrorLevelRaise
+	if _, err := MustDialect("duckdb").Generate(e, &GenerateOptions{UnsupportedLevel: &level}); err == nil {
+		t.Error("strict generation must not assume Sunday is the first day")
+	}
+}
+
 // TestDayOfWeekNumbering checks DAYOFWEEK between dialects that count Sunday as 1 (MySQL, Spark,
 // BigQuery, T-SQL) and as 0 (DuckDB, Snowflake, Postgres, Trino's DAY_OF_WEEK % 7).
 func TestDayOfWeekNumbering(t *testing.T) {
@@ -14,7 +26,7 @@ func TestDayOfWeekNumbering(t *testing.T) {
 		{"mysql", "postgres", "SELECT DAYOFWEEK(d)", "SELECT (EXTRACT(DOW FROM CAST(d AS DATE)) + 1)"},
 		{"mysql", "redshift", "SELECT DAYOFWEEK(d)", "SELECT (EXTRACT(DOW FROM CAST(d AS DATE)) + 1)"},
 		{"mysql", "snowflake", "SELECT DAYOFWEEK(d)", "SELECT (DAYOFWEEK(TO_DATE(d)) + 1)"},
-		{"mysql", "tsql", "SELECT DAYOFWEEK(d)", "SELECT DATEPART(WEEKDAY, CAST(d AS DATE))"},
+		{"mysql", "tsql", "SELECT DAYOFWEEK(d)", "SELECT ((DATEPART(WEEKDAY, CAST(d AS DATE)) + @@DATEFIRST - 1) % 7 + 1)"},
 		{"mysql", "trino", "SELECT DAYOFWEEK(d)", "SELECT ((DAY_OF_WEEK(CAST(CAST(d AS TIMESTAMP) AS DATE)) % 7) + 1)"},
 		{"mysql", "clickhouse", "SELECT DAYOFWEEK(d)", "SELECT toDayOfWeek(CAST(d AS Nullable(DATE)), 3)"},
 		{"spark", "duckdb", "SELECT DAYOFWEEK(d)", "SELECT (DAYOFWEEK(CAST(d AS DATE)) + 1)"},
@@ -27,7 +39,7 @@ func TestDayOfWeekNumbering(t *testing.T) {
 		{"snowflake", "bigquery", "SELECT DAYOFWEEK(d)", "SELECT (EXTRACT(DAYOFWEEK FROM d) - 1)"},
 		{"snowflake", "trino", "SELECT DAYOFWEEK(d)", "SELECT (DAY_OF_WEEK(d) % 7)"},
 		{"duckdb", "spark", "SELECT DAYOFWEEK(d), WEEKDAY(d)", "SELECT (DAYOFWEEK(d) - 1), (DAYOFWEEK(d) - 1)"},
-		{"duckdb", "tsql", "SELECT DAYOFWEEK(d)", "SELECT (DATEPART(WEEKDAY, d) - 1)"},
+		{"duckdb", "tsql", "SELECT DAYOFWEEK(d)", "SELECT ((DATEPART(WEEKDAY, d) + @@DATEFIRST - 1) % 7)"},
 		{"duckdb", "clickhouse", "SELECT DAYOFWEEK(d)", "SELECT toDayOfWeek(d, 2)"},
 		// The shift is parenthesized inside a larger expression.
 		{"mysql", "duckdb", "SELECT DAYOFWEEK(d) * 2", "SELECT (DAYOFWEEK(CAST(d AS DATE)) + 1) * 2"},
@@ -61,19 +73,19 @@ func TestDayOfWeekExtract(t *testing.T) {
 		// Sunday is 1 in the source.
 		{"bigquery", "duckdb", "SELECT EXTRACT(DAYOFWEEK FROM d)", "SELECT (DAYOFWEEK(d) + 1)"},
 		{"bigquery", "postgres", "SELECT EXTRACT(DAYOFWEEK FROM d)", "SELECT (EXTRACT(DOW FROM d) + 1)"},
-		{"bigquery", "tsql", "SELECT EXTRACT(DAYOFWEEK FROM d)", "SELECT DATEPART(WEEKDAY, d)"},
+		{"bigquery", "tsql", "SELECT EXTRACT(DAYOFWEEK FROM d)", "SELECT ((DATEPART(WEEKDAY, d) + @@DATEFIRST - 1) % 7 + 1)"},
 		{"bigquery", "spark", "SELECT EXTRACT(DAYOFWEEK FROM d)", "SELECT EXTRACT(DAYOFWEEK FROM d)"},
 		{"tsql", "postgres", "SELECT DATEPART(dw, d)", "SELECT (EXTRACT(DOW FROM d) + 1)"},
 		{"tsql", "snowflake", "SELECT DATEPART(WEEKDAY, d)", "SELECT (DAYOFWEEK(d) + 1)"},
 		// Spark's DOW is not a part BigQuery or T-SQL accept, so it is not kept.
 		{"spark", "bigquery", "SELECT EXTRACT(DOW FROM d)", "SELECT EXTRACT(DAYOFWEEK FROM d)"},
-		{"spark", "tsql", "SELECT EXTRACT(DOW FROM d)", "SELECT DATEPART(WEEKDAY, d)"},
+		{"spark", "tsql", "SELECT EXTRACT(DOW FROM d)", "SELECT ((DATEPART(WEEKDAY, d) + @@DATEFIRST - 1) % 7 + 1)"},
 		{"spark", "duckdb", "SELECT EXTRACT(DOW FROM d)", "SELECT (DAYOFWEEK(d) + 1)"},
 		// Sunday is 0 in the source.
 		{"postgres", "mysql", "SELECT EXTRACT(DOW FROM d)", "SELECT (DAYOFWEEK(d) - 1)"},
 		{"postgres", "bigquery", "SELECT EXTRACT(DOW FROM d)", "SELECT (EXTRACT(DAYOFWEEK FROM d) - 1)"},
 		{"postgres", "duckdb", "SELECT EXTRACT(DOW FROM d)", "SELECT EXTRACT(DAYOFWEEK FROM d)"},
-		{"postgres", "tsql", "SELECT DATE_PART('dow', d)", "SELECT (DATEPART(WEEKDAY, d) - 1)"},
+		{"postgres", "tsql", "SELECT DATE_PART('dow', d)", "SELECT ((DATEPART(WEEKDAY, d) + @@DATEFIRST - 1) % 7)"},
 		{"snowflake", "postgres", "SELECT DATE_PART(DAYOFWEEK, d)", "SELECT EXTRACT(DOW FROM d)"},
 		{"snowflake", "mysql", "SELECT DATE_PART(DAYOFWEEK, d)", "SELECT (DAYOFWEEK(d) - 1)"},
 		{"redshift", "spark", "SELECT EXTRACT(DOW FROM d)", "SELECT (DAYOFWEEK(d) - 1)"},
@@ -87,7 +99,7 @@ func TestDayOfWeekExtract(t *testing.T) {
 		{"duckdb", "snowflake", "SELECT EXTRACT(ISODOW FROM d)", "SELECT DAYOFWEEKISO(d)"},
 		{"duckdb", "bigquery", "SELECT EXTRACT(ISODOW FROM d)", "SELECT (MOD(EXTRACT(DAYOFWEEK FROM d) + 5, 7) + 1)"},
 		{"duckdb", "mysql", "SELECT EXTRACT(ISODOW FROM d)", "SELECT ((DAYOFWEEK(d) + 5) % 7 + 1)"},
-		{"duckdb", "tsql", "SELECT EXTRACT(ISODOW FROM d)", "SELECT ((DATEPART(WEEKDAY, d) + 5) % 7 + 1)"},
+		{"duckdb", "tsql", "SELECT EXTRACT(ISODOW FROM d)", "SELECT ((DATEPART(WEEKDAY, d) + @@DATEFIRST - 2) % 7 + 1)"},
 		{"duckdb", "redshift", "SELECT EXTRACT(ISODOW FROM d)", "SELECT ((EXTRACT(DOW FROM d) + 6) % 7 + 1)"},
 		{"snowflake", "postgres", "SELECT EXTRACT(DAYOFWEEKISO FROM d)", "SELECT EXTRACT(ISODOW FROM d)"},
 		{"spark", "trino", "SELECT EXTRACT(DAYOFWEEK_ISO FROM d)", "SELECT DAY_OF_WEEK(d)"},

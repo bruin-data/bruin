@@ -56,6 +56,12 @@ func (s *GeneratorSettings) buildDispatch() {
 // changes.
 func keepExtractSQL(f GenFunc) GenFunc {
 	return func(g *Generator, e *Expr) string {
+		if g.d.Name == "tsql" && e.MetaGet("datefirst") != true {
+			return f(g, e)
+		}
+		if g.d.Name != "tsql" && e.MetaGet("datefirst") == true {
+			g.unsupported("T-SQL DATEPART(weekday) depends on @@DATEFIRST; assuming 7 (Sunday)")
+		}
 		if part, ok := e.MetaGet("extract_part").(*Expr); ok && part != nil && g.d != nil && g.d.P != nil {
 			// Only a part the dialect names itself: its looser aliases may not be valid in its EXTRACT.
 			if build := g.d.P.EXTRACT_FUNCTIONS[pyUpper(part.Name())]; build != nil {
