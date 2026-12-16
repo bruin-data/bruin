@@ -53,7 +53,7 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 	if err != nil {
 		return nil, fail(Explain(err))
 	}
-	m := Compare(names, dest, foldsCaseName(dialect))
+	m := Compare(names, dest, exactNamesFor(dialect))
 	if a.SchemaEvolution.IsEnabled() {
 		if m != nil && len(m.NotInTable) > 0 {
 			// by name, the order doesn't matter and missing columns get NULL; new columns need ALTER, not supported yet

@@ -11,9 +11,18 @@ import (
 
 // InsertInto is "INSERT INTO <asset> <source>", or by column name when the asset carries its query's names (step 5).
 func InsertInto(a *pipeline.Asset, source string) (string, error) {
+	return InsertIntoWithSettings(a, "", source)
+}
+
+// InsertIntoWithSettings is InsertInto with a ClickHouse SETTINGS clause, which goes after the column list.
+func InsertIntoWithSettings(a *pipeline.Asset, settings, source string) (string, error) {
+	target := a.Name
 	cols := a.InsertColumns()
 	if len(cols) == 0 || !a.SchemaEvolution.IsEnabled() || !types[a.Type] {
-		return fmt.Sprintf("INSERT INTO %s %s", a.Name, source), nil
+		if settings != "" {
+			target += " SETTINGS " + settings
+		}
+		return fmt.Sprintf("INSERT INTO %s %s", target, source), nil
 	}
 	dialect, err := sqlparser.AssetTypeToDialect(a.Type)
 	if err != nil {
@@ -29,11 +38,15 @@ func InsertInto(a *pipeline.Asset, source string) (string, error) {
 	}
 	list := strings.Join(quoted, ", ")
 	// The ")" goes on its own line so a trailing "--" comment in the query can't hide it.
+	target += " (" + list + ")"
+	if settings != "" {
+		target += " SETTINGS " + settings
+	}
 	body, err := withoutTerminator(source, dialect)
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("INSERT INTO %s (%s) SELECT %s FROM (\n%s\n) AS q", a.Name, list, list, body), nil
+	return fmt.Sprintf("INSERT INTO %s SELECT %s FROM (\n%s\n) AS q", target, list, body), nil
 }
 
 // withoutTerminator cuts the query at its trailing ";" tokens, so a comment after them goes too and it fits in

@@ -529,6 +529,21 @@ func queryValidatorRules(logger logger.Logger, cfg *config.Config, connectionMan
 		logger.Debug("no Snowflake connections found, skipping Snowflake validation")
 	}
 
+	if len(cfg.SelectedEnvironment.Connections.ClickHouse) > 0 {
+		rules = append(rules, &lint.QueryValidatorRule{
+			Identifier:  "clickhouse-validator",
+			TaskType:    pipeline.AssetTypeClickHouse,
+			Connections: connectionManager,
+			Extractor: &query.WholeFileExtractor{
+				Fs:       fs,
+				Renderer: renderer,
+			},
+			ByNameOnly:  true,
+			WorkerCount: 32,
+			Logger:      logger,
+		})
+	}
+
 	if len(cfg.SelectedEnvironment.Connections.RedShift) > 0 {
 		rules = append(rules, &lint.QueryValidatorRule{
 			Identifier:  "redshift-validator",
