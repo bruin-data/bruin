@@ -3,7 +3,6 @@ package byname
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
@@ -51,6 +50,11 @@ func TestUpstreamsColumns(t *testing.T) {
 		{Name: "ds.ddl_empty", Type: pipeline.AssetTypeDuckDBQuery, Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyDDL}},
 		sqlAsset("ds.over_ddl", "SELECT * FROM ds.ddl"),
 		{
+			Name: "ds.history", Type: pipeline.AssetTypeDuckDBQuery, ExecutableFile: pipeline.ExecutableFile{Content: "SELECT id, city FROM raw.src"},
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategySCD2ByColumn},
+		},
+		sqlAsset("ds.over_history", "SELECT * FROM ds.history"),
+		{
 			Name: "ds.vault", Type: pipeline.AssetTypeDuckDBQuery, ExecutableFile: pipeline.ExecutableFile{Content: "SELECT name, hk, extra FROM raw.src"},
 			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyDataVaultHub},
 			Columns:         []pipeline.Column{{Name: "hk"}, {Name: "name"}},
@@ -83,6 +87,8 @@ func TestUpstreamsColumns(t *testing.T) {
 		{name: "ddl asset: its declared columns", query: "SELECT * FROM ds.ddl", want: []string{"product_id", "product_name", "price"}},
 		{name: "through an upstream's * over a ddl asset", query: "SELECT * EXCLUDE (price) FROM ds.over_ddl", want: []string{"product_id", "product_name"}},
 		{name: "ddl asset without declared columns fails", query: "SELECT * FROM ds.ddl_empty", wantErr: "upstream asset 'ds.ddl_empty': a ddl asset without declared columns"},
+		{name: "scd2 asset: its query's columns, then the history columns", query: "SELECT * FROM ds.history", want: []string{"id", "city", "_valid_from", "_valid_until", "_is_current"}},
+		{name: "through an upstream's * over an scd2 asset", query: "SELECT * EXCLUDE (_is_current) FROM ds.over_history", want: []string{"id", "city", "_valid_from", "_valid_until"}},
 		{name: "data vault asset: its declared columns, not its SELECT", query: "SELECT * FROM ds.vault", want: []string{"hk", "name"}},
 		{name: "upstream without names fails", query: "SELECT * FROM ds.unnamed", wantErr: "upstream asset 'ds.unnamed': query column names unknown: an expression without a name"},
 		{name: "upstream that doesn't render fails", query: "SELECT * FROM ds.norender", wantErr: "upstream asset 'ds.norender': render: missing variable"},
@@ -152,85 +158,4 @@ func TestUpstreamsColumnsRendersEachUpstreamOnce(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"id", "city", "city2"}, got)
 	assert.Equal(t, map[string]int{"ds.base": 1, "ds.left": 1, "ds.right": 1}, renders)
-}
-
-// Two shapes the platforms create an SCD2 table with: history first around src.* (BigQuery, Snowflake), or
-// the declared columns, then the history (DuckDB, ClickHouse). Snowflake has none here.
-func init() { //nolint:gochecknoinits
-	RegisterTableSQL(pipeline.AssetTypeBigqueryQuery, func(a *pipeline.Asset, q string) (string, error) {
-		return "CREATE OR REPLACE TABLE " + a.Name + " PARTITION BY DATE(_valid_from) AS SELECT CURRENT_TIMESTAMP() AS _valid_from, src.*, " +
-			"TIMESTAMP('9999-12-31') AS _valid_until, TRUE AS _is_current FROM (" + q + ") AS src", nil
-	})
-	RegisterTableSQL(pipeline.AssetTypeDuckDBQuery, func(a *pipeline.Asset, q string) (string, error) {
-		if a.Name == "ds.no_create" {
-			return "SELECT 1", nil
-		}
-		cols := make([]string, 0, len(a.Columns))
-		for _, c := range a.Columns {
-			cols = append(cols, "src."+c.Name)
-		}
-		var hooks strings.Builder
-		for _, h := range a.Hooks.Pre {
-			hooks.WriteString(h.Query + ";\n")
-		}
-		return hooks.String() + "CREATE OR REPLACE TABLE " + a.Name + " AS SELECT " + strings.Join(cols, ", ") +
-			", now() AS _valid_from, now() AS _valid_until, TRUE AS _is_current FROM (" + q + ") AS src", nil
-	})
-}
-
-func scd2Asset(name string, typ pipeline.AssetType, query string, declared ...string) *pipeline.Asset {
-	a := &pipeline.Asset{
-		Name: name, Type: typ, ExecutableFile: pipeline.ExecutableFile{Content: query},
-		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategySCD2ByColumn},
-	}
-	for _, c := range declared {
-		a.Columns = append(a.Columns, pipeline.Column{Name: c})
-	}
-	return a
-}
-
-func TestUpstreamsColumnsSCD2(t *testing.T) {
-	t.Parallel()
-	bq := func(name, query string) *pipeline.Asset {
-		return scd2Asset(name, pipeline.AssetTypeBigqueryQuery, query)
-	}
-	assets := []*pipeline.Asset{
-		bq("ds.bq_hist", "SELECT city, id, extra FROM raw.src"),
-		{Name: "ds.bq_base", Type: pipeline.AssetTypeBigqueryQuery, ExecutableFile: pipeline.ExecutableFile{Content: "SELECT id, city FROM raw.b"}},
-		bq("ds.bq_hist_star", "SELECT * FROM ds.bq_base"),
-		scd2Asset("ds.duck_hist", pipeline.AssetTypeDuckDBQuery, "SELECT city, id, extra FROM raw.src", "id", "city"),
-		sqlAsset("ds.over_duck_hist", "SELECT * FROM ds.duck_hist"),
-		scd2Asset("ds.no_create", pipeline.AssetTypeDuckDBQuery, "SELECT id FROM raw.src", "id"),
-		func() *pipeline.Asset {
-			a := scd2Asset("ds.hooked", pipeline.AssetTypeDuckDBQuery, "SELECT id FROM raw.src", "id")
-			a.Hooks.Pre = []pipeline.Hook{{Query: "CREATE TEMP TABLE tmp AS SELECT 1 AS x"}}
-			return a
-		}(),
-		scd2Asset("ds.sf_hist", pipeline.AssetTypeSnowflakeQuery, "SELECT id FROM raw.src", "id"),
-	}
-	tests := []struct {
-		name, query, dialect, wantErr string
-		want                          []string
-	}{
-		{name: "history around the query's columns", query: "SELECT * FROM ds.bq_hist", dialect: "bigquery", want: []string{"_valid_from", "city", "id", "extra", "_valid_until", "_is_current"}},
-		{name: "a star in the scd2 query", query: "SELECT * FROM ds.bq_hist_star", dialect: "bigquery", want: []string{"_valid_from", "id", "city", "_valid_until", "_is_current"}},
-		{name: "declared columns, then the history", query: "SELECT * FROM ds.duck_hist", dialect: "duckdb", want: []string{"id", "city", "_valid_from", "_valid_until", "_is_current"}},
-		{name: "through an upstream's star", query: "SELECT * EXCLUDE (_is_current) FROM ds.over_duck_hist", dialect: "duckdb", want: []string{"id", "city", "_valid_from", "_valid_until"}},
-		{name: "a pre-hook's own CREATE TABLE is left out", query: "SELECT * FROM ds.hooked", dialect: "duckdb", want: []string{"id", "_valid_from", "_valid_until", "_is_current"}},
-		{name: "table SQL without a CREATE fails", query: "SELECT * FROM ds.no_create", dialect: "duckdb", wantErr: "table SQL has no CREATE TABLE ... AS SELECT"},
-		{name: "a platform without table SQL fails", query: "SELECT * FROM ds.sf_hist", dialect: "snowflake", wantErr: "list them instead of *"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			got, err := upstreams(nil, assets...).Columns(context.Background(), nil, tt.query, tt.dialect)
-			if tt.wantErr != "" {
-				require.ErrorContains(t, err, tt.wantErr)
-				assert.Nil(t, got)
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, got)
-		})
-	}
 }

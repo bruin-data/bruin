@@ -8,17 +8,8 @@ import (
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
-	"github.com/bruin-data/bruin/pkg/sqlengine"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
-
-// TableSQL returns the SQL a platform's materializer creates an asset's table with on a full refresh.
-type TableSQL func(a *pipeline.Asset, query string) (string, error)
-
-var tableSQL = map[pipeline.AssetType]TableSQL{}
-
-// RegisterTableSQL gives the platform's full-refresh SQL for its asset type, read for an SCD2 upstream's columns.
-func RegisterTableSQL(t pipeline.AssetType, f TableSQL) { tableSQL[t] = f }
 
 // NeedsTablesError says a `*` reads tables with no SQL in the pipeline (ingestr, Python, external, the asset's
 // own table); their columns come from the database.
@@ -144,10 +135,9 @@ func (w *walk) assetColumns(ctx context.Context, a *pipeline.Asset) ([]string, e
 		r.err = fmt.Errorf("render: %w", err)
 	} else {
 		dialect, _ := sqlparser.AssetTypeToDialect(a.Type)
-		if a.Materialization.IsSCD2() {
-			r.names, r.err = w.tableColumns(ctx, a, query, dialect)
-		} else {
-			r.names, r.err = w.columns(ctx, query, dialect)
+		r.names, r.err = w.columns(ctx, query, dialect)
+		if r.err == nil && a.Materialization.IsSCD2() {
+			r.names = append(r.names, scd2Columns(a)...)
 		}
 	}
 	w.memo[a] = r
@@ -170,49 +160,11 @@ func isSQL(a *pipeline.Asset) bool {
 	return err == nil
 }
 
-// tableColumns reads an SCD2 asset's columns from the SELECT its platform creates the table with: where the
-// history columns go, and whether the query's or the declared columns are kept, differs by platform.
-func (w *walk) tableColumns(ctx context.Context, a *pipeline.Asset, query, dialect string) ([]string, error) {
-	build, ok := tableSQL[a.Type]
-	if !ok {
-		return nil, fmt.Errorf("the columns of a %s table of type %s are unknown (list them instead of *)", a.Materialization.Strategy, a.Type)
+// scd2Columns are the history columns SCD2 adds to its table. A by-name insert selects them by name, so
+// their place doesn't matter; BigQuery and Snowflake create _valid_from first.
+func scd2Columns(a *pipeline.Asset) []string {
+	if a.Type == pipeline.AssetTypeOracleQuery {
+		return []string{"bruin_valid_from", "bruin_valid_until", "bruin_is_current"}
 	}
-	// Without its hooks: only the SQL that creates the table, not a hook's own CREATE.
-	noHooks := *a
-	noHooks.Hooks = pipeline.Hooks{}
-	sql, err := build(&noHooks, query)
-	if err != nil {
-		return nil, fmt.Errorf("table SQL: %w", err)
-	}
-	sel, err := createdSelect(sql, dialect)
-	if err != nil {
-		return nil, err
-	}
-	return w.columns(ctx, sel, dialect)
-}
-
-// createdSelect returns the SELECT of the one CREATE TABLE ... AS SELECT in the SQL.
-func createdSelect(sql, dialect string) (string, error) {
-	d, err := sqlengine.GetDialect(dialect)
-	if err != nil {
-		return "", err
-	}
-	stmts, err := d.Parse(sql, nil)
-	if err != nil {
-		return "", fmt.Errorf("parse table SQL: %w", err)
-	}
-	var sel *sqlengine.Expr
-	for _, s := range stmts {
-		if s == nil || !s.IsA(sqlengine.KCreate) || s.KindText() != "TABLE" || s.Expression() == nil || !s.Expression().IsA(sqlengine.KQuery) {
-			continue
-		}
-		if sel != nil {
-			return "", errors.New("table SQL has more than one CREATE TABLE ... AS SELECT")
-		}
-		sel = s.Expression()
-	}
-	if sel == nil {
-		return "", errors.New("table SQL has no CREATE TABLE ... AS SELECT")
-	}
-	return d.Generate(sel, nil)
+	return []string{"_valid_from", "_valid_until", "_is_current"}
 }
