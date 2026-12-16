@@ -177,7 +177,10 @@ func (w *walk) tableColumns(ctx context.Context, a *pipeline.Asset, query, diale
 	if !ok {
 		return nil, fmt.Errorf("the columns of a %s table of type %s are unknown (list them instead of *)", a.Materialization.Strategy, a.Type)
 	}
-	sql, err := build(a, query)
+	// Without its hooks: only the SQL that creates the table, not a hook's own CREATE.
+	noHooks := *a
+	noHooks.Hooks = pipeline.Hooks{}
+	sql, err := build(&noHooks, query)
 	if err != nil {
 		return nil, fmt.Errorf("table SQL: %w", err)
 	}

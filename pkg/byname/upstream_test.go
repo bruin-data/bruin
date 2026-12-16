@@ -169,7 +169,11 @@ func init() { //nolint:gochecknoinits
 		for _, c := range a.Columns {
 			cols = append(cols, "src."+c.Name)
 		}
-		return "CREATE OR REPLACE TABLE " + a.Name + " AS SELECT " + strings.Join(cols, ", ") +
+		var hooks strings.Builder
+		for _, h := range a.Hooks.Pre {
+			hooks.WriteString(h.Query + ";\n")
+		}
+		return hooks.String() + "CREATE OR REPLACE TABLE " + a.Name + " AS SELECT " + strings.Join(cols, ", ") +
 			", now() AS _valid_from, now() AS _valid_until, TRUE AS _is_current FROM (" + q + ") AS src", nil
 	})
 }
@@ -197,6 +201,11 @@ func TestUpstreamsColumnsSCD2(t *testing.T) {
 		scd2Asset("ds.duck_hist", pipeline.AssetTypeDuckDBQuery, "SELECT city, id, extra FROM raw.src", "id", "city"),
 		sqlAsset("ds.over_duck_hist", "SELECT * FROM ds.duck_hist"),
 		scd2Asset("ds.no_create", pipeline.AssetTypeDuckDBQuery, "SELECT id FROM raw.src", "id"),
+		func() *pipeline.Asset {
+			a := scd2Asset("ds.hooked", pipeline.AssetTypeDuckDBQuery, "SELECT id FROM raw.src", "id")
+			a.Hooks.Pre = []pipeline.Hook{{Query: "CREATE TEMP TABLE tmp AS SELECT 1 AS x"}}
+			return a
+		}(),
 		scd2Asset("ds.sf_hist", pipeline.AssetTypeSnowflakeQuery, "SELECT id FROM raw.src", "id"),
 	}
 	tests := []struct {
@@ -207,6 +216,7 @@ func TestUpstreamsColumnsSCD2(t *testing.T) {
 		{name: "a star in the scd2 query", query: "SELECT * FROM ds.bq_hist_star", dialect: "bigquery", want: []string{"_valid_from", "id", "city", "_valid_until", "_is_current"}},
 		{name: "declared columns, then the history", query: "SELECT * FROM ds.duck_hist", dialect: "duckdb", want: []string{"id", "city", "_valid_from", "_valid_until", "_is_current"}},
 		{name: "through an upstream's star", query: "SELECT * EXCLUDE (_is_current) FROM ds.over_duck_hist", dialect: "duckdb", want: []string{"id", "city", "_valid_from", "_valid_until"}},
+		{name: "a pre-hook's own CREATE TABLE is left out", query: "SELECT * FROM ds.hooked", dialect: "duckdb", want: []string{"id", "_valid_from", "_valid_until", "_is_current"}},
 		{name: "table SQL without a CREATE fails", query: "SELECT * FROM ds.no_create", dialect: "duckdb", wantErr: "table SQL has no CREATE TABLE ... AS SELECT"},
 		{name: "a platform without table SQL fails", query: "SELECT * FROM ds.sf_hist", dialect: "snowflake", wantErr: "list them instead of *"},
 	}

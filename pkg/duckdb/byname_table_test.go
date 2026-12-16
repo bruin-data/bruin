@@ -17,6 +17,7 @@ func TestByNameSCD2UpstreamColumns(t *testing.T) {
 		ExecutableFile:  pipeline.ExecutableFile{Content: "SELECT city, id, extra FROM raw.customers"},
 		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategySCD2ByColumn},
 		Columns:         []pipeline.Column{{Name: "id", Type: "INTEGER", PrimaryKey: true}, {Name: "city", Type: "VARCHAR"}},
+		Hooks:           pipeline.Hooks{Pre: []pipeline.Hook{{Query: "CREATE TEMP TABLE staging AS SELECT 1 AS x"}}},
 	}
 	up := byname.Upstreams{
 		Pipeline: &pipeline.Pipeline{Assets: []*pipeline.Asset{hist}},
