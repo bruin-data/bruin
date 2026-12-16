@@ -50,6 +50,11 @@ func TestUpstreamsColumns(t *testing.T) {
 		{Name: "ds.ddl_empty", Type: pipeline.AssetTypeDuckDBQuery, Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyDDL}},
 		sqlAsset("ds.over_ddl", "SELECT * FROM ds.ddl"),
 		{Name: "ds.py", Type: pipeline.AssetTypePython},
+		{
+			Name: "ds.history", Type: pipeline.AssetTypeDuckDBQuery,
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategySCD2ByColumn},
+			ExecutableFile:  pipeline.ExecutableFile{Content: "SELECT id, city FROM raw.src"},
+		},
 	}
 
 	tests := []struct {
@@ -71,6 +76,7 @@ func TestUpstreamsColumns(t *testing.T) {
 		{name: "not an asset: 4c", query: "SELECT * FROM raw.events", wantTables: []string{"raw.events"}},
 		{name: "upstream's star over an external table: 4c", query: "SELECT * FROM ds.from_events", wantTables: []string{"raw.events"}},
 		{name: "ingestr asset: 4c", query: "SELECT * FROM ds.ingested", wantTables: []string{"ds.ingested"}},
+		{name: "scd2 asset: 4c, its table also has the history columns", query: "SELECT * FROM ds.history", wantTables: []string{"ds.history"}},
 		{name: "python asset: 4c", query: "SELECT * FROM ds.py", wantTables: []string{"ds.py"}},
 		{name: "the asset's own table: 4c", query: "SELECT * FROM ds.target", wantTables: []string{"ds.target"}},
 		{name: "a loop between upstreams: 4c", query: "SELECT * FROM ds.loop_a", wantTables: []string{"ds.loop_a"}},

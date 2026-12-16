@@ -12,7 +12,7 @@ import (
 )
 
 // NeedsTablesError says a `*` reads tables with no SQL in the pipeline (ingestr, Python, external, the asset's
-// own table); their columns come from the database.
+// own table, an SCD2 asset); their columns come from the database.
 type NeedsTablesError struct {
 	Tables []string
 }
@@ -66,7 +66,7 @@ func (w *walk) columns(ctx context.Context, query, dialect string) ([]string, er
 			continue // a table function such as range(3): nothing to read
 		}
 		a := w.asset(table)
-		if a == nil || w.onPath[a] || !isSQL(a) {
+		if a == nil || w.onPath[a] || !namesFromSQL(a) {
 			missing = append(missing, table)
 			continue
 		}
@@ -152,7 +152,9 @@ func (w *walk) asset(table string) *pipeline.Asset {
 	return w.u.Pipeline.GetAssetByNameCaseInsensitive(table)
 }
 
-func isSQL(a *pipeline.Asset) bool {
+// namesFromSQL: the asset's table has its query's columns. SCD2 also adds _valid_from, _valid_until and
+// _is_current, so its table is read from the database.
+func namesFromSQL(a *pipeline.Asset) bool {
 	_, err := sqlparser.AssetTypeToDialect(a.Type)
-	return err == nil
+	return err == nil && !a.Materialization.IsSCD2()
 }
