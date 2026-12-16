@@ -22,6 +22,11 @@ func TestBatchDiagnostics(t *testing.T) {
 	require.ErrorAs(t, err, &parse)
 	require.Len(t, parse.Errors, 2)
 	require.Equal(t, 2, parse.Errors[1].Line)
+	partition := &pipeline.Asset{Type: pipeline.AssetTypePostgresQuery, ExecutableFile: pipeline.ExecutableFile{Content: "CREATE TABLE child PARTITION OF parent"}}
+	_, err = sharedSQLParser.GetMissingDependenciesForAsset(partition, &pipeline.Pipeline{}, jinja.NewRendererWithYesterday("test", "test"))
+	var invalid *InvalidQueryError
+	require.ErrorAs(t, err, &invalid)
+	require.ErrorContains(t, err, "DEFAULT or FOR VALUES")
 	for query, count := range map[string]int{sql: 3, "SELECT 1 + FROM t WHERE": 2} {
 		asset := &pipeline.Asset{Type: pipeline.AssetTypePostgresQuery, ExecutableFile: pipeline.ExecutableFile{Content: query}}
 		_, err = sharedSQLParser.GetMissingDependenciesForAsset(asset, &pipeline.Pipeline{}, jinja.NewRendererWithYesterday("test", "test"))

@@ -532,13 +532,7 @@ func (c *DependencyChecker) MissingDependencies(asset *pipeline.Asset, renderer 
 		return []string{}, &InvalidQueryError{errors.Wrap(err, "failed to render the query before parsing the SQL")}
 	}
 
-	var tables []string
-	if parser, ok := c.parser.(*SQLParser); ok {
-		raise := sqlengine.ErrorLevelRaise
-		tables, err = parser.usedTables(renderedQ, dialect, &sqlengine.ParseOptions{ErrorLevel: &raise})
-	} else {
-		tables, err = c.parser.UsedTables(renderedQ, dialect)
-	}
+	tables, err := c.assetTables(renderedQ, dialect)
 	if err != nil {
 		return []string{}, errors.Wrap(err, "failed to get used tables")
 	}
@@ -580,6 +574,14 @@ func (c *DependencyChecker) MissingDependencies(asset *pipeline.Asset, renderer 
 	}
 
 	return missingDependencies, nil
+}
+
+func (c *DependencyChecker) assetTables(query, dialect string) ([]string, error) {
+	if parser, ok := c.parser.(*SQLParser); ok {
+		raise := sqlengine.ErrorLevelRaise
+		return parser.usedTables(query, dialect, &sqlengine.ParseOptions{ErrorLevel: &raise})
+	}
+	return c.parser.UsedTables(query, dialect)
 }
 
 func (c *DependencyChecker) customCheckTables(asset *pipeline.Asset, renderer jinja.RendererInterface, dialect string) []string {
