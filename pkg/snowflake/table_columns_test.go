@@ -74,13 +74,10 @@ func TestTableColumnNames(t *testing.T) {
 			wantErr: "exists but its columns could not be read",
 		},
 		{
-			name:  "a quoted lower-case table, read by the name the INSERT uses",
-			table: `analytics."orders"`,
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(`SHOW TERSE OBJECTS LIKE 'orders' IN SCHEMA analytics`).WillReturnRows(showObjectsRows("ORDERS", "orders"))
-				mock.ExpectQuery(`DESCRIBE TABLE analytics."orders"`).WillReturnRows(describeRows("id", "City"))
-			},
-			want: []string{"id", "City"},
+			name:    "a quoted name: main's RelationExists takes unquoted names only, so an error, never another table",
+			table:   `analytics."orders"`,
+			expect:  func(sqlmock.Sqlmock) {},
+			wantErr: "not an unquoted Snowflake identifier",
 		},
 	}
 	for _, tt := range tests {

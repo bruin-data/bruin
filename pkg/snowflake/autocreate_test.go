@@ -249,27 +249,9 @@ func TestDB_RelationExists(t *testing.T) {
 			wantErr: "is not an unquoted Snowflake identifier",
 		},
 		{
-			name:  "quoted parts are compared as written",
-			table: `"Analytics"."orders"`,
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(`SHOW TERSE OBJECTS LIKE 'orders' IN SCHEMA "Analytics"`).WillReturnRows(showObjectsRows("ORDERS"))
-				mock.ExpectQuery(`SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'Analytics' AND TABLE_NAME = 'orders'`).
-					WillReturnRows(sqlmock.NewRows([]string{"COUNT(*)"}).AddRow(0))
-			},
-			want: false,
-		},
-		{
-			name:  "a quoted lower-case table found",
-			table: `analytics."orders"`,
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(`SHOW TERSE OBJECTS LIKE 'orders' IN SCHEMA analytics`).WillReturnRows(showObjectsRows("orders"))
-			},
-			want: true,
-		},
-		{
-			name:    "unterminated quote",
-			table:   `analytics."orders`,
-			wantErr: "is not a valid Snowflake table name",
+			name:    "quoted identifier",
+			table:   `"Analytics".orders`,
+			wantErr: "is not an unquoted Snowflake identifier",
 		},
 		{
 			name:    "identifier with a quote",
