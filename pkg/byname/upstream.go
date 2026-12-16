@@ -12,7 +12,7 @@ import (
 )
 
 // NeedsTablesError says a `*` reads tables with no SQL in the pipeline (ingestr, Python, external, the asset's
-// own table, an SCD2 asset); their columns come from the database.
+// own table); their columns come from the database.
 type NeedsTablesError struct {
 	Tables []string
 }
@@ -66,7 +66,7 @@ func (w *walk) columns(ctx context.Context, query, dialect string) ([]string, er
 			continue // a table function such as range(3): nothing to read
 		}
 		a := w.asset(table)
-		if a == nil || w.onPath[a] || !namesFromSQL(a) {
+		if a == nil || w.onPath[a] || !isSQL(a) {
 			missing = append(missing, table)
 			continue
 		}
@@ -136,6 +136,9 @@ func (w *walk) assetColumns(ctx context.Context, a *pipeline.Asset) ([]string, e
 	} else {
 		dialect, _ := sqlparser.AssetTypeToDialect(a.Type)
 		r.names, r.err = w.columns(ctx, query, dialect)
+		if r.err == nil && a.Materialization.IsSCD2() {
+			r.names = append(r.names, scd2Columns(a)...)
+		}
 	}
 	w.memo[a] = r
 	return r.names, r.err
@@ -152,9 +155,15 @@ func (w *walk) asset(table string) *pipeline.Asset {
 	return w.u.Pipeline.GetAssetByNameCaseInsensitive(table)
 }
 
-// namesFromSQL: the asset's table has its query's columns. SCD2 also adds _valid_from, _valid_until and
-// _is_current, so its table is read from the database.
-func namesFromSQL(a *pipeline.Asset) bool {
+func isSQL(a *pipeline.Asset) bool {
 	_, err := sqlparser.AssetTypeToDialect(a.Type)
-	return err == nil && !a.Materialization.IsSCD2()
+	return err == nil
+}
+
+// scd2Columns are the history columns an SCD2 table has after its query's columns, in the order they are created.
+func scd2Columns(a *pipeline.Asset) []string {
+	if a.Type == pipeline.AssetTypeOracleQuery {
+		return []string{"bruin_valid_from", "bruin_valid_until", "bruin_is_current"}
+	}
+	return []string{"_valid_from", "_valid_until", "_is_current"}
 }
