@@ -181,6 +181,12 @@ func (q *QueryValidatorRule) ValidateAsset(ctx context.Context, p *pipeline.Pipe
 			})
 		}
 		foundQuery.Query = materialized
+	} else if _, issue := q.byName(ctx, p, asset, asset, foundQuery.Query); issue != nil {
+		// no materializer (DuckDB): the dry run checks the plain query, the run's by-name check still applies
+		issues = append(issues, issue)
+		if issue.warning == nil {
+			return issues, nil
+		}
 	}
 
 	queryWithHooks, err := q.wrapRenderedHooks(ctx, p, asset, foundQuery.Query)
@@ -403,6 +409,13 @@ func (q *QueryValidatorRule) validateTask(ctx context.Context, p *pipeline.Pipel
 					})
 				}
 				foundQuery.Query = materialized
+			} else if _, issue := q.byName(ctx, p, task, task, foundQuery.Query); issue != nil {
+				mu.Lock()
+				issues = append(issues, issue)
+				mu.Unlock()
+				if issue.warning == nil {
+					return
+				}
 			}
 
 			queryWithHooks, err := q.wrapRenderedHooks(ctx, p, task, foundQuery.Query)
