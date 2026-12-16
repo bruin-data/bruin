@@ -402,6 +402,14 @@ func customizeBigQueryParser(d *Dialect) {
 // bigqueryParseProperty parses NOT DETERMINISTIC as a VOLATILE stability property; NOT and
 // DETERMINISTIC are separate tokens, so a bare NOT stays an operator elsewhere.
 func bigqueryParseProperty(p *Parser) any {
+	if p.matchTextSeq("WITH", "PARTITION", "COLUMNS") {
+		columns := p.parseSchema(nil)
+		if columns == nil {
+			columns = p.expression(New(KSchema))
+		}
+		return p.expression(New(KPartitionedByProperty, "this", columns))
+	}
+
 	if p.matchTextSeq("NOT", "DETERMINISTIC") {
 		return anyExpr(p.expression(New(KStabilityProperty, "this", LiteralString("VOLATILE"))))
 	}
