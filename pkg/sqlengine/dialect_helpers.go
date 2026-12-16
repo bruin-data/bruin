@@ -5,6 +5,7 @@ package sqlengine
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -2033,6 +2034,9 @@ func groupconcatSQL(
 // `this` verbatim.
 func dhRawSQL(s string) *Expr { return New(KVar, "this", s) }
 
+// D, G, MI and E can also occur in numeric pictures.
+var temporalPicture = regexp.MustCompile(`(?i)YYYY|YY|MM|DD|DY|MON|DAY|HH|SS|FF[1-9]?`)
+
 func buildTimetostrOrTochar(args []*Expr, d *Dialect) *Expr {
 	if len(args) == 2 {
 		this := args[0]
@@ -2040,6 +2044,24 @@ func buildTimetostrOrTochar(args []*Expr, d *Dialect) *Expr {
 			annotateTypes(this, d)
 		}
 
+		if f := args[1]; f.IsString() && (this.Type() == nil || dhIsType(this, DT_UNKNOWN)) {
+			temporal := false
+			var format strings.Builder
+			for i, part := range strings.Split(f.ThisS(), `"`) {
+				if i%2 != 0 {
+					format.WriteString(strings.ReplaceAll(part, "%", "%%"))
+					continue
+				}
+				temporal = temporal || temporalPicture.MatchString(part)
+				mapped, _ := formatTime(strings.ToUpper(part), d.S.TIME_MAPPING, d.timeTrie)
+				format.WriteString(mapped)
+			}
+			if temporal {
+				e := FromArgList(KToChar, args)
+				e.Meta()["temporal_format"] = format.String()
+				return e
+			}
+		}
 		if dhIsType(this, DataType_TEMPORAL_TYPES.Items()...) {
 			return buildFormattedTime(KTimeToStr, "", true)(args, d)
 		}

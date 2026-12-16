@@ -524,7 +524,7 @@ func customizePostgresGenerator(d *Dialect) {
 		return g.fn("TO_CHAR", e.Arg("this"), postgresOptStr(g.formatTime(e, nil, nil)))
 	}
 	T[KToChar] = func(g *Generator, e *Expr) string {
-		if e.ArgB("format") {
+		if e.ArgB("format") && e.MetaGet("temporal_format") == nil {
 			return g.functionFallbackSQL(e)
 		}
 		return g.tocharSQL(e)
