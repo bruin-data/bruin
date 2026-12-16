@@ -41,6 +41,10 @@ Pipeline validation checks [custom variable schemas and values](../variables/cus
 
 Legacy `int` types and unquoted YAML `null` types are normalized only for this check; runtime values and exported schemas are unchanged. Variables with `$ref` schemas are skipped with a warning, without resolving local, file, or network references. Use `--exclude-warnings` to skip these checks.
 
+### SQL diagnostic codes
+
+`SQL001` means `WHERE` needs a condition. `SQL003` means a table name is missing. For tokenizer errors, `SQL002` identifies an unterminated string, `SQL005` an unterminated quoted identifier, and `SQL004` an invalid token. For an unclosed quote, the position points to the opening delimiter.
+
 ### Dry-run Validation
 
 One of the beneficial features of the `validate` command is the ability to perform a dry-run validation on the destination data platform. This means, effectively Bruin runs a dry-run version of the query to ensure that the query is valid and can be executed on the destination data platform. This gives a very strong peace of mind in terms of the accuracy of the queries from a syntactical and semantical perspective, and also ensures that the query can be executed on the destination data platform.

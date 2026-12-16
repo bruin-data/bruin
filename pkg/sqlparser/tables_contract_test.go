@@ -194,8 +194,8 @@ func TestUsedTablesContractPlatformFeatures(t *testing.T) {
 	}
 	for _, tc := range []struct{ name, query, dialect, errorText string }{
 		{"unknown dialect", "SELECT 1", "not-a-dialect", "Unknown dialect 'not-a-dialect'."},
-		{"unterminated identifier", "SELECT * FROM `oops", "bigquery", "Error tokenizing 'SELECT * FROM `oop'"},
-		{"except needs qualifier", "SELECT id FROM a EXCEPT SELECT id FROM b", "bigquery", "Expected DISTINCT or ALL for Except. Line 1, Col: 30.\n  SELECT id FROM a EXCEPT \x1b[4mSELECT\x1b[0m id FROM b"},
+		{"unterminated identifier", "SELECT * FROM `oops", "bigquery", "[SQL005] Unterminated quoted identifier. Line 1, Col: 15.\n  SELECT * FROM `oops"},
+		{"except needs qualifier", "SELECT id FROM a EXCEPT SELECT id FROM b", "bigquery", "Expected DISTINCT or ALL for Except. Line 1, Col: 30.\n  SELECT id FROM a EXCEPT SELECT id FROM b"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

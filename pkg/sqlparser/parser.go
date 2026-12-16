@@ -363,7 +363,16 @@ func ConnectionTypeToDialect(connectionType string) string {
 func (s *SQLParser) AddLimit(sql string, limit int, dialect string) (string, error) {
 	if validUTF8(sql, dialect) {
 		// The limit crosses the JSON round trip as a float64.
-		return s.sendQueryCommandDirect(func() (any, error) { return addLimit(sql, int(float64(limit)), dialect) })
+		var cause error
+		query, err := s.sendQueryCommandDirect(func() (any, error) {
+			var result any
+			result, cause = addLimit(sql, int(float64(limit)), dialect)
+			return result, cause
+		})
+		if cause != nil {
+			return "", cause
+		}
+		return query, err
 	}
 	return s.sendQueryCommand("add-limit", map[string]interface{}{
 		"query":   sql,

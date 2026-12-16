@@ -868,7 +868,7 @@ func (p *Parser) baseParseTableParts(schema bool, isDbReference bool, wildcard b
 	}
 
 	if !truthy(table) && !isDbReference {
-		p.raiseError("Expected table name but got "+p.curr.String(), nil)
+		p.raiseError("[SQL003] Expected a table name", nil)
 	}
 	if !truthy(db) && isDbReference {
 		p.raiseError("Expected database name but got "+p.curr.String(), nil)

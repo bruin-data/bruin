@@ -40,9 +40,9 @@ func (t TokenType) Name() string {
 func (t TokenType) String() string { return "TokenType." + t.Name() }
 
 // TokenError reports SQL that could not be tokenized.
-type TokenError struct{ Msg string }
+type TokenError struct{ *ParseError }
 
-func (e *TokenError) Error() string { return e.Msg }
+func (e *TokenError) Unwrap() error { return e.ParseError }
 
 // tokenizerConfig is the fully-resolved configuration that a tokenizerCore reads.
 type tokenizerConfig struct {
@@ -303,20 +303,28 @@ func (t *tokenizerCore) tokenize(sql string) (tokens []*Token, err error) {
 
 	defer func() {
 		if r := recover(); r != nil {
-			start := t.current - 50
-			if start < 0 {
-				start = 0
-			}
-			end := t.current + 50
-			if end > t.size-1 {
-				end = t.size - 1
-			}
-			ctx := ""
-			if end > start {
-				ctx = string(t.sql[start:end])
-			}
 			tokens = nil
-			err = &TokenError{Msg: fmt.Sprintf("Error tokenizing '%s'", ctx)}
+			failure, ok := r.(tokenPanic)
+			if !ok {
+				err = internalError(r)
+				return
+			}
+			start := min(t.start, t.size)
+			line, col := 1, 1
+			for _, ch := range t.sql[:start] {
+				if ch == '\n' {
+					line++
+					col = 1
+				} else {
+					col++
+				}
+			}
+			message := failure.msg
+			_, before, opening, after := highlightSQL(t.sql, [][2]int{{start, start}}, 50)
+			err = &TokenError{&ParseError{
+				Msg:    fmt.Sprintf("%s. Line %d, Col: %d.\n  %s%s%s", message, line, col, before, opening, after),
+				Errors: []ParseErrorDetail{{Description: message, Start: start, Line: line, Col: col, StartContext: before, Highlight: opening, EndContext: after}},
+			}}
 		}
 	}()
 
@@ -325,6 +333,13 @@ func (t *tokenizerCore) tokenize(sql string) (tokens []*Token, err error) {
 }
 
 func (t *tokenizerCore) fail(msg string) { panic(tokenPanic{msg}) }
+
+func (t *tokenizerCore) unterminated() {
+	if _, identifier := t.identifiers[t.sql[t.start]]; identifier {
+		t.fail("[SQL005] Unterminated quoted identifier")
+	}
+	t.fail("[SQL002] Unterminated string")
+}
 
 func isDigitRune(r rune) bool { return r >= '0' && r <= '9' }
 
@@ -649,7 +664,7 @@ func (t *tokenizerCore) scanKeywords() {
 			t.advance(size-1, false)
 			w, ok := t.keywordText(word)
 			if !ok {
-				t.fail("KeyError")
+				t.fail("[SQL004] Invalid SQL token")
 			}
 			t.addS(t.keywords[w], w)
 			return
@@ -1025,7 +1040,7 @@ func (t *tokenizerCore) scanString(start string) bool {
 
 	if base != 0 && text != "" {
 		if !pyIntParse(text, base) {
-			t.fail(fmt.Sprintf("Numeric string contains invalid characters from %d:%d", t.line, t.start))
+			t.fail("[SQL004] Invalid characters in numeric string")
 		}
 	}
 	t.addS(tokenType, text)
@@ -1176,7 +1191,7 @@ func (t *tokenizerCore) extractString(delimiter string, escapes StrSet, rawStrin
 			if t.current+1 < t.size {
 				t.advance(2, false)
 			} else {
-				t.fail(fmt.Sprintf("Missing %s from %d:%d", delimiter, t.line, t.current))
+				t.unterminated()
 			}
 		} else {
 			if t.chars(delimSize) == delimiter {
@@ -1189,7 +1204,7 @@ func (t *tokenizerCore) extractString(delimiter string, escapes StrSet, rawStrin
 				if !raiseUnmatched {
 					return text.String() + runeStr(t.char)
 				}
-				t.fail(fmt.Sprintf("Missing %s from %d:%d", delimiter, t.line, t.start))
+				t.unterminated()
 			}
 			current := t.current - 1
 			t.advance(1, true)

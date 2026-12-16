@@ -443,10 +443,11 @@ func (p *Parser) raiseError(message string, tok *Token) {
 			}
 		}
 	}
-	formatted, startCtx, highlight, endCtx := highlightSQL(p.runes(), [][2]int{{int(tok.Start), int(tok.End)}}, p.errorMessageContext)
-	msg := fmt.Sprintf("%s. Line %d, Col: %d.\n  %s", message, tok.Line, tok.Col, formatted)
+	_, startCtx, highlight, endCtx := highlightSQL(p.runes(), [][2]int{{int(tok.Start), int(tok.End)}}, p.errorMessageContext)
+	msg := fmt.Sprintf("%s. Line %d, Col: %d.\n  %s%s%s", message, tok.Line, tok.Col, startCtx, highlight, endCtx)
 	err := &ParseError{Msg: msg, Errors: []ParseErrorDetail{{
 		Description:  message,
+		Start:        int(tok.Start),
 		Line:         int(tok.Line),
 		Col:          int(tok.Col),
 		StartContext: startCtx,
@@ -471,6 +472,9 @@ func (p *Parser) validateExpression(e *Expr, args []*Expr) *Expr {
 			panic(&ValueError{Msg: "'NoneType' object has no attribute 'error_messages'"})
 		}
 		for _, m := range e.ErrorMessages(args) {
+			if e.IsA(KWhere) && e.This() == nil {
+				m = "[SQL001] Expected a condition after WHERE"
+			}
 			p.raiseError(m, nil)
 		}
 	}

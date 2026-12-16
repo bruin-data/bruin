@@ -63,14 +63,14 @@ func TestAddLimitContract(t *testing.T) {
 		})
 	}
 	for _, tc := range []struct{ name, query, dialect, errorText string }{
-		{"empty", "", "duckdb", "cannot parse query"},
-		{"malformed", "SELECT * FROM", "duckdb", "cannot parse query"},
+		{"empty", "", "duckdb", "No expression was parsed from ''"},
+		{"malformed", "SELECT * FROM", "duckdb", contractSelectStarFromError},
 		{"multiple statements form block", "SELECT 1; SELECT 2", "duckdb", "'Block' object has no attribute 'limit'"},
 		{"insert is not limitable", "INSERT INTO dest SELECT id FROM src", "postgres", "'Insert' object has no attribute 'limit'"},
 		{"invalid dialect", "SELECT 1", "not-a-dialect", "cannot parse query"},
 		{"malformed query wins no detail over invalid dialect", "SELECT * FROM", "not-a-dialect", "cannot parse query"},
 		// The engine currently rejects ClickHouse's valid per-key plus global LIMIT form.
-		{"clickhouse per-key and global limit", "SELECT * FROM t LIMIT 2 BY id LIMIT 9", "clickhouse", "cannot parse query"},
+		{"clickhouse per-key and global limit", "SELECT * FROM t LIMIT 2 BY id LIMIT 9", "clickhouse", "Found multiple 'LIMIT' clauses. Line 1, Col: 35.\n  SELECT * FROM t LIMIT 2 BY id LIMIT 9"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

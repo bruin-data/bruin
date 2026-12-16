@@ -42,7 +42,7 @@ func TestHoistDeclaresContractBlocksAndPreservation(t *testing.T) {
 	}
 	bad := "SELECT 1; DECLARE x STRING; SELECT 'unterminated"
 	got, err := sharedSQLParser.HoistDeclares(bad, pipeline.AssetTypeBigqueryQuery)
-	require.EqualError(t, err, "Error tokenizing 'SELECT 1; DECLARE x STRING; SELECT 'unterminate'")
+	require.EqualError(t, err, "[SQL002] Unterminated string. Line 1, Col: 36.\n  SELECT 1; DECLARE x STRING; SELECT 'unterminated")
 	require.Equal(t, bad, got)
 	got, err = sharedSQLParser.HoistDeclares("SELECT 1; DECLARE x INT", pipeline.AssetTypePython)
 	require.EqualError(t, err, "unsupported asset type python")
