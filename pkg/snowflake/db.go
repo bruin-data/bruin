@@ -704,24 +704,25 @@ var (
 // schema the role can't see as missing. That is safe: a role without any privilege on an object can
 // neither load into it nor replace it, so the create fails instead of replacing anything.
 func (db *DB) RelationExists(ctx context.Context, tableName string) (bool, error) {
-	parts := strings.Split(tableName, ".")
-	if len(parts) > 3 {
-		return false, fmt.Errorf("table name must be in format `table`, `schema.table` or `database.schema.table`, %q given", tableName)
+	parts, err := splitTableName(tableName)
+	if err != nil {
+		return false, err
 	}
-	for _, part := range parts {
-		if !unquotedIdentifier.MatchString(part) {
-			return false, fmt.Errorf("%q in table name %q is not an unquoted Snowflake identifier", part, tableName)
-		}
+	written := make([]string, len(parts))
+	for i, p := range parts {
+		written[i] = p.written
 	}
 
-	table := parts[len(parts)-1]
-	// The parts are unquoted, so Snowflake stores and resolves them in upper case. A quoted
-	// lower-case object such as "orders" is a different table, so names are compared exactly
-	// against the upper-cased parts.
-	target := strings.ToUpper(table)
+	// Names are compared exactly against the stored form: an unquoted part is stored in upper case, a quoted one
+	// as written, so a quoted lower-case "orders" is a different table from ORDERS.
+	last := parts[len(parts)-1]
+	target, pattern := last.stored, last.written
+	if strings.HasPrefix(pattern, `"`) {
+		pattern = target
+	}
 	// `IN SCHEMA` without a name is the session's schema. LIKE ignores case, and `_` matches any
 	// character, so the listed names are compared again below.
-	showQuery := strings.TrimSpace(fmt.Sprintf("SHOW TERSE OBJECTS LIKE '%s' IN SCHEMA %s", table, strings.Join(parts[:len(parts)-1], ".")))
+	showQuery := strings.TrimSpace(fmt.Sprintf("SHOW TERSE OBJECTS LIKE '%s' IN SCHEMA %s", sqlString(pattern), strings.Join(written[:len(written)-1], ".")))
 	listed, err := db.SelectWithSchema(ctx, &query.Query{Query: showQuery})
 	switch {
 	case err != nil && missingNamespace.MatchString(err.Error()):
@@ -745,12 +746,12 @@ func (db *DB) RelationExists(ctx context.Context, tableName string) (bool, error
 	schemaFilter := "TABLE_SCHEMA = CURRENT_SCHEMA()"
 	switch len(parts) {
 	case 2:
-		schemaFilter = fmt.Sprintf("TABLE_SCHEMA = '%s'", strings.ToUpper(parts[0]))
+		schemaFilter = fmt.Sprintf("TABLE_SCHEMA = '%s'", sqlString(parts[0].stored))
 	case 3:
-		from = parts[0] + ".INFORMATION_SCHEMA.TABLES"
-		schemaFilter = fmt.Sprintf("TABLE_SCHEMA = '%s'", strings.ToUpper(parts[1]))
+		from = parts[0].written + ".INFORMATION_SCHEMA.TABLES"
+		schemaFilter = fmt.Sprintf("TABLE_SCHEMA = '%s'", sqlString(parts[1].stored))
 	}
-	countQuery := fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE %s AND TABLE_NAME = '%s'", from, schemaFilter, target)
+	countQuery := fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE %s AND TABLE_NAME = '%s'", from, schemaFilter, sqlString(target))
 	rows, err := db.Select(ctx, &query.Query{Query: countQuery})
 	if err != nil {
 		if missingNamespace.MatchString(err.Error()) {
@@ -768,6 +769,50 @@ func (db *DB) RelationExists(ctx context.Context, tableName string) (bool, error
 
 	return count > 0, nil
 }
+
+// namePart is one part of a table name: as written in the query, and as Snowflake stores it.
+type namePart struct{ written, stored string }
+
+// splitTableName splits table, schema.table or database.schema.table on dots outside double quotes.
+func splitTableName(tableName string) ([]namePart, error) {
+	var parts []namePart
+	for rest := tableName; ; {
+		var p namePart
+		if strings.HasPrefix(rest, `"`) {
+			end := 1
+			for end < len(rest) && (rest[end] != '"' || (end+1 < len(rest) && rest[end+1] == '"')) {
+				if rest[end] == '"' {
+					end++ // "" is a quote inside the name
+				}
+				end++
+			}
+			if end >= len(rest) || end == 1 {
+				return nil, fmt.Errorf("%q is not a valid Snowflake table name", tableName)
+			}
+			p = namePart{written: rest[:end+1], stored: strings.ReplaceAll(rest[1:end], `""`, `"`)}
+			rest = rest[end+1:]
+		} else {
+			word, _, _ := strings.Cut(rest, ".")
+			if !unquotedIdentifier.MatchString(word) {
+				return nil, fmt.Errorf("%q in table name %q is not an unquoted Snowflake identifier", word, tableName)
+			}
+			p = namePart{written: word, stored: strings.ToUpper(word)}
+			rest = rest[len(word):]
+		}
+		parts = append(parts, p)
+		if rest == "" {
+			break
+		}
+		if !strings.HasPrefix(rest, ".") || len(parts) == 3 {
+			return nil, fmt.Errorf("table name must be in format `table`, `schema.table` or `database.schema.table`, %q given", tableName)
+		}
+		rest = rest[1:]
+	}
+	return parts, nil
+}
+
+// sqlString escapes a value for a single-quoted SQL string.
+func sqlString(s string) string { return strings.ReplaceAll(s, "'", "''") }
 
 func (db *DB) PushColumnDescriptions(ctx context.Context, asset *pipeline.Asset) error {
 	tableComponents := strings.Split(asset.Name, ".")

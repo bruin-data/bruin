@@ -74,10 +74,13 @@ func TestTableColumnNames(t *testing.T) {
 			wantErr: "exists but its columns could not be read",
 		},
 		{
-			name:    "a quoted name: an error, not a first run",
-			table:   `analytics."orders"`,
-			expect:  func(sqlmock.Sqlmock) {},
-			wantErr: "not an unquoted Snowflake identifier",
+			name:  "a quoted lower-case table, read by the name the INSERT uses",
+			table: `analytics."orders"`,
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(`SHOW TERSE OBJECTS LIKE 'orders' IN SCHEMA analytics`).WillReturnRows(showObjectsRows("ORDERS", "orders"))
+				mock.ExpectQuery(`DESCRIBE TABLE analytics."orders"`).WillReturnRows(describeRows("id", "City"))
+			},
+			want: []string{"id", "City"},
 		},
 	}
 	for _, tt := range tests {

@@ -120,7 +120,7 @@ func starSources(scope *sqlengine.Scope, underList bool, w *starWalk) error {
 					return &NoNamesError{Reason: fmt.Sprintf("a * reads %q, a joined table with a column list (rename the columns in a subquery)", name)}
 				}
 				if t != nil && (underList || len(t.AliasColumnNames()) > 0) {
-					w.listed = append(w.listed, sqlparser.TableName(t))
+					w.listed = append(w.listed, sqlparser.TableName(t, w.d))
 				}
 				continue
 			}

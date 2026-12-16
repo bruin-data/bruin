@@ -151,3 +151,28 @@ func TestExpandColumnNamesSameTableInTwoProjects(t *testing.T) {
 		})
 	}
 }
+
+// Where the platform folds case, a part quoted in another case keeps its quotes: it is a different table.
+func TestQueryTablesKeepsMeaningfulQuotes(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		dialect, query string
+		want           []string
+	}{
+		{"snowflake", `SELECT * FROM raw."events"`, []string{`raw."events"`}},
+		{"snowflake", `SELECT * FROM "RAW"."EVENTS"`, []string{"RAW.EVENTS"}},
+		{"snowflake", `SELECT * FROM raw.events`, []string{"raw.events"}},
+		{"snowflake", `SELECT * FROM raw."events" a, raw.events b`, []string{`raw."events"`, "raw.events"}},
+		{"snowflake", `SELECT * FROM raw."ev""ents"`, []string{`raw."ev""ents"`}},
+		{"bigquery", "SELECT * FROM `proj.ds.T`", []string{"proj.ds.T"}},
+		{"duckdb", `SELECT * FROM "Main"."Users"`, []string{"Main.Users"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.dialect+" "+tt.query, func(t *testing.T) {
+			t.Parallel()
+			got, err := QueryTables(tt.query, tt.dialect)
+			require.NoError(t, err)
+			assert.ElementsMatch(t, tt.want, got)
+		})
+	}
+}

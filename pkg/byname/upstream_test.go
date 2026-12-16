@@ -256,3 +256,16 @@ func TestUpstreamsSnowflakeStoredNames(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"ID", "MyId", "_VALID_FROM", "_VALID_UNTIL", "_IS_CURRENT"}, got)
 }
+
+// A `*` over a quoted Snowflake table reads that table, not its upper-case namesake.
+func TestUpstreamsSnowflakeQuotedTable(t *testing.T) {
+	t.Parallel()
+	database := map[string][]string{`raw."events"`: {"id", "City"}, "raw.events": {"OTHER"}}
+	up := Upstreams{ReadTable: func(_ context.Context, table string) ([]string, error) { return database[table], nil }}
+	got, err := up.Columns(t.Context(), nil, `SELECT * FROM raw."events"`, "snowflake")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"id", "City"}, got)
+	got, err = up.Columns(t.Context(), nil, `SELECT * FROM raw.events`, "snowflake")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"OTHER"}, got)
+}
