@@ -297,6 +297,11 @@ func TestTranspileParenthesizesBitwiseOperands(t *testing.T) {
 		expect string
 	}{
 		{
+			read:   "bigquery",
+			sql:    "SELECT 1 | 2 & 4",
+			expect: "SELECT 1 | (2 & 4)",
+		},
+		{
 			read: "trino",
 			sql: "SELECT bitwise_and(a, b) / 2 AS q, bitwise_not(a) / 2 AS n, bitwise_and(a, b) * 2 AS m, bitwise_or(a, b) / c AS d, " +
 				"bitwise_and(a, bitwise_or(a, b)) AS nested, bitwise_not(bitwise_xor(a, b)) AS x, bitwise_and(a, b) AS plain, abs(bitwise_or(a, b)) AS f " +
