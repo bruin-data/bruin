@@ -1,0 +1,103 @@
+package sqlparser
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestExpandColumnNames(t *testing.T) {
+	t.Parallel()
+
+	tables := []TableColumns{
+		{Name: "raw.orders", Columns: []string{"order_id", "country", "amount"}},
+		{Name: "raw.customers", Columns: []string{"customer_id", "city"}},
+	}
+
+	tests := []struct {
+		name    string
+		query   string
+		dialect string
+		tables  []TableColumns
+		want    []string
+		wantErr string
+	}{
+		{
+			name:    "keeps the table's column order, not alphabetical",
+			query:   "SELECT * FROM raw.orders",
+			dialect: "duckdb",
+			tables:  tables,
+			want:    []string{"order_id", "country", "amount"},
+		},
+		{
+			name:    "qualified stars and named columns",
+			query:   "SELECT c.*, o.amount AS total FROM raw.orders o JOIN raw.customers c ON o.order_id = c.customer_id",
+			dialect: "duckdb",
+			tables:  tables,
+			want:    []string{"customer_id", "city", "total"},
+		},
+		{
+			name:    "star except",
+			query:   "SELECT * EXCLUDE (country) FROM raw.orders",
+			dialect: "duckdb",
+			tables:  tables,
+			want:    []string{"order_id", "amount"},
+		},
+		{
+			name:    "table name casing differs from the schema",
+			query:   "SELECT * FROM RAW.ORDERS",
+			dialect: "duckdb",
+			tables:  tables,
+			want:    []string{"order_id", "country", "amount"},
+		},
+		{
+			name:    "union takes the parenthesized first branch",
+			query:   "(SELECT * FROM raw.orders) UNION ALL SELECT customer_id, city, 1 FROM raw.customers",
+			dialect: "duckdb",
+			tables:  tables,
+			want:    []string{"order_id", "country", "amount"},
+		},
+		{
+			name:    "union of stars takes the first branch",
+			query:   "(SELECT * FROM raw.customers) UNION ALL SELECT * FROM raw.orders",
+			dialect: "duckdb",
+			tables:  tables,
+			want:    []string{"customer_id", "city"},
+		},
+		{
+			name:    "star over a union in a subquery",
+			query:   "SELECT * FROM ((SELECT * FROM raw.customers) UNION ALL SELECT order_id, country FROM raw.orders) q",
+			dialect: "duckdb",
+			tables:  tables,
+			want:    []string{"customer_id", "city"},
+		},
+		{
+			name:    "star over an unknown table",
+			query:   "SELECT * FROM raw.unknown",
+			dialect: "duckdb",
+			tables:  tables,
+			wantErr: "could not be expanded",
+		},
+		{
+			name:    "not a query",
+			query:   "DELETE FROM raw.orders",
+			dialect: "duckdb",
+			wantErr: "not a SELECT",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := ExpandColumnNames(tt.query, tt.dialect, tt.tables)
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}

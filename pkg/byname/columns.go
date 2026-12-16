@@ -1,10 +1,13 @@
 package byname
 
 import (
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/sqlengine"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
 // NoNamesError says why a query's column names can't be read from its SQL.
@@ -13,6 +16,10 @@ type NoNamesError struct {
 	// Star is set when the final SELECT has a `*`; its names come from the tables it reads.
 	Star bool
 	Err  error
+	// unsized: the number of columns isn't fixed either (BY NAME, SELECT AS, COLUMNS), so a column list can't name them.
+	unsized bool
+	// listed: tables a `*` under a column list (t(a), c(a, b)) reads; with one unknown, the list alone would name it.
+	listed []string
 }
 
 func (e *NoNamesError) Error() string {
@@ -51,7 +58,163 @@ func QueryColumns(query, dialect string) (names []string, err error) {
 		}
 		parsed = s
 	}
-	if parsed == nil || !parsed.IsA(sqlengine.KQuery) {
+	if parsed == nil {
+		return nil, &NoNamesError{Reason: "not a SELECT"}
+	}
+	names, err = selectColumns(parsed)
+	var nn *NoNamesError
+	if errors.As(err, &nn) && nn.Star {
+		w := &starWalk{seen: map[starVisit]bool{}}
+		if serr := starSources(sqlengine.BuildScope(parsed), false, w); serr != nil {
+			return nil, serr
+		}
+		nn.listed = w.listed
+	}
+	return names, err
+}
+
+// starSources applies selectColumns to each CTE and subquery a `*` reads: qualify would invent the names it refuses
+// (_col_0 for count(*), x for CAST(x AS INT)). A column list (q(n)) names them instead; listed gets the tables under one.
+func starSources(scope *sqlengine.Scope, underList bool, w *starWalk) error {
+	for scope != nil && scope.Expression.IsA(sqlengine.KSetOperation) && len(scope.UnionScopes) > 0 {
+		scope = scope.UnionScopes[0]
+	}
+	if scope == nil || !scope.Expression.IsA(sqlengine.KSelect) || w.seen[starVisit{scope, underList}] {
+		return nil
+	}
+	w.seen[starVisit{scope, underList}] = true
+	for _, sel := range scope.Expression.Selects() {
+		if !expandsStar(sel) {
+			continue
+		}
+		table := ""
+		if sel.IsA(sqlengine.KColumn) {
+			table = sel.Text("table")
+		}
+		from := scope
+		if table != "" && sourceName(scope, table) == "" {
+			// t.* over a source of an enclosing query, as in LATERAL (SELECT t.*): the nearest one that selects it
+			from = nil
+			for s := scope; from == nil && s.CanBeCorrelated && s.Parent != nil; s = s.Parent {
+				if sourceName(s.Parent, table) != "" {
+					from = s.Parent
+				}
+			}
+			if from == nil {
+				continue // not a source, e.g. a STRUCT column (s.*): left to the expansion
+			}
+		}
+		for _, name := range from.SelectedSources().Keys() {
+			src, _ := from.SelectedSources().Get(name)
+			if table != "" && !strings.EqualFold(table, name) {
+				continue
+			}
+			if !src.Source.IsScope() {
+				t := src.Source.Table
+				if t != nil && len(t.AliasColumnNames()) > 0 && len(from.SelectedSources().Keys()) > 1 {
+					// qualify isolates each joined table in a subquery and drops its column list
+					return &NoNamesError{Reason: fmt.Sprintf("a * reads %q, a joined table with a column list (rename the columns in a subquery)", name)}
+				}
+				if t != nil && (underList || len(t.AliasColumnNames()) > 0) {
+					w.listed = append(w.listed, sqlparser.TableName(t))
+				}
+				continue
+			}
+			if err := starSource(name, src, table != "", underList, w); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// starWalk is one walk of starSources: the tables under a column list, and the scopes already checked.
+type starWalk struct {
+	listed []string
+	seen   map[starVisit]bool
+}
+
+type starVisit struct {
+	scope     *sqlengine.Scope
+	underList bool
+}
+
+// sourceName is the name under which scope selects the source table, ignoring case, or "".
+func sourceName(scope *sqlengine.Scope, table string) string {
+	for _, name := range scope.SelectedSources().Keys() {
+		if strings.EqualFold(name, table) {
+			return name
+		}
+	}
+	return ""
+}
+
+// starSource checks one CTE, subquery, VALUES or UNNEST that a `*` (or name.* when qualified) reads.
+func starSource(name string, src sqlengine.SelectedSource, qualified, underList bool, w *starWalk) error {
+	inner := src.Source.Scope
+	query := inner.Expression
+	if query.IsA(sqlengine.KLateral) {
+		query = query.This().Unnest()
+	}
+	named := len(src.Node.AliasColumnNames())
+	if p := query.Parent(); p != nil {
+		named += len(p.AliasColumnNames())
+	}
+	switch {
+	case query.IsA(sqlengine.KValues):
+		if rows := query.Expressions(); len(rows) == 0 || named < len(rows[0].Expressions()) {
+			return &NoNamesError{Reason: fmt.Sprintf("a * reads VALUES %q without column names (name them: %s(a, b))", name, name)}
+		}
+		return nil
+	case query.IsA(sqlengine.KUnnest) && underList:
+		return &NoNamesError{Reason: fmt.Sprintf("a column list over a * that reads UNNEST %q (list the columns)", name)}
+	case query.IsA(sqlengine.KUnnest):
+		return unnestNamed(query, qualified)
+	}
+	_, err := selectColumns(query)
+	var nn *NoNamesError
+	underList = underList || named > 0
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &nn) && nn.Star && inner.Expression.IsA(sqlengine.KSelect, sqlengine.KSetOperation):
+		return starSources(inner, underList, w)
+	case errors.As(err, &nn) && nn.Star && inner.Expression.IsA(sqlengine.KLateral) && len(inner.SubqueryScopes) == 1:
+		return starSources(inner.SubqueryScopes[0], underList, w)
+	case errors.As(err, &nn) && !nn.unsized && named > 0 && slices.ContainsFunc(query.Unnest().Selects(), expandsStar):
+		// a * next to the unnamed column has its tables' width, so the list may not reach that column
+		return &NoNamesError{Reason: fmt.Sprintf("a * reads %q: a column list over a * and a column without a name (add AS <name>)", name)}
+	case errors.As(err, &nn) && !nn.unsized && named > 0 && named >= len(query.Unnest().Selects()):
+		return nil
+	case errors.As(err, &nn):
+		return &NoNamesError{Reason: fmt.Sprintf("a * reads %q: %s", name, nn.Reason)}
+	default:
+		return err
+	}
+}
+
+// unnestNamed: a `*` over UNNEST of STRUCTs takes the first STRUCT's field names, which must all be given; the
+// WITH OFFSET column's place among them is unsure, so a plain `*` over it stops.
+func unnestNamed(unnest *sqlengine.Expr, qualified bool) error {
+	if !qualified && unnest.ArgE("offset") != nil {
+		return &NoNamesError{Reason: "a * reads UNNEST ... WITH OFFSET (list the columns)"}
+	}
+	for _, arr := range unnest.Expressions() {
+		if !arr.IsA(sqlengine.KArray) || len(arr.Expressions()) == 0 || !arr.Expressions()[0].IsA(sqlengine.KStruct) {
+			continue
+		}
+		for _, f := range arr.Expressions()[0].Expressions() {
+			if !f.IsA(sqlengine.KPropertyEQ, sqlengine.KAlias) {
+				return &NoNamesError{Reason: "a * reads UNNEST of a STRUCT with an unnamed field (add AS <name>)"}
+			}
+		}
+	}
+	return nil
+}
+
+// selectColumns is QueryColumns on a parsed query.
+func selectColumns(parsed *sqlengine.Expr) (names []string, err error) {
+	if !parsed.IsA(sqlengine.KQuery) {
 		return nil, &NoNamesError{Reason: "not a SELECT"}
 	}
 
@@ -59,13 +222,14 @@ func QueryColumns(query, dialect string) (names []string, err error) {
 	leftmost := parsed.Unnest()
 	for ; leftmost.IsA(sqlengine.KSetOperation); leftmost = leftmost.This().Unnest() {
 		if leftmost.ArgB("by_name") {
-			return nil, &NoNamesError{Reason: "a set operation BY NAME or CORRESPONDING (select the columns by name around it)"}
+			return nil, &NoNamesError{Reason: "a set operation BY NAME or CORRESPONDING (select the columns by name around it)", unsized: true}
 		}
 	}
 	if leftmost.Text("kind") != "" {
-		return nil, &NoNamesError{Reason: "SELECT AS " + leftmost.Text("kind") + " (select the columns instead)"}
+		return nil, &NoNamesError{Reason: "SELECT AS " + leftmost.Text("kind") + " (select the columns instead)", unsized: true}
 	}
 
+	star := false
 	for _, sel := range parsed.Selects() {
 		inner := sel
 		if sel.IsA(sqlengine.KAlias) {
@@ -75,9 +239,9 @@ func QueryColumns(query, dialect string) (names []string, err error) {
 		case sel.IsA(sqlengine.KAlias) && expandsStar(inner):
 			return nil, &NoNamesError{Reason: "a * with an alias gives every column the same name (remove the alias)"}
 		case expandsStar(sel):
-			return nil, &NoNamesError{Reason: "a * in the final SELECT", Star: true}
+			star = true // the other columns are still checked
 		case inner.IsA(sqlengine.KColumns) || (inner.IsA(sqlengine.KAnonymous) && strings.EqualFold(inner.Name(), "UNPACK")):
-			return nil, &NoNamesError{Reason: "COLUMNS(...) or UNPACK(...) gives several columns (list them instead)"}
+			return nil, &NoNamesError{Reason: "COLUMNS(...) or UNPACK(...) gives several columns (list them instead)", unsized: true}
 		case sel.IsA(sqlengine.KAlias) && sel.Alias() != "":
 			names = append(names, sel.Alias())
 		case sel.IsA(sqlengine.KColumn) && sel.Name() != "":
@@ -86,17 +250,28 @@ func QueryColumns(query, dialect string) (names []string, err error) {
 			return nil, &NoNamesError{Reason: "an expression without a name (add AS <name>)"}
 		}
 	}
+	if star {
+		return nil, &NoNamesError{Reason: "a * in the final SELECT", Star: true}
+	}
 	if len(names) == 0 {
 		return nil, &NoNamesError{Reason: "no output columns"}
 	}
+	if err := duplicateName(names); err != nil {
+		return nil, err
+	}
+	return names, nil
+}
+
+// duplicateName fails on a name that appears twice, ignoring case: it can't be inserted by name.
+func duplicateName(names []string) error {
 	seen := make(map[string]bool, len(names))
 	for _, n := range names {
 		if seen[strings.ToLower(n)] {
-			return nil, &NoNamesError{Reason: fmt.Sprintf("the column name %q appears twice (give one of them an alias)", n)}
+			return &NoNamesError{Reason: fmt.Sprintf("the column name %q appears twice (give one of them an alias)", n)}
 		}
 		seen[strings.ToLower(n)] = true
 	}
-	return names, nil
+	return nil
 }
 
 // expandsStar reports a * the outer SELECT expands (*, t.*, s.*); IsStar() also looks inside scalar subqueries.
