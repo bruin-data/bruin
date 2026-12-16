@@ -439,6 +439,13 @@ func duckdbCustomizeGenerator(d *Dialect) {
 	M[KTimestampTzFromParts] = duckdbTimestamptzfrompartsSQL
 	M[KCountIf] = duckdbCountifSQL
 	M[KLike] = func(g *Generator, e *Expr) string {
+		if e.MetaGet("sqlite_ascii") == true {
+			if e.Parent().IsA(KEscape) {
+				g.unsupported("SQLite ASCII folding with an explicit LIKE escape may differ in DuckDB")
+			} else {
+				e = duckdbFoldASCII(e)
+			}
+		}
 		if e.MetaGet("implicit_backslash_escape") == true {
 			like := e.Copy()
 			delete(like.Meta(), "implicit_backslash_escape")
@@ -545,6 +552,8 @@ func duckdbCustomizeGenerator(d *Dialect) {
 	H.withingroupSQL = duckdbWithingroupSQL
 	H.chrSQL = duckdbChrSQL
 	H.collateSQL = duckdbCollateSQL
+	H.eqSQL = func(g *Generator, e *Expr) string { return g.baseEqSQL(duckdbFoldASCII(e)) }
+	H.neqSQL = func(g *Generator, e *Expr) string { return g.baseNeqSQL(duckdbFoldASCII(e)) }
 	H.padSQL = duckdbPadSQL
 	H.randSQL = duckdbRandSQL
 	H.hexSQL = duckdbHexSQL
@@ -1665,9 +1674,28 @@ func duckdbChrSQL(g *Generator, e *Expr, _ string) string {
 	return g.fn("CHR", arg)
 }
 
+// SQLite folds only A-Z. DuckDB's NOCASE and ILIKE also fold non-ASCII letters.
+func duckdbFoldASCII(e *Expr) *Expr {
+	l, r := e.This(), e.Expression()
+	nocase := func(x *Expr) bool { return x.IsA(KCollate) && x.MetaGet("sqlite_ascii") == true }
+	if !e.IsA(KLike) && !nocase(l) && !nocase(r) {
+		return e
+	}
+	fold := func(x *Expr) *Expr {
+		if nocase(x) {
+			x = x.This()
+		}
+		return duckdbFunc("TRANSLATE", CastExpr(x.Copy(), DT_TEXT, true, nil), LiteralString("ABCDEFGHIJKLMNOPQRSTUVWXYZ"), LiteralString("abcdefghijklmnopqrstuvwxyz"))
+	}
+	return New(e.Kind(), "this", fold(l), "expression", fold(r), "negate", e.Arg("negate"))
+}
+
 // duckdbCollateSQL translates Snowflake collation specifiers: defaults are dropped, the rest are
 // joined with dots, and ones with no DuckDB equivalent are reported as unsupported.
 func duckdbCollateSQL(g *Generator, e *Expr) string {
+	if e.MetaGet("sqlite_ascii") == true {
+		g.unsupported("DuckDB NOCASE folds non-ASCII letters unlike SQLite")
+	}
 	if !e.Expression().IsString() {
 		return g.baseCollateSQL(e)
 	}

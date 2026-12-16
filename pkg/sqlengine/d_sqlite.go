@@ -9,6 +9,14 @@ func init() { registerCustomizer("sqlite", customizeSQLite) }
 
 func customizeSQLite(d *Dialect) {
 	P := d.P
+	like := P.RANGE_PARSERS[TK_LIKE]
+	P.RANGE_PARSERS[TK_LIKE] = func(p *Parser, this *Expr) *Expr {
+		e := like(p, this)
+		if e.IsA(KLike) {
+			e.Meta()["sqlite_ascii"] = true
+		}
+		return e
+	}
 
 	P.FUNCTION_PARSERS["GROUP_CONCAT"] = func(p *Parser) *Expr { return p.parseStringAgg() }
 
@@ -331,6 +339,9 @@ func sqliteParseConcatOperand(p *Parser) *Expr {
 	for p.match(TK_COLLATE) {
 		collate := p.expression(New(KCollate, "this", this, "expression", p.parseUnary()))
 		normalizeCollate(collate)
+		if strings.EqualFold(collate.Expression().Name(), "nocase") {
+			collate.Meta()["sqlite_ascii"] = true
+		}
 		this = collate
 	}
 	return this
