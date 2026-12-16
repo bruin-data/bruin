@@ -42,7 +42,7 @@ If the owner leaves the team, only Org Admins can act as the agent until one of 
 
 ## Act as an agent from the CLI
 
-1. Run `bruin cloud login --global` and tick **Allow acting as agents**. It is already ticked if someone set you to **Can act as** on an agent. Owners and Org Admins tick it themselves.
+1. Run `bruin cloud login --global` and choose **Full access**, or **Custom** with `agent:act-as` ticked. **Read only** and **Edit, no delete** don't include it, because the agent's permissions can go further than those.
 2. Start acting as the agent:
 
 ```bash

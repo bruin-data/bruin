@@ -88,14 +88,14 @@ func runActAs(ctx context.Context, c *cli.Command, openStore func() (cloudauth.S
 	case c.IsSet("agent-id"):
 		session, permissions, err := fetchActAs(ctx, store, agentID, resolveTeam(c))
 		if err != nil && strings.Contains(err.Error(), "agent:act-as") && relogin != nil && output != "json" {
-			fmt.Println("Your login can't act as agents yet. Opening your browser: keep \"Allow acting as agents\" ticked and click Authorize.")
+			fmt.Println("Your login can't act as agents yet. Opening your browser: choose Full access, or Custom with agent:act-as ticked, and click Authorize.")
 			if loginErr := relogin(ctx); loginErr == nil {
 				session, permissions, err = fetchActAs(ctx, store, agentID, resolveTeam(c))
 			}
 		}
 		if err != nil {
 			if strings.Contains(err.Error(), "agent:act-as") {
-				return fmt.Errorf("could not act as agent %d: your login doesn't allow acting as agents; run 'bruin cloud login --global --reauth' and tick \"Allow acting as agents\"", agentID)
+				return fmt.Errorf("could not act as agent %d: your login doesn't allow acting as agents; run 'bruin cloud login --global --reauth' and choose Full access, or Custom with agent:act-as ticked", agentID)
 			}
 			return fmt.Errorf("could not act as agent %d: %w", agentID, err)
 		}
