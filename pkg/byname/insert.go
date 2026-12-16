@@ -9,13 +9,10 @@ import (
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
-// byNameTypes are the asset types whose builders insert by column name; each platform's PR adds its own.
-var byNameTypes = map[pipeline.AssetType]bool{pipeline.AssetTypeDuckDBQuery: true}
-
 // InsertInto is "INSERT INTO <asset> <source>", or by column name when the asset carries its query's names (step 5).
 func InsertInto(a *pipeline.Asset, source string) (string, error) {
 	cols := a.InsertColumns()
-	if len(cols) == 0 || !a.SchemaEvolution.IsEnabled() || !byNameTypes[a.Type] {
+	if len(cols) == 0 || !a.SchemaEvolution.IsEnabled() || !types[a.Type] {
 		return fmt.Sprintf("INSERT INTO %s %s", a.Name, source), nil
 	}
 	dialect, err := sqlparser.AssetTypeToDialect(a.Type)

@@ -34,7 +34,16 @@ func ExpandColumnNames(query, dialectName string, tables []TableColumns) (names 
 	}
 
 	schema := &rawSchema{tables: make(map[string]*sqlengine.SchemaMap, len(tables)), nested: map[string]any{}}
-	for _, t := range tables {
+	padded, depth := sameDepth(tables)
+	if depth == 3 {
+		// the query's dataset.table gets the same placeholder project, or it matches every project's table
+		for tbl := range parsed.FindAll(sqlengine.KTable) {
+			if tbl.Text("db") != "" && tbl.Text("catalog") == "" {
+				tbl.Set("catalog", sqlengine.ToIdentifier(defaultCatalog, nil))
+			}
+		}
+	}
+	for _, t := range padded {
 		if t.Name == "" || len(t.Columns) == 0 {
 			continue
 		}
@@ -44,7 +53,8 @@ func ExpandColumnNames(query, dialectName string, tables []TableColumns) (names 
 		cols := sqlengine.NewSchemaMapSize(len(t.Columns))
 		for _, c := range t.Columns {
 			if _, seen := cols.Get(c); !seen {
-				cols.AppendNew(c, "")
+				// only names are known; BigQuery fails to parse an empty type
+				cols.AppendNew(c, "UNKNOWN")
 			}
 		}
 		schema.keys = append(schema.keys, t.Name)
@@ -77,3 +87,22 @@ func ExpandColumnNames(query, dialectName string, tables []TableColumns) (names 
 	}
 	return names, nil
 }
+
+// sameDepth gives shorter names (BigQuery's dataset.table next to project.dataset.table) a placeholder
+// catalog, as the schema takes one nesting level; the query's short name still finds its table.
+func sameDepth(tables []TableColumns) ([]TableColumns, int) {
+	depth := 0
+	for _, t := range tables {
+		depth = max(depth, strings.Count(t.Name, ".")+1)
+	}
+	out := make([]TableColumns, len(tables))
+	for i, t := range tables {
+		out[i] = t
+		if t.Name != "" {
+			out[i].Name = strings.Repeat(defaultCatalog+".", depth-strings.Count(t.Name, ".")-1) + t.Name
+		}
+	}
+	return out, depth
+}
+
+const defaultCatalog = "__bruin_default"

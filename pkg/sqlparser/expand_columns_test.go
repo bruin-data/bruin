@@ -80,6 +80,20 @@ func TestExpandColumnNames(t *testing.T) {
 			wantErr: "could not be expanded",
 		},
 		{
+			name:    "bigquery: a column without a table prefix from a table with unknown columns",
+			query:   "SELECT o.*, city FROM raw.orders o JOIN raw.unknown u ON o.order_id = u.id",
+			dialect: "bigquery",
+			tables:  tables,
+			want:    []string{"order_id", "country", "amount", "city"},
+		},
+		{
+			name:    "bigquery: star over an unknown table",
+			query:   "SELECT * FROM raw.orders o JOIN raw.unknown u ON o.order_id = u.id",
+			dialect: "bigquery",
+			tables:  tables,
+			wantErr: "could not be expanded",
+		},
+		{
 			name:    "not a query",
 			query:   "DELETE FROM raw.orders",
 			dialect: "duckdb",
@@ -96,6 +110,42 @@ func TestExpandColumnNames(t *testing.T) {
 				assert.Contains(t, err.Error(), tt.wantErr)
 				return
 			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestExpandColumnNamesMixedDepth(t *testing.T) {
+	t.Parallel()
+	q := "SELECT a.*, b.* FROM `proj-x.ds1.t1` a JOIN ds2.t2 b ON a.id = b.id"
+	got, err := ExpandColumnNames(q, "bigquery", []TableColumns{
+		{Name: "proj-x.ds1.t1", Columns: []string{"id", "x"}},
+		{Name: "ds2.t2", Columns: []string{"id", "y"}},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"id", "x", "id", "y"}, got)
+}
+
+func TestExpandColumnNamesSameTableInTwoProjects(t *testing.T) {
+	t.Parallel()
+	tables := []TableColumns{
+		{Name: "other_project.ds.t", Columns: []string{"a", "b"}},
+		{Name: "ds.t", Columns: []string{"x", "y"}},
+	}
+	tests := []struct {
+		query string
+		want  []string
+	}{
+		{query: "SELECT a.* FROM other_project.ds.t a JOIN ds.t b ON a.a = b.x", want: []string{"a", "b"}},
+		{query: "SELECT b.* FROM other_project.ds.t a JOIN ds.t b ON a.a = b.x", want: []string{"x", "y"}},
+		{query: "SELECT * FROM ds.t", want: []string{"x", "y"}},
+		{query: "WITH c AS (SELECT * FROM ds.t) SELECT * FROM c", want: []string{"x", "y"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.query, func(t *testing.T) {
+			t.Parallel()
+			got, err := ExpandColumnNames(tt.query, "bigquery", tables)
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
 		})

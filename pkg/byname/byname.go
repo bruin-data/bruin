@@ -18,9 +18,11 @@ func AppliesTo(asset *pipeline.Asset) bool {
 	return m.LoadsExistingTable() && !m.IsSCD2() && (!merge || asset.Type == pipeline.AssetTypeClickHouse)
 }
 
-// prefetchTypes are the asset types whose destinations the run prefetches.
-var prefetchTypes = map[pipeline.AssetType]bool{
-	pipeline.AssetTypeDuckDBQuery: true,
+// types are the asset types that switch: the run prefetches their destinations and their builders insert
+// by column name. Each platform's PR adds its own.
+var types = map[pipeline.AssetType]bool{
+	pipeline.AssetTypeDuckDBQuery:   true,
+	pipeline.AssetTypeBigqueryQuery: true,
 }
 
 // Switching reports whether the run reads the asset's table: it inserts by position and it is not a
@@ -37,7 +39,7 @@ func Prefetch(ctx context.Context, c *Cache, p *pipeline.Pipeline, assets []*pip
 		return
 	}
 	for _, a := range assets {
-		if !prefetchTypes[a.Type] || !Switching(ctx, a) {
+		if !types[a.Type] || !Switching(ctx, a) {
 			continue
 		}
 		conn, err := p.GetConnectionNameForAsset(a)

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/pkg/errors"
@@ -136,10 +137,14 @@ func buildTruncateInsertQuery(task *pipeline.Asset, query string) (string, error
 			truncate = fmt.Sprintf("DELETE FROM %s WHERE `%s` IS NULL OR `%s` IS NOT NULL", task.Name, column, column)
 		}
 	}
+	insert, err := byname.InsertInto(task, strings.TrimSuffix(query, ";"))
+	if err != nil {
+		return "", err
+	}
 	queries := []string{
 		"BEGIN TRANSACTION",
 		truncate,
-		fmt.Sprintf("INSERT INTO %s %s", task.Name, strings.TrimSuffix(query, ";")),
+		insert,
 		"COMMIT TRANSACTION",
 	}
 	return strings.Join(queries, ";\n") + ";", nil
@@ -394,7 +399,7 @@ func buildAppendQuery(asset *pipeline.Asset, query string) (string, error) {
 		return "", err
 	}
 
-	return fmt.Sprintf("INSERT INTO %s %s", asset.Name, query), nil
+	return byname.InsertInto(asset, query)
 }
 
 func buildIncrementalQuery(asset *pipeline.Asset, query string) (string, error) {
@@ -415,13 +420,17 @@ func buildIncrementalQuery(asset *pipeline.Asset, query string) (string, error) 
 	tempTableName := "__bruin_tmp_" + randPrefix
 
 	declaredVarName := "distinct_keys_" + randPrefix
+	insert, err := byname.InsertInto(asset, "SELECT * FROM "+tempTableName)
+	if err != nil {
+		return "", err
+	}
 	queries := []string{
 		fmt.Sprintf("DECLARE %s array<%s>", declaredVarName, foundCol.Type),
 		"BEGIN TRANSACTION",
 		fmt.Sprintf("CREATE TEMP TABLE %s AS %s", tempTableName, strings.TrimSuffix(query, ";")),
 		fmt.Sprintf("SET %s = (SELECT array_agg(distinct %s) FROM %s)", declaredVarName, mat.IncrementalKey, tempTableName),
 		ansisql.BuildIncrementalDelete(asset.Name, fmt.Sprintf("%s in unnest(%s)", mat.IncrementalKey, declaredVarName), mat.IncrementalPredicate),
-		fmt.Sprintf("INSERT INTO %s SELECT * FROM %s", asset.Name, tempTableName),
+		insert,
 		"COMMIT TRANSACTION",
 	}
 
@@ -431,12 +440,16 @@ func buildIncrementalQuery(asset *pipeline.Asset, query string) (string, error) 
 func buildIncrementalQueryWithoutTempVariable(asset *pipeline.Asset, query string) (string, error) {
 	mat := asset.Materialization
 	tempTableName := "__bruin_tmp_" + helpers.PrefixGenerator()
+	insert, err := byname.InsertInto(asset, "SELECT * FROM "+tempTableName)
+	if err != nil {
+		return "", err
+	}
 
 	queries := []string{
 		"BEGIN TRANSACTION",
 		fmt.Sprintf("CREATE TEMP TABLE %s AS %s", tempTableName, strings.TrimSuffix(query, ";")),
 		ansisql.BuildIncrementalDelete(asset.Name, fmt.Sprintf("%s in (SELECT DISTINCT %s FROM %s)", mat.IncrementalKey, mat.IncrementalKey, tempTableName), mat.IncrementalPredicate),
-		fmt.Sprintf("INSERT INTO %s SELECT * FROM %s", asset.Name, tempTableName),
+		insert,
 		"COMMIT TRANSACTION",
 	}
 
@@ -907,6 +920,11 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 		return "", err
 	}
 
+	insert, err := byname.InsertInto(asset, strings.TrimSuffix(query, ";"))
+	if err != nil {
+		return "", err
+	}
+
 	startVar := "{{start_timestamp}}"
 	endVar := "{{end_timestamp}}"
 	if asset.Materialization.TimeGranularity == pipeline.MaterializationTimeGranularityDate {
@@ -921,9 +939,7 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 			asset.Materialization.IncrementalKey,
 			startVar,
 			endVar),
-		fmt.Sprintf(`INSERT INTO %s %s`,
-			asset.Name,
-			strings.TrimSuffix(query, ";")),
+		insert,
 		"COMMIT TRANSACTION",
 	}
 
