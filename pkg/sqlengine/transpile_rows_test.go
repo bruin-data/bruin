@@ -28,6 +28,7 @@ func TestTranspileRows(t *testing.T) {
 		{"postgres", "duckdb", `SELECT regexp_matches('abc','z')`},
 		{"postgres", "duckdb", `SELECT regexp_matches('abb','(b)','g')`},
 		{"duckdb", "postgres", `SELECT regexp_extract('abc','z'), regexp_extract(NULL,'z'), regexp_extract('abc',NULL), regexp_extract('abc','a(b)',1)`},
+		{"duckdb", "postgres", `SELECT substring('abc',-1,1), substr('café',-2), substring('abc',-4,2), substring('abc',i,2) FROM (SELECT -2 AS i) t`},
 		{"postgres", "duckdb", `SELECT 'a_c' LIKE 'a\_c', 'abc' LIKE 'a\_c'`},
 		{"clickhouse", "duckdb", `SELECT length('café'), lengthUTF8('café')`},
 		{"sqlite", "duckdb", `SELECT 7 / 2, NULL, ''`},

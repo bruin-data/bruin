@@ -154,6 +154,16 @@ func postgresSubstringSQL(g *Generator, expression *Expr) string {
 	this := g.sqlKey(expression, "this")
 	start := g.sqlKey(expression, "start")
 	length := g.sqlKey(expression, "length")
+	if start != "" && expression.MetaGet("end_relative_start") == true {
+		pos := expression.ArgE("start").Unnest()
+		// A position before the string reduces the returned length in both engines.
+		// Leave it below 1 rather than clamping it to the first character.
+		if pos.IsInt() && pos.IsA(KNeg) && strings.Trim(pos.This().ThisS(), "0") != "" {
+			start = "LENGTH(" + this + ") + 1 - " + g.sql(pos.This())
+		} else if !pos.IsInt() {
+			start = "CASE WHEN " + start + " < 0 THEN LENGTH(" + this + ") + 1 + (" + start + ") ELSE " + start + " END"
+		}
+	}
 
 	fromPart := ""
 	if start != "" {
