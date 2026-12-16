@@ -19,6 +19,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/diff"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/query"
+	"github.com/bruin-data/bruin/pkg/sqlengine"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/bruin-data/bruin/pkg/tablename"
 	"github.com/jmoiron/sqlx"
@@ -773,40 +774,50 @@ func (db *DB) RelationExists(ctx context.Context, tableName string) (bool, error
 // namePart is one part of a table name: as written in the query, and as Snowflake stores it.
 type namePart struct{ written, stored string }
 
-// splitTableName splits table, schema.table or database.schema.table on dots outside double quotes.
+// splitTableName reads table, schema.table or database.schema.table. Unquoted names are checked as before; a name
+// with quotes is read with Snowflake's parser, which keeps which parts are quoted.
 func splitTableName(tableName string) ([]namePart, error) {
-	var parts []namePart
-	for rest := tableName; ; {
-		var p namePart
-		if strings.HasPrefix(rest, `"`) {
-			end := 1
-			for end < len(rest) && (rest[end] != '"' || (end+1 < len(rest) && rest[end+1] == '"')) {
-				if rest[end] == '"' {
-					end++ // "" is a quote inside the name
-				}
-				end++
-			}
-			if end >= len(rest) || end == 1 {
-				return nil, fmt.Errorf("%q is not a valid Snowflake table name", tableName)
-			}
-			p = namePart{written: rest[:end+1], stored: strings.ReplaceAll(rest[1:end], `""`, `"`)}
-			rest = rest[end+1:]
-		} else {
-			word, _, _ := strings.Cut(rest, ".")
-			if !unquotedIdentifier.MatchString(word) {
-				return nil, fmt.Errorf("%q in table name %q is not an unquoted Snowflake identifier", word, tableName)
-			}
-			p = namePart{written: word, stored: strings.ToUpper(word)}
-			rest = rest[len(word):]
-		}
-		parts = append(parts, p)
-		if rest == "" {
-			break
-		}
-		if !strings.HasPrefix(rest, ".") || len(parts) == 3 {
+	if !strings.Contains(tableName, `"`) {
+		words := strings.Split(tableName, ".")
+		if len(words) > 3 {
 			return nil, fmt.Errorf("table name must be in format `table`, `schema.table` or `database.schema.table`, %q given", tableName)
 		}
-		rest = rest[1:]
+		parts := make([]namePart, len(words))
+		for i, w := range words {
+			if !unquotedIdentifier.MatchString(w) {
+				return nil, fmt.Errorf("%q in table name %q is not an unquoted Snowflake identifier", w, tableName)
+			}
+			parts[i] = namePart{written: w, stored: strings.ToUpper(w)}
+		}
+		return parts, nil
+	}
+	invalid := fmt.Errorf("%q is not a valid Snowflake table name", tableName)
+	d, err := sqlengine.GetDialect("snowflake")
+	if err != nil {
+		return nil, err
+	}
+	table, err := d.ParseOneInto(sqlengine.KTable, tableName, nil)
+	if err != nil || table == nil || (table.ArgE("catalog") != nil && table.ArgE("db") == nil) {
+		return nil, invalid
+	}
+	var parts []namePart
+	for _, key := range []string{"catalog", "db", "this"} {
+		id := table.ArgE(key)
+		switch {
+		case id == nil:
+			continue
+		case !id.IsA(sqlengine.KIdentifier) || id.Name() == "":
+			return nil, invalid
+		case id.ArgB("quoted"):
+			parts = append(parts, namePart{written: `"` + strings.ReplaceAll(id.Name(), `"`, `""`) + `"`, stored: id.Name()})
+		case !unquotedIdentifier.MatchString(id.Name()):
+			return nil, invalid
+		default:
+			parts = append(parts, namePart{written: id.Name(), stored: strings.ToUpper(id.Name())})
+		}
+	}
+	if len(parts) == 0 {
+		return nil, invalid
 	}
 	return parts, nil
 }
