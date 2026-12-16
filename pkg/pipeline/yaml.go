@@ -509,6 +509,7 @@ type taskDefinition struct {
 	RefreshRestricted     *bool               `yaml:"refresh_restricted,omitempty"`
 	FullRefreshRestricted *bool               `yaml:"full_refresh_restricted,omitempty"`
 	Notifications         Notifications       `yaml:"notifications"`
+	SchemaEvolution       *SchemaEvolution    `yaml:"schema_evolution"`
 }
 
 func (d taskDefinition) refreshRestricted() *bool {
@@ -724,6 +725,7 @@ func taskDefinitionToAsset(definition taskDefinition) (*Asset, error) {
 		RerunCooldown:     definition.RerunCooldown,
 		RefreshRestricted: definition.refreshRestricted(),
 		Notifications:     notificationsOrNil(definition.Notifications),
+		SchemaEvolution:   definition.SchemaEvolution,
 	}
 
 	for index, check := range definition.CustomChecks {
