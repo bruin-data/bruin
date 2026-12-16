@@ -14,6 +14,10 @@ func TestPlainSQLDiagnostics(t *testing.T) {
 	require.ErrorAs(t, err, &parse)
 	require.ErrorContains(t, err, "[SQL001] Expected a condition after WHERE")
 	require.NotContains(t, err.Error(), "\x1b")
+	_, err = sharedSQLParser.AddLimit("SELECT E'oops", 5, "duckdb")
+	require.ErrorAs(t, err, &parse)
+	require.Equal(t, 9, parse.Errors[0].Col)
+	require.Equal(t, "'", parse.Errors[0].Highlight)
 	for _, query := range []string{"SELECT 1;\nSELECT 'oops", "SELECT 1;\nSELECT 'oops\nnext line"} {
 		_, err = sharedSQLParser.AddLimit(query, 5, "postgres")
 		var token *sqlengine.TokenError

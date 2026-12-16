@@ -334,10 +334,11 @@ func (t *tokenizerCore) tokenize(sql string) (tokens []*Token, err error) {
 
 func (t *tokenizerCore) fail(msg string) { panic(tokenPanic{msg}) }
 
-func (t *tokenizerCore) unterminated() {
+func (t *tokenizerCore) unterminated(opening int) {
 	if _, identifier := t.identifiers[t.sql[t.start]]; identifier {
 		t.fail("[SQL005] Unterminated quoted identifier")
 	}
+	t.start = opening
 	t.fail("[SQL002] Unterminated string")
 }
 
@@ -1086,6 +1087,8 @@ func (t *tokenizerCore) extractString(delimiter string, escapes StrSet, rawStrin
 	var text strings.Builder
 	delim := []rune(delimiter)
 	delimSize := len(delim)
+	// The token can include a prefix such as E before the opening quote.
+	opening := max(t.start, t.current-1-delimSize)
 	if escapes == nil {
 		escapes = t.stringEscapes
 	}
@@ -1191,7 +1194,7 @@ func (t *tokenizerCore) extractString(delimiter string, escapes StrSet, rawStrin
 			if t.current+1 < t.size {
 				t.advance(2, false)
 			} else {
-				t.unterminated()
+				t.unterminated(opening)
 			}
 		} else {
 			if t.chars(delimSize) == delimiter {
@@ -1204,7 +1207,7 @@ func (t *tokenizerCore) extractString(delimiter string, escapes StrSet, rawStrin
 				if !raiseUnmatched {
 					return text.String() + runeStr(t.char)
 				}
-				t.unterminated()
+				t.unterminated(opening)
 			}
 			current := t.current - 1
 			t.advance(1, true)
