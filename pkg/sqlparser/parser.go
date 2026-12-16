@@ -532,6 +532,7 @@ func (c *DependencyChecker) MissingDependencies(asset *pipeline.Asset, renderer 
 	if err != nil {
 		return []string{}, errors.Wrap(err, "failed to get used tables")
 	}
+	tables = append(tables, c.customCheckTables(asset, renderer, dialect)...)
 
 	if len(tables) == 0 && len(asset.Upstreams) == 0 {
 		return []string{}, nil
@@ -571,9 +572,32 @@ func (c *DependencyChecker) MissingDependencies(asset *pipeline.Asset, renderer 
 	return missingDependencies, nil
 }
 
+func (c *DependencyChecker) customCheckTables(asset *pipeline.Asset, renderer jinja.RendererInterface, dialect string) []string {
+	var tables []string
+	for _, check := range asset.CustomChecks {
+		if strings.TrimSpace(check.Query) == "" {
+			continue
+		}
+		// Broken check queries are skipped so they cannot fail the asset's dependency lint.
+		rendered, err := renderWithPipelineMacros(renderer, c.pipeline, check.Query)
+		if err != nil {
+			continue
+		}
+		used, err := c.parser.UsedTables(rendered, dialect)
+		if err != nil {
+			continue
+		}
+		tables = append(tables, used...)
+	}
+	return tables
+}
+
 // RenderAssetQuery applies the same pipeline macros to dependency and column analysis.
 func RenderAssetQuery(renderer jinja.RendererInterface, pl *pipeline.Pipeline, asset *pipeline.Asset) (string, error) {
-	query := asset.ExecutableFile.Content
+	return renderWithPipelineMacros(renderer, pl, asset.ExecutableFile.Content)
+}
+
+func renderWithPipelineMacros(renderer jinja.RendererInterface, pl *pipeline.Pipeline, query string) (string, error) {
 	if len(pl.Macros) == 0 {
 		return renderer.Render(query)
 	}
