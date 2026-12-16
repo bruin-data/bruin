@@ -25,6 +25,7 @@ func TestTranspileRows(t *testing.T) {
 		{"postgres", "duckdb", `SELECT to_char(TIMESTAMP '2024-03-03 11:22:33','YYYY-MM-DD"T"HH24:MI:SS')`},
 		{"clickhouse", "duckdb", `SELECT formatDateTime(TIMESTAMP '2024-03-03 01:02:03','%H:%i','Asia/Tokyo')`},
 		{"postgres", "duckdb", `SELECT 'abc'::varchar(2), 'a '::char(2) = 'a'::char(2), NULL::varchar(3)`},
+		{"postgres", "sqlite", `SELECT greatest(1,NULL), least(NULL,3,2), greatest(NULL,NULL), greatest(x,NULL,1) FROM (SELECT 5 AS x) t`},
 		{"postgres", "duckdb", `SELECT regexp_matches('abc','z')`},
 		{"postgres", "duckdb", `SELECT regexp_matches('abb','(b)','g')`},
 		{"duckdb", "postgres", `SELECT regexp_extract('abc','z'), regexp_extract(NULL,'z'), regexp_extract('abc',NULL), regexp_extract('abc','a(b)',1)`},

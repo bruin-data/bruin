@@ -163,8 +163,8 @@ func customizeSQLite(d *Dialect) {
 	G.methods[KGenerateSeries] = sqliteGenerateseriesSQL
 	G.methods[KDateDiff] = sqliteDatediffSQL
 	G.methods[KGroupConcat] = sqliteGroupconcatSQL
-	G.methods[KLeast] = sqliteLeastSQL
-	G.methods[KGreatest] = sqliteGreatestSQL
+	G.methods[KLeast] = sqliteExtremumSQL
+	G.methods[KGreatest] = sqliteExtremumSQL
 	G.methods[KIsAscii] = sqliteIsasciiSQL
 	G.methods[KCurrentSchema] = sqliteCurrentschemaSQL
 }
@@ -745,22 +745,23 @@ func sqliteGroupconcatSQL(g *Generator, expression *Expr) string {
 	return groupconcatSQL(g, expression, "GROUP_CONCAT", "", false, false)
 }
 
-// sqliteLeastSQL renders LEAST as the multi-argument MIN(...), or as its only argument.
-func sqliteLeastSQL(g *Generator, expression *Expr) string {
-	if len(expression.Expressions()) > 0 {
-		return renameFunc("MIN")(g, expression)
+func sqliteExtremumSQL(g *Generator, e *Expr) string {
+	if len(e.Expressions()) == 0 {
+		return g.sqlKey(e, "this")
 	}
-
-	return g.sqlKey(expression, "this")
-}
-
-// sqliteGreatestSQL renders GREATEST as the multi-argument MAX(...), or as its only argument.
-func sqliteGreatestSQL(g *Generator, expression *Expr) string {
-	if len(expression.Expressions()) > 0 {
-		return renameFunc("MAX")(g, expression)
+	name := "MIN"
+	if e.IsA(KGreatest) {
+		name = "MAX"
 	}
-
-	return g.sqlKey(expression, "this")
+	// SQLite's aggregate skips NULLs; its multi-argument scalar does not.
+	if e.ArgB("ignore_nulls") {
+		values := []string{g.sql(e.This()) + " AS v"}
+		for _, arg := range e.Expressions() {
+			values = append(values, g.sql(arg))
+		}
+		return "(SELECT " + name + "(v) FROM (SELECT " + strings.Join(values, " UNION ALL SELECT ") + "))"
+	}
+	return renameFunc(name)(g, e)
 }
 
 func sqliteTransactionSQL(g *Generator, expression *Expr) string {
