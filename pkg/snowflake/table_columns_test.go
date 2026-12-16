@@ -1,56 +1,87 @@
 package snowflake
 
 import (
-	"database/sql/driver"
-	"regexp"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
-	"github.com/jmoiron/sqlx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
+func describeRows(names ...string) *sqlmock.Rows {
+	rows := sqlmock.NewRows([]string{"name", "type", "kind", "null?"})
+	for _, n := range names {
+		rows.AddRow(n, "VARCHAR", "COLUMN", "Y")
+	}
+	return rows
+}
+
 func TestTableColumnNames(t *testing.T) {
 	t.Parallel()
-	cols := []string{"column_name", "data_type", "is_nullable", "column_default", "character_maximum_length", "numeric_precision", "numeric_scale"}
 	tests := []struct {
-		name  string
-		table string
-		from  string
-		where string
-		rows  [][]any
-		want  []string
+		name    string
+		table   string
+		expect  func(mock sqlmock.Sqlmock)
+		want    []string
+		wantErr string
 	}{
 		{
-			name: "schema.table uses the connection's database", table: "ds.orders", from: "ANALYTICS.INFORMATION_SCHEMA.COLUMNS", where: "table_schema = 'DS' AND table_name = 'ORDERS'",
-			rows: [][]any{{"ID", "NUMBER", "YES", nil, nil, nil, nil}, {"MyId", "TEXT", "YES", nil, nil, nil, nil}}, want: []string{"ID", "MyId"},
+			// the lower-case config schema case: the table is found through the session, as the INSERT finds it
+			name:  "one-part name in the session's schema",
+			table: "orders",
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(`SHOW TERSE OBJECTS LIKE 'orders' IN SCHEMA`).WillReturnRows(showObjectsRows("ORDERS"))
+				mock.ExpectQuery(`DESCRIBE TABLE orders`).WillReturnRows(describeRows("ID", "MyId"))
+			},
+			want: []string{"ID", "MyId"},
 		},
 		{
-			name: "database.schema.table", table: "other.ds.orders", from: "other.INFORMATION_SCHEMA.COLUMNS", where: "table_schema = 'DS' AND table_name = 'ORDERS'",
-			rows: [][]any{{"ID", "NUMBER", "YES", nil, nil, nil, nil}}, want: []string{"ID"},
+			name:  "database.schema.table",
+			table: "other_db.analytics.orders",
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(`SHOW TERSE OBJECTS LIKE 'orders' IN SCHEMA other_db.analytics`).WillReturnRows(showObjectsRows("ORDERS"))
+				mock.ExpectQuery(`DESCRIBE TABLE other_db.analytics.orders`).WillReturnRows(describeRows("ID"))
+			},
+			want: []string{"ID"},
 		},
-		{name: "missing table gives no names", table: "ds.nope", from: "ANALYTICS.INFORMATION_SCHEMA.COLUMNS", where: "table_schema = 'DS' AND table_name = 'NOPE'", want: []string{}},
+		{
+			name:  "missing table: no names (first run), no DESCRIBE",
+			table: "analytics.orders",
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(`SHOW TERSE OBJECTS LIKE 'orders' IN SCHEMA analytics`).WillReturnRows(showObjectsRows())
+				mock.ExpectQuery(`SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'ANALYTICS' AND TABLE_NAME = 'ORDERS'`).
+					WillReturnRows(countRows("0"))
+			},
+			want: []string{},
+		},
+		{
+			name:  "existing table whose columns can't be read: an error, not a first run",
+			table: "analytics.orders",
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(`SHOW TERSE OBJECTS LIKE 'orders' IN SCHEMA analytics`).WillReturnRows(showObjectsRows("ORDERS"))
+				mock.ExpectQuery(`DESCRIBE TABLE analytics.orders`).WillReturnRows(describeRows())
+			},
+			wantErr: "exists but its columns could not be read",
+		},
+		{
+			name:    "a quoted name: an error, not a first run",
+			table:   `analytics."orders"`,
+			expect:  func(sqlmock.Sqlmock) {},
+			wantErr: "not an unquoted Snowflake identifier",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			mockDB, mock, err := sqlmock.New()
-			require.NoError(t, err)
-			rows := sqlmock.NewRows(cols)
-			for _, r := range tt.rows {
-				vals := make([]driver.Value, len(r))
-				for i, v := range r {
-					vals[i] = v
-				}
-				rows.AddRow(vals...)
-			}
-			mock.ExpectQuery(regexp.QuoteMeta("FROM "+tt.from) + `\s+` + regexp.QuoteMeta("WHERE "+tt.where)).WillReturnRows(rows)
-			db := DB{conn: sqlx.NewDb(mockDB, "sqlmock"), config: &Config{Database: "ANALYTICS"}}
-
+			db, mock := newRelationTestDB(t, sqlmock.QueryMatcherEqual)
+			tt.expect(mock)
 			got, err := db.TableColumnNames(t.Context(), tt.table)
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, got)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, tt.want, got)
+			}
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
