@@ -440,6 +440,9 @@ func snowflakeIntervalValue(e *Expr) (unit, value *Expr) {
 // d + INTERVAL (n) DAY + INTERVAL '3' DAY adds or subtracts an interval of a non-constant value.
 func snowflakeChainHasIntervalValue(e *Expr) bool {
 	for ; e.IsA(KAdd) || e.IsA(KSub); e = e.This() {
+		if e.Expression().Unnest().IsA(KMakeInterval) || e.This().Unnest().IsA(KMakeInterval) {
+			return true
+		}
 		if u, _ := snowflakeIntervalValue(e.Expression()); u != nil {
 			return true
 		}
@@ -450,11 +453,54 @@ func snowflakeChainHasIntervalValue(e *Expr) bool {
 	return false
 }
 
+// PostgreSQL applies months before days and time, regardless of named argument order.
+// Combine years and months before DATEADD to clamp the day of month only once.
+func snowflakeAddMakeInterval(g *Generator, date, interval *Expr, subtract bool) string {
+	result := g.sql(date)
+	var years string
+	for _, spec := range KMakeInterval.ArgTypes() {
+		unit := spec.name
+		arg := interval.ArgE(unit)
+		if arg == nil {
+			continue
+		}
+		if arg.IsA(KKwarg) {
+			arg = arg.Expression()
+		}
+		value := g.sql(arg)
+		switch unit {
+		case "year":
+			if interval.ArgE("month") != nil {
+				years = value
+				continue
+			}
+		case "month":
+			if years != "" {
+				value = "(" + years + ") * 12 + (" + value + ")"
+			}
+		case "second":
+			unit = "microsecond"
+			value = "ROUND((" + value + ") * 1000000)"
+		}
+		if subtract {
+			value = "-(" + value + ")"
+		}
+		result = g.fn("DATEADD", strings.ToUpper(unit), value, result)
+	}
+	return result
+}
+
 // snowflakeIntervalArithmeticSQL renders date + or - an interval of a non-constant value as
 // DATEADD, and anything else with base.
 func snowflakeIntervalArithmeticSQL(base GenFunc, subtract bool) GenFunc {
 	return func(g *Generator, e *Expr) string {
 		date, interval := e.This(), e.Expression()
+		if iv := interval.Unnest(); iv.IsA(KMakeInterval) {
+			return snowflakeAddMakeInterval(g, date, iv, subtract)
+		}
+		if iv := date.Unnest(); !subtract && iv.IsA(KMakeInterval) {
+			return snowflakeAddMakeInterval(g, interval, iv, false)
+		}
 		unit, value := snowflakeIntervalValue(interval)
 		if unit == nil && !subtract {
 			date, interval = interval, date
@@ -655,7 +701,22 @@ func customizeSnowflakeGenerator(d *Dialect) {
 	T[KLogicalOr] = renameFunc("BOOLOR_AGG")
 	T[KMap] = func(g *Generator, e *Expr) string { return varMapSQL(g, e, "OBJECT_CONSTRUCT") }
 	T[KManhattanDistance] = renameFunc("VECTOR_L1_DISTANCE")
-	T[KMakeInterval] = func(g *Generator, e *Expr) string { return noMakeIntervalSQL(g, e, ", ") }
+	T[KMakeInterval] = func(g *Generator, e *Expr) string {
+		if len(e.args) == 0 {
+			return "INTERVAL '0 SECOND'"
+		}
+		for _, spec := range KMakeInterval.ArgTypes() {
+			v := e.ArgE(spec.name)
+			if v.IsA(KKwarg) {
+				v = v.Expression()
+			}
+			if v != nil && !v.IsNumber() {
+				g.unsupported("Snowflake requires date arithmetic for a dynamic MAKE_INTERVAL")
+				return g.functionFallbackSQL(e)
+			}
+		}
+		return noMakeIntervalSQL(g, e, ", ")
+	}
 	T[KMax] = maxOrGreatest
 	T[KMin] = minOrLeast
 	T[KParseJSON] = func(g *Generator, e *Expr) string { return g.fn(safePrefix(e)+"PARSE_JSON", e.Arg("this")) }
