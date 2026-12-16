@@ -323,6 +323,18 @@ func AssetTypeToDialect(assetType pipeline.AssetType) (string, error) {
 	return dialect, nil
 }
 
+// AssetToDialect resolves the SQL dialect for an asset, taking asset-level engine overrides
+// (such as Athena powered by DuckDB) into account.
+func AssetToDialect(asset *pipeline.Asset) (string, error) {
+	if asset == nil {
+		return "", errors.New("asset is nil")
+	}
+	if asset.Type == pipeline.AssetTypeAthenaQuery && strings.EqualFold(strings.TrimSpace(asset.Athena.Engine), "duckdb") {
+		return "duckdb", nil
+	}
+	return AssetTypeToDialect(asset.Type)
+}
+
 // connectionTypeDialectMap maps the connection type identifier used in the
 // connection manager (the yaml tag of each connection field in
 // config.Connections) to the dialect string the SQL parser understands.
@@ -518,7 +530,7 @@ func (c *DependencyChecker) MissingDependencies(asset *pipeline.Asset, renderer 
 		return []string{}, errors.Wrap(err, "failed to start sql parser")
 	}
 
-	dialect, err := AssetTypeToDialect(asset.Type)
+	dialect, err := AssetToDialect(asset)
 	if err != nil {
 		return []string{}, nil //nolint:nilerr
 	}

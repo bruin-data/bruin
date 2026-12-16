@@ -51,10 +51,45 @@ func NewBasicOperator(conn config.ConnectionGetter, extractor query.QueryExtract
 		materializer: materializer,
 		devEnv: &devenv.DevEnvQueryModifier{
 			Dialect: "athena",
-			Conn:    conn,
-			Parser:  parser,
+			DialectForAsset: func(a *pipeline.Asset) string {
+				if IsDuckDBEngine(a) {
+					return "duckdb"
+				}
+				return "athena"
+			},
+			Conn:   conn,
+			Parser: parser,
 		},
 	}
+}
+
+type engineProvider interface {
+	GetEngine() string
+}
+
+// assetWithEngine returns a shallow copy of asset with Athena.Engine defaulted from connEngine
+// when the asset itself does not specify an engine.
+func assetWithEngine(asset *pipeline.Asset, connEngine string) *pipeline.Asset {
+	if asset == nil || strings.TrimSpace(asset.Athena.Engine) != "" || strings.TrimSpace(connEngine) == "" {
+		return asset
+	}
+	copied := *asset
+	copied.Athena.Engine = strings.TrimSpace(connEngine)
+	return &copied
+}
+
+func connectionEngineForAsset(p *pipeline.Pipeline, asset *pipeline.Asset, getter config.ConnectionGetter) string {
+	if p == nil || asset == nil || getter == nil {
+		return ""
+	}
+	connName, err := p.GetConnectionNameForAsset(asset)
+	if err != nil {
+		return ""
+	}
+	if ep, ok := getter.GetConnection(connName).(engineProvider); ok {
+		return ep.GetEngine()
+	}
+	return ""
 }
 
 func (o BasicOperator) Run(ctx context.Context, ti scheduler.TaskInstance) error {
@@ -62,11 +97,13 @@ func (o BasicOperator) Run(ctx context.Context, ti scheduler.TaskInstance) error
 }
 
 func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pipeline.Asset) error {
-	extractor, err := o.extractor.CloneForAsset(ctx, p, t)
+	effectiveAsset := assetWithEngine(t, connectionEngineForAsset(p, t, o.connection))
+
+	extractor, err := o.extractor.CloneForAsset(ctx, p, effectiveAsset)
 	if err != nil {
 		return errors.Wrapf(err, "failed to clone extractor for asset %s", t.Name)
 	}
-	queries, err := extractor.ExtractQueriesFromString(t.ExecutableFile.Content)
+	queries, err := extractor.ExtractQueriesFromString(effectiveAsset.ExecutableFile.Content)
 	if err != nil {
 		return errors.Wrap(err, "cannot extract queries from the task file")
 	}
@@ -75,15 +112,15 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		return nil
 	}
 
-	if len(queries) > 1 && t.Materialization.Type != pipeline.MaterializationTypeNone {
+	if len(queries) > 1 && effectiveAsset.Materialization.Type != pipeline.MaterializationTypeNone {
 		return errors.New("cannot enable materialization for tasks with multiple queries")
 	}
 	writer := ctx.Value(executor.KeyPrinter)
-	err = o.materializer.LogIfFullRefreshAndDDL(writer, t)
+	err = o.materializer.LogIfFullRefreshAndDDL(writer, effectiveAsset)
 	if err != nil {
 		return err
 	}
-	connName, err := p.GetConnectionNameForAsset(t)
+	connName, err := p.GetConnectionNameForAsset(effectiveAsset)
 	if err != nil {
 		return err
 	}
@@ -98,17 +135,20 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		return errors.Errorf("connection '%s' is not an athena connection", connName)
 	}
 
-	if wgConn, ok := clientForAsset(conn, t).(Client); ok {
+	if wgConn, ok := clientForAsset(conn, effectiveAsset).(Client); ok {
 		conn = wgConn
+	}
+	if ep, ok := conn.(engineProvider); ok {
+		effectiveAsset = assetWithEngine(effectiveAsset, ep.GetEngine())
 	}
 
 	q := queries[0]
-	materializedQueries, err := o.materializer.Render(t, q.String(), conn.GetResultsLocation())
+	materializedQueries, err := o.materializer.Render(effectiveAsset, q.String(), conn.GetResultsLocation())
 	if err != nil {
 		return err
 	}
 
-	if t.Materialization.Strategy == pipeline.MaterializationStrategyTimeInterval {
+	if effectiveAsset.Materialization.Strategy == pipeline.MaterializationStrategyTimeInterval {
 		materializedQueries, err = extractor.ReextractQueriesFromSlice(materializedQueries)
 		if err != nil {
 			return err
@@ -119,7 +159,7 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	for _, queryString := range materializedQueries {
 		queryObj := &query.Query{Query: queryString}
 		if o.devEnv != nil {
-			queryObj, err = o.modifyForDevEnv(ctx, p, t, conn, queryObj)
+			queryObj, err = o.modifyForDevEnv(ctx, p, effectiveAsset, conn, queryObj)
 			if err != nil {
 				return err
 			}
@@ -142,7 +182,7 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		return nil
 	}
 
-	err = o.devEnv.RegisterAssetForSchemaCache(ctx, p, t, lastQuery)
+	err = o.devEnv.RegisterAssetForSchemaCache(ctx, p, effectiveAsset, lastQuery)
 	if err != nil {
 		return errors.Wrap(err, "cannot register asset for schema cache")
 	}

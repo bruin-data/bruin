@@ -181,7 +181,7 @@ func (w *walk) assetColumns(ctx context.Context, a *pipeline.Asset) ([]string, e
 	w.onPath[a] = true
 	defer delete(w.onPath, a)
 	var r result
-	dialect, _ := sqlparser.AssetTypeToDialect(a.Type)
+	dialect, _ := sqlparser.AssetToDialect(a)
 	if s := a.Materialization.Strategy; s == pipeline.MaterializationStrategyDDL || s.IsDataVault() {
 		// ddl and Data Vault tables are created from the declared columns, in that order, not from the SELECT.
 		for _, c := range a.Columns {

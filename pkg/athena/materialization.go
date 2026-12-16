@@ -156,6 +156,10 @@ func ValidateTableOptions(asset *pipeline.Asset) error {
 
 	cfg := asset.Athena
 
+	if err := ValidateEngine(cfg.Engine); err != nil {
+		return err
+	}
+
 	if asset.Materialization.Type == pipeline.MaterializationTypeView {
 		if cfg.TableType != "" || cfg.Format != "" || cfg.WriteCompression != "" ||
 			len(cfg.BucketedBy) > 0 || cfg.BucketCount != 0 ||
@@ -163,6 +167,10 @@ func ValidateTableOptions(asset *pipeline.Asset) error {
 			return errors.New("table options under athena are not supported for views")
 		}
 		return nil
+	}
+
+	if IsDuckDBEngine(asset) {
+		return validateDuckDBTableOptions(asset)
 	}
 
 	if tt := strings.ToLower(strings.TrimSpace(cfg.TableType)); tt != "" && tt != "iceberg" && tt != "hive" {
@@ -408,6 +416,19 @@ func buildIncrementalQuery(task *pipeline.Asset, query, location string) ([]stri
 
 	tempTableName := "__bruin_tmp_" + helpers.PrefixGenerator()
 	effectiveLoc := resolveAthenaLocation(task, location)
+	if IsDuckDBEngine(task) {
+		var err error
+		effectiveLoc, err = requireAthenaTableLocation(task, location)
+		if err != nil {
+			return nil, err
+		}
+		return []string{
+			buildDuckDBTempCTAS(tempTableName, effectiveLoc, query),
+			fmt.Sprintf("\nDELETE FROM %s WHERE %s in (SELECT DISTINCT %s FROM %s)", task.Name, mat.IncrementalKey, mat.IncrementalKey, tempTableName),
+			fmt.Sprintf("INSERT INTO %s SELECT * FROM %s", task.Name, tempTableName),
+			"DROP TABLE IF EXISTS " + tempTableName,
+		}, nil
+	}
 
 	return withAthenaMaintenance(
 		task,
@@ -496,6 +517,10 @@ func buildCreateReplaceQuery(task *pipeline.Asset, query, location string) ([]st
 	case pipeline.MaterializationStrategySCD2ByColumn:
 		return buildSCD2ByColumnFullRefresh(task, query, location)
 	default:
+		if IsDuckDBEngine(task) {
+			return buildDuckDBCreateReplaceQuery(task, query, location)
+		}
+
 		query = strings.TrimSuffix(query, ";")
 
 		tempTableName := "__bruin_tmp_" + helpers.PrefixGenerator()
@@ -573,6 +598,10 @@ func buildDDLQuery(asset *pipeline.Asset, query string, location string) ([]stri
 
 	effectiveLoc := resolveAthenaLocation(asset, location)
 	partCols := effectivePartitionColumns(asset)
+
+	if IsDuckDBEngine(asset) {
+		return buildDuckDBDDLQuery(asset, location, partCols)
+	}
 
 	if resolveAthenaTableType(asset) == "hive" {
 		ddl, err := buildHiveDDLQuery(asset, effectiveLoc, partCols)

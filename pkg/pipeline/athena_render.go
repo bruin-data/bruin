@@ -36,6 +36,7 @@ func RenderAthenaConfig(render RenderFunc, assetName string, cfg *AthenaConfig) 
 		{"format", &cfg.Format},
 		{"write_compression", &cfg.WriteCompression},
 		{"workgroup", &cfg.Workgroup},
+		{"engine", &cfg.Engine},
 	}
 	for _, f := range fields {
 		rendered, err := renderField(f.name, *f.value)

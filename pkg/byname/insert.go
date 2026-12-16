@@ -15,7 +15,7 @@ func InsertInto(a *pipeline.Asset, source string) (string, error) {
 	if len(cols) == 0 || !a.SchemaEvolution.IsEnabled() || !types[a.Type] {
 		return fmt.Sprintf("INSERT INTO %s %s", a.Name, source), nil
 	}
-	dialect, err := sqlparser.AssetTypeToDialect(a.Type)
+	dialect, err := sqlparser.AssetToDialect(a)
 	if err != nil {
 		return "", err
 	}

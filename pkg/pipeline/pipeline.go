@@ -1422,6 +1422,7 @@ type AthenaConfig struct {
 	BucketCount      int               `json:"bucket_count,omitempty" yaml:"bucket_count,omitempty" mapstructure:"bucket_count"`
 	TableProperties  map[string]string `json:"table_properties,omitempty" yaml:"table_properties,omitempty" mapstructure:"table_properties"`
 	Workgroup        string            `json:"workgroup,omitempty" yaml:"workgroup,omitempty" mapstructure:"workgroup"`
+	Engine           string            `json:"engine,omitempty" yaml:"engine,omitempty" mapstructure:"engine"`
 	Optimize         *bool             `json:"optimize,omitempty" yaml:"optimize,omitempty" mapstructure:"optimize"`
 	Vacuum           *bool             `json:"vacuum,omitempty" yaml:"vacuum,omitempty" mapstructure:"vacuum"`
 }
@@ -1438,7 +1439,7 @@ func (s AthenaConfig) MarshalJSON() ([]byte, error) {
 func (s AthenaConfig) IsZero() bool {
 	return s.Location == "" && s.TableType == "" && s.Format == "" && s.WriteCompression == "" &&
 		len(s.BucketedBy) == 0 && s.BucketCount == 0 &&
-		len(s.TableProperties) == 0 && s.Workgroup == "" && s.Optimize == nil && s.Vacuum == nil
+		len(s.TableProperties) == 0 && s.Workgroup == "" && s.Engine == "" && s.Optimize == nil && s.Vacuum == nil
 }
 
 type BigQueryConfig struct {
@@ -4089,11 +4090,12 @@ func mergeSnowflakeDefaults(target *SnowflakeConfig, defaults SnowflakeConfig) {
 	mergeStringSliceMapDefaults(&target.Grants, defaults.Grants)
 }
 
-// mergeAthenaDefaults applies pipeline-level Athena defaults. Location and workgroup apply to every
-// asset; table storage options only apply when includeTableOptions is set, since views reject them.
+// mergeAthenaDefaults applies pipeline-level Athena defaults. Location, workgroup, and engine apply
+// to every asset; table storage options only apply when includeTableOptions is set, since views reject them.
 func mergeAthenaDefaults(target *AthenaConfig, defaults AthenaConfig, includeTableOptions bool) {
 	applyStringDefault(&target.Location, defaults.Location)
 	applyStringDefault(&target.Workgroup, defaults.Workgroup)
+	applyStringDefault(&target.Engine, defaults.Engine)
 	if !includeTableOptions {
 		return
 	}

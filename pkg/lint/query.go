@@ -273,7 +273,7 @@ func (q *QueryValidatorRule) byName(ctx context.Context, p *pipeline.Pipeline, a
 			return renderAsset, nil // flag off, the check only warns
 		}
 		// a column without a name or a name twice: already reported by insert-by-name-columns
-		if dialect, err := sqlparser.AssetTypeToDialect(asset.Type); err != nil || byname.NameProblem(rawQuery, dialect) != nil {
+		if dialect, err := sqlparser.AssetToDialect(asset); err != nil || byname.NameProblem(rawQuery, dialect) != nil {
 			return renderAsset, nil
 		}
 	}

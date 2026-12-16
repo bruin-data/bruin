@@ -514,7 +514,7 @@ func QueryColumnsMatchColumnsPolicy(parser sqlparser.Parser) func(ctx context.Co
 			return issues, nil
 		}
 
-		dialect, err := sqlparser.AssetTypeToDialect(asset.Type)
+		dialect, err := sqlparser.AssetToDialect(asset)
 		if err != nil { //nolint:nilerr
 			return issues, nil
 		}

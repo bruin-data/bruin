@@ -378,7 +378,7 @@ func (r *Renderer) CloneForAsset(ctx context.Context, pipe *pipeline.Pipeline, a
 	}
 
 	// Override built-in functions with platform-specific variants for this asset.
-	jinjaContext["bruin"] = BuiltinFunctions(PlatformForAssetType(asset.Type))
+	jinjaContext["bruin"] = BuiltinFunctions(PlatformForAsset(asset))
 
 	return &Renderer{
 		context:         exec.NewContext(jinjaContext),
@@ -540,6 +540,18 @@ func PlatformForAssetType(assetType pipeline.AssetType) Platform {
 		return p
 	}
 	return PlatformDefault
+}
+
+// PlatformForAsset resolves the SQL generation platform for an asset, honoring
+// asset-level engine overrides such as Athena powered by DuckDB.
+func PlatformForAsset(asset *pipeline.Asset) Platform {
+	if asset != nil && asset.Type == pipeline.AssetTypeAthenaQuery && strings.EqualFold(strings.TrimSpace(asset.Athena.Engine), "duckdb") {
+		return PlatformDuckDB
+	}
+	if asset == nil {
+		return PlatformDefault
+	}
+	return PlatformForAssetType(asset.Type)
 }
 
 // this ugly interface is needed to avoid circular dependencies and the ability to create different renderer instances per asset.
