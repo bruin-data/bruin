@@ -42,8 +42,22 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 	if err != nil {
 		return fail(err)
 	}
-	if _, err := up.Columns(ctx, a, q, dialect); err != nil {
+	names, err := up.Columns(ctx, a, q, dialect)
+	if err != nil {
 		return fail(err)
+	}
+	m := Compare(names, dest)
+	switch {
+	case m == nil:
+		return nil
+	case a.SchemaEvolution.IsEnabled() && len(m.NotInTable) > 0:
+		// by name, the order doesn't matter and missing columns get NULL; new columns need ALTER, not supported yet
+		return fail(fmt.Errorf("the table has no column named %s (adding columns is not supported yet)", quoteList(m.NotInTable)))
+	case a.SchemaEvolution.IsEnabled():
+		return nil
+	}
+	if w != nil {
+		fmt.Fprintf(w, "warning: %s\n", m.Warning(a.Name))
 	}
 	return nil
 }

@@ -55,6 +55,17 @@ func TestCheck(t *testing.T) {
 		{name: "full refresh: nothing to check", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT count(*) FROM raw.src", fullRefresh: true, wantNoQuery: true},
 		{name: "create+replace: nothing to check", asset: asset(&on, pipeline.MaterializationStrategyCreateReplace), query: "SELECT count(*) FROM raw.src", wantNoQuery: true},
 		{name: "merge: nothing to check", asset: asset(&on, pipeline.MaterializationStrategyMerge), query: "SELECT count(*) FROM raw.src", wantNoQuery: true},
+		{name: "flag on, same names: no warning", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT ID, City FROM raw.src"},
+		{name: "flag on, same names in another order", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT city, id FROM raw.src"},
+		{name: "flag on, fewer columns: the rest get NULL", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT city FROM raw.src"},
+		{name: "flag on, renamed column fails", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT id, c FROM raw.src", wantErr: `cannot insert into 'ds.target' by column name: the table has no column named "c" (adding columns is not supported yet)`},
+		{name: "flag on, more columns than the table fails", asset: asset(&on, pipeline.MaterializationStrategyDeleteInsert), query: "SELECT id, city, country FROM raw.src", wantErr: `the table has no column named "country"`},
+		{name: "flag on, star with an extra column fails", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT *, 1 AS one FROM raw.ext", wantErr: `the table has no column named "one"`},
+		{name: "flag off, same names: no warning", asset: asset(&off, pipeline.MaterializationStrategyAppend), query: "SELECT id, city FROM raw.src"},
+		{name: "flag off, fewer columns with the same names: no warning", asset: asset(&off, pipeline.MaterializationStrategyAppend), query: "SELECT id FROM raw.src"},
+		{name: "flag off, another order: warning", asset: asset(&off, pipeline.MaterializationStrategyAppend), query: "SELECT city, id FROM raw.src", wantWarning: `warning: Bruin will soon insert the rows of ds.target by column name`},
+		{name: "flag off, renamed column: warning", asset: asset(nil, pipeline.MaterializationStrategyTruncateInsert), query: "SELECT id, c FROM raw.src", wantWarning: `position 2: the query's "c" is written into the table's "city"`},
+		{name: "flag off, more columns than the table: warning", asset: asset(&off, pipeline.MaterializationStrategyAppend), query: "SELECT id, city, country FROM raw.src", wantWarning: `The table has no column named "country"`},
 		{name: "no run cache: nothing to check", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT count(*) FROM raw.src", noCache: true, wantNoQuery: true},
 	}
 	for _, tt := range tests {
