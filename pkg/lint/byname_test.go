@@ -19,6 +19,8 @@ func TestWarnColumnsWithoutNames(t *testing.T) {
 			ExecutableFile:  pipeline.ExecutableFile{Content: q},
 		}
 	}
+	fullRefresh := asset(pipeline.AssetTypeDuckDBQuery, pipeline.MaterializationStrategyAppend, "SELECT count(*) FROM t")
+	fullRefresh.Parameters = pipeline.ParameterMap{"full_refresh": "true"}
 	tests := []struct {
 		name  string
 		asset *pipeline.Asset
@@ -30,6 +32,7 @@ func TestWarnColumnsWithoutNames(t *testing.T) {
 		{"all named", asset(pipeline.AssetTypeBigqueryQuery, pipeline.MaterializationStrategyAppend, "SELECT id, count(*) AS n FROM t GROUP BY id"), ""},
 		{"create+replace makes its table from the query", asset(pipeline.AssetTypeBigqueryQuery, pipeline.MaterializationStrategyCreateReplace, "SELECT count(*) FROM t"), ""},
 		{"platform not switching yet", asset(pipeline.AssetTypeSnowflakeQuery, pipeline.MaterializationStrategyAppend, "SELECT count(*) FROM t"), ""},
+		{"full_refresh recreates the table from the query", fullRefresh, ""},
 	}
 	validate := WarnColumnsWithoutNames(jinja.NewRendererWithYesterday("your-pipeline", "some-run-id"))
 	for _, tt := range tests {
