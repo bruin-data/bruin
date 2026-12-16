@@ -475,7 +475,11 @@ func (p *Parser) parseIntervalSpan(this *Expr) *Expr {
 		unit = p.expression(New(KIntervalSpan, "this", unit, "expression", expression))
 	}
 
-	return p.expression(New(KInterval, "this", this, "unit", unit, "fraction_in_string", fractionInString))
+	interval := New(KInterval, "this", this, "unit", unit, "fraction_in_string", fractionInString)
+	if p.d.Name == "duckdb" && this.IsA(KParen) && !this.Unnest().IsInt() {
+		interval.Meta()["duckdb_unit_constructor"] = true
+	}
+	return p.expression(interval)
 }
 
 // parseInterval parses INTERVAL <value> [unit]; requireInterval makes the INTERVAL keyword

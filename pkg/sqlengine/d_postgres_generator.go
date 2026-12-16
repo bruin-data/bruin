@@ -804,6 +804,10 @@ func postgresIntervalSQL(g *Generator, expression *Expr) string {
 	unit := pyLower(expression.Text("unit"))
 
 	this := expression.This()
+	if g.d.Name == "postgres" && (unit == "day" || unit == "days") && expression.MetaGet("duckdb_unit_constructor") == true {
+		// DuckDB truncates the quantity before constructing a whole-day interval.
+		expression.Set("this", New(KTrunc, "this", this.Unnest()))
+	}
 	if strings.HasPrefix(unit, "quarter") && this.IsA(KLiteral) {
 		n := postgresPyInt(this)
 		n = new(big.Int).Mul(n, postgresBigInt3)

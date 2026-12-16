@@ -20,6 +20,7 @@ func TestTranspileRows(t *testing.T) {
 		{"clickhouse", "postgres", `SELECT round(CAST(2.5 AS Float64)), round(CAST(-2.5 AS Float64)), round(CAST(2.5 AS Decimal(4,1)))`},
 		{"postgres", "duckdb", `SELECT COUNT(*) / 2, (5+2) / 2, 7 / 2 FROM (VALUES (1),(2),(3)) AS t(x)`},
 		{"postgres", "duckdb", `SELECT ROUND(2.49999::numeric), ROUND(2.49999::numeric(6,5))`},
+		{"duckdb", "postgres", `SELECT DATE '2024-01-01' + INTERVAL (1.9) DAY, DATE '2024-01-01' + INTERVAL (-1.9) DAY, DATE '2024-01-01' + INTERVAL '1.5 days'`},
 		{"duckdb", "postgres", `SELECT DATE_DIFF('month', DATE '2024-01-31', DATE '2024-02-01'), DATE_DIFF('hour', TIMESTAMP '2024-03-03 02:00:00', TIMESTAMP '2024-03-03 01:59:00')`},
 		{"duckdb", "postgres", `SELECT strftime(TIMESTAMP '2024-03-03 11:22:33','%Y-%m-%dT%H:%M:%S')`},
 		{"postgres", "duckdb", `SELECT to_char(TIMESTAMP '2024-03-03 11:22:33','YYYY-MM-DD"T"HH24:MI:SS')`},
