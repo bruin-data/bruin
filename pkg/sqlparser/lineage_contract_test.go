@@ -202,14 +202,17 @@ func BenchmarkColumnLineageAliases(b *testing.B) {
 		projections[i] = fmt.Sprintf("x+%d AS c%d", i, i)
 	}
 	query := "SELECT " + strings.Join(projections, ",") + " FROM t"
-	for _, name := range []string{"unique", "duplicate"} {
+	for _, name := range []string{"unique", "duplicate", "missing"} {
 		b.Run(name, func(b *testing.B) {
 			sql := query
+			input := schema
 			if name == "duplicate" {
 				sql = strings.Replace(query, "AS c1,", "AS c0,", 1)
+			} else if name == "missing" {
+				input = Schema{"t": {"y": "int"}}
 			}
 			for b.Loop() {
-				got, err := p.ColumnLineage(sql, "postgres", schema)
+				got, err := p.ColumnLineage(sql, "postgres", input)
 				if err != nil || len(got.Columns) != len(projections) {
 					b.Fatalf("lineage: %v, %v", got, err)
 				}
@@ -234,6 +237,8 @@ func TestSQLParserColumnLineageProjectionContracts(t *testing.T) {
 		{"star expands and sorts names", "postgres", "SELECT t.* FROM t", Schema{"t": {"z": "bigint", "a": "boolean"}}, []ColumnLineage{{"a", uc("a", "t"), "BOOLEAN"}, {"z", uc("z", "t"), "BIGINT"}}, nil},
 		// A single possible source is still an inference when the declared schema lacks the column.
 		{"known schema missing column", "postgres", "SELECT id FROM known", Schema{"known": {"other": "int"}}, []ColumnLineage{{"id", uc("id", "known"), "UNKNOWN"}}, []string{"Unknown column (inferred lineage is unverified): Column 'id' could not be resolved. Line: 1, Col: 9"}},
+		{"missing column after binding", "postgres", "SELECT x, y FROM t", Schema{"t": {"y": "int"}}, []ColumnLineage{{"x", uc("x", "t"), "UNKNOWN"}, {"y", uc("y", "t"), "INT"}}, []string{"Unknown column (inferred lineage is unverified): Column 'x' could not be resolved. Line: 1, Col: 8"}},
+		{"missing column during binding", "postgres", "SELECT t.x, y FROM t", Schema{"t": {"y": "int"}}, []ColumnLineage{{"x", uc("x", "t"), "UNKNOWN"}, {"y", uc("y", "t"), "INT"}}, []string{"Unknown column (inferred lineage is unverified): Unknown column: x"}},
 		{"window dependencies include partition and ordering", "postgres", "SELECT SUM(amount) OVER(PARTITION BY region ORDER BY ts ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS rolling FROM t", Schema{"t": {"amount": "int", "region": "varchar", "ts": "timestamp"}}, []ColumnLineage{{"rolling", []UpstreamColumn{{"amount", "t"}, {"region", "t"}, {"ts", "t"}}, "BIGINT"}}, nil},
 		{"count star has no upstream", "postgres", "SELECT COUNT(*) AS n FROM t", Schema{"t": {"id": "int"}}, []ColumnLineage{{"n", []UpstreamColumn{}, "BIGINT"}}, nil},
 		{"union takes first branch type", "postgres", "SELECT a AS out FROM left_rows UNION ALL SELECT b AS other FROM right_rows", Schema{"left_rows": {"a": "int"}, "right_rows": {"b": "bigint"}}, []ColumnLineage{{"out", []UpstreamColumn{{"a", "left_rows"}, {"b", "right_rows"}}, "INT"}}, nil},
