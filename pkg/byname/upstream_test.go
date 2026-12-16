@@ -235,3 +235,24 @@ func TestUpstreamsColumnsReadTable(t *testing.T) {
 		})
 	}
 }
+
+// Snowflake creates declared and SCD2 history columns unquoted, so it stores them in upper case.
+func TestUpstreamsSnowflakeStoredNames(t *testing.T) {
+	t.Parallel()
+	ddl := &pipeline.Asset{
+		Name: "ds.ddl", Type: pipeline.AssetTypeSnowflakeQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyDDL},
+		Columns:         []pipeline.Column{{Name: "id"}, {Name: "city"}},
+	}
+	history := &pipeline.Asset{
+		Name: "ds.history", Type: pipeline.AssetTypeSnowflakeQuery, ExecutableFile: pipeline.ExecutableFile{Content: `SELECT id, "MyId" FROM raw.src`},
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategySCD2ByColumn},
+	}
+	up := upstreams(map[string]int{}, ddl, history)
+	got, err := up.Columns(t.Context(), nil, "SELECT * FROM ds.ddl", "snowflake")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ID", "CITY"}, got)
+	got, err = up.Columns(t.Context(), nil, "SELECT * FROM ds.history", "snowflake")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ID", "MyId", "_VALID_FROM", "_VALID_UNTIL", "_IS_CURRENT"}, got)
+}

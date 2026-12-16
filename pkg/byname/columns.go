@@ -68,7 +68,7 @@ func QueryColumns(query, dialect string) (names []string, err error) {
 	names, err = selectColumns(parsed, d)
 	var nn *NoNamesError
 	if errors.As(err, &nn) && nn.Star {
-		w := &starWalk{seen: map[starVisit]bool{}}
+		w := &starWalk{seen: map[starVisit]bool{}, d: d}
 		if serr := starSources(sqlengine.BuildScope(parsed), false, w); serr != nil {
 			return nil, serr
 		}
@@ -136,6 +136,7 @@ func starSources(scope *sqlengine.Scope, underList bool, w *starWalk) error {
 type starWalk struct {
 	listed []string
 	seen   map[starVisit]bool
+	d      *sqlengine.Dialect // nested SELECTs use the same name rules as the final one
 }
 
 type starVisit struct {
@@ -175,7 +176,7 @@ func starSource(name string, src sqlengine.SelectedSource, qualified, underList 
 	case query.IsA(sqlengine.KUnnest):
 		return unnestNamed(query, qualified)
 	}
-	_, err := selectColumns(query, nil)
+	_, err := selectColumns(query, w.d)
 	var nn *NoNamesError
 	underList = underList || named > 0
 	switch {
@@ -283,6 +284,19 @@ func storedName(id *sqlengine.Expr, name string, d *sqlengine.Dialect) string {
 		return name
 	}
 	return d.NormalizeIdentifier(id.Copy()).ThisS()
+}
+
+// storedNames gives names the platform creates unquoted (declared columns, SCD2's history columns) in its stored form.
+func storedNames(names []string, dialect string) []string {
+	d, err := sqlengine.GetDialect(dialect)
+	if err != nil || !foldsCase(d) {
+		return names
+	}
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = storedName(sqlengine.ToIdentifier(n, nil), n, d)
+	}
+	return out
 }
 
 // sameName compares two names: exactly where the platform folds case, otherwise ignoring case.
