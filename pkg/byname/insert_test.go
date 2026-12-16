@@ -41,3 +41,25 @@ func insertInto(t *testing.T, a *pipeline.Asset, source string) string {
 	require.NoError(t, err)
 	return s
 }
+
+func TestWithoutTerminator(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ name, source, want string }{
+		{name: "no terminator", source: "SELECT 1 AS a", want: "SELECT 1 AS a"},
+		{name: "terminator", source: "SELECT 1 AS a;", want: "SELECT 1 AS a"},
+		{name: "comment after it", source: "SELECT 1 AS a; -- note", want: "SELECT 1 AS a"},
+		{name: "comment on the next line", source: "SELECT 1 AS a;\n-- note", want: "SELECT 1 AS a"},
+		{name: "block comment with a ; inside", source: "SELECT 1 AS a; /* x; */", want: "SELECT 1 AS a"},
+		{name: "two terminators", source: "SELECT 1 AS a;;", want: "SELECT 1 AS a"},
+		{name: "; inside a string and a comment", source: "SELECT 'a;b' AS a -- c;", want: "SELECT 'a;b' AS a -- c;"},
+		{name: "non-ASCII before it", source: "SELECT 'Zürich çğ' AS city; -- é", want: "SELECT 'Zürich çğ' AS city"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := withoutTerminator(tt.source, "duckdb")
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
