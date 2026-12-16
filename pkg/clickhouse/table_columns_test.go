@@ -3,6 +3,7 @@ package clickhouse
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
@@ -10,82 +11,93 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type fakeColumnsConn struct {
-	names   []string
-	err     error
-	queries []recordedQuery
+// fakeDescribeConn answers RelationExists (current database, count) and DESCRIBE TABLE.
+type fakeDescribeConn struct {
+	exists  uint64
+	columns []string
+	queries []string
 }
 
-func (c *fakeColumnsConn) Query(_ context.Context, sql string, args ...any) (driver.Rows, error) {
-	c.queries = append(c.queries, recordedQuery{sql: sql, args: args})
-	if c.err != nil {
-		return nil, c.err
-	}
-	if sql == "SELECT currentDatabase()" {
+func (c *fakeDescribeConn) Query(_ context.Context, sql string, _ ...any) (driver.Rows, error) {
+	c.queries = append(c.queries, sql)
+	switch {
+	case sql == "SELECT currentDatabase()":
 		return &singleValueRows{value: "current"}, nil
+	case strings.HasPrefix(sql, "DESCRIBE TABLE "):
+		return &describeRows{names: c.columns}, nil
 	}
-	return &stringRows{values: c.names}, nil
+	return &singleValueRows{value: c.exists}, nil
 }
 
-func (c *fakeColumnsConn) Exec(context.Context, string, ...any) error {
+func (c *fakeDescribeConn) Exec(context.Context, string, ...any) error {
 	return errors.New("unexpected exec")
 }
 
-type stringRows struct {
+type describeRows struct {
 	singleValueRows
-	values []string
-	i      int
+	names []string
+	i     int
 }
 
-func (r *stringRows) Next() bool { r.i++; return r.i <= len(r.values) }
-
-func (r *stringRows) Scan(dest ...any) error {
-	*dest[0].(*string) = r.values[r.i-1]
+func (r *describeRows) Columns() []string { return []string{"name", "type", "default_type"} }
+func (r *describeRows) Next() bool        { r.i++; return r.i <= len(r.names) }
+func (r *describeRows) Scan(dest ...any) error {
+	*dest[0].(*string) = r.names[r.i-1]
+	*dest[1].(*string) = "String"
+	*dest[2].(*string) = ""
 	return nil
 }
 
 func TestClient_TableColumnNames(t *testing.T) {
 	t.Parallel()
-	const lookup = "SELECT name FROM system.columns WHERE database = ? AND table = ? ORDER BY position"
-
+	const lookup = "SELECT count() FROM system.tables WHERE database = ? AND name = ?"
 	tests := []struct {
 		name        string
 		table       string
-		names       []string
+		exists      uint64
+		columns     []string
 		want        []string
-		wantQueries []recordedQuery
+		wantErr     string
+		wantQueries []string
 	}{
 		{
-			"database.table, in table order, case kept", "analytics.Events",
+			"database.table, in table order, case kept", "analytics.Events", 1,
 			[]string{"id", "City"},
 			[]string{"id", "City"},
-			[]recordedQuery{{sql: lookup, args: []any{"analytics", "Events"}}},
+			"",
+			[]string{lookup, "DESCRIBE TABLE analytics.Events"},
 		},
 		{
-			"a one-part name is in the current database", "events",
+			"a one-part name is in the current database", "events", 1,
 			[]string{"id"},
 			[]string{"id"},
-			[]recordedQuery{{sql: "SELECT currentDatabase()"}, {sql: lookup, args: []any{"current", "events"}}},
+			"",
+			[]string{"SELECT currentDatabase()", lookup, "DESCRIBE TABLE events"},
 		},
 		{
-			"missing table: no names", "analytics.missing", nil,
+			"missing table: no names (first run), no DESCRIBE", "analytics.missing", 0, nil,
 			[]string{},
-			[]recordedQuery{{sql: lookup, args: []any{"analytics", "missing"}}},
+			"",
+			[]string{lookup},
 		},
+		{
+			"existing table whose columns can't be read: an error, not a first run", "analytics.events", 1, nil, nil, "exists but its columns could not be read",
+			[]string{lookup, "DESCRIBE TABLE analytics.events"},
+		},
+		{"a backtick-quoted name: an error, not a first run", "`analytics`.`events`", 1, nil, nil, "only unquoted names", nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			conn := &fakeColumnsConn{names: tt.names}
+			conn := &fakeDescribeConn{exists: tt.exists, columns: tt.columns}
 			got, err := (&Client{connection: conn, config: &Config{}}).TableColumnNames(context.Background(), tt.table)
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, got)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, tt.want, got)
+			}
 			assert.Equal(t, tt.wantQueries, conn.queries)
 		})
 	}
-
-	_, err := (&Client{connection: &fakeColumnsConn{}, config: &Config{}}).TableColumnNames(context.Background(), "a.b.c")
-	require.ErrorContains(t, err, "database.table or table")
-	_, err = (&Client{connection: &fakeColumnsConn{err: errors.New("down")}, config: &Config{}}).TableColumnNames(context.Background(), "a.b")
-	require.ErrorContains(t, err, "down")
 }
