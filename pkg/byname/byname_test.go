@@ -80,13 +80,14 @@ func TestPrefetch(t *testing.T) {
 		{Name: "ds.view", Type: pipeline.AssetTypeDuckDBQuery, Connection: "duck", Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeView}},
 		{Name: "ds.bq", Type: pipeline.AssetTypeBigqueryQuery, Connection: "bq", Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend}},
 		{Name: "ds.sf", Type: pipeline.AssetTypeSnowflakeQuery, Connection: "sf", Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend}},
+		{Name: "ds.pg", Type: pipeline.AssetTypePostgresQuery, Connection: "pg", Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend}},
 	}
 	p := &pipeline.Pipeline{Assets: assets}
 
 	f := newFetcher()
 	Prefetch(context.Background(), NewCache(f.fetch), p, assets)
-	assert.Equal(t, []string{"bq/ds.bq", "duck/ds.counts", "duck/ds.named", "duck/ds.star"}, fetchedTables(t, f, 4),
-		"only the destinations of the switching DuckDB and BigQuery assets; not the tables behind a *")
+	assert.Equal(t, []string{"bq/ds.bq", "duck/ds.counts", "duck/ds.named", "duck/ds.star", "sf/ds.sf"}, fetchedTables(t, f, 5),
+		"only the destinations of the switching DuckDB, BigQuery and Snowflake assets; not the tables behind a *")
 }
 
 func TestPrefetchDevRunReadsThePrefixedTable(t *testing.T) {
