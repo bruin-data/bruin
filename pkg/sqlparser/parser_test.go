@@ -684,6 +684,40 @@ GROUP BY 1`,
 				},
 			},
 		},
+		{
+			name: "using column from the one joined table with unknown columns",
+			sql: `
+			WITH latest AS (
+				SELECT p.updated_at, asset, m.model_name, p.value, LAG(p.value) OVER (PARTITION BY asset ORDER BY p.updated_at) AS lag
+				FROM predictions p
+				JOIN runs r ON r.run_id = p.run_id
+				JOIN models m USING (model_id)
+			)
+			SELECT * FROM latest
+			`,
+			dialect: "bigquery",
+			schema: Schema{
+				"predictions": {"updated_at": "timestamp", "asset": "str", "value": "float64", "run_id": "str"},
+				"models":      {"model_id": "str", "model_name": "str"},
+			},
+			want: &Lineage{
+				Columns: []ColumnLineage{
+					{Name: "asset", Upstream: []UpstreamColumn{{Column: "asset", Table: "predictions"}}, Type: "TEXT"},
+					{Name: "lag", Upstream: []UpstreamColumn{
+						{Column: "asset", Table: "predictions"},
+						{Column: "updated_at", Table: "predictions"},
+						{Column: "value", Table: "predictions"},
+					}, Type: "DOUBLE"},
+					{Name: "model_name", Upstream: []UpstreamColumn{{Column: "model_name", Table: "models"}}, Type: "TEXT"},
+					{Name: "updated_at", Upstream: []UpstreamColumn{{Column: "updated_at", Table: "predictions"}}, Type: "TIMESTAMPTZ"},
+					{Name: "value", Upstream: []UpstreamColumn{{Column: "value", Table: "predictions"}}, Type: "DOUBLE"},
+				},
+				NonSelectedColumns: []ColumnLineage{
+					{Name: "model_id", Upstream: []UpstreamColumn{{Column: "model_id", Table: "models"}, {Column: "model_id", Table: "runs"}}, Type: ""},
+					{Name: "run_id", Upstream: []UpstreamColumn{{Column: "run_id", Table: "predictions"}, {Column: "run_id", Table: "runs"}}, Type: ""},
+				},
+			},
+		},
 	}
 
 	for _, tt := range tests { //nolint
