@@ -91,6 +91,6 @@ Reorder the SELECT to match the table (id, city) to fix this now, and check the 
 	assert.Equal(t, `the table has no column named "town" (today it is written into "id").
 Today these values also go to the wrong columns:
   - "id" is written into "city"
-Rename it in the query (AS id) or in the table so the names match.
+Rename the query's columns to the table's names, then reorder the SELECT to match the table (id, city, x).
 `+MoreInfo, both.Warning())
 }

@@ -45,6 +45,8 @@ type QueryValidatorRule struct {
 	HookHoister  pipeline.DeclareHoister
 	WorkerCount  int
 	Logger       logger.Logger
+	// ExcludeWarnings drops the by-name check's warnings, as --exclude-warnings drops warning rules.
+	ExcludeWarnings bool
 }
 
 func (q *QueryValidatorRule) Name() string {
@@ -261,6 +263,9 @@ func (q *QueryValidatorRule) byName(ctx context.Context, p *pipeline.Pipeline, a
 		return renderAsset, nil
 	}
 	if !asset.SchemaEvolution.IsEnabled() {
+		if q.ExcludeWarnings {
+			return renderAsset, nil // flag off, the check only warns
+		}
 		// a column without a name or a name twice: already reported by insert-by-name-columns
 		if dialect, err := sqlparser.AssetTypeToDialect(asset.Type); err != nil || byname.NameProblem(rawQuery, dialect) != nil {
 			return renderAsset, nil

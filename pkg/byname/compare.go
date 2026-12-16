@@ -83,9 +83,13 @@ func (m *Mismatch) Warning() string {
 			fmt.Fprintf(&b, "  - %q is written into %q\n", p.Query, p.Table)
 		}
 	}
-	if len(renamed) == 1 {
+	switch {
+	case len(moved) > 0:
+		// an "AS <table column>" here could repeat a name the query already has
+		fmt.Fprintf(&b, "Rename the query's columns to the table's names, then reorder the SELECT to match the table (%s).\n", strings.Join(m.Table, ", "))
+	case len(renamed) == 1:
 		fmt.Fprintf(&b, "Rename it in the query (AS %s) or in the table so the names match.\n", renamed[0].Table)
-	} else {
+	default:
 		b.WriteString("Rename them in the query or in the table so the names match.\n")
 	}
 	return b.String() + MoreInfo
