@@ -33,6 +33,7 @@ func TestCheckTableNotBuiltYet(t *testing.T) {
 		flag        *bool
 		upstream    pipeline.AssetType
 		validating  bool
+		query       string
 		wantErr     string
 		wantWarning string
 	}{
@@ -40,6 +41,8 @@ func TestCheckTableNotBuiltYet(t *testing.T) {
 		{name: "validate, flag off: no warning", flag: &off, upstream: pipeline.AssetTypeIngestr, validating: true},
 		{name: "run, flag on: fails", flag: &on, upstream: pipeline.AssetTypePython, wantErr: `table "raw.events" was not found`},
 		{name: "validate, a source only describes the table: fails", flag: &on, upstream: "duckdb.source", validating: true, wantErr: `table "raw.events" was not found`},
+		{name: "validate, a missing table next to it still fails", flag: &on, upstream: pipeline.AssetTypePython, validating: true, query: "SELECT * FROM raw.events, raw.nope", wantErr: `table "raw.nope" was not found`},
+		{name: "validate, the missing table first still fails", flag: &on, upstream: pipeline.AssetTypePython, validating: true, query: "SELECT * FROM raw.nope, raw.events", wantErr: `table "raw.nope" was not found`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -50,6 +53,9 @@ func TestCheckTableNotBuiltYet(t *testing.T) {
 			c.Validating = tt.validating
 			var w bytes.Buffer
 			names, err := Check(WithCache(t.Context(), c), &w, Upstreams{Pipeline: p}, "duck", a, func(context.Context) (string, error) {
+				if tt.query != "" {
+					return tt.query, nil
+				}
 				return "SELECT * FROM raw.events", nil
 			})
 			assert.Nil(t, names)

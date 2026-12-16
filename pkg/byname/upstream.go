@@ -112,22 +112,20 @@ func (w *walk) columns(ctx context.Context, query, dialect string) ([]string, er
 			}
 			cols, err := w.u.ReadTable(ctx, table)
 			switch {
-			case err != nil && readErr == nil:
-				readErr = &StarError{Detail: fmt.Sprintf("reading table %q failed: %v", table, err), Err: err}
-			case err == nil && len(cols) == 0 && readErr == nil && builds(a) && !w.onPath[a]:
-				readErr = &StarError{Detail: fmt.Sprintf("table %q was not found", table), Err: &NotBuiltError{Table: table}}
-			case err == nil && len(cols) == 0 && readErr == nil:
-				readErr = &StarError{Detail: fmt.Sprintf("table %q was not found", table)}
-			case err == nil && len(cols) > 0:
+			case err != nil:
+				readErr = keepReal(readErr, &StarError{Detail: fmt.Sprintf("reading table %q failed: %v", table, err), Err: err})
+			case len(cols) == 0 && builds(a) && !w.onPath[a]:
+				readErr = keepReal(readErr, &StarError{Detail: fmt.Sprintf("table %q was not found", table), Err: &NotBuiltError{Table: table}})
+			case len(cols) == 0:
+				readErr = keepReal(readErr, &StarError{Detail: fmt.Sprintf("table %q was not found", table)})
+			default:
 				known = append(known, sqlparser.TableColumns{Name: table, Columns: cols})
 			}
 			continue
 		}
 		cols, err := w.assetColumns(ctx, a)
 		if err != nil {
-			if upstreamErr == nil {
-				upstreamErr = &StarError{Detail: fmt.Sprintf("it needs the columns of %q, which can't be read from its SQL: %s", a.Name, shortReason(err)), Err: err}
-			}
+			upstreamErr = keepReal(upstreamErr, &StarError{Detail: fmt.Sprintf("it needs the columns of %q, which can't be read from its SQL: %s", a.Name, shortReason(err)), Err: err})
 			continue
 		}
 		known = append(known, sqlparser.TableColumns{Name: table, Columns: cols})
@@ -143,15 +141,22 @@ func (w *walk) columns(ctx context.Context, query, dialect string) ([]string, er
 			return nil, err
 		}
 		return names, nil
-	case upstreamErr != nil:
-		return nil, upstreamErr
-	case readErr != nil:
-		return nil, readErr
+	case upstreamErr != nil || readErr != nil:
+		return nil, keepReal(upstreamErr, readErr)
 	case len(missing) > 0:
 		return nil, &NeedsTablesError{Tables: missing}
 	default:
 		return nil, &StarError{Detail: err.Error(), Err: err}
 	}
+}
+
+// keepReal keeps the first error, unless it is only a table not built yet (which validate skips) and next is real.
+func keepReal(first, next error) error {
+	var nb *NotBuiltError
+	if first == nil || (next != nil && errors.As(first, &nb) && !errors.As(next, &nb)) {
+		return next
+	}
+	return first
 }
 
 // unknownUnderList fails when a column list sits over a `*` whose table's columns are unknown: qualify then
