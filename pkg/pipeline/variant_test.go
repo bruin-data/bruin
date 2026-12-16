@@ -688,6 +688,15 @@ func buildFullyPopulatedPipelineForVisitorTest() *pipeline.Pipeline {
 			Tags:            map[string]string{"cost_center": "eng"},
 			Grants:          map[string][]string{"SELECT": {"ANALYST_ROLE"}},
 		},
+		Athena: pipeline.AthenaConfig{
+			Location:         "s3://bucket/path",
+			TableType:        "iceberg",
+			Format:           "parquet",
+			WriteCompression: "zstd",
+			BucketedBy:       []string{"id"},
+			TableProperties:  map[string]string{"write_target_data_file_size_bytes": "536870912"},
+			Workgroup:        "analytics",
+		},
 		BigQuery: pipeline.BigQueryConfig{
 			StorageURI:              "gs://bucket/path",
 			CloudResourceConnection: "us.conn",
@@ -811,7 +820,15 @@ func buildFullyPopulatedPipelineForVisitorTest() *pipeline.Pipeline {
 				Tags:            map[string]string{"cost_center": "eng"},
 				Grants:          map[string][]string{"SELECT": {"ANALYST_ROLE"}},
 			},
-			Athena: pipeline.AthenaConfig{Location: "loc"},
+			Athena: pipeline.AthenaConfig{
+				Location:         "loc",
+				TableType:        "iceberg",
+				Format:           "parquet",
+				WriteCompression: "zstd",
+				BucketedBy:       []string{"id"},
+				TableProperties:  map[string]string{"write_target_data_file_size_bytes": "536870912"},
+				Workgroup:        "analytics",
+			},
 			BigQuery: pipeline.BigQueryConfig{
 				StorageURI:              "gs://bucket/path",
 				CloudResourceConnection: "us.conn",

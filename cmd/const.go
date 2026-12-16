@@ -84,6 +84,9 @@ func renderAssetParamsMutator(renderer jinja.RendererInterface) pipeline.AssetMu
 		if err := pipeline.RenderDuckDBConfig(renderer.Render, a.Name, &a.DuckDB); err != nil {
 			return nil, err
 		}
+		if err := pipeline.RenderAthenaConfig(renderer.Render, a.Name, &a.Athena); err != nil {
+			return nil, err
+		}
 
 		return a, nil
 	}

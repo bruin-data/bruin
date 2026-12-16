@@ -2,13 +2,16 @@ package athena
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/autocreate"
 	"github.com/bruin-data/bruin/pkg/config"
 	"github.com/bruin-data/bruin/pkg/devenv"
 	"github.com/bruin-data/bruin/pkg/executor"
 	"github.com/bruin-data/bruin/pkg/helpers"
+	"github.com/bruin-data/bruin/pkg/jinja"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/query"
 	"github.com/bruin-data/bruin/pkg/scheduler"
@@ -95,6 +98,10 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		return errors.Errorf("connection '%s' is not an athena connection", connName)
 	}
 
+	if wgConn, ok := clientForAsset(conn, t).(Client); ok {
+		conn = wgConn
+	}
+
 	q := queries[0]
 	materializedQueries, err := o.materializer.Render(t, q.String(), conn.GetResultsLocation())
 	if err != nil {
@@ -112,7 +119,7 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	for _, queryString := range materializedQueries {
 		queryObj := &query.Query{Query: queryString}
 		if o.devEnv != nil {
-			queryObj, err = o.devEnv.Modify(ctx, p, t, queryObj)
+			queryObj, err = o.modifyForDevEnv(ctx, p, t, conn, queryObj)
 			if err != nil {
 				return err
 			}
@@ -143,7 +150,52 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	return nil
 }
 
-func NewColumnCheckOperator(manager config.ConnectionGetter) *ansisql.ColumnCheckOperator {
+// connectionDevEnv is implemented by dev environments that can look up schemas through the
+// client the asset runs on.
+type connectionDevEnv interface {
+	ModifyWithConnection(ctx context.Context, p *pipeline.Pipeline, a *pipeline.Asset, conn any, q *query.Query) (*query.Query, error)
+}
+
+// modifyForDevEnv rewrites the query for the developer environment, looking up schemas in the
+// asset's athena.workgroup when one is set.
+func (o BasicOperator) modifyForDevEnv(ctx context.Context, p *pipeline.Pipeline, t *pipeline.Asset, conn Client, q *query.Query) (*query.Query, error) {
+	if withConn, ok := o.devEnv.(connectionDevEnv); ok && assetHasWorkgroup(t) {
+		return withConn.ModifyWithConnection(ctx, p, t, conn, q)
+	}
+	return o.devEnv.Modify(ctx, p, t, q)
+}
+
+type workgroupClient interface {
+	ForWorkgroup(workgroup string) Client
+}
+
+// clientForAsset routes the connection to the asset's athena.workgroup when one is set.
+func clientForAsset(conn any, asset *pipeline.Asset) any {
+	if !assetHasWorkgroup(asset) {
+		return conn
+	}
+	if wgClient, ok := conn.(workgroupClient); ok {
+		return wgClient.ForWorkgroup(strings.TrimSpace(asset.Athena.Workgroup))
+	}
+	return conn
+}
+
+// assetWorkgroupConnectionGetter returns connections bound to an asset's athena.workgroup, so the
+// asset's checks run in the same workgroup as the asset itself.
+type assetWorkgroupConnectionGetter struct {
+	base  config.ConnectionGetter
+	asset *pipeline.Asset
+}
+
+func (g assetWorkgroupConnectionGetter) GetConnection(name string) any {
+	return clientForAsset(g.base.GetConnection(name), g.asset)
+}
+
+func assetHasWorkgroup(asset *pipeline.Asset) bool {
+	return asset != nil && strings.TrimSpace(asset.Athena.Workgroup) != ""
+}
+
+func newColumnCheckOperator(manager config.ConnectionGetter) *ansisql.ColumnCheckOperator {
 	return ansisql.NewColumnCheckOperator(map[string]ansisql.CheckRunner{
 		"not_null":        ansisql.NewNotNullCheck(manager),
 		"unique":          ansisql.NewUniqueCheck(manager),
@@ -156,6 +208,60 @@ func NewColumnCheckOperator(manager config.ConnectionGetter) *ansisql.ColumnChec
 		"accepted_values": &AcceptedValuesCheck{conn: manager},
 		"pattern":         &PatternCheck{conn: manager},
 	})
+}
+
+// AutocreateOperator wraps an operator with autocreate and checks whether the asset's table exists
+// in the asset's athena.workgroup, the same workgroup the asset itself runs in.
+type AutocreateOperator struct {
+	inner       executor.Operator
+	connections config.ConnectionGetter
+	base        *autocreate.Operator
+}
+
+func WrapAutocreate(inner executor.Operator, connections config.ConnectionGetter) *AutocreateOperator {
+	return &AutocreateOperator{inner: inner, connections: connections, base: autocreate.Wrap(inner, connections)}
+}
+
+func (o *AutocreateOperator) Run(ctx context.Context, ti scheduler.TaskInstance) error {
+	if asset := ti.GetAsset(); assetHasWorkgroup(asset) {
+		return autocreate.Wrap(o.inner, assetWorkgroupConnectionGetter{base: o.connections, asset: asset}).Run(ctx, ti)
+	}
+	return o.base.Run(ctx, ti)
+}
+
+// ColumnCheckOperator runs column checks in the asset's athena.workgroup when one is set.
+type ColumnCheckOperator struct {
+	manager config.ConnectionGetter
+	base    *ansisql.ColumnCheckOperator
+}
+
+func NewColumnCheckOperator(manager config.ConnectionGetter) *ColumnCheckOperator {
+	return &ColumnCheckOperator{manager: manager, base: newColumnCheckOperator(manager)}
+}
+
+func (o *ColumnCheckOperator) Run(ctx context.Context, ti scheduler.TaskInstance) error {
+	if asset := ti.GetAsset(); assetHasWorkgroup(asset) {
+		return newColumnCheckOperator(assetWorkgroupConnectionGetter{base: o.manager, asset: asset}).Run(ctx, ti)
+	}
+	return o.base.Run(ctx, ti)
+}
+
+// CustomCheckOperator runs custom checks in the asset's athena.workgroup when one is set.
+type CustomCheckOperator struct {
+	manager  config.ConnectionGetter
+	renderer jinja.RendererInterface
+	base     *ansisql.CustomCheckOperator
+}
+
+func NewCustomCheckOperator(manager config.ConnectionGetter, r jinja.RendererInterface) *CustomCheckOperator {
+	return &CustomCheckOperator{manager: manager, renderer: r, base: ansisql.NewCustomCheckOperator(manager, r)}
+}
+
+func (o *CustomCheckOperator) Run(ctx context.Context, ti scheduler.TaskInstance) error {
+	if asset := ti.GetAsset(); assetHasWorkgroup(asset) {
+		return ansisql.NewCustomCheckOperator(assetWorkgroupConnectionGetter{base: o.manager, asset: asset}, o.renderer).Run(ctx, ti)
+	}
+	return o.base.Run(ctx, ti)
 }
 
 type renderer interface {

@@ -1161,3 +1161,37 @@ func TestRenameSelfReference(t *testing.T) {
 		})
 	}
 }
+
+func TestDevEnvQueryModifier_ModifyWithConnection(t *testing.T) {
+	t.Parallel()
+
+	// The getter's connection must not be used: the asset runs on the routed client.
+	getter := new(mockConnectionFetcher)
+	routed := new(mockConnectionInstance)
+	routed.On("GetDatabaseSummary", mock.Anything).Return(&ansisql.DBDatabase{
+		Name: "awsdatacatalog",
+		Schemas: []*ansisql.DBSchema{
+			{Name: "raw", Tables: []*ansisql.DBTable{{Name: "events"}}},
+			{Name: "dev_raw", Tables: []*ansisql.DBTable{{Name: "events"}}},
+		},
+	}, nil).Once()
+	parser := new(mockSQLParser)
+	parser.On("UsedTables", "select * from raw.events", "athena").Return([]string{"raw.events"}, nil)
+	parser.On("RenameTables", "select * from raw.events", "athena", mock.Anything).
+		Return("select * from dev_raw.events", nil)
+
+	d := &DevEnvQueryModifier{Dialect: "athena", Conn: getter, Parser: parser}
+	p := &pipeline.Pipeline{DefaultConnections: map[string]string{"aws": "athena-default"}}
+	a := &pipeline.Asset{Name: "dev_analytics.orders", Type: pipeline.AssetTypeAthenaQuery}
+	ctx := context.WithValue(t.Context(), config.EnvironmentContextKey, &config.Environment{SchemaPrefix: "dev_"})
+
+	got, err := d.ModifyWithConnection(ctx, p, a, routed, &query.Query{Query: "select * from raw.events"})
+	require.NoError(t, err)
+	assert.Equal(t, "select * from dev_raw.events", got.Query)
+	routed.AssertExpectations(t)
+	getter.AssertNotCalled(t, "GetConnection", mock.Anything)
+
+	unprefixed, err := d.ModifyWithConnection(t.Context(), p, a, routed, &query.Query{Query: "select 1"})
+	require.NoError(t, err)
+	assert.Equal(t, "select 1", unprefixed.Query)
+}

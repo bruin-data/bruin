@@ -14,6 +14,7 @@ type Config struct {
 	SecretAccessKey string
 	SessionToken    string
 	Database        string
+	Workgroup       string
 	Endpoint        string
 }
 
@@ -29,9 +30,11 @@ func (c *Config) ToDBConnectionURI() (string, error) {
 	}
 
 	conf.SetDB(c.Database)
-	if err != nil {
-		log.Fatalf("Failed to set database on Athena connection: %v", err)
-		return "", err
+	if c.Workgroup != "" {
+		conf.SetWGRemoteCreationAllowed(false)
+		if wgErr := conf.SetWorkGroup(drv.NewWG(c.Workgroup, nil, nil)); wgErr != nil {
+			return "", wgErr
+		}
 	}
 
 	return conf.Stringify(), nil

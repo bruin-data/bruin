@@ -57,12 +57,38 @@ func (d *DevEnvQueryModifier) Modify(ctx context.Context, p *pipeline.Pipeline, 
 		return nil, config.NewConnectionNotFoundError(ctx, "", connName)
 	}
 
+	return d.modifyWithConnection(ctx, env.SchemaPrefix, connName, conn, a, q)
+}
+
+// ModifyWithConnection is Modify for operators that run the asset on a client other than the one
+// the connection getter returns, such as an Athena asset routed to its own workgroup. The schema
+// lookups go through conn, while the schema cache stays keyed by the connection name.
+func (d *DevEnvQueryModifier) ModifyWithConnection(ctx context.Context, p *pipeline.Pipeline, a *pipeline.Asset, conn any, q *query.Query) (*query.Query, error) {
+	env, ok := ctx.Value(config.EnvironmentContextKey).(*config.Environment)
+	if !ok || env == nil || env.SchemaPrefix == "" {
+		return q, nil
+	}
+
+	assetNameParts := strings.Split(a.Name, ".")
+	if len(assetNameParts) != 2 && len(assetNameParts) != 3 {
+		return q, nil
+	}
+
+	connName, err := p.GetConnectionNameForAsset(a)
+	if err != nil {
+		return nil, err
+	}
+
+	return d.modifyWithConnection(ctx, env.SchemaPrefix, connName, conn, a, q)
+}
+
+func (d *DevEnvQueryModifier) modifyWithConnection(ctx context.Context, schemaPrefix, connName string, conn any, a *pipeline.Asset, q *query.Query) (*query.Query, error) {
 	dbFetcherConn, ok := conn.(databaseSummaryFetcher)
 	if !ok {
 		return nil, fmt.Errorf("the asset type '%s' does not support developer environments, please create an issue if you'd like that", a.Type)
 	}
 
-	return d.rewrite(ctx, env.SchemaPrefix, connName, dbFetcherConn, a.Name, q)
+	return d.rewrite(ctx, schemaPrefix, connName, dbFetcherConn, a.Name, q)
 }
 
 // ModifyForConnection rewrites a query that does not belong to an asset, such as

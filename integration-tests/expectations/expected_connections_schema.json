@@ -508,6 +508,9 @@
         "database": {
           "type": "string"
         },
+        "workgroup": {
+          "type": "string"
+        },
         "profile": {
           "type": "string"
         },
