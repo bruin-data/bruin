@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/pkg/errors"
@@ -354,7 +355,7 @@ func scd2TimestampTypes(asset *pipeline.Asset) (string, string) {
 }
 
 func buildAppendQuery(asset *pipeline.Asset, query string) (string, error) {
-	return fmt.Sprintf("INSERT INTO %s %s", asset.Name, query), nil
+	return byname.InsertInto(asset, query)
 }
 
 func buildIncrementalQuery(task *pipeline.Asset, query string) (string, error) {
@@ -366,12 +367,16 @@ func buildIncrementalQuery(task *pipeline.Asset, query string) (string, error) {
 	}
 
 	tempTableName := "__bruin_tmp_" + helpers.PrefixGenerator()
+	insert, err := byname.InsertInto(task, "SELECT * FROM "+tempTableName)
+	if err != nil {
+		return "", err
+	}
 
 	queries := []string{
 		"BEGIN TRANSACTION",
 		fmt.Sprintf("CREATE TEMP TABLE %s AS %s", tempTableName, strings.TrimSuffix(query, ";")),
 		ansisql.BuildIncrementalDelete(task.Name, fmt.Sprintf("%s in (SELECT DISTINCT %s FROM %s)", mat.IncrementalKey, mat.IncrementalKey, tempTableName), mat.IncrementalPredicate),
-		fmt.Sprintf("INSERT INTO %s SELECT * FROM %s", task.Name, tempTableName),
+		insert,
 		"DROP TABLE IF EXISTS " + tempTableName,
 		"COMMIT",
 	}
@@ -474,6 +479,10 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 	if asset.Materialization.TimeGranularity != pipeline.MaterializationTimeGranularityTimestamp && asset.Materialization.TimeGranularity != pipeline.MaterializationTimeGranularityDate {
 		return "", errors.New("time_granularity must be either 'date', or 'timestamp'")
 	}
+	insert, err := byname.InsertInto(asset, strings.TrimSuffix(query, ";"))
+	if err != nil {
+		return "", err
+	}
 	queries := []string{
 		"BEGIN TRANSACTION",
 		fmt.Sprintf(`DELETE FROM %s WHERE %s BETWEEN '%s' AND '%s'`,
@@ -481,9 +490,7 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 			asset.Materialization.IncrementalKey,
 			startVar,
 			endVar),
-		fmt.Sprintf(`INSERT INTO %s %s`,
-			asset.Name,
-			strings.TrimSuffix(query, ";")),
+		insert,
 		"COMMIT",
 	}
 

@@ -131,6 +131,8 @@ func TestQueryColumnsStarSources(t *testing.T) {
 		{name: "star over unnest with offset", query: "SELECT * FROM UNNEST([STRUCT('a' AS x)]) WITH OFFSET AS o", dialect: "bigquery", wantErr: "WITH OFFSET"},
 		{name: "bigquery subquery without a name", query: "SELECT * FROM (SELECT 1) q", dialect: "bigquery", wantErr: `a * reads "q"`},
 		{name: "snowflake derived table without a name", query: "SELECT * FROM (SELECT COUNT(*) FROM t) q", dialect: "snowflake", wantErr: `a * reads "q"`},
+		{name: "snowflake nested quoted names differing in case are two columns", query: `SELECT * FROM (SELECT 1 AS "id", 2 AS "ID") q`, dialect: "snowflake"},
+		{name: "snowflake nested unquoted names differing in case are one", query: `SELECT * FROM (SELECT 1 AS id, 2 AS ID) q`, dialect: "snowflake", wantErr: "appears twice"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

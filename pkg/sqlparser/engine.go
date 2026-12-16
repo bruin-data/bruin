@@ -480,15 +480,48 @@ func getTables(query, dialect string) map[string]any {
 }
 
 // QueryTables returns the tables a query reads, without its CTEs, as UsedTables does without a running parser.
+// Where the platform folds case, a part quoted in another case keeps its quotes: raw."events" isn't RAW.EVENTS.
 func QueryTables(query, dialect string) ([]string, error) {
-	return queryTables(query, dialect)
+	d, err := getDialect(dialect)
+	if err != nil {
+		return nil, err
+	}
+	return tablesNamed(query, dialect, func(t *sqlengine.Expr) string { return TableName(t, d) })
 }
 
 // TableName is the name QueryTables gives a table reference.
-func TableName(table *sqlengine.Expr) string { return getTableName(table) }
+func TableName(table *sqlengine.Expr, d *sqlengine.Dialect) string {
+	if d == nil || (d.NormalizationStrategy != sqlengine.NormUppercase && d.NormalizationStrategy != sqlengine.NormLowercase) {
+		return getTableName(table)
+	}
+	var parts []string
+	unquoted := false
+	for _, key := range []string{"catalog", "db", "this"} {
+		p := table.ArgE(key)
+		switch {
+		case p == nil:
+			continue
+		case !p.IsA(sqlengine.KIdentifier):
+			return getTableName(table)
+		case p.ArgB("quoted") && p.Name() != d.NormalizeIdentifier(sqlengine.ToIdentifier(p.Name(), &unquoted)).Name():
+			quoted, err := p.SQL(d.Name, nil)
+			if err != nil {
+				return getTableName(table)
+			}
+			parts = append(parts, quoted)
+		default:
+			parts = append(parts, p.Name())
+		}
+	}
+	return strings.Join(parts, ".")
+}
 
 // queryTables preserves typed errors for the in-process caller before command serialization.
 func queryTables(query, dialect string) ([]string, error) {
+	return tablesNamed(query, dialect, getTableName)
+}
+
+func tablesNamed(query, dialect string, name func(*sqlengine.Expr) string) ([]string, error) {
 	d, err := getDialect(dialect)
 	if err != nil {
 		return nil, err
@@ -512,7 +545,7 @@ func queryTables(query, dialect string) ([]string, error) {
 			continue
 		}
 		for _, t := range extractTables(stmt) {
-			names = append(names, getTableName(t))
+			names = append(names, name(t))
 		}
 	}
 	return sortedUnique(names), nil

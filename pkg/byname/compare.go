@@ -21,10 +21,17 @@ type Mismatch struct {
 }
 
 // Compare pairs the columns by position, as the positional INSERT does; nil when all names match.
-func Compare(query, table []string) *Mismatch {
+// exact: names are in their stored form (Snowflake, Postgres), where case matters.
+func Compare(query, table []string, exact bool) *Mismatch {
 	m := &Mismatch{Table: table}
+	key := func(s string) string {
+		if exact {
+			return s
+		}
+		return strings.ToLower(s)
+	}
 	for i := 0; i < len(query) && i < len(table); i++ {
-		if !strings.EqualFold(query[i], table[i]) {
+		if !sameName(query[i], table[i], exact) {
 			m.Pairs = append(m.Pairs, Pair{Position: i + 1, Query: query[i], Table: table[i]})
 		}
 	}
@@ -34,10 +41,10 @@ func Compare(query, table []string) *Mismatch {
 
 	inTable := make(map[string]bool, len(table))
 	for _, c := range table {
-		inTable[strings.ToLower(c)] = true
+		inTable[key(c)] = true
 	}
 	for _, c := range query {
-		if !inTable[strings.ToLower(c)] {
+		if !inTable[key(c)] {
 			m.NotInTable = append(m.NotInTable, c)
 		}
 	}

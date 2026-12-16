@@ -21,8 +21,9 @@ func AppliesTo(asset *pipeline.Asset) bool {
 // types are the asset types that switch: the run prefetches their destinations and their builders insert
 // by column name. Each platform's PR adds its own.
 var types = map[pipeline.AssetType]bool{
-	pipeline.AssetTypeDuckDBQuery:   true,
-	pipeline.AssetTypeBigqueryQuery: true,
+	pipeline.AssetTypeDuckDBQuery:    true,
+	pipeline.AssetTypeBigqueryQuery:  true,
+	pipeline.AssetTypeSnowflakeQuery: true,
 }
 
 // Switches reports whether assets of this type insert by column name when the flag is on.

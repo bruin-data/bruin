@@ -65,10 +65,10 @@ func QueryColumns(query, dialect string) (names []string, err error) {
 	if parsed == nil {
 		return nil, &NoNamesError{Reason: "not a SELECT"}
 	}
-	names, err = selectColumns(parsed)
+	names, err = selectColumns(parsed, d)
 	var nn *NoNamesError
 	if errors.As(err, &nn) && nn.Star {
-		w := &starWalk{seen: map[starVisit]bool{}}
+		w := &starWalk{seen: map[starVisit]bool{}, d: d}
 		if serr := starSources(sqlengine.BuildScope(parsed), false, w); serr != nil {
 			return nil, serr
 		}
@@ -120,7 +120,7 @@ func starSources(scope *sqlengine.Scope, underList bool, w *starWalk) error {
 					return &NoNamesError{Reason: fmt.Sprintf("a * reads %q, a joined table with a column list (rename the columns in a subquery)", name)}
 				}
 				if t != nil && (underList || len(t.AliasColumnNames()) > 0) {
-					w.listed = append(w.listed, sqlparser.TableName(t))
+					w.listed = append(w.listed, sqlparser.TableName(t, w.d))
 				}
 				continue
 			}
@@ -136,6 +136,7 @@ func starSources(scope *sqlengine.Scope, underList bool, w *starWalk) error {
 type starWalk struct {
 	listed []string
 	seen   map[starVisit]bool
+	d      *sqlengine.Dialect // nested SELECTs use the same name rules as the final one
 }
 
 type starVisit struct {
@@ -175,7 +176,7 @@ func starSource(name string, src sqlengine.SelectedSource, qualified, underList 
 	case query.IsA(sqlengine.KUnnest):
 		return unnestNamed(query, qualified)
 	}
-	_, err := selectColumns(query)
+	_, err := selectColumns(query, w.d)
 	var nn *NoNamesError
 	underList = underList || named > 0
 	switch {
@@ -217,7 +218,7 @@ func unnestNamed(unnest *sqlengine.Expr, qualified bool) error {
 }
 
 // selectColumns is QueryColumns on a parsed query.
-func selectColumns(parsed *sqlengine.Expr) (names []string, err error) {
+func selectColumns(parsed *sqlengine.Expr, d *sqlengine.Dialect) (names []string, err error) {
 	if !parsed.IsA(sqlengine.KQuery) {
 		return nil, &NoNamesError{Reason: "not a SELECT"}
 	}
@@ -247,9 +248,9 @@ func selectColumns(parsed *sqlengine.Expr) (names []string, err error) {
 		case inner.IsA(sqlengine.KColumns) || (inner.IsA(sqlengine.KAnonymous) && strings.EqualFold(inner.Name(), "UNPACK")):
 			return nil, &NoNamesError{Reason: "COLUMNS(...) or UNPACK(...) gives several columns (list them instead)", unsized: true}
 		case sel.IsA(sqlengine.KAlias) && sel.Alias() != "":
-			names = append(names, sel.Alias())
+			names = append(names, storedName(sel.ArgE("alias"), sel.Alias(), d))
 		case sel.IsA(sqlengine.KColumn) && sel.Name() != "":
-			names = append(names, sel.Name())
+			names = append(names, storedName(sel.ArgE("this"), sel.Name(), d))
 		default:
 			return nil, &NoNamesError{Reason: noName}
 		}
@@ -260,20 +261,64 @@ func selectColumns(parsed *sqlengine.Expr) (names []string, err error) {
 	if len(names) == 0 {
 		return nil, &NoNamesError{Reason: "no output columns"}
 	}
-	if err := duplicateName(names); err != nil {
+	if err := duplicateName(names, foldsCase(d)); err != nil {
 		return nil, err
 	}
 	return names, nil
 }
 
-// duplicateName fails on a name that appears twice, ignoring case: it can't be inserted by name.
-func duplicateName(names []string) error {
+// foldsCase: the platform stores unquoted names in one case and quoted ones exactly (Snowflake, Postgres),
+// so names are kept in that stored form and compared exactly.
+func foldsCase(d *sqlengine.Dialect) bool {
+	return d != nil && (d.NormalizationStrategy == sqlengine.NormUppercase || d.NormalizationStrategy == sqlengine.NormLowercase)
+}
+
+func foldsCaseName(dialect string) bool {
+	d, err := sqlengine.GetDialect(dialect)
+	return err == nil && foldsCase(d)
+}
+
+// storedName is the name as the platform stores it (unquoted city → CITY on Snowflake), as qualify gives it.
+func storedName(id *sqlengine.Expr, name string, d *sqlengine.Dialect) string {
+	if !foldsCase(d) || id == nil || !id.IsA(sqlengine.KIdentifier) {
+		return name
+	}
+	return d.NormalizeIdentifier(id.Copy()).ThisS()
+}
+
+// storedNames gives names the platform creates unquoted (declared columns, SCD2's history columns) in its stored form.
+func storedNames(names []string, dialect string) []string {
+	d, err := sqlengine.GetDialect(dialect)
+	if err != nil || !foldsCase(d) {
+		return names
+	}
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = storedName(sqlengine.ToIdentifier(n, nil), n, d)
+	}
+	return out
+}
+
+// sameName compares two names: exactly where the platform folds case, otherwise ignoring case.
+func sameName(a, b string, exact bool) bool {
+	if exact {
+		return a == b
+	}
+	return strings.EqualFold(a, b)
+}
+
+// duplicateName fails on a name that appears twice: it can't be inserted by name.
+func duplicateName(names []string, exact bool) error {
 	seen := make(map[string]bool, len(names))
 	for _, n := range names {
-		if seen[strings.ToLower(n)] {
+		k := n
+		if !exact {
+			k = strings.ToLower(n)
+		}
+		if seen[k] {
 			return &NoNamesError{Reason: fmt.Sprintf("the column name %q appears twice (give one of them an alias)", n), duplicate: n}
 		}
-		seen[strings.ToLower(n)] = true
+		seen[k] = true
 	}
 	return nil
 }
@@ -300,5 +345,5 @@ func NameProblem(query, dialect string) error {
 	if err != nil {
 		return err
 	}
-	return duplicateName(names)
+	return duplicateName(names, foldsCaseName(dialect))
 }

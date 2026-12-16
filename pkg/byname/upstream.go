@@ -137,7 +137,7 @@ func (w *walk) columns(ctx context.Context, query, dialect string) ([]string, er
 	}
 	switch {
 	case err == nil:
-		if err := duplicateName(names); err != nil {
+		if err := duplicateName(names, foldsCaseName(dialect)); err != nil {
 			return nil, err
 		}
 		return names, nil
@@ -181,11 +181,13 @@ func (w *walk) assetColumns(ctx context.Context, a *pipeline.Asset) ([]string, e
 	w.onPath[a] = true
 	defer delete(w.onPath, a)
 	var r result
+	dialect, _ := sqlparser.AssetTypeToDialect(a.Type)
 	if s := a.Materialization.Strategy; s == pipeline.MaterializationStrategyDDL || s.IsDataVault() {
 		// ddl and Data Vault tables are created from the declared columns, in that order, not from the SELECT.
 		for _, c := range a.Columns {
 			r.names = append(r.names, c.Name)
 		}
+		r.names = storedNames(r.names, dialect)
 		if len(r.names) == 0 {
 			r.err = fmt.Errorf("a %s asset without declared columns", s)
 		}
@@ -194,10 +196,9 @@ func (w *walk) assetColumns(ctx context.Context, a *pipeline.Asset) ([]string, e
 	} else if query, err := w.u.Render(ctx, a); err != nil {
 		r.err = fmt.Errorf("render: %w", err)
 	} else {
-		dialect, _ := sqlparser.AssetTypeToDialect(a.Type)
 		r.names, r.err = w.columns(ctx, query, dialect)
 		if r.err == nil && a.Materialization.IsSCD2() {
-			r.names = append(r.names, scd2Columns(a)...)
+			r.names = append(r.names, storedNames(scd2Columns(a), dialect)...)
 		}
 	}
 	w.memo[a] = r

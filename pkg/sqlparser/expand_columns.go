@@ -33,6 +33,9 @@ func ExpandColumnNames(query, dialectName string, tables []TableColumns) (names 
 		return nil, errors.New("the query is not a SELECT")
 	}
 
+	// Where unquoted names fold to one case (Snowflake, Postgres), the names are already in their stored form:
+	// quoted, so qualify keeps them as they are ("MyId" stays MyId).
+	folds := d.NormalizationStrategy == sqlengine.NormUppercase || d.NormalizationStrategy == sqlengine.NormLowercase
 	schema := &rawSchema{tables: make(map[string]*sqlengine.SchemaMap, len(tables)), nested: map[string]any{}}
 	padded, depth := sameDepth(tables)
 	if depth == 3 {
@@ -52,6 +55,14 @@ func ExpandColumnNames(query, dialectName string, tables []TableColumns) (names 
 		}
 		cols := sqlengine.NewSchemaMapSize(len(t.Columns))
 		for _, c := range t.Columns {
+			if folds {
+				q := true
+				quoted, err := sqlengine.ToIdentifier(c, &q).SQL(d.Name, nil)
+				if err != nil {
+					return nil, errors.Wrap(err, "quoting a column name")
+				}
+				c = quoted
+			}
 			if _, seen := cols.Get(c); !seen {
 				// only names are known; BigQuery fails to parse an empty type
 				cols.AppendNew(c, "UNKNOWN")

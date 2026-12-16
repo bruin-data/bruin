@@ -62,7 +62,7 @@ func TestCompare(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tt.want, Compare(tt.query, tt.table))
+			assert.Equal(t, tt.want, Compare(tt.query, tt.table, false))
 		})
 	}
 }
@@ -72,13 +72,13 @@ func TestMismatchWarning(t *testing.T) {
 
 	assert.Empty(t, (*Mismatch)(nil).Warning())
 
-	renamed := Compare([]string{"id", "town"}, []string{"id", "city"})
+	renamed := Compare([]string{"id", "town"}, []string{"id", "city"}, false)
 	require.NotNil(t, renamed)
 	assert.Equal(t, `the table has no column named "town" (today it is written into "city").
 Rename it in the query (AS city) or in the table so the names match.
 `+MoreInfo, renamed.Warning())
 
-	reordered := Compare([]string{"city", "id"}, []string{"id", "city"})
+	reordered := Compare([]string{"city", "id"}, []string{"id", "city"}, false)
 	require.NotNil(t, reordered)
 	assert.Equal(t, `the query's columns are in a different order than the table's, so today values go to the wrong columns:
   - "city" is written into "id"
@@ -86,7 +86,7 @@ Rename it in the query (AS city) or in the table so the names match.
 Reorder the SELECT to match the table (id, city) to fix this now, and check the rows already in the table.
 `+MoreInfo, reordered.Warning())
 
-	both := Compare([]string{"town", "id", "x"}, []string{"id", "city", "x"})
+	both := Compare([]string{"town", "id", "x"}, []string{"id", "city", "x"}, false)
 	require.NotNil(t, both)
 	assert.Equal(t, `the table has no column named "town" (today it is written into "id").
 Today these values also go to the wrong columns:
