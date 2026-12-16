@@ -8,8 +8,17 @@ import (
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlengine"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
+
+// TableSQL returns the SQL a platform's materializer creates an asset's table with on a full refresh.
+type TableSQL func(a *pipeline.Asset, query string) (string, error)
+
+var tableSQL = map[pipeline.AssetType]TableSQL{}
+
+// RegisterTableSQL gives the platform's full-refresh SQL for its asset type, read for an SCD2 upstream's columns.
+func RegisterTableSQL(t pipeline.AssetType, f TableSQL) { tableSQL[t] = f }
 
 // NeedsTablesError says a `*` reads tables with no SQL in the pipeline (ingestr, Python, external, the asset's
 // own table); their columns come from the database.
@@ -121,13 +130,13 @@ func (w *walk) assetColumns(ctx context.Context, a *pipeline.Asset) ([]string, e
 	w.onPath[a] = true
 	defer delete(w.onPath, a)
 	var r result
-	if a.Materialization.Strategy == pipeline.MaterializationStrategyDDL {
-		// A ddl asset has no SELECT: its table is created from the declared columns, in that order.
+	if s := a.Materialization.Strategy; s == pipeline.MaterializationStrategyDDL || s.IsDataVault() {
+		// ddl and Data Vault tables are created from the declared columns, in that order, not from the SELECT.
 		for _, c := range a.Columns {
 			r.names = append(r.names, c.Name)
 		}
 		if len(r.names) == 0 {
-			r.err = errors.New("a ddl asset without declared columns")
+			r.err = fmt.Errorf("a %s asset without declared columns", s)
 		}
 	} else if w.u.Render == nil {
 		r.err = errors.New("cannot render the asset")
@@ -135,9 +144,10 @@ func (w *walk) assetColumns(ctx context.Context, a *pipeline.Asset) ([]string, e
 		r.err = fmt.Errorf("render: %w", err)
 	} else {
 		dialect, _ := sqlparser.AssetTypeToDialect(a.Type)
-		r.names, r.err = w.columns(ctx, query, dialect)
-		if r.err == nil && a.Materialization.IsSCD2() {
-			r.names = append(r.names, scd2Columns(a)...)
+		if a.Materialization.IsSCD2() {
+			r.names, r.err = w.tableColumns(ctx, a, query, dialect)
+		} else {
+			r.names, r.err = w.columns(ctx, query, dialect)
 		}
 	}
 	w.memo[a] = r
@@ -160,10 +170,46 @@ func isSQL(a *pipeline.Asset) bool {
 	return err == nil
 }
 
-// scd2Columns are the history columns an SCD2 table has after its query's columns, in the order they are created.
-func scd2Columns(a *pipeline.Asset) []string {
-	if a.Type == pipeline.AssetTypeOracleQuery {
-		return []string{"bruin_valid_from", "bruin_valid_until", "bruin_is_current"}
+// tableColumns reads an SCD2 asset's columns from the SELECT its platform creates the table with: where the
+// history columns go, and whether the query's or the declared columns are kept, differs by platform.
+func (w *walk) tableColumns(ctx context.Context, a *pipeline.Asset, query, dialect string) ([]string, error) {
+	build, ok := tableSQL[a.Type]
+	if !ok {
+		return nil, fmt.Errorf("the columns of a %s table of type %s are unknown (list them instead of *)", a.Materialization.Strategy, a.Type)
 	}
-	return []string{"_valid_from", "_valid_until", "_is_current"}
+	sql, err := build(a, query)
+	if err != nil {
+		return nil, fmt.Errorf("table SQL: %w", err)
+	}
+	sel, err := createdSelect(sql, dialect)
+	if err != nil {
+		return nil, err
+	}
+	return w.columns(ctx, sel, dialect)
+}
+
+// createdSelect returns the SELECT of the one CREATE TABLE ... AS SELECT in the SQL.
+func createdSelect(sql, dialect string) (string, error) {
+	d, err := sqlengine.GetDialect(dialect)
+	if err != nil {
+		return "", err
+	}
+	stmts, err := d.Parse(sql, nil)
+	if err != nil {
+		return "", fmt.Errorf("parse table SQL: %w", err)
+	}
+	var sel *sqlengine.Expr
+	for _, s := range stmts {
+		if s == nil || !s.IsA(sqlengine.KCreate) || s.KindText() != "TABLE" || s.Expression() == nil || !s.Expression().IsA(sqlengine.KQuery) {
+			continue
+		}
+		if sel != nil {
+			return "", errors.New("table SQL has more than one CREATE TABLE ... AS SELECT")
+		}
+		sel = s.Expression()
+	}
+	if sel == nil {
+		return "", errors.New("table SQL has no CREATE TABLE ... AS SELECT")
+	}
+	return d.Generate(sel, nil)
 }
