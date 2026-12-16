@@ -42,19 +42,26 @@ func (d *Client) RelationExists(ctx context.Context, tableName string) (bool, er
 	if !isNotFound(err) {
 		return false, fmt.Errorf("failed to check whether table '%s' exists: %w", tableName, err)
 	}
+	table, err := d.tableIgnoringCase(ctx, projectID, datasetID, tableID)
+	return table != nil, err
+}
 
+// tableIgnoringCase finds the table a name that tables.get did not find resolves to through a
+// case-insensitive dataset, or nil when there is none.
+func (d *Client) tableIgnoringCase(ctx context.Context, projectID, datasetID, tableID string) (*bigquery.Table, error) {
+	dataset := d.client.DatasetInProject(projectID, datasetID)
 	meta, err := dataset.Metadata(ctx)
 	if err == nil {
 		if !meta.IsCaseInsensitive {
-			return false, nil
+			return nil, nil
 		}
-		return hasTableIgnoringCase(ctx, dataset, tableID)
+		return findTableIgnoringCase(ctx, dataset, tableID)
 	}
 	if !isNotFound(err) {
-		return false, fmt.Errorf("failed to check whether dataset '%s.%s' exists: %w", projectID, datasetID, err)
+		return nil, fmt.Errorf("failed to check whether dataset '%s.%s' exists: %w", projectID, datasetID, err)
 	}
 
-	return d.caseInsensitiveDatasetHasTable(ctx, projectID, datasetID, tableID)
+	return d.caseInsensitiveDatasetTable(ctx, projectID, datasetID, tableID)
 }
 
 // relationRef splits an asset name into the project, dataset and table the
@@ -86,19 +93,19 @@ func (d *Client) relationRef(tableName string) (string, string, string, error) {
 	return strings.ToLower(projectID), datasetID, tableID, nil
 }
 
-// caseInsensitiveDatasetHasTable reports whether a case-insensitive dataset
-// whose name differs from datasetID only in case holds the table.
-func (d *Client) caseInsensitiveDatasetHasTable(ctx context.Context, projectID, datasetID, tableID string) (bool, error) {
+// caseInsensitiveDatasetTable finds the table in a case-insensitive dataset
+// whose name differs from datasetID only in case.
+func (d *Client) caseInsensitiveDatasetTable(ctx context.Context, projectID, datasetID, tableID string) (*bigquery.Table, error) {
 	datasets := d.client.Datasets(ctx)
 	datasets.ProjectID = projectID
 	datasets.ListHidden = true
 	for {
 		dataset, err := datasets.Next()
 		if errors.Is(err, iterator.Done) {
-			return false, nil
+			return nil, nil
 		}
 		if err != nil {
-			return false, fmt.Errorf("failed to list the datasets in project '%s': %w", projectID, err)
+			return nil, fmt.Errorf("failed to list the datasets in project '%s': %w", projectID, err)
 		}
 		if !strings.EqualFold(dataset.DatasetID, datasetID) {
 			continue
@@ -106,31 +113,31 @@ func (d *Client) caseInsensitiveDatasetHasTable(ctx context.Context, projectID, 
 
 		meta, err := dataset.Metadata(ctx)
 		if err != nil {
-			return false, fmt.Errorf("failed to read dataset '%s.%s': %w", projectID, dataset.DatasetID, err)
+			return nil, fmt.Errorf("failed to read dataset '%s.%s': %w", projectID, dataset.DatasetID, err)
 		}
 		if !meta.IsCaseInsensitive {
 			continue
 		}
-		if found, err := hasTableIgnoringCase(ctx, dataset, tableID); err != nil || found {
-			return found, err
+		if table, err := findTableIgnoringCase(ctx, dataset, tableID); err != nil || table != nil {
+			return table, err
 		}
 	}
 }
 
-// hasTableIgnoringCase reports whether the dataset holds a table, view or other
-// relation named tableID in any case.
-func hasTableIgnoringCase(ctx context.Context, dataset *bigquery.Dataset, tableID string) (bool, error) {
+// findTableIgnoringCase finds the table, view or other relation named tableID
+// in any case in the dataset.
+func findTableIgnoringCase(ctx context.Context, dataset *bigquery.Dataset, tableID string) (*bigquery.Table, error) {
 	tables := dataset.Tables(ctx)
 	for {
 		table, err := tables.Next()
 		if errors.Is(err, iterator.Done) {
-			return false, nil
+			return nil, nil
 		}
 		if err != nil {
-			return false, fmt.Errorf("failed to list the tables in dataset '%s.%s': %w", dataset.ProjectID, dataset.DatasetID, err)
+			return nil, fmt.Errorf("failed to list the tables in dataset '%s.%s': %w", dataset.ProjectID, dataset.DatasetID, err)
 		}
 		if strings.EqualFold(table.TableID, tableID) {
-			return true, nil
+			return table, nil
 		}
 	}
 }

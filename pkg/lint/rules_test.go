@@ -4435,6 +4435,36 @@ func TestUsedTableValidatorPipelineNames(t *testing.T) {
 	}
 }
 
+func TestUsedTableValidatorCustomCheckTables(t *testing.T) {
+	t.Parallel()
+	rule := UsedTableValidatorRule{findMissing: func(ctx context.Context, p *pipeline.Pipeline, a *pipeline.Asset) ([]string, error) {
+		return p.MissingSQLDependenciesForAsset(ctx, a, sqldeps.Render, false)
+	}}
+	report := &pipeline.Asset{
+		Name: "mart.report", Type: pipeline.AssetTypeDuckDBQuery,
+		ExecutableFile: pipeline.ExecutableFile{Content: "SELECT * FROM raw.events"},
+		Upstreams:      []pipeline.Upstream{{Type: "asset", Value: "raw.events"}},
+		CustomChecks: []pipeline.CustomCheck{
+			{Name: "orders_match", Query: "SELECT count(*) FROM mart.report r LEFT JOIN {{ orders() }} o ON r.id = o.id WHERE o.id IS NULL"},
+			{Name: "broken", Query: "SELECT 'unterminated"},
+		},
+	}
+	pl := &pipeline.Pipeline{
+		Assets: []*pipeline.Asset{report, {Name: "raw.events"}, {Name: "raw.orders"}},
+		Macros: []pipeline.Macro{"{% macro orders() %}raw.orders{% endmacro %}"},
+	}
+
+	issues, err := rule.ValidateAsset(t.Context(), pl, report)
+	require.NoError(t, err)
+	require.Len(t, issues, 1)
+	require.Equal(t, []string{"raw.orders"}, issues[0].Context)
+
+	report.Upstreams = append(report.Upstreams, pipeline.Upstream{Type: "asset", Value: "raw.orders"})
+	issues, err = rule.ValidateAsset(t.Context(), pl, report)
+	require.NoError(t, err)
+	require.Empty(t, issues)
+}
+
 func BenchmarkUsedTableValidatorPipeline(b *testing.B) {
 	parser, err := sqlparser.NewSQLParser(false)
 	require.NoError(b, err)
@@ -4544,7 +4574,7 @@ func TestUsedTableValidatorRule_ValidateAsset(t *testing.T) {
 			setup: func(p *mockSQLParser) {
 				p.On("GetMissingDependenciesForAsset", mock.Anything, mock.Anything, mock.Anything).Return([]string{"asset3"}, nil)
 			},
-			want:    []string{"There are some tables that are referenced in the query but not included in the 'depends' list."},
+			want:    []string{"There are some tables that are referenced in the query or its custom checks but not included in the 'depends' list."},
 			wantErr: assert.NoError,
 		},
 	}

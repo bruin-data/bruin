@@ -1,0 +1,57 @@
+// Package byname holds the shared parts of inserting by column name instead of by position.
+package byname
+
+import (
+	"context"
+
+	"github.com/bruin-data/bruin/pkg/pipeline"
+)
+
+// AppliesTo reports whether the asset inserts into its existing table by position: every strategy that
+// loads an existing table, except SCD2 and merge, which match columns by name; ClickHouse merge inserts by position.
+func AppliesTo(asset *pipeline.Asset) bool {
+	if asset == nil {
+		return false
+	}
+	m := asset.Materialization
+	merge := m.Strategy == pipeline.MaterializationStrategyMerge
+	return m.LoadsExistingTable() && !m.IsSCD2() && (!merge || asset.Type == pipeline.AssetTypeClickHouse)
+}
+
+// types are the asset types that switch: the run prefetches their destinations and their builders insert
+// by column name. Each platform's PR adds its own.
+var types = map[pipeline.AssetType]bool{
+	pipeline.AssetTypeDuckDBQuery:    true,
+	pipeline.AssetTypeBigqueryQuery:  true,
+	pipeline.AssetTypeSnowflakeQuery: true,
+}
+
+// Switches reports whether assets of this type insert by column name when the flag is on.
+func Switches(t pipeline.AssetType) bool {
+	return types[t]
+}
+
+// Switching reports whether the run reads the asset's table: it inserts by position and it is not a
+// full refresh (the table is recreated from the query then). In a dev run the asset's name is already prefixed.
+func Switching(ctx context.Context, a *pipeline.Asset) bool {
+	fullRefresh, _ := ctx.Value(pipeline.RunConfigFullRefresh).(bool)
+	return AppliesTo(a) && !a.FullRefreshEnabled(fullRefresh)
+}
+
+// Prefetch starts reading, all at once, the destination table of every switching asset. It does not wait;
+// tables behind a `*` are read when their asset runs.
+func Prefetch(ctx context.Context, c *Cache, p *pipeline.Pipeline, assets []*pipeline.Asset) {
+	if c == nil || p == nil {
+		return
+	}
+	for _, a := range assets {
+		if !types[a.Type] || !Switching(ctx, a) {
+			continue
+		}
+		conn, err := p.GetConnectionNameForAsset(a)
+		if err != nil {
+			continue
+		}
+		c.Prefetch(ctx, conn, []string{a.Name})
+	}
+}

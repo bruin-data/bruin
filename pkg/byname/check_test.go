@@ -1,0 +1,123 @@
+package byname
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestCheck(t *testing.T) {
+	t.Parallel()
+	on, off := true, false
+	asset := func(enabled *bool, strategy pipeline.MaterializationStrategy) *pipeline.Asset {
+		a := &pipeline.Asset{
+			Name:            "ds.target",
+			Type:            pipeline.AssetTypeDuckDBQuery,
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: strategy},
+		}
+		if enabled != nil {
+			a.SchemaEvolution = &pipeline.SchemaEvolution{Enabled: enabled}
+		}
+		return a
+	}
+	database := map[string][]string{"ds.target": {"id", "city"}, "raw.ext": {"id", "city"}}
+
+	tests := []struct {
+		name        string
+		asset       *pipeline.Asset
+		query       string
+		queryErr    error
+		queryPanic  bool
+		fullRefresh bool
+		noCache     bool
+		brokenDest  bool
+		missingDest bool
+		wantErr     string
+		wantWarning string
+		wantNoQuery bool
+		wantNames   []string
+	}{
+		{name: "flag on, names found", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT id, city FROM raw.src", wantNames: []string{"id", "city"}},
+		{name: "flag on, star over a database table", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT * FROM raw.ext", wantNames: []string{"id", "city"}},
+		{name: "flag on, no names fails the asset", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT id, count(*) FROM raw.src GROUP BY id", wantErr: "cannot insert by column name: a column has no name. Add AS <name> to it, using the table's column name."},
+		{name: "flag on, duplicate fails the asset", asset: asset(&on, pipeline.MaterializationStrategyDeleteInsert), query: "SELECT id, id FROM raw.src", wantErr: `cannot insert by column name: the column "id" appears twice. Alias one of them with the table's column name.`},
+		{name: "flag on, table behind the star not in the database fails", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT * FROM raw.nope", wantErr: `cannot insert by column name: Bruin can't find the columns behind the SELECT * yet (table "raw.nope" was not found). List the columns instead of * if you can.`},
+		{name: "flag on, destination read fails", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT id, city FROM raw.src", brokenDest: true, wantErr: "cannot insert by column name: Bruin couldn't read the table's columns to check this asset: connection refused.", wantNoQuery: true},
+		{name: "flag on, query error fails the asset", asset: asset(&on, pipeline.MaterializationStrategyAppend), queryErr: errors.New("dev rename failed"), wantErr: "dev rename failed"},
+		{name: "flag off, no names: warning only", asset: asset(&off, pipeline.MaterializationStrategyAppend), query: "SELECT id, count(*) FROM raw.src GROUP BY id", wantWarning: "warning: a column has no name.\nAdd AS <name> to it, using the table's column name.\nMore info: https://getbruin.com/changelog/insert-by-column-name/\n"},
+		{name: "no setting, no names: warning only", asset: asset(nil, pipeline.MaterializationStrategyTimeInterval), query: "SELECT *, 1 FROM raw.src", wantWarning: "warning: a column has no name."},
+		{name: "flag off, destination read fails: warning only", asset: asset(&off, pipeline.MaterializationStrategyTruncateInsert), query: "SELECT id FROM raw.src", brokenDest: true, wantWarning: "warning: Bruin couldn't read the table's columns to check this asset: connection refused.\nMore info: https://getbruin.com/changelog/insert-by-column-name/\n", wantNoQuery: true},
+		{name: "flag off, query error: warning only", asset: asset(nil, pipeline.MaterializationStrategyAppend), queryErr: errors.New("dev rename failed"), wantWarning: "warning: Bruin couldn't check this asset: dev rename failed."},
+		{name: "flag on, a panic fails the asset", asset: asset(&on, pipeline.MaterializationStrategyAppend), queryPanic: true, wantErr: "cannot insert by column name: Bruin couldn't check this asset (parser bug)."},
+		{name: "flag off, a panic: warning only", asset: asset(&off, pipeline.MaterializationStrategyAppend), queryPanic: true, wantWarning: "warning: Bruin couldn't check this asset (parser bug).\nMore info: https://getbruin.com/changelog/insert-by-column-name/\n"},
+		{name: "first run: nothing to check", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT count(*) FROM raw.src", missingDest: true, wantNoQuery: true},
+		{name: "full refresh: nothing to check", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT count(*) FROM raw.src", fullRefresh: true, wantNoQuery: true},
+		{name: "create+replace: nothing to check", asset: asset(&on, pipeline.MaterializationStrategyCreateReplace), query: "SELECT count(*) FROM raw.src", wantNoQuery: true},
+		{name: "platform not switching yet: nothing to check", asset: func() *pipeline.Asset {
+			a := asset(&on, pipeline.MaterializationStrategyAppend)
+			a.Type = pipeline.AssetTypePostgresQuery
+			return a
+		}(), query: "SELECT count(*) FROM raw.src", wantNoQuery: true},
+		{name: "merge: nothing to check", asset: asset(&on, pipeline.MaterializationStrategyMerge), query: "SELECT count(*) FROM raw.src", wantNoQuery: true},
+		{name: "flag on, same names: no warning", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT ID, City FROM raw.src", wantNames: []string{"ID", "City"}},
+		{name: "flag on, same names in another order", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT city, id FROM raw.src", wantNames: []string{"city", "id"}},
+		{name: "flag on, fewer columns: the rest get NULL", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT city FROM raw.src", wantNames: []string{"city"}},
+		{name: "flag on, renamed column fails", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT id, c FROM raw.src", wantErr: `cannot insert by column name: the table has no column named "c". Add the column to the table, or rename it in the query.`},
+		{name: "flag on, more columns than the table fails", asset: asset(&on, pipeline.MaterializationStrategyDeleteInsert), query: "SELECT id, city, country FROM raw.src", wantErr: `the table has no column named "country"`},
+		{name: "flag on, star with an extra column fails", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT *, 1 AS one FROM raw.ext", wantErr: `the table has no column named "one"`},
+		{name: "flag off, same names: no warning", asset: asset(&off, pipeline.MaterializationStrategyAppend), query: "SELECT id, city FROM raw.src"},
+		{name: "flag off, fewer columns with the same names: no warning", asset: asset(&off, pipeline.MaterializationStrategyAppend), query: "SELECT id FROM raw.src"},
+		{name: "flag off, another order: warning", asset: asset(&off, pipeline.MaterializationStrategyAppend), query: "SELECT city, id FROM raw.src", wantWarning: "warning: the query's columns are in a different order than the table's, so today values go to the wrong columns:\n  - \"city\" is written into \"id\"\n  - \"id\" is written into \"city\"\nReorder the SELECT to match the table (id, city) to fix this now, and check the rows already in the table.\nMore info: https://getbruin.com/changelog/insert-by-column-name/\n"},
+		{name: "flag off, renamed column: warning", asset: asset(nil, pipeline.MaterializationStrategyTruncateInsert), query: "SELECT id, c FROM raw.src", wantWarning: "warning: the table has no column named \"c\" (today it is written into \"city\").\nRename it in the query (AS city) or in the table so the names match.\nMore info: https://getbruin.com/changelog/insert-by-column-name/\n"},
+		{name: "flag off, more columns than the table: no warning, the positional insert already fails", asset: asset(&off, pipeline.MaterializationStrategyAppend), query: "SELECT id, city, country FROM raw.src"},
+		{name: "flag off, fewer columns in other places: no warning, the positional insert already fails", asset: asset(&off, pipeline.MaterializationStrategyAppend), query: "SELECT city FROM raw.src"},
+		{name: "no run cache: nothing to check", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT count(*) FROM raw.src", noCache: true, wantNoQuery: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.WithValue(context.Background(), pipeline.RunConfigFullRefresh, tt.fullRefresh)
+			if !tt.noCache {
+				ctx = WithCache(ctx, NewCache(func(_ context.Context, connection, table string) ([]string, error) {
+					assert.Equal(t, "duck", connection)
+					switch {
+					case table == "ds.target" && tt.brokenDest:
+						return nil, errors.New("connection refused")
+					case table == "ds.target" && tt.missingDest:
+						return nil, nil
+					}
+					return database[table], nil
+				}))
+			}
+			queried := false
+			var out bytes.Buffer
+			up := Upstreams{Pipeline: &pipeline.Pipeline{Assets: []*pipeline.Asset{tt.asset}}}
+			names, err := Check(ctx, &out, up, "duck", tt.asset, func(context.Context) (string, error) {
+				queried = true
+				if tt.queryPanic {
+					panic("parser bug")
+				}
+				return tt.query, tt.queryErr
+			})
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tt.wantNames, names)
+			if tt.wantWarning != "" {
+				assert.Contains(t, out.String(), tt.wantWarning)
+			} else {
+				assert.Empty(t, out.String())
+			}
+			if tt.wantNoQuery {
+				assert.False(t, queried, "the query is not needed")
+			}
+		})
+	}
+}

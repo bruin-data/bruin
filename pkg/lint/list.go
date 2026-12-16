@@ -392,6 +392,13 @@ func GetRules(fs afero.Fs, finder repoFinder, excludeWarnings bool, parser sqlpa
 			ApplicableLevels: []Level{LevelAsset},
 		},
 		&SimpleRule{
+			Identifier:       "insert-by-name-columns",
+			Fast:             true,
+			Severity:         ValidatorSeverityWarning,
+			AssetValidator:   WarnColumnsWithoutNames(jinja.NewRendererWithYesterday("your-pipeline", "some-run-id")),
+			ApplicableLevels: []Level{LevelAsset},
+		},
+		&SimpleRule{
 			Identifier:       "semantic-layer-valid",
 			Fast:             true,
 			Severity:         ValidatorSeverityCritical,

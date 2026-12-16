@@ -105,7 +105,7 @@ Use `--api-key` or `--team` to inspect an explicit override. This checks local c
 
 ### `act-as`
 
-Run cloud commands as one of your team's agents, with its permissions instead of your login's; Cloud logs the actions as the agent. Needs a global login with "Allow acting as agents" ticked on the login page; in a terminal, `act-as` opens that login page for you when your login lacks it.
+Run cloud commands as one of your team's agents, with its permissions instead of your login's; Cloud logs the actions as the agent. Needs a global login with the `agent:act-as` permission (choose Full access, or Custom with `agent:act-as` ticked, on the login page); in a terminal, `act-as` opens that login page for you when your login lacks it.
 
 ```bash
 bruin cloud act-as --agent-id 12   # start
@@ -1412,6 +1412,8 @@ bruin cloud data-apps push --data-app-id 42 --html report.html --queries queries
 ```
 
 After a `pull`, the push sends the version it was based on: if someone saved the app since, it fails instead of overwriting their change. Pull again, re-apply your change and push — or pass `--force` to overwrite.
+
+A push is published. Pass `--draft` to save it as a draft instead and publish it from Bruin Cloud.
 
 #### `update`
 

@@ -27,7 +27,7 @@ Defaults to the current directory (".") if not provided.
 | `--config-file`          |            | The path to the `.bruin.yml` file.                                           |
 | `--exclude-tag`          |            | Excludes assets with the given tag from validation.                          |
 | `--var`                  |            | Override pipeline variables with custom values.                              |
-| `--fast`                 |            | Checks SQL locally and skips warehouse dry runs. |
+| `--fast`                 |            | Checks SQL locally and skips warehouse dry runs and [agent rules](../getting-started/policies.md#agent-rules). |
 | `--exclude-paths`        |            | Excludes the given paths from the folders that are searched during validation. |
 | `--full-refresh`         |            | Validate in full refresh mode. SQL dependency inference respects the selected environment's `full_refresh_restricted` setting. |
 

@@ -36,6 +36,8 @@ If the query and the upstream asset resolve to different destination connections
 
 Bruin scans pre-hooks in order before the main query. If a pre-hook creates a temporary table from `raw.orders` and the query reads that table, Bruin treats `raw.orders` as the upstream source. A pipeline asset with the same name as the temporary table does not become a dependency.
 
+Tables read by the asset's [custom checks](/quality/custom) also become upstreams, since checks run after the asset. Checks that fail to render or parse are skipped.
+
 Bruin renders Jinja before detecting dependencies, so conditional SQL contributes the tables in the rendered branch. For incremental tables that Bruin can create on their first run, it also includes sources from the full-refresh branch because the destination may be missing. If rendering or parsing fails, the pipeline still loads with its configured dependencies. Use an explicit `depends` list for dynamic SQL, cross-pipeline URIs, or dependencies that apply across branches.
 
 An explicit list takes precedence for that asset, and inference will not add an upstream edge to an asset that already depends on this asset through declared execution dependencies. Set `depends: []` to disable SQL inference for it. Pipeline-level default dependencies still apply. Formatting an asset or saving other edits through the editor leaves an omitted `depends` field absent. Editing the dependency list itself in the editor writes it to `depends`. Otherwise, Bruin infers the upstreams again the next time it loads the pipeline. To write dependencies into asset files, run `bruin patch fill-asset-dependencies`.

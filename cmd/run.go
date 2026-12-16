@@ -24,6 +24,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/autocreate"
 	"github.com/bruin-data/bruin/pkg/backfill"
 	"github.com/bruin-data/bruin/pkg/bigquery"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/claudecode"
 	"github.com/bruin-data/bruin/pkg/clickhouse"
 	"github.com/bruin-data/bruin/pkg/config"
@@ -1590,6 +1591,11 @@ func Run(isDebug *bool) *cli.Command {
 				errorPrinter.Printf("Failed to verify BigQuery ADC credentials: %v\n", err)
 				return cli.Exit("", 1)
 			}
+
+			// Read the columns of the tables that positional inserts write into, in the background, through the run's own clients.
+			schemaCache := byname.NewCache(tableColumnsFetcher(connectionManager))
+			exeCtx = byname.WithCache(exeCtx, schemaCache)
+			byname.Prefetch(exeCtx, schemaCache, foundPipeline, pendingAssets)
 
 			if useTUI {
 				// === TUI mode ===

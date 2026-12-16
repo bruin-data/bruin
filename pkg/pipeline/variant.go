@@ -322,6 +322,7 @@ func assetFromDefaultValues(dv *DefaultValues) *Asset {
 		Timeout:           dv.Timeout,
 		RefreshRestricted: dv.RefreshRestricted,
 		Notifications:     dv.Notifications,
+		SchemaEvolution:   dv.SchemaEvolution,
 	}
 }
 
@@ -367,6 +368,7 @@ func copyAssetToDefaultValues(dv *DefaultValues, asset *Asset) {
 	dv.Timeout = asset.Timeout
 	dv.RefreshRestricted = asset.RefreshRestricted
 	dv.Notifications = asset.Notifications
+	dv.SchemaEvolution = asset.SchemaEvolution
 }
 
 // DeclarationName returns the name to use in a dependency shared by all variants.

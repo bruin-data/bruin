@@ -1,13 +1,13 @@
 {
-  "1.1.102": {
+  "1.1.103": {
     "archives": {
-      "ingestr_Darwin_arm64.tar.gz": "9137a584aa01556dad31c8bd0dab4e468b38ba56fe99b87a89794e4314873844",
-      "ingestr_Darwin_x86_64.tar.gz": "c769a5cf5bd423d70c6767ae07f0aab520b49119a43177ed2e445ab5c1f90fa2",
-      "ingestr_Linux_arm64.tar.gz": "af46c52e190213bbd8b1d7162aafa50dfc9e9d6caa7db24535e3422d88fcccc5",
-      "ingestr_Linux_x86_64.tar.gz": "6f0342d6b76cbe771f6202194046166be73afb3fbe7d95a164509db26525a946",
-      "ingestr_Windows_x86_64.zip": "d74f0ecfae8bae310c0b9e02dd17aecc02dbbb4c68779ee567c87dbea1357483"
+      "ingestr_Darwin_arm64.tar.gz": "e5af279dc40a3eec7a9ae059b6e79b4821738d80f91dbe323740da9e39748957",
+      "ingestr_Darwin_x86_64.tar.gz": "6032f2d1382ff73255438d692a6c0ad9cd250d038ed24a582249db89ff92bacd",
+      "ingestr_Linux_arm64.tar.gz": "db3a21533b0b9ea6723cc0d037a2d445cf9085f01fa37af542b6b52cbf2ac90e",
+      "ingestr_Linux_x86_64.tar.gz": "6331765ee0119bd0810ccc88f14d67c8f8ed3ff7dec7c9a9634e215739829e75",
+      "ingestr_Windows_x86_64.zip": "bee17c07a7121eb4e0ab5b65186a090597b72ba8dc150209e3283235cc53b259"
     },
-    "installer_commit": "8bce03c838b4ccc14e1bf3003ead3ae969a1ee3f",
+    "installer_commit": "431bb4fcc5245de27dd2b43a2bc8fabb0c99ab27",
     "installer_sha256": "995bc2700a78303d7260deadc9331b5d96558b9ce0c2c0f8b32a305d5b6efa11"
   }
 }

@@ -2856,7 +2856,7 @@ func (u *UsedTableValidatorRule) ValidateAsset(ctx context.Context, p *pipeline.
 	issues = append(issues, &Issue{
 		warning:     usedTablesWarning,
 		Task:        asset,
-		Description: "There are some tables that are referenced in the query but not included in the 'depends' list.",
+		Description: "There are some tables that are referenced in the query or its custom checks but not included in the 'depends' list.",
 		Context:     missingDeps,
 	})
 

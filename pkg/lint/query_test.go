@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/jinja"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/query"
@@ -565,5 +566,108 @@ func TestQueryValidatorRule_Validate(t *testing.T) {
 			extractor.AssertExpectations(t)
 			conn.AssertExpectations(t)
 		})
+	}
+}
+
+func TestQueryValidatorRule_ByNameWithoutMaterializerDuckDB(t *testing.T) {
+	t.Parallel()
+
+	asset := &pipeline.Asset{
+		Name:            "ds.users",
+		Type:            pipeline.AssetTypeDuckDBQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+		ExecutableFile:  pipeline.ExecutableFile{Content: "asset query"},
+	}
+	p := &pipeline.Pipeline{Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{"duckdb": "duck"}}
+	extractor := new(mockExtractor)
+	extractor.On("CloneForAsset", mock.Anything, p, asset).Return(extractor, nil)
+	extractor.On("ExtractQueriesFromString", "asset query").Return([]*query.Query{{Query: "SELECT country, city FROM raw.users"}}, nil)
+	validator := new(mockValidator)
+	validator.On("IsValid", mock.Anything, mock.Anything).Return(true, nil)
+	connections := new(mockConnectionManager)
+	connections.On("GetConnection", "duck").Return(validator)
+	fetch := func(context.Context, string, string) ([]string, error) { return []string{"city", "country"}, nil }
+	ctx := byname.WithCache(t.Context(), byname.NewCache(fetch))
+
+	rule := &QueryValidatorRule{
+		TaskType:     pipeline.AssetTypeDuckDBQuery,
+		Connections:  connections,
+		Extractor:    extractor,
+		HookRenderer: jinja.NewRendererWithYesterday("test-pipeline", "test-run-id"),
+		Logger:       zap.NewNop().Sugar(),
+	}
+	issues, err := rule.ValidateAsset(ctx, p, asset)
+	require.NoError(t, err)
+	require.Len(t, issues, 1)
+	assert.Contains(t, issues[0].Description, `"country" is written into "city"`)
+}
+
+// Snowflake validates the SELECT alone (no materializer); the by-name check still runs.
+func TestQueryValidatorRule_ByNameWithoutMaterializer(t *testing.T) {
+	t.Parallel()
+	on, off := true, false
+	asset := func(flag *bool, q string) *pipeline.Asset {
+		return &pipeline.Asset{
+			Name:            "ds.t",
+			Type:            pipeline.AssetTypeSnowflakeQuery,
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: flag},
+			ExecutableFile:  pipeline.ExecutableFile{Content: q},
+		}
+	}
+	tests := []struct {
+		name         string
+		asset        *pipeline.Asset
+		wantIssue    string
+		wantWarning  bool
+		wantValidate bool
+	}{
+		{"flag off, another order: warning, the SELECT is still validated", asset(&off, "SELECT 'b' AS city, '1' AS id"), "different order than the table's", true, true},
+		{"flag on, a column the table doesn't have: error", asset(&on, "SELECT '1' AS id, 'x' AS town"), `the table has no column named "TOWN"`, false, false},
+		{"flag on, same names: no issue", asset(&on, "SELECT '1' AS id, 'b' AS city"), "", false, true},
+	}
+	for _, tt := range tests {
+		for _, level := range []string{"asset", "pipeline"} {
+			t.Run(tt.name+" ("+level+")", func(t *testing.T) {
+				t.Parallel()
+				ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
+					return []string{"ID", "CITY"}, nil
+				}))
+				p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{tt.asset}, DefaultConnections: map[string]string{"snowflake": "sf"}}
+
+				validator := new(mockValidator)
+				validator.On("IsValid", mock.Anything, mock.Anything).Return(true, nil)
+				connections := new(mockConnectionManager)
+				connections.On("GetConnection", "sf").Return(validator)
+				rule := &QueryValidatorRule{
+					TaskType:    pipeline.AssetTypeSnowflakeQuery,
+					Connections: connections,
+					Extractor:   &query.WholeFileExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
+					WorkerCount: 1,
+					Logger:      zap.NewNop().Sugar(),
+				}
+
+				var issues []*Issue
+				var err error
+				if level == "asset" {
+					issues, err = rule.ValidateAsset(ctx, p, tt.asset)
+				} else {
+					issues, err = rule.Validate(ctx, p)
+				}
+				require.NoError(t, err)
+				if tt.wantIssue == "" {
+					assert.Empty(t, issues)
+				} else {
+					require.Len(t, issues, 1)
+					assert.Contains(t, issues[0].Description, tt.wantIssue)
+					assert.Equal(t, tt.wantWarning, issues[0].warning != nil)
+				}
+				if tt.wantValidate {
+					validator.AssertCalled(t, "IsValid", mock.Anything, mock.Anything)
+				} else {
+					validator.AssertNotCalled(t, "IsValid", mock.Anything, mock.Anything)
+				}
+			})
+		}
 	}
 }

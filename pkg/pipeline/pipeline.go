@@ -1796,6 +1796,7 @@ type Asset struct { //nolint:recvcheck
 	RetriesDelay      *int                `json:"retries_delay,omitempty" yaml:"-" mapstructure:"-"`
 	RefreshRestricted *bool               `json:"refresh_restricted,omitempty" yaml:"refresh_restricted,omitempty" mapstructure:"refresh_restricted"`
 	Notifications     *Notifications      `json:"notifications,omitempty" yaml:"notifications,omitempty" mapstructure:"notifications"`
+	SchemaEvolution   *SchemaEvolution    `json:"schema_evolution,omitempty" yaml:"schema_evolution,omitempty" mapstructure:"schema_evolution"`
 
 	explicitEmptyDepends bool
 	nameTemplate         string // Name before variant rendering, including names derived from paths.
@@ -1805,6 +1806,8 @@ type Asset struct { //nolint:recvcheck
 
 	// firstRun marks a copy made by FirstRun for an incremental asset whose table does not exist yet.
 	firstRun bool
+	// insertColumns are the query's column names for an insert by name (see WithInsertColumns).
+	insertColumns []string
 }
 
 // IsEnabled returns the asset's resolved enabled value. It panics if enabled
@@ -1851,6 +1854,15 @@ func (a *Asset) FullRefreshEnabled(runFullRefresh bool) bool {
 	return a == nil || a.RefreshRestricted == nil || !*a.RefreshRestricted
 }
 
+// SchemaEvolution is the asset's schema evolution setting; when enabled, rows are inserted by column name.
+type SchemaEvolution struct {
+	Enabled *bool `json:"enabled,omitempty" yaml:"enabled,omitempty" mapstructure:"enabled"`
+}
+
+func (s *SchemaEvolution) IsEnabled() bool {
+	return s != nil && s.Enabled != nil && *s.Enabled
+}
+
 // FirstRun returns a copy of the asset to run when its table does not exist yet.
 // The copy reports a full refresh, so the materialization creates the table from
 // the query instead of loading into it, the `full_refresh` template variable is
@@ -1859,6 +1871,20 @@ func (a *Asset) FirstRun() *Asset {
 	firstRun := *a
 	firstRun.firstRun = true
 	return &firstRun
+}
+
+// WithInsertColumns returns a copy of the asset whose builders insert by these column names.
+func (a *Asset) WithInsertColumns(columns []string) *Asset {
+	c := *a
+	c.insertColumns = columns
+	return &c
+}
+
+func (a *Asset) InsertColumns() []string {
+	if a == nil {
+		return nil
+	}
+	return a.insertColumns
 }
 
 // IsFirstRun reports whether the asset is a FirstRun copy.
@@ -2901,6 +2927,7 @@ type DefaultValues struct { //nolint:recvcheck
 	SmartRetries      *SmartRetriesConfig    `json:"smart_retries,omitempty" yaml:"smart_retries,omitempty" mapstructure:"smart_retries"`
 	Timeout           DurationSeconds        `json:"timeout,omitempty" yaml:"timeout,omitempty" mapstructure:"timeout"`
 	RefreshRestricted *bool                  `json:"refresh_restricted,omitempty" yaml:"refresh_restricted,omitempty" mapstructure:"refresh_restricted"`
+	SchemaEvolution   *SchemaEvolution       `json:"schema_evolution,omitempty" yaml:"schema_evolution,omitempty" mapstructure:"schema_evolution"`
 	Notifications     *Notifications         `json:"notifications,omitempty" yaml:"notifications,omitempty" mapstructure:"notifications"`
 }
 
@@ -2952,6 +2979,7 @@ func (d *DefaultValues) UnmarshalYAML(value *yaml.Node) error {
 		Timeout:           asset.Timeout,
 		RefreshRestricted: asset.RefreshRestricted,
 		Notifications:     asset.Notifications,
+		SchemaEvolution:   asset.SchemaEvolution,
 	}
 
 	return nil
@@ -4011,6 +4039,10 @@ func (b *Builder) SetupDefaultsFromPipeline(ctx context.Context, asset *Asset, f
 		asset.RefreshRestricted = cloneBoolPtr(defaults.RefreshRestricted)
 	}
 	asset.Notifications = mergeNotificationDefaults(asset.Notifications, defaults.Notifications)
+	if defaults.SchemaEvolution != nil && (asset.SchemaEvolution == nil || asset.SchemaEvolution.Enabled == nil) {
+		// an asset's own enabled wins; each asset gets its own copy of the default's value
+		asset.SchemaEvolution = &SchemaEvolution{Enabled: cloneBoolPtr(defaults.SchemaEvolution.Enabled)}
+	}
 
 	return asset, nil
 }

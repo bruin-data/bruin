@@ -388,7 +388,7 @@ func (p *Pipeline) SQLDependenciesForFill(ctx context.Context, a *Asset, render 
 	if p.readsRunVariables(a, pinned) {
 		return nil, fmt.Errorf("cannot verify dependencies for asset %q without runtime variables; keep SQL inference or declare the intended upstreams", a.Name)
 	}
-	if a.hasSQLDependencyTemplates() {
+	if a.hasSQLDependencyTemplates() || a.hasCustomCheckTemplates() {
 		// Templates can still reach variables indirectly.
 		fixed := *p
 		fixed.Variables = make(Variables, len(pinned))
@@ -412,7 +412,7 @@ func (idx sqlAssetIndex) dependenciesForAsset(ctx context.Context, p *Pipeline, 
 		deps, err := idx.resolve(ctx, p, asset, render)
 		return slices.DeleteFunc(deps, func(name string) bool { return blocked[name] }), err
 	}
-	if !a.FullRefreshEnabled(true) || !a.hasSQLDependencyTemplates() {
+	if !a.FullRefreshEnabled(true) || !a.hasSQLDependencyTemplates() && !a.hasCustomCheckTemplates() {
 		return resolve(ctx, a)
 	}
 	// An environment can restrict even an asset-level full_refresh request.
@@ -449,6 +449,9 @@ func (p *Pipeline) readsRunVariables(a *Asset, pinned map[string]any) bool {
 	for _, hook := range a.Hooks.Pre {
 		sources = append(sources, hook.Query)
 	}
+	for _, check := range a.CustomChecks {
+		sources = append(sources, check.Query)
+	}
 	for _, macro := range p.Macros {
 		sources = append(sources, string(macro))
 	}
@@ -465,6 +468,12 @@ func (p *Pipeline) readsRunVariables(a *Asset, pinned map[string]any) bool {
 	return false
 }
 
+func (a *Asset) hasCustomCheckTemplates() bool {
+	return slices.ContainsFunc(a.CustomChecks, func(c CustomCheck) bool {
+		return containsTemplate(c.Query) || strings.Contains(c.Query, "{#")
+	})
+}
+
 func (a *Asset) hasSQLDependencyTemplates() bool {
 	templated := func(sql string) bool { return containsTemplate(sql) || strings.Contains(sql, "{#") }
 	return templated(a.ExecutableFile.Content) || slices.ContainsFunc(a.Hooks.Pre, func(h Hook) bool {
@@ -474,7 +483,8 @@ func (a *Asset) hasSQLDependencyTemplates() bool {
 
 func (idx sqlAssetIndex) resolve(ctx context.Context, p *Pipeline, a *Asset, render SQLDependencyRenderer) ([]string, error) {
 	if !a.hasSQLDependencyTemplates() {
-		return idx.missing(a, WrapHooks(a.ExecutableFile.Content, Hooks{Pre: a.Hooks.Pre}, nil, a.Type))
+		deps, err := idx.missing(a, WrapHooks(a.ExecutableFile.Content, Hooks{Pre: a.Hooks.Pre}, nil, a.Type))
+		return mergeDependencies(deps, idx.customCheckDependencies(ctx, p, a, a, render)), err
 	}
 	if render == nil {
 		return nil, fmt.Errorf("no SQL dependency renderer for asset %q", a.Name)
@@ -493,6 +503,7 @@ func (idx sqlAssetIndex) resolve(ctx context.Context, p *Pipeline, a *Asset, ren
 	} else {
 		err = &InvalidQueryError{Err: fmt.Errorf("failed to render the query before parsing the SQL: %w", err)}
 	}
+	deps = mergeDependencies(deps, idx.customCheckDependencies(ctx, p, renderAsset, a, render))
 	runFullRefresh, _ := ctx.Value(RunConfigFullRefresh).(bool)
 	if a.FullRefreshEnabled(runFullRefresh) || !a.Materialization.LoadsExistingTable() {
 		return deps, err
@@ -504,9 +515,48 @@ func (idx sqlAssetIndex) resolve(ctx context.Context, p *Pipeline, a *Asset, ren
 		return deps, errors.Join(err, renderErr)
 	}
 	fullRefreshDeps, parseErr := idx.missing(a, fullRefreshSQL)
-	deps = slices.Concat(deps, fullRefreshDeps)
+	return mergeDependencies(deps, fullRefreshDeps), errors.Join(err, parseErr)
+}
+
+// customCheckDependencies returns the assets that custom checks read, since
+// checks run after the asset and need those tables in place. Checks that fail
+// to render or parse are skipped so they cannot fail the asset's analysis.
+func (idx sqlAssetIndex) customCheckDependencies(ctx context.Context, p *Pipeline, renderAsset, a *Asset, render SQLDependencyRenderer) []string {
+	var deps []string
+	for _, check := range a.CustomChecks {
+		sql := check.Query
+		if strings.TrimSpace(sql) == "" {
+			continue
+		}
+		if containsTemplate(sql) || strings.Contains(sql, "{#") {
+			if render == nil {
+				continue
+			}
+			checkAsset := *renderAsset
+			checkAsset.ExecutableFile.Content = sql
+			checkAsset.Hooks = Hooks{}
+			rendered, err := render(ctx, p, &checkAsset, false)
+			if err != nil {
+				continue
+			}
+			sql = rendered
+		}
+		found, err := idx.missing(a, sql)
+		if err != nil {
+			continue
+		}
+		deps = append(deps, found...)
+	}
+	return deps
+}
+
+func mergeDependencies(deps, more []string) []string {
+	if len(more) == 0 {
+		return deps
+	}
+	deps = slices.Concat(deps, more)
 	slices.Sort(deps)
-	return slices.Compact(deps), errors.Join(err, parseErr)
+	return slices.Compact(deps)
 }
 
 // InferSQLDependencies adds SQL edges to a pipeline with its configured

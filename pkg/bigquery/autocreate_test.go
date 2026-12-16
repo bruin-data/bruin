@@ -34,6 +34,7 @@ var _ autocreate.RelationChecker = (*Client)(nil)
 type fakeTable struct {
 	kind    string
 	iceberg bool
+	columns []string
 }
 
 type fakeDataset struct {
@@ -183,6 +184,12 @@ func (f *fakeBigQuery) getTable(w http.ResponseWriter, r *http.Request) {
 	response := &bigquery2.Table{
 		TableReference: &bigquery2.TableReference{ProjectId: project, DatasetId: datasetID, TableId: tableID},
 		Type:           table.kind,
+	}
+	if len(table.columns) > 0 {
+		response.Schema = &bigquery2.TableSchema{}
+		for _, c := range table.columns {
+			response.Schema.Fields = append(response.Schema.Fields, &bigquery2.TableFieldSchema{Name: c, Type: "STRING"})
+		}
 	}
 	if table.iceberg {
 		response.BiglakeConfiguration = &bigquery2.BigLakeConfiguration{TableFormat: "ICEBERG", FileFormat: "PARQUET"}

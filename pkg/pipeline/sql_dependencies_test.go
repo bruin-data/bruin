@@ -122,6 +122,24 @@ func TestInferSQLDependenciesHandlesPreExistingDeclaredCycles(t *testing.T) {
 	require.True(t, view.Upstreams[0].Implicit)
 }
 
+func TestInferSQLDependenciesIncludesCustomCheckTables(t *testing.T) {
+	t.Parallel()
+	report := &Asset{
+		Name:           "mart.report",
+		Type:           AssetTypeDuckDBQuery,
+		ExecutableFile: ExecutableFile{Path: "report.sql", Content: "SELECT * FROM raw.events"},
+		CustomChecks: []CustomCheck{
+			{Name: "orders_match", Query: "SELECT count(*) FROM mart.report r LEFT JOIN raw.orders o ON r.id = o.id WHERE o.id IS NULL"},
+			{Name: "templated", Query: "SELECT count(*) FROM {{ missing_macro() }}"},
+			{Name: "broken", Query: "SELECT 'unterminated"},
+		},
+	}
+	p := &Pipeline{Assets: []*Asset{report, {Name: "raw.events"}, {Name: "raw.orders"}}}
+	(&Builder{}).InferSQLDependencies(context.Background(), p)
+	require.Equal(t, []string{"raw.events", "raw.orders"}, []string{report.Upstreams[0].Value, report.Upstreams[1].Value})
+	require.Len(t, report.Upstreams, 2)
+}
+
 func TestApplyJSONPatchWithPipelineContext(t *testing.T) {
 	t.Parallel()
 	gate := Upstream{Type: "uri", Value: "other/gate", Mode: UpstreamModeFull}
