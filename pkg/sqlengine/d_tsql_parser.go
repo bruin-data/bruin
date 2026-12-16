@@ -466,6 +466,13 @@ func customizeTSQLParser(d *Dialect) {
 	P.FUNCTIONS["RIGHT"] = tsqlBuildWithArgAsText(KRight)
 	P.FUNCTIONS["PARSENAME"] = tsqlBuildParsename
 	P.FUNCTIONS["REPLICATE"] = fromArgList(KRepeat)
+	P.FUNCTIONS["ROUND"] = func(args []*Expr, _ *Dialect) *Expr {
+		e := FromArgList(KRound, args)
+		if len(args) == 3 {
+			e.Meta()["tsql_round_flag"] = true
+		}
+		return e
+	}
 	P.FUNCTIONS["SCHEMA_NAME"] = fromArgList(KCurrentSchema)
 	P.FUNCTIONS["SQUARE"] = func(args []*Expr, _ *Dialect) *Expr {
 		return New(KPow, "this", seqGet(args, 0), "expression", LiteralInt(2))

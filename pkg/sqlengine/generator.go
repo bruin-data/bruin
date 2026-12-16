@@ -49,6 +49,14 @@ func (s *GeneratorSettings) buildDispatch() {
 	for _, k := range []Kind{KDayOfWeek, KDayOfWeekIso} {
 		s.dispatch[k] = keepExtractSQL(s.dispatch[k])
 	}
+	if round := s.dispatch[KRound]; round != nil {
+		s.dispatch[KRound] = func(g *Generator, e *Expr) string {
+			if g.d.Name != "tsql" && e.MetaGet("tsql_round_flag") == true {
+				return g.sql(tsqlRoundExpression(e))
+			}
+			return round(g, e)
+		}
+	}
 }
 
 // keepExtractSQL writes a function parsed from EXTRACT back as EXTRACT when the dialect reads that

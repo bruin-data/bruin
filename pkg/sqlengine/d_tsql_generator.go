@@ -275,6 +275,26 @@ func tsqlTableName(table *Expr) string {
 	return strings.Join(out, ".")
 }
 
+// SQL Server rounds for zero and truncates for any other non-NULL flag.
+func tsqlRoundExpression(e *Expr) *Expr {
+	flag := e.ArgE("truncate").Unnest()
+	round := New(KRound, "this", e.This(), "decimals", e.ArgE("decimals"))
+	trunc := New(KTrunc, "this", e.This().Copy(), "decimals", e.ArgE("decimals").Copy())
+	if flag.IsInt() {
+		if flag.IsA(KNeg) {
+			flag = flag.This()
+		}
+		if strings.Trim(flag.ThisS(), "0") == "" {
+			return round
+		}
+		return trunc
+	}
+	return New(KCase, "ifs", []*Expr{
+		New(KIf, "this", dhBinop(KIs, flag.Copy(), Null()), "true", Null()),
+		New(KIf, "this", dhBinop(KEQ, flag, LiteralInt(0)), "true", round),
+	}, "default", trunc)
+}
+
 func customizeTSQLGenerator(d *Dialect) {
 	G := d.G
 
