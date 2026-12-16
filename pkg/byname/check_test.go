@@ -39,9 +39,10 @@ func TestCheck(t *testing.T) {
 		wantErr     string
 		wantWarning string
 		wantNoQuery bool
+		wantNames   []string
 	}{
-		{name: "flag on, names found", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT id, city FROM raw.src"},
-		{name: "flag on, star over a database table", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT * FROM raw.ext"},
+		{name: "flag on, names found", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT id, city FROM raw.src", wantNames: []string{"id", "city"}},
+		{name: "flag on, star over a database table", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT * FROM raw.ext", wantNames: []string{"id", "city"}},
 		{name: "flag on, no names fails the asset", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT id, count(*) FROM raw.src GROUP BY id", wantErr: "cannot insert into 'ds.target' by column name: query column names unknown: an expression without a name (add AS <name>)"},
 		{name: "flag on, duplicate fails the asset", asset: asset(&on, pipeline.MaterializationStrategyDeleteInsert), query: "SELECT id, id FROM raw.src", wantErr: `"id" appears twice`},
 		{name: "flag on, table behind the star not in the database fails", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT * FROM raw.nope", wantErr: "table 'raw.nope' not found in the database"},
@@ -55,9 +56,9 @@ func TestCheck(t *testing.T) {
 		{name: "full refresh: nothing to check", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT count(*) FROM raw.src", fullRefresh: true, wantNoQuery: true},
 		{name: "create+replace: nothing to check", asset: asset(&on, pipeline.MaterializationStrategyCreateReplace), query: "SELECT count(*) FROM raw.src", wantNoQuery: true},
 		{name: "merge: nothing to check", asset: asset(&on, pipeline.MaterializationStrategyMerge), query: "SELECT count(*) FROM raw.src", wantNoQuery: true},
-		{name: "flag on, same names: no warning", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT ID, City FROM raw.src"},
-		{name: "flag on, same names in another order", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT city, id FROM raw.src"},
-		{name: "flag on, fewer columns: the rest get NULL", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT city FROM raw.src"},
+		{name: "flag on, same names: no warning", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT ID, City FROM raw.src", wantNames: []string{"ID", "City"}},
+		{name: "flag on, same names in another order", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT city, id FROM raw.src", wantNames: []string{"city", "id"}},
+		{name: "flag on, fewer columns: the rest get NULL", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT city FROM raw.src", wantNames: []string{"city"}},
 		{name: "flag on, renamed column fails", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT id, c FROM raw.src", wantErr: `cannot insert into 'ds.target' by column name: the table has no column named "c" (adding columns is not supported yet)`},
 		{name: "flag on, more columns than the table fails", asset: asset(&on, pipeline.MaterializationStrategyDeleteInsert), query: "SELECT id, city, country FROM raw.src", wantErr: `the table has no column named "country"`},
 		{name: "flag on, star with an extra column fails", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT *, 1 AS one FROM raw.ext", wantErr: `the table has no column named "one"`},
@@ -87,7 +88,7 @@ func TestCheck(t *testing.T) {
 			queried := false
 			var out bytes.Buffer
 			up := Upstreams{Pipeline: &pipeline.Pipeline{Assets: []*pipeline.Asset{tt.asset}}}
-			err := Check(ctx, &out, up, "duck", tt.asset, func(context.Context) (string, error) {
+			names, err := Check(ctx, &out, up, "duck", tt.asset, func(context.Context) (string, error) {
 				queried = true
 				return tt.query, tt.queryErr
 			})
@@ -96,6 +97,7 @@ func TestCheck(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 			}
+			assert.Equal(t, tt.wantNames, names)
 			if tt.wantWarning != "" {
 				assert.Contains(t, out.String(), tt.wantWarning)
 			} else {

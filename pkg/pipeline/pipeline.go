@@ -1800,6 +1800,8 @@ type Asset struct { //nolint:recvcheck
 
 	// firstRun marks a copy made by FirstRun for an incremental asset whose table does not exist yet.
 	firstRun bool
+	// insertColumns are the query's column names for an insert by name (see WithInsertColumns).
+	insertColumns []string
 }
 
 // IsEnabled returns the asset's resolved enabled value. It panics if enabled
@@ -1863,6 +1865,20 @@ func (a *Asset) FirstRun() *Asset {
 	firstRun := *a
 	firstRun.firstRun = true
 	return &firstRun
+}
+
+// WithInsertColumns returns a copy of the asset whose builders insert by these column names.
+func (a *Asset) WithInsertColumns(columns []string) *Asset {
+	c := *a
+	c.insertColumns = columns
+	return &c
+}
+
+func (a *Asset) InsertColumns() []string {
+	if a == nil {
+		return nil
+	}
+	return a.insertColumns
 }
 
 // IsFirstRun reports whether the asset is a FirstRun copy.

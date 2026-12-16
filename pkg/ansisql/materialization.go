@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 )
 
@@ -57,10 +58,14 @@ func BuildIncrementalDelete(table, condition, predicate string) string {
 // BuildTruncateInsertQuery creates a truncate+insert query that works for standard ANSI SQL databases.
 // This can be used by platforms that support standard TRUNCATE TABLE syntax with transactions.
 func BuildTruncateInsertQuery(task *pipeline.Asset, query string) (string, error) {
+	insert, err := byname.InsertInto(task, strings.TrimSuffix(query, ";"))
+	if err != nil {
+		return "", err
+	}
 	queries := []string{
 		"BEGIN TRANSACTION",
 		"TRUNCATE TABLE " + task.Name,
-		fmt.Sprintf("INSERT INTO %s %s", task.Name, strings.TrimSuffix(query, ";")),
+		insert,
 		"COMMIT",
 	}
 
