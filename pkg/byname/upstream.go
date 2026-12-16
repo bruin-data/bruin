@@ -33,6 +33,15 @@ func (e *StarError) Error() string {
 
 func (e *StarError) Unwrap() error { return e.Err }
 
+// NotBuiltError is a table read by a `*` that doesn't exist yet and that another pipeline asset builds.
+type NotBuiltError struct {
+	Table string
+}
+
+func (e *NotBuiltError) Error() string {
+	return fmt.Sprintf("table %q was not found; the pipeline builds it before this asset runs", e.Table)
+}
+
 // shortReason is an upstream's own failure without the "query column names unknown" prefix.
 func shortReason(err error) string {
 	var se *StarError
@@ -105,6 +114,8 @@ func (w *walk) columns(ctx context.Context, query, dialect string) ([]string, er
 			switch {
 			case err != nil && readErr == nil:
 				readErr = &StarError{Detail: fmt.Sprintf("reading table %q failed: %v", table, err), Err: err}
+			case err == nil && len(cols) == 0 && readErr == nil && builds(a) && !w.onPath[a]:
+				readErr = &StarError{Detail: fmt.Sprintf("table %q was not found", table), Err: &NotBuiltError{Table: table}}
 			case err == nil && len(cols) == 0 && readErr == nil:
 				readErr = &StarError{Detail: fmt.Sprintf("table %q was not found", table)}
 			case err == nil && len(cols) > 0:
@@ -197,6 +208,11 @@ func (w *walk) asset(table string) *pipeline.Asset {
 		return a
 	}
 	return w.u.Pipeline.GetAssetByNameCaseInsensitive(table)
+}
+
+// builds reports whether a pipeline asset creates the table (a Python or ingestr one); a source asset only describes it.
+func builds(a *pipeline.Asset) bool {
+	return a != nil && !strings.HasSuffix(string(a.Type), ".source")
 }
 
 func isSQL(a *pipeline.Asset) bool {
