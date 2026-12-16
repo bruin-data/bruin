@@ -26,6 +26,8 @@ type Cache struct {
 	inflight singleflight.Group
 	// versions counts the Forgets per table name: a read started before one is neither joined nor stored.
 	versions map[string]int
+	// Validating is set by bruin validate: a table another pipeline asset builds may not exist yet.
+	Validating bool
 }
 
 type cacheKey struct{ connection, table string }

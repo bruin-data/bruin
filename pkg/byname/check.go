@@ -2,6 +2,7 @@ package byname
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 
@@ -50,6 +51,10 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 		return nil, fail(Explain(err))
 	}
 	names, err = up.Columns(ctx, a, q, dialect)
+	var notBuilt *NotBuiltError
+	if c.Validating && errors.As(err, &notBuilt) {
+		return nil, nil // left to the run, which builds that table first
+	}
 	if err != nil {
 		return nil, fail(Explain(err))
 	}
