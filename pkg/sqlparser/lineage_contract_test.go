@@ -206,9 +206,10 @@ func BenchmarkColumnLineageAliases(b *testing.B) {
 		b.Run(name, func(b *testing.B) {
 			sql := query
 			input := schema
-			if name == "duplicate" {
+			switch name {
+			case "duplicate":
 				sql = strings.Replace(query, "AS c1,", "AS c0,", 1)
-			} else if name == "missing" {
+			case "missing":
 				input = Schema{"t": {"y": "int"}}
 			}
 			for b.Loop() {
