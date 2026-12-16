@@ -830,8 +830,13 @@ func (f *WholeFileExtractor) CloneForAsset(ctx context.Context, p *pipeline.Pipe
 	}, nil
 }
 
+// AssetCloner is the part of a QueryExtractor that renders one asset.
+type AssetCloner interface {
+	CloneForAsset(ctx context.Context, pipeline *pipeline.Pipeline, asset *pipeline.Asset) (QueryExtractor, error)
+}
+
 // AssetRenderer returns an asset's query rendered the way its run renders it.
-func AssetRenderer(extractor QueryExtractor, p *pipeline.Pipeline) func(ctx context.Context, a *pipeline.Asset) (string, error) {
+func AssetRenderer(extractor AssetCloner, p *pipeline.Pipeline) func(ctx context.Context, a *pipeline.Asset) (string, error) {
 	return func(ctx context.Context, a *pipeline.Asset) (string, error) {
 		ex, err := extractor.CloneForAsset(ctx, p, a)
 		if err != nil {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bruin-data/bruin/pkg/bigquery"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/config"
 	duck "github.com/bruin-data/bruin/pkg/duckdb"
 	"github.com/bruin-data/bruin/pkg/git"
@@ -230,6 +231,7 @@ func Lint(isDebug *bool) *cli.Command {
 			lintCtx = context.WithValue(lintCtx, pipeline.RunConfigEndDate, defaultEndDate)
 			lintCtx = context.WithValue(lintCtx, pipeline.RunConfigExecutionDate, defaultExecutionDate)
 			lintCtx = context.WithValue(lintCtx, pipeline.RunConfigRunID, runID)
+			lintCtx = byname.WithCache(lintCtx, byname.NewCache(tableColumnsFetcher(connectionManager)))
 
 			// Create a pipeline finder that respects exclude paths
 			excludePaths := c.StringSlice("exclude-paths")

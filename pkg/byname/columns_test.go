@@ -152,3 +152,31 @@ func TestQueryColumnsStarSources(t *testing.T) {
 		})
 	}
 }
+
+func TestNameProblem(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		query string
+		want  string
+	}{
+		{"SELECT id, city FROM t", ""},
+		{"SELECT id, count(*) FROM t GROUP BY id", "an expression without a name (add AS <name>)"},
+		{"SELECT a.id, b.id FROM a JOIN b USING (x)", `the column name "id" appears twice`},
+		{"SELECT * FROM t", ""},
+		{"SELECT *, count(*) AS n FROM t", ""},
+		{"SELECT 1 AS a; SELECT 2 AS b", ""},
+		{"INSERT INTO x SELECT 1", ""},
+		{"SELEC id", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.query, func(t *testing.T) {
+			t.Parallel()
+			err := NameProblem(tt.query, "duckdb")
+			if tt.want == "" {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorContains(t, err, tt.want)
+		})
+	}
+}

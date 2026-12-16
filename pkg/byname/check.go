@@ -15,7 +15,7 @@ import (
 // query returns the asset's query as the run executes it; it is called only when the check runs.
 func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a *pipeline.Asset, query func(context.Context) (string, error)) ([]string, error) {
 	c := CacheFromContext(ctx)
-	if c == nil || !isSQL(a) || !Switching(ctx, a) {
+	if c == nil || !types[a.Type] || !isSQL(a) || !Switching(ctx, a) {
 		return nil, nil
 	}
 	dialect, _ := sqlparser.AssetTypeToDialect(a.Type)

@@ -161,7 +161,11 @@ func (q *QueryValidatorRule) ValidateAsset(ctx context.Context, p *pipeline.Pipe
 			})
 			return issues, nil
 		}
-		materialized, err := q.Materializer.Render(q.assetForRender(p, materializedAsset), foundQuery.Query)
+		renderAsset, issue := q.byName(ctx, p, asset, q.assetForRender(p, materializedAsset), foundQuery.Query)
+		if issue != nil {
+			return append(issues, issue), nil
+		}
+		materialized, err := q.Materializer.Render(renderAsset, foundQuery.Query)
 		if err != nil {
 			issues = append(issues, &Issue{
 				Task:        asset,
@@ -239,6 +243,23 @@ func (q *QueryValidatorRule) assetForRender(p *pipeline.Pipeline, asset *pipelin
 		return asset
 	}
 	return preparer.PrepareAssetForRender(asset)
+}
+
+// byName gives the asset the names the run would insert by (flag on), so the dry run checks the same INSERT;
+// a failing check is the issue the run would fail with.
+func (q *QueryValidatorRule) byName(ctx context.Context, p *pipeline.Pipeline, asset, renderAsset *pipeline.Asset, rawQuery string) (*pipeline.Asset, *Issue) {
+	if !asset.SchemaEvolution.IsEnabled() {
+		return renderAsset, nil // flag off: positional INSERT, nothing to read
+	}
+	connName, err := p.GetConnectionNameForAsset(asset)
+	if err != nil {
+		return renderAsset, nil
+	}
+	names, err := query.CheckByName(ctx, nil, q.Extractor, nil, p, asset, connName, rawQuery)
+	if err != nil {
+		return nil, &Issue{Task: asset, Description: err.Error()}
+	}
+	return renderAsset.WithInsertColumns(names), nil
 }
 
 func (q *QueryValidatorRule) validateTask(ctx context.Context, p *pipeline.Pipeline, task *pipeline.Asset, done chan<- []*Issue) {
@@ -319,7 +340,14 @@ func (q *QueryValidatorRule) validateTask(ctx context.Context, p *pipeline.Pipel
 			start := time.Now()
 
 			if q.Materializer != nil {
-				materialized, err := q.Materializer.Render(q.assetForRender(p, materializedTask), foundQuery.Query)
+				renderAsset, issue := q.byName(ctx, p, task, q.assetForRender(p, materializedTask), foundQuery.Query)
+				if issue != nil {
+					mu.Lock()
+					issues = append(issues, issue)
+					mu.Unlock()
+					return
+				}
+				materialized, err := q.Materializer.Render(renderAsset, foundQuery.Query)
 				if err != nil {
 					issues = append(issues, &Issue{
 						Task:        task,
