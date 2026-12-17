@@ -767,3 +767,33 @@ func TestQueryValidatorRule_ByNameOnlyTSQL(t *testing.T) {
 		})
 	}
 }
+
+func TestQueryValidatorRule_ByNameOnlyOracle(t *testing.T) {
+	t.Parallel()
+	off := false
+	asset := &pipeline.Asset{
+		Name:            "ds.t",
+		Type:            pipeline.AssetTypeOracleQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off},
+		ExecutableFile:  pipeline.ExecutableFile{Content: "SELECT 'b' AS city, 1 AS id FROM dual"},
+	}
+	ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
+		return []string{"ID", "CITY"}, nil // Oracle stores unquoted names in upper case
+	}))
+	p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{"oracle": "ora"}}
+	connections := new(mockConnectionManager)
+	connections.On("GetConnection", "ora").Return(struct{}{})
+	rule := &QueryValidatorRule{
+		TaskType:    pipeline.AssetTypeOracleQuery,
+		Connections: connections,
+		Extractor:   &query.OracleScriptExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
+		ByNameOnly:  true,
+		WorkerCount: 1,
+		Logger:      zap.NewNop().Sugar(),
+	}
+	issues, err := rule.ValidateAsset(ctx, p, asset)
+	require.NoError(t, err)
+	require.Len(t, issues, 1, "only the by-name warning")
+	assert.Contains(t, issues[0].Description, `"CITY" is written into "ID"`)
+}

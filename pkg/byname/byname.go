@@ -36,6 +36,7 @@ var types = map[pipeline.AssetType]bool{
 	pipeline.AssetTypeSynapseQuery:      true,
 	pipeline.AssetTypeFabricQuery:       true,
 	pipeline.AssetTypeFabricQueryLegacy: true,
+	pipeline.AssetTypeOracleQuery:       true,
 }
 
 // Switches reports whether assets of this type insert by column name when the flag is on.
