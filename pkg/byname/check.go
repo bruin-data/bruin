@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlengine"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
@@ -50,6 +52,9 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 	if err != nil {
 		return nil, fail(Explain(err))
 	}
+	if q, up.Namespace, err = splitUse(q, dialect); err != nil {
+		return nil, fail(&ProblemError{What: "Bruin couldn't read the query's USE statement: " + err.Error(), Err: err})
+	}
 	names, err = up.Columns(ctx, a, q, dialect)
 	var notBuilt *NotBuiltError
 	if c.Validating && errors.As(err, &notBuilt) {
@@ -71,4 +76,42 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 		fmt.Fprintf(w, "warning: %s\n", m.Warning())
 	}
 	return nil, nil
+}
+
+// splitUse takes the USE statements a session runs before the query (Spark keeps them): it returns the query and
+// the last USE's namespace. A query without a leading USE comes back as it is.
+func splitUse(q, dialect string) (string, string, error) {
+	d, err := sqlengine.GetDialect(dialect)
+	if err != nil || !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(q)), "USE") {
+		return q, "", nil //nolint:nilerr // no dialect: nothing to split
+	}
+	parsed, err := d.Parse(q, nil)
+	if err != nil {
+		return "", "", err
+	}
+	namespace := ""
+	for i, stmt := range parsed {
+		switch {
+		case stmt == nil:
+			continue
+		case !stmt.IsA(sqlengine.KUse):
+			if i != len(parsed)-1 {
+				return q, "", nil // a script: left to the query's own check
+			}
+			main, err := stmt.SQL(dialect, nil)
+			return main, namespace, err
+		case stmt.This() == nil || useKind(stmt) == "CATALOG":
+			return "", "", errors.New("only USE <schema> or USE <catalog>.<schema> is supported")
+		default:
+			namespace = sqlparser.TableName(stmt.This(), d)
+		}
+	}
+	return "", "", errors.New("no query after USE")
+}
+
+func useKind(stmt *sqlengine.Expr) string {
+	if k, ok := stmt.Arg("kind").(*sqlengine.Expr); ok && k != nil {
+		return strings.ToUpper(k.Name())
+	}
+	return ""
 }
