@@ -52,6 +52,9 @@ func TestInsertInto(t *testing.T) {
 		"INSERT INTO ds.cities ([id]) SELECT [id] FROM (\nSELECT * FROM t\n) AS q",
 		insertInto(t, asset(ms, true).WithInsertColumns([]string{"id"}), "SELECT * FROM t"), "T-SQL: a * stays wrapped")
 	assert.Equal(t,
+		"INSERT INTO ds.cities ([id])\nSELECT id FROM dbo.source OPTION (RECOMPILE)",
+		insertInto(t, asset(ms, true).WithInsertColumns([]string{"id"}), "SELECT id FROM dbo.source OPTION (RECOMPILE)"), "T-SQL: a query hint stays on the outer statement")
+	assert.Equal(t,
 		"INSERT INTO ds.cities (\"id\") SELECT \"id\" FROM (\nSELECT 1 AS id\n) AS q",
 		insertInto(t, asset(duck, true).WithInsertColumns([]string{"id"}), "SELECT 1 AS id"), "other platforms always wrap")
 }
