@@ -21,6 +21,7 @@ const (
 // around it.
 type ParseErrorDetail struct {
 	Description    string
+	Start          int // zero-based rune offset in the input SQL
 	Line           int
 	Col            int
 	StartContext   string

@@ -105,13 +105,14 @@ func (w *walk) columns(ctx context.Context, query, dialect string) ([]string, er
 		if table == "" {
 			continue // a table function such as range(3): nothing to read
 		}
-		a := w.asset(table, dialect)
+		name := storedTable(table, dialect)
+		a := w.asset(name, dialect)
 		if a == nil || w.onPath[a] || !isSQL(a) {
 			if w.u.ReadTable == nil {
 				missing = append(missing, table)
 				continue
 			}
-			cols, err := w.u.ReadTable(ctx, table)
+			cols, err := w.u.ReadTable(ctx, name)
 			switch {
 			case err != nil:
 				readErr = keepReal(readErr, &StarError{Detail: fmt.Sprintf("reading table %q failed: %v", table, err), Err: err})
@@ -188,7 +189,10 @@ func (w *walk) assetColumns(ctx context.Context, a *pipeline.Asset) ([]string, e
 		for _, c := range a.Columns {
 			r.names = append(r.names, c.Name)
 		}
-		r.names = storedNames(r.names, dialect)
+		if a.Type != pipeline.AssetTypePostgresQuery {
+			// Postgres creates them quoted, so they keep their case
+			r.names = storedNames(r.names, dialect)
+		}
 		if len(r.names) == 0 {
 			r.err = fmt.Errorf("a %s asset without declared columns", s)
 		}
@@ -214,8 +218,8 @@ func (w *walk) asset(table, dialect string) *pipeline.Asset {
 	if a := w.u.Pipeline.GetAssetByName(table); a != nil {
 		return a
 	}
-	// on a case-sensitive dialect (ClickHouse) raw.Cities and raw.cities are different tables
-	if d, err := sqlengine.GetDialect(dialect); err != nil || d.NormalizationStrategy == sqlengine.NormCaseSensitive {
+	// on a case-sensitive dialect (ClickHouse), or with Postgres' stored names, raw.Cities and raw.cities are different tables
+	if d, err := sqlengine.GetDialect(dialect); err != nil || d.NormalizationStrategy == sqlengine.NormCaseSensitive || d.NormalizationStrategy == sqlengine.NormLowercase {
 		return nil
 	}
 	return w.u.Pipeline.GetAssetByNameCaseInsensitive(table)
@@ -238,4 +242,34 @@ func scd2Columns(a *pipeline.Asset) []string {
 		return []string{"bruin_valid_from", "bruin_valid_until", "bruin_is_current"}
 	}
 	return []string{"_valid_from", "_valid_until", "_is_current"}
+}
+
+// storedTable is a table the query names, written as Postgres asset names are (quoted as written): each part
+// as stored, so Raw.Events is raw.events and raw."Events" is raw.Events. Other dialects keep the query's text.
+func storedTable(table, dialect string) string {
+	d, err := sqlengine.GetDialect(dialect)
+	if err != nil || d.NormalizationStrategy != sqlengine.NormLowercase {
+		return table
+	}
+	t, err := d.ParseOneInto(sqlengine.KTable, table, nil)
+	if err != nil || t == nil {
+		return table
+	}
+	var parts []string
+	for _, key := range []string{"catalog", "db", "this"} {
+		id := t.ArgE(key)
+		switch {
+		case id == nil:
+			continue
+		case !id.IsA(sqlengine.KIdentifier):
+			return table
+		case id.ArgB("quoted") && strings.Contains(id.Name(), "."):
+			return table // a dot inside a part can't be joined back unambiguously
+		case id.ArgB("quoted"):
+			parts = append(parts, id.Name())
+		default:
+			parts = append(parts, d.NormalizeIdentifier(id.Copy()).Name())
+		}
+	}
+	return strings.Join(parts, ".")
 }

@@ -5,6 +5,44 @@ import (
 	"strings"
 )
 
+// OptimizeForLineage tries strict qualification, then the base dialect, then
+// partial qualification. Keep the first error for diagnostics even on recovery.
+// rules run after qualification; baseRules is the complete base optimizer pass.
+func OptimizeForLineage(e *Expr, schema *SchemaMap, d *Dialect, rules, baseRules []OptimizerRule) (out *Expr, strictErr, err error) {
+	var qualified *Expr
+	ctx := &OptimizeContext{Dialect: d}
+	run := func(strict bool) (result *Expr, err error) {
+		defer recoverToError(&err)
+		if ctx.Schema == nil {
+			ctx.Schema = NewMappingSchema(schema, nil, d, true, nil)
+		}
+		if qualified == nil {
+			ctx.Kwargs = map[string]any{"validate_qualify_columns": false, "allow_partial_qualification": !strict}
+			qualified = RuleQualify(e.Copy(), ctx)
+		}
+		// Partial qualification only relaxes errors during binding. If binding
+		// finished and only validation failed, the same tree is ready to use.
+		if strict {
+			validateQualifyColumns(qualified, "", ctx.Schema)
+		}
+		result, qualified = qualified, nil // later rules can mutate the tree before failing
+		for _, rule := range rules {
+			result = rule(result, ctx)
+		}
+		return result, nil
+	}
+	if out, strictErr = run(true); strictErr == nil {
+		return out, nil, nil
+	}
+	if out, err = OptimizeSafe(e, schema, prototype(""), baseRules); err == nil {
+		return out, strictErr, nil
+	}
+	if recovered, retryErr := run(false); retryErr == nil {
+		return recovered, strictErr, nil
+	}
+	return nil, strictErr, err
+}
+
 // LineageNode is one step in a column's lineage: a column (or set operation) in some scope,
 // with the nodes it reads from in Downstream.
 type LineageNode struct {
