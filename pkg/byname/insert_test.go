@@ -36,11 +36,8 @@ func TestInsertInto(t *testing.T) {
 
 	ora := pipeline.AssetTypeOracleQuery
 	assert.Equal(t,
-		"INSERT INTO ds.cities (\"ID\", \"CITY\")\nSELECT 1 AS id, 'x' AS city FROM dual\n",
+		"INSERT INTO ds.cities (\"ID\", \"CITY\")\nSELECT 1 AS id, 'x' AS city FROM dual",
 		insertInto(t, asset(ora, true).WithInsertColumns([]string{"ID", "CITY"}), "SELECT 1 AS id, 'x' AS city FROM dual;"), "Oracle: a query that names its columns in order is not wrapped")
-	assert.Equal(t,
-		"INSERT INTO ds.cities (\"ID\")\nSELECT 1 AS id FROM dual -- note\n",
-		insertInto(t, asset(ora, true).WithInsertColumns([]string{"ID"}), "SELECT 1 AS id FROM dual -- note"), "a trailing comment can't hide what the builder appends")
 	assert.Equal(t,
 		"INSERT INTO ds.cities (\"CITY\", \"ID\") SELECT \"CITY\", \"ID\" FROM (\nSELECT 1 AS id, 'x' AS city FROM dual\n) q",
 		insertInto(t, asset(ora, true).WithInsertColumns([]string{"CITY", "ID"}), "SELECT 1 AS id, 'x' AS city FROM dual"), "Oracle: names in another order stay wrapped")

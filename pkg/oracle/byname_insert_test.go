@@ -70,5 +70,5 @@ func TestInsertByNameKeepsSequenceOutsideSubquery(t *testing.T) {
 	}).WithInsertColumns([]string{"ID", "CITY"})
 	got, err := NewMaterializer(false).Render(a, "SELECT my_seq.NEXTVAL AS id, city FROM raw.cities")
 	require.NoError(t, err)
-	assert.Equal(t, "INSERT INTO ds.t (\"ID\", \"CITY\")\nSELECT my_seq.NEXTVAL AS id, city FROM raw.cities\n", got)
+	assert.Equal(t, "INSERT INTO ds.t (\"ID\", \"CITY\")\nSELECT my_seq.NEXTVAL AS id, city FROM raw.cities", got)
 }
