@@ -219,7 +219,7 @@ func (w *walk) asset(table, dialect string) *pipeline.Asset {
 		return a
 	}
 	// on a case-sensitive dialect (ClickHouse), or with Postgres' stored names, raw.Cities and raw.cities are different tables
-	if d, err := sqlengine.GetDialect(dialect); err != nil || d.NormalizationStrategy == sqlengine.NormCaseSensitive || d.NormalizationStrategy == sqlengine.NormLowercase {
+	if d, err := sqlengine.GetDialect(dialect); err != nil || nameCase(d) == sqlengine.NormCaseSensitive || nameCase(d) == sqlengine.NormLowercase {
 		return nil
 	}
 	return w.u.Pipeline.GetAssetByNameCaseInsensitive(table)
@@ -248,7 +248,7 @@ func scd2Columns(a *pipeline.Asset) []string {
 // as stored, so Raw.Events is raw.events and raw."Events" is raw.Events. Other dialects keep the query's text.
 func storedTable(table, dialect string) string {
 	d, err := sqlengine.GetDialect(dialect)
-	if err != nil || d.NormalizationStrategy != sqlengine.NormLowercase {
+	if err != nil || nameCase(d) != sqlengine.NormLowercase {
 		return table
 	}
 	t, err := d.ParseOneInto(sqlengine.KTable, table, nil)
