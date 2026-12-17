@@ -611,14 +611,22 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 		return "", err
 	}
 
+	list, selected, ok, err := byname.ByName(asset, query)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		list = "(" + strings.Join(quoteColumnNames(asset.ColumnNames()), ", ") + ")"
+		selected = strings.TrimSuffix(strings.TrimSpace(query), ";")
+	}
 	return withTableGrants(asset, fmt.Sprintf(
 		`%s;
-INSERT INTO %s (%s)
+INSERT INTO %s %s
 %s;`,
 		createTable,
 		quoteIdentifier(asset.Name),
-		strings.Join(quoteColumnNames(asset.ColumnNames()), ", "),
-		strings.TrimSuffix(strings.TrimSpace(query), ";"),
+		list,
+		selected,
 	))
 }
 

@@ -43,6 +43,7 @@ func TestBuildersInsertByName(t *testing.T) {
 		{"append, typed table: the query's names, not the declared list", pipeline.MaterializationStrategyAppend, true, []string{"INSERT INTO `ds`.`t` " + wrapped + ";"}},
 		{"truncate+insert", pipeline.MaterializationStrategyTruncateInsert, false, []string{"INSERT OVERWRITE `ds`.`t` " + wrapped + ";"}},
 		{"time_interval", pipeline.MaterializationStrategyTimeInterval, false, []string{"DELETE FROM `ds`.`t`", "INSERT INTO `ds`.`t` " + wrapped + ";"}},
+		{"merge: the query's names, not the declared list", pipeline.MaterializationStrategyMerge, true, []string{"INSERT INTO `ds`.`t` (`City`, `id`)\nSELECT `City`, `id` FROM (\n" + source + "\n) AS q;"}},
 		{"delete+insert: kept rows copied, new rows by name", pipeline.MaterializationStrategyDeleteInsert, false, []string{
 			"SELECT `target`.*\nFROM `ds`.`t` AS `target`\nLEFT ANTI JOIN",
 			"(`City`, `id`) SELECT `City`, `id` FROM (\nSELECT * FROM `ds`.`__bruin_tmp_",
