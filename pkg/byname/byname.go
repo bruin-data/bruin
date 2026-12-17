@@ -38,6 +38,8 @@ var types = map[pipeline.AssetType]bool{
 	pipeline.AssetTypeTrinoQuery:      true,
 	pipeline.AssetTypeDremioQuery:     true,
 	pipeline.AssetTypeVerticaQuery:    true,
+	pipeline.AssetTypeSparkQuery:      true,
+	pipeline.AssetTypeSailQuery:       true,
 	pipeline.AssetTypeStarRocksQuery:  true,
 	pipeline.AssetTypeDorisQuery:      true,
 }
