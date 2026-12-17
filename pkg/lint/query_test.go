@@ -713,3 +713,33 @@ func TestQueryValidatorRule_ByNameOnly(t *testing.T) {
 		})
 	}
 }
+
+func TestQueryValidatorRule_ByNameOnlyDatabricks(t *testing.T) {
+	t.Parallel()
+	off := false
+	asset := &pipeline.Asset{
+		Name:            "ds.t",
+		Type:            pipeline.AssetTypeDatabricksQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off},
+		ExecutableFile:  pipeline.ExecutableFile{Content: "SELECT 'b' AS city, 1 AS id"},
+	}
+	ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
+		return []string{"id", "city"}, nil
+	}))
+	p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{"databricks": "dbx"}}
+	connections := new(mockConnectionManager)
+	connections.On("GetConnection", "dbx").Return(struct{}{})
+	rule := &QueryValidatorRule{
+		TaskType:    pipeline.AssetTypeDatabricksQuery,
+		Connections: connections,
+		Extractor:   &query.WholeFileExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
+		ByNameOnly:  true,
+		WorkerCount: 1,
+		Logger:      zap.NewNop().Sugar(),
+	}
+	issues, err := rule.ValidateAsset(ctx, p, asset)
+	require.NoError(t, err)
+	require.Len(t, issues, 1, "only the by-name warning")
+	assert.Contains(t, issues[0].Description, `"city" is written into "id"`)
+}

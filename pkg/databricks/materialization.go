@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/tablename"
@@ -422,11 +423,13 @@ func buildAppendQuery(asset *pipeline.Asset, query string) ([]string, error) {
 	if err := ValidateTableOptions(asset); err != nil {
 		return nil, err
 	}
-	var stmt string
+	var clause string
 	if rw := strings.TrimSpace(asset.Databricks.ReplaceWhere); rw != "" {
-		stmt = fmt.Sprintf("INSERT INTO %s REPLACE WHERE %s %s", asset.Name, rw, query)
-	} else {
-		stmt = fmt.Sprintf("INSERT INTO %s %s", asset.Name, query)
+		clause = "REPLACE WHERE " + rw
+	}
+	stmt, err := byname.InsertIntoWithClause(asset, clause, query)
+	if err != nil {
+		return nil, err
 	}
 	return withTablePostStatements(asset, []string{stmt})
 }
@@ -443,11 +446,15 @@ func buildIncrementalQuery(task *pipeline.Asset, query string) ([]string, error)
 	}
 
 	tempTableName := "__bruin_tmp_" + helpers.PrefixGenerator()
+	insert, err := byname.InsertInto(task, "SELECT * FROM "+tempTableName)
+	if err != nil {
+		return nil, err
+	}
 
 	queries := []string{
 		fmt.Sprintf("CREATE TEMPORARY VIEW %s AS %s\n", tempTableName, query),
 		"\n" + ansisql.BuildIncrementalDelete(task.Name, fmt.Sprintf("%s in (SELECT DISTINCT %s FROM %s)", mat.IncrementalKey, mat.IncrementalKey, tempTableName), mat.IncrementalPredicate),
-		fmt.Sprintf("INSERT INTO %s SELECT * FROM %s", task.Name, tempTableName),
+		insert,
 		"DROP VIEW IF EXISTS " + tempTableName,
 	}
 
@@ -458,9 +465,13 @@ func buildTruncateInsertQuery(task *pipeline.Asset, query string) ([]string, err
 	if err := ValidateTableOptions(task); err != nil {
 		return nil, err
 	}
+	insert, err := byname.InsertInto(task, strings.TrimSuffix(query, ";"))
+	if err != nil {
+		return nil, err
+	}
 	queries := []string{
 		"TRUNCATE TABLE " + task.Name,
-		fmt.Sprintf("INSERT INTO %s %s", task.Name, strings.TrimSuffix(query, ";")),
+		insert,
 	}
 	return withTablePostStatements(task, queries)
 }
@@ -607,14 +618,17 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) ([]string, erro
 		endVar = "{{end_date}}"
 	}
 
+	insert, err := byname.InsertInto(asset, query)
+	if err != nil {
+		return nil, err
+	}
 	queries := []string{
 		fmt.Sprintf(`DELETE FROM %s WHERE %s BETWEEN '%s' AND '%s'`,
 			asset.Name,
 			asset.Materialization.IncrementalKey,
 			startVar,
 			endVar),
-		fmt.Sprintf(`INSERT INTO %s %s`,
-			asset.Name, query),
+		insert,
 	}
 
 	return withTablePostStatements(asset, queries)
