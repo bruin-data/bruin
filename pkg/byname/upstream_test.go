@@ -287,3 +287,65 @@ func TestUpstreamsClickHouseExactAssetName(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"id"}, got)
 }
+
+// Postgres writes asset names quoted as written, so a table the query names is looked up and read as stored:
+// Raw.Events is raw.events, raw."Events" is raw.Events, and neither matches the other's asset.
+func TestUpstreamsPostgresStoredTableNames(t *testing.T) {
+	t.Parallel()
+	pg := func(name string) *pipeline.Asset {
+		a := sqlAsset(name, "SELECT 1 AS from_asset")
+		a.Type = pipeline.AssetTypePostgresQuery
+		return a
+	}
+	database := map[string][]string{"raw.events": {"id"}, "raw.Events": {"id", "City"}}
+	var reads []string
+	up := Upstreams{
+		Pipeline: &pipeline.Pipeline{Assets: []*pipeline.Asset{pg("ds.Orders")}},
+		Render:   func(_ context.Context, a *pipeline.Asset) (string, error) { return a.ExecutableFile.Content, nil },
+		ReadTable: func(_ context.Context, table string) ([]string, error) {
+			reads = append(reads, table)
+			return database[table], nil
+		},
+	}
+	for _, tt := range []struct {
+		query, read string
+		want        []string
+	}{
+		{"SELECT * FROM Raw.Events", "raw.events", []string{"id"}},
+		{`SELECT * FROM raw."Events"`, "raw.Events", []string{"id", "City"}},
+	} {
+		reads = nil
+		got, err := up.Columns(t.Context(), nil, tt.query, "postgres")
+		require.NoError(t, err, tt.query)
+		assert.Equal(t, tt.want, got, tt.query)
+		assert.Equal(t, []string{tt.read}, reads, tt.query)
+	}
+
+	// a dot inside a quoted part can't be joined back unambiguously: kept as written, for the reader to refuse
+	reads = nil
+	_, err := up.Columns(t.Context(), nil, `SELECT * FROM raw."Events.Archive"`, "postgres")
+	require.Error(t, err)
+	assert.Equal(t, []string{`raw."Events.Archive"`}, reads)
+
+	got, err := up.Columns(t.Context(), nil, `SELECT * FROM ds."Orders"`, "postgres")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"from_asset"}, got, "the quoted name is the asset's table")
+	reads = nil
+	_, err = up.Columns(t.Context(), nil, "SELECT * FROM ds.Orders", "postgres")
+	require.Error(t, err, "ds.orders is another table, not the asset's ds.Orders")
+	assert.Equal(t, []string{"ds.orders"}, reads)
+}
+
+// Postgres creates declared columns quoted, so a ddl upstream keeps their case.
+func TestUpstreamsPostgresDDLColumnsKeepCase(t *testing.T) {
+	t.Parallel()
+	ddl := &pipeline.Asset{
+		Name: "ds.ddl", Type: pipeline.AssetTypePostgresQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyDDL},
+		Columns:         []pipeline.Column{{Name: "id"}, {Name: "MyId"}},
+	}
+	up := Upstreams{Pipeline: &pipeline.Pipeline{Assets: []*pipeline.Asset{ddl}}}
+	got, err := up.Columns(t.Context(), nil, "SELECT * FROM ds.ddl", "postgres")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"id", "MyId"}, got)
+}
