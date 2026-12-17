@@ -688,6 +688,15 @@ func createsTypedTable(asset *pipeline.Asset) bool {
 	return len(asset.Columns) > 0 && requiresTypedCreateTable(asset)
 }
 
+func init() { //nolint:gochecknoinits
+	byname.PositionalColumns[pipeline.AssetTypeStarRocksQuery] = func(asset *pipeline.Asset) []string {
+		if !createsTypedTable(asset) {
+			return nil
+		}
+		return asset.ColumnNames()
+	}
+}
+
 // typedTableInsertColumns returns the column list, with a leading space, that
 // an insert into the asset's table names. A table created from typed columns
 // puts its key columns first, so its order can differ from the declared order
