@@ -1482,6 +1482,33 @@ bruin cloud semantic-layers delete --semantic-layer-id 3
 
 ---
 
+### `semantic-models`
+
+Manage the semantic models synced from your repositories.
+
+#### `prune`
+
+A sync keeps a semantic model in Bruin Cloud after its file is removed from the repo. `prune` lists those removed models with what still uses each one, and deletes the ones nothing uses.
+
+A model is still used when a dashboard uses it, live or in a draft, or when a model that stays joins it. Used models are never deleted.
+
+```bash
+# Preview: list removed models and what uses them, without deleting
+bruin cloud semantic-models prune --dry-run
+
+# Delete the removed models nothing uses
+bruin cloud semantic-models prune --yes
+```
+
+| Flag | Description |
+|------|-------------|
+| `--dry-run` | List removed models and what still uses them, without deleting. Wins when passed with `--yes`. |
+| `--yes` | Delete the removed models nothing uses. |
+
+One of the two flags is required; a bare `prune` changes nothing and exits with an error. The API key needs the `semantic:list` and `semantic:delete` permissions. If a dashboard or model can't be read, nothing is deleted.
+
+---
+
 ### `scheduled-agents`
 
 Manage scheduled agents — recurring agent tasks triggered by cron or pipeline success.

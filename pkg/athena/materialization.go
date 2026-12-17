@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 )
@@ -396,7 +397,11 @@ func buildAppendQuery(asset *pipeline.Asset, query, location string) ([]string, 
 	if err := ValidateTableOptions(asset); err != nil {
 		return nil, err
 	}
-	return withAthenaMaintenance(asset, fmt.Sprintf("INSERT INTO %s %s", asset.Name, query)), nil
+	insert, err := byname.InsertInto(asset, query)
+	if err != nil {
+		return nil, err
+	}
+	return withAthenaMaintenance(asset, insert), nil
 }
 
 func buildIncrementalQuery(task *pipeline.Asset, query, location string) ([]string, error) {
@@ -416,8 +421,12 @@ func buildIncrementalQuery(task *pipeline.Asset, query, location string) ([]stri
 
 	tempTableName := "__bruin_tmp_" + helpers.PrefixGenerator()
 	effectiveLoc := resolveAthenaLocation(task, location)
+	insert, err := byname.InsertInto(task, "SELECT * FROM "+tempTableName)
+	if err != nil {
+		return nil, err
+	}
+
 	if IsDuckDBEngine(task) {
-		var err error
 		effectiveLoc, err = requireAthenaTableLocation(task, location)
 		if err != nil {
 			return nil, err
@@ -425,7 +434,7 @@ func buildIncrementalQuery(task *pipeline.Asset, query, location string) ([]stri
 		return []string{
 			buildDuckDBTempCTAS(tempTableName, effectiveLoc, query),
 			fmt.Sprintf("\nDELETE FROM %s WHERE %s in (SELECT DISTINCT %s FROM %s)", task.Name, mat.IncrementalKey, mat.IncrementalKey, tempTableName),
-			fmt.Sprintf("INSERT INTO %s SELECT * FROM %s", task.Name, tempTableName),
+			insert,
 			"DROP TABLE IF EXISTS " + tempTableName,
 		}, nil
 	}
@@ -434,7 +443,7 @@ func buildIncrementalQuery(task *pipeline.Asset, query, location string) ([]stri
 		task,
 		fmt.Sprintf("CREATE TABLE %s WITH (table_type='ICEBERG', is_external=false, location='%s/%s') AS %s\n", tempTableName, effectiveLoc, tempTableName, query),
 		fmt.Sprintf("\nDELETE FROM %s WHERE %s in (SELECT DISTINCT %s FROM %s)", task.Name, mat.IncrementalKey, mat.IncrementalKey, tempTableName),
-		fmt.Sprintf("INSERT INTO %s SELECT * FROM %s", task.Name, tempTableName),
+		insert,
 		"DROP TABLE IF EXISTS "+tempTableName,
 	), nil
 }
@@ -443,11 +452,15 @@ func buildTruncateInsertQuery(task *pipeline.Asset, query, location string) ([]s
 	if err := ValidateTableOptions(task); err != nil {
 		return nil, err
 	}
+	insert, err := byname.InsertInto(task, query)
+	if err != nil {
+		return nil, err
+	}
 	// Athena doesn't support TRUNCATE for external tables, use DELETE instead
 	return withAthenaMaintenance(
 		task,
 		"DELETE FROM "+task.Name,
-		fmt.Sprintf("INSERT INTO %s %s", task.Name, query),
+		insert,
 	), nil
 }
 
@@ -558,6 +571,11 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string, location string
 		timePrefix = "date"
 	}
 
+	insert, err := byname.InsertInto(asset, query)
+	if err != nil {
+		return nil, err
+	}
+
 	return withAthenaMaintenance(
 		asset,
 		fmt.Sprintf(`DELETE FROM %s WHERE %s BETWEEN %s '%s' AND %s '%s'`,
@@ -567,8 +585,7 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string, location string
 			startVar,
 			timePrefix,
 			endVar),
-		fmt.Sprintf(`INSERT INTO %s %s`,
-			asset.Name, query),
+		insert,
 	), nil
 }
 

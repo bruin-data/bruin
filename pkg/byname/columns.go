@@ -261,7 +261,7 @@ func selectColumns(parsed *sqlengine.Expr, d *sqlengine.Dialect) (names []string
 	if len(names) == 0 {
 		return nil, &NoNamesError{Reason: "no output columns"}
 	}
-	if err := duplicateName(names, foldsCase(d)); err != nil {
+	if err := duplicateName(names, exactNames(d)); err != nil {
 		return nil, err
 	}
 	return names, nil
@@ -273,9 +273,14 @@ func foldsCase(d *sqlengine.Dialect) bool {
 	return d != nil && (d.NormalizationStrategy == sqlengine.NormUppercase || d.NormalizationStrategy == sqlengine.NormLowercase)
 }
 
-func foldsCaseName(dialect string) bool {
+// exactNames: names where case matters, folded (Snowflake, Postgres) or case-sensitive (ClickHouse).
+func exactNames(d *sqlengine.Dialect) bool {
+	return foldsCase(d) || (d != nil && d.NormalizationStrategy == sqlengine.NormCaseSensitive)
+}
+
+func exactNamesFor(dialect string) bool {
 	d, err := sqlengine.GetDialect(dialect)
-	return err == nil && foldsCase(d)
+	return err == nil && exactNames(d)
 }
 
 // storedName is the name as the platform stores it (unquoted city → CITY on Snowflake), as qualify gives it.
@@ -299,7 +304,7 @@ func storedNames(names []string, dialect string) []string {
 	return out
 }
 
-// sameName compares two names: exactly where the platform folds case, otherwise ignoring case.
+// sameName compares two names: exactly where case matters on the platform, otherwise ignoring case.
 func sameName(a, b string, exact bool) bool {
 	if exact {
 		return a == b
@@ -345,5 +350,5 @@ func NameProblem(query, dialect string) error {
 	if err != nil {
 		return err
 	}
-	return duplicateName(names, foldsCaseName(dialect))
+	return duplicateName(names, exactNamesFor(dialect))
 }

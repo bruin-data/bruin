@@ -59,7 +59,7 @@ type tokenizerConfig struct {
 	commands                         TokenSet
 	commandPrefixTokens              TokenSet
 	nestedComments                   bool
-	mysqlExecutableComments          bool
+	mysqlComments                    bool
 	hintStart                        string
 	tokensPrecedingHint              TokenSet
 	hasBitStrings                    bool
@@ -589,6 +589,13 @@ func asciiUpperRune(r rune) rune {
 }
 
 func (t *tokenizerCore) scanKeywords() {
+	// MySQL only starts a -- comment before whitespace, a control byte or EOF.
+	if t.mysqlComments && t.char == '-' && t.peek == '-' && t.current+1 < t.size {
+		if next := t.sql[t.current+1]; next > ' ' && next != '\x7f' {
+			t.addS(TK_DASH, "-")
+			return
+		}
+	}
 	size := 0
 	wordLen := 0
 	hasWord := false
@@ -718,7 +725,7 @@ func (t *tokenizerCore) scanComment(commentStart string) bool {
 	if !ok {
 		return false
 	}
-	if t.mysqlExecutableComments && commentStart == "/*" && t.chars(3) == "/*!" {
+	if t.mysqlComments && commentStart == "/*" && t.chars(3) == "/*!" {
 		t.scanMySQLExecutableComment()
 		return true
 	}

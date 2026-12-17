@@ -21,7 +21,7 @@ type Mismatch struct {
 }
 
 // Compare pairs the columns by position, as the positional INSERT does; nil when all names match.
-// exact: names are in their stored form (Snowflake, Postgres), where case matters.
+// exact: case matters (Snowflake and Postgres store names in one case; ClickHouse keeps them as written).
 func Compare(query, table []string, exact bool) *Mismatch {
 	m := &Mismatch{Table: table}
 	key := func(s string) string {

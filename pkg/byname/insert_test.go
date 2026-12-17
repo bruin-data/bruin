@@ -23,7 +23,7 @@ func TestInsertInto(t *testing.T) {
 	assert.Equal(t, "INSERT INTO ds.cities SELECT 1;", insertInto(t, asset(duck, false), "SELECT 1;"))
 	assert.Equal(t, "INSERT INTO ds.cities SELECT 1;", insertInto(t, asset(duck, true), "SELECT 1;"), "no names: positional")
 	assert.Equal(t, "INSERT INTO ds.cities SELECT 1;", insertInto(t, asset(duck, false).WithInsertColumns([]string{"a"}), "SELECT 1;"), "names without schema evolution")
-	assert.Equal(t, "INSERT INTO ds.cities SELECT 1;", insertInto(t, asset(pipeline.AssetTypePostgresQuery, true).WithInsertColumns([]string{"a"}), "SELECT 1;"), "a platform not switching yet inserts by position")
+	assert.Equal(t, "INSERT INTO ds.cities SELECT 1;", insertInto(t, asset(pipeline.AssetTypeMotherduckQuery, true).WithInsertColumns([]string{"a"}), "SELECT 1;"), "a platform not switching yet inserts by position")
 	assert.Equal(t,
 		"INSERT INTO ds.cities (\"id\", \"city\") SELECT \"id\", \"city\" FROM (\nSELECT * FROM t\n) AS q",
 		insertInto(t, asset(duck, true).WithInsertColumns([]string{"id", "city"}), " SELECT * FROM t; "))
@@ -33,6 +33,20 @@ func TestInsertInto(t *testing.T) {
 	assert.Equal(t,
 		"INSERT INTO ds.cities (\"event.name\", \"say \"\"hi\"\"\", \"Amount\") SELECT \"event.name\", \"say \"\"hi\"\"\", \"Amount\" FROM (\nSELECT 1\n) AS q",
 		insertInto(t, asset(duck, true).WithInsertColumns([]string{"event.name", `say "hi"`, "Amount"}), "SELECT 1"), "each name is one identifier: a dot doesn't split it")
+
+	ora := pipeline.AssetTypeOracleQuery
+	assert.Equal(t,
+		"INSERT INTO ds.cities (\"ID\", \"CITY\")\nSELECT 1 AS id, 'x' AS city FROM dual",
+		insertInto(t, asset(ora, true).WithInsertColumns([]string{"ID", "CITY"}), "SELECT 1 AS id, 'x' AS city FROM dual;"), "Oracle: a query that names its columns in order is not wrapped")
+	assert.Equal(t,
+		"INSERT INTO ds.cities (\"CITY\", \"ID\") SELECT \"CITY\", \"ID\" FROM (\nSELECT 1 AS id, 'x' AS city FROM dual\n) q",
+		insertInto(t, asset(ora, true).WithInsertColumns([]string{"CITY", "ID"}), "SELECT 1 AS id, 'x' AS city FROM dual"), "Oracle: names in another order stay wrapped")
+	assert.Equal(t,
+		"INSERT INTO ds.cities (\"ID\") SELECT \"ID\" FROM (\nSELECT * FROM t\n) q",
+		insertInto(t, asset(ora, true).WithInsertColumns([]string{"ID"}), "SELECT * FROM t"), "Oracle: a * stays wrapped")
+	assert.Equal(t,
+		"INSERT INTO ds.cities (\"id\") SELECT \"id\" FROM (\nSELECT 1 AS id\n) AS q",
+		insertInto(t, asset(duck, true).WithInsertColumns([]string{"id"}), "SELECT 1 AS id"), "other platforms always wrap")
 }
 
 func insertInto(t *testing.T, a *pipeline.Asset, source string) string {
