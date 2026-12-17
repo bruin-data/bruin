@@ -546,6 +546,21 @@ func queryValidatorRules(logger logger.Logger, cfg *config.Config, connectionMan
 		})
 	}
 
+	if len(cfg.SelectedEnvironment.Connections.MySQL) > 0 {
+		rules = append(rules, &lint.QueryValidatorRule{
+			Identifier:  "mysql-validator",
+			TaskType:    pipeline.AssetTypeMySQLQuery,
+			Connections: connectionManager,
+			Extractor: &query.WholeFileExtractor{
+				Fs:       fs,
+				Renderer: renderer,
+			},
+			ByNameOnly:  true,
+			WorkerCount: 32,
+			Logger:      logger,
+		})
+	}
+
 	if len(cfg.SelectedEnvironment.Connections.RedShift) > 0 {
 		rules = append(rules, &lint.QueryValidatorRule{
 			Identifier:  "redshift-validator",

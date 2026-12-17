@@ -273,9 +273,10 @@ func foldsCase(d *sqlengine.Dialect) bool {
 	return d != nil && (d.NormalizationStrategy == sqlengine.NormUppercase || d.NormalizationStrategy == sqlengine.NormLowercase)
 }
 
-// exactNames: names where case matters, folded (Snowflake, Postgres) or case-sensitive (ClickHouse).
+// exactNames: column names where case matters, folded (Snowflake, Postgres) or case-sensitive (ClickHouse).
+// MySQL is case-sensitive for table names only; its column names ignore case.
 func exactNames(d *sqlengine.Dialect) bool {
-	return foldsCase(d) || (d != nil && d.NormalizationStrategy == sqlengine.NormCaseSensitive)
+	return foldsCase(d) || (d != nil && d.NormalizationStrategy == sqlengine.NormCaseSensitive && d.Name != "mysql")
 }
 
 func exactNamesFor(dialect string) bool {
