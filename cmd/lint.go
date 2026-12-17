@@ -546,6 +546,21 @@ func queryValidatorRules(logger logger.Logger, cfg *config.Config, connectionMan
 		})
 	}
 
+	if len(cfg.SelectedEnvironment.Connections.AthenaConnection) > 0 {
+		rules = append(rules, &lint.QueryValidatorRule{
+			Identifier:  "athena-validator",
+			TaskType:    pipeline.AssetTypeAthenaQuery,
+			Connections: connectionManager,
+			Extractor: &query.WholeFileExtractor{
+				Fs:       fs,
+				Renderer: renderer,
+			},
+			ByNameOnly:  true,
+			WorkerCount: 32,
+			Logger:      logger,
+		})
+	}
+
 	if len(cfg.SelectedEnvironment.Connections.Oracle) > 0 {
 		rules = append(rules, &lint.QueryValidatorRule{
 			Identifier:  "oracle-validator",

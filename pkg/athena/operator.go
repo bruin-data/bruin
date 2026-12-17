@@ -103,7 +103,11 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	}
 
 	q := queries[0]
-	materializedQueries, err := o.materializer.Render(t, q.String(), conn.GetResultsLocation())
+	insertNames, err := query.CheckByName(ctx, writer, o.extractor, o.devEnv, p, t, connName, q.String())
+	if err != nil {
+		return err
+	}
+	materializedQueries, err := o.materializer.Render(t.WithInsertColumns(insertNames), q.String(), conn.GetResultsLocation())
 	if err != nil {
 		return err
 	}
