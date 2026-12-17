@@ -29,7 +29,7 @@ func TestBuildersInsertByName(t *testing.T) {
 		positional string
 		byName     string
 	}{
-		{pipeline.MaterializationStrategyAppend, "INSERT INTO [ds].[t] " + source, byNameCols + source + "\n) AS q"},
+		{pipeline.MaterializationStrategyAppend, "INSERT INTO [ds].[t] " + source, "INSERT INTO [ds].[t] ([city], [id])\n" + source},
 		{pipeline.MaterializationStrategyTruncateInsert, "INSERT INTO [ds].[t] SELECT * FROM [ds].[__bruin_tmp_", byNameCols + "SELECT * FROM [ds].[__bruin_tmp_"},
 		{pipeline.MaterializationStrategyDeleteInsert, "INSERT INTO [ds].[t] SELECT * FROM [ds].[t__bruin_tmp]", byNameCols + "SELECT * FROM [ds].[t__bruin_tmp]\n) AS q"},
 		// Fabric's merge is its delete+insert, an INSERT by position

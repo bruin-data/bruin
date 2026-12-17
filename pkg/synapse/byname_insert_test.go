@@ -29,9 +29,9 @@ func TestBuildersInsertByName(t *testing.T) {
 		positional string
 		byName     string
 	}{
-		{pipeline.MaterializationStrategyAppend, "INSERT INTO ds.t " + source, "INSERT INTO ds.t ([city], [id]) SELECT [city], [id] FROM (\n" + source + "\n) AS q"},
-		{pipeline.MaterializationStrategyTruncateInsert, "INSERT INTO ds.t " + source, "INSERT INTO ds.t ([city], [id]) SELECT [city], [id] FROM (\n" + source + "\n) AS q"},
-		{pipeline.MaterializationStrategyTimeInterval, "INSERT INTO ds.t " + source, "INSERT INTO ds.t ([city], [id]) SELECT [city], [id] FROM (\n" + source + "\n) AS q"},
+		{pipeline.MaterializationStrategyAppend, "INSERT INTO ds.t " + source, "INSERT INTO ds.t ([city], [id])\n" + source},
+		{pipeline.MaterializationStrategyTruncateInsert, "INSERT INTO ds.t " + source, "INSERT INTO ds.t ([city], [id])\n" + source},
+		{pipeline.MaterializationStrategyTimeInterval, "INSERT INTO ds.t " + source, "INSERT INTO ds.t ([city], [id])\n" + source},
 		{pipeline.MaterializationStrategyDeleteInsert, "INSERT INTO ds.t SELECT * FROM __bruin_tmp_", "INSERT INTO ds.t ([city], [id]) SELECT [city], [id] FROM (\nSELECT * FROM __bruin_tmp_"},
 	}
 	m := NewMaterializer(false)

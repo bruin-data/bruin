@@ -56,10 +56,14 @@ func InsertIntoWithSettings(a *pipeline.Asset, settings, source string) (string,
 	return fmt.Sprintf("INSERT INTO %s SELECT %s FROM (\n%s\n) %s", target, list, body, alias), nil
 }
 
-// unwrapped are the platforms whose subqueries reject valid queries (Oracle: a sequence's NEXTVAL), so a query
-// whose own SELECT list gives the names in order is inserted as it is, after the column list.
+// unwrapped are the platforms whose subqueries reject valid queries (Oracle: a sequence's NEXTVAL; T-SQL: ORDER BY
+// without TOP), so a query whose own SELECT list gives the names in order is inserted as it is, after the column list.
 var unwrapped = map[pipeline.AssetType]bool{
-	pipeline.AssetTypeOracleQuery: true,
+	pipeline.AssetTypeOracleQuery:       true,
+	pipeline.AssetTypeMsSQLQuery:        true,
+	pipeline.AssetTypeSynapseQuery:      true,
+	pipeline.AssetTypeFabricQuery:       true,
+	pipeline.AssetTypeFabricQueryLegacy: true,
 }
 
 // namesInOrder reports whether the query names its columns itself (no *), exactly cols in that order.
