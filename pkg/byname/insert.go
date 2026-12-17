@@ -56,7 +56,7 @@ func buildInsert(a *pipeline.Asset, target, settings, source string) (string, er
 	}
 	// Known gap: a query with both a sequence and a * stays wrapped, so Oracle rejects it (ORA-02287).
 	if unwrapped[a.Type] && namesInOrder(body, dialect, cols) {
-		return fmt.Sprintf("INSERT INTO %s\n%s\n", target, body), nil // newline: a trailing -- comment ends there
+		return fmt.Sprintf("INSERT INTO %s\n%s", target, body), nil
 	}
 	alias := "AS q"
 	if a.Type == pipeline.AssetTypeOracleQuery {
