@@ -21,14 +21,22 @@ func InsertIntoTable(a *pipeline.Asset, table, source string) (string, error) {
 
 // InsertIntoWithSettings is InsertInto with a ClickHouse SETTINGS clause, which goes after the column list.
 func InsertIntoWithSettings(a *pipeline.Asset, settings, source string) (string, error) {
+	if settings != "" {
+		settings = "SETTINGS " + settings
+	}
 	return buildInsert(a, a.Name, settings, source)
 }
 
-func buildInsert(a *pipeline.Asset, target, settings, source string) (string, error) {
+// InsertIntoWithClause is InsertInto with a clause that goes after the column list, such as Databricks' REPLACE WHERE.
+func InsertIntoWithClause(a *pipeline.Asset, clause, source string) (string, error) {
+	return buildInsert(a, a.Name, clause, source)
+}
+
+func buildInsert(a *pipeline.Asset, target, clause, source string) (string, error) {
 	cols := a.InsertColumns()
 	if len(cols) == 0 || !a.SchemaEvolution.IsEnabled() || !types[a.Type] {
-		if settings != "" {
-			target += " SETTINGS " + settings
+		if clause != "" {
+			target += " " + clause
 		}
 		return fmt.Sprintf("INSERT INTO %s %s", target, source), nil
 	}
@@ -47,8 +55,8 @@ func buildInsert(a *pipeline.Asset, target, settings, source string) (string, er
 	list := strings.Join(quoted, ", ")
 	// The ")" goes on its own line so a trailing "--" comment in the query can't hide it.
 	target += " (" + list + ")"
-	if settings != "" {
-		target += " SETTINGS " + settings
+	if clause != "" {
+		target += " " + clause
 	}
 	body, err := withoutTerminator(source, dialect)
 	if err != nil {
