@@ -2355,6 +2355,46 @@ func TestCloudMutationNeedsConfirmation(t *testing.T) {
 	require.ErrorContains(t, err, "--yes")
 }
 
+func TestCloudSemanticModelsPruneConfirmsOnlyWithYes(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		args        []string
+		wantConfirm bool
+		wantErr     string
+	}{
+		{"dry run", []string{"--dry-run"}, false, ""},
+		{"dry run wins over yes", []string{"--dry-run", "--yes"}, false, ""},
+		{"yes deletes", []string{"--yes"}, true, ""},
+		{"neither", nil, false, "--dry-run"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				called = true
+				assert.Equal(t, "POST", r.Method)
+				assert.Equal(t, "/semantic-models/prune", r.URL.Path)
+				var body map[string]any
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+				_, confirm := body["confirm"]
+				assert.Equal(t, tc.wantConfirm, confirm)
+				_, _ = w.Write([]byte(`{"dry_run":true,"complete":true,"models":[]}`))
+			}))
+			defer server.Close()
+			t.Setenv("BRUIN_CLOUD_BASE_URL", server.URL)
+			t.Setenv("BRUIN_CLOUD_API_KEY", "test-key")
+			t.Chdir(t.TempDir())
+			_, err := runCloudCLI(t, append([]string{"semantic-models", "prune"}, tc.args...)...)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				require.False(t, called)
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, called)
+		})
+	}
+}
+
 func TestCloudSemanticQueryUsesGovernedEndpoint(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/connection-sets/7/query", r.URL.Path)
