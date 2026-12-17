@@ -308,6 +308,23 @@ func buildDDLQuery(asset *pipeline.Asset, _ string) (string, error) {
 	return statement + ";", nil
 }
 
+func init() { //nolint:gochecknoinits
+	byname.CreatedColumns[pipeline.AssetTypeDorisQuery] = func(asset *pipeline.Asset) []string {
+		if len(asset.Columns) == 0 || !requiresTypedCreateTable(asset) {
+			return nil
+		}
+		model, err := dorisTableModel(asset)
+		if err != nil {
+			return nil
+		}
+		var names []string
+		for _, c := range dorisColumnOrder(asset, model) {
+			names = append(names, c.Name)
+		}
+		return names
+	}
+}
+
 func requiresTypedCreateTable(asset *pipeline.Asset) bool {
 	return asset.Materialization.Strategy == pipeline.MaterializationStrategyMerge ||
 		strings.TrimSpace(asset.Doris.TableModel) != "" ||

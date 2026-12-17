@@ -40,3 +40,30 @@ func TestOrderCheckUsesDeclaredColumnsOfTypedTable(t *testing.T) {
 	asset = &plain
 	assert.Contains(t, check("SELECT 2 AS id, 'Oslo' AS city, DATE '2026-01-02' AS d"), `"id" is written into "city"`, "a table from the query: its own order")
 }
+
+// An upstream built from declared columns holds those names (keys first), whatever its query calls them.
+func TestStarOverTypedUpstreamReadsDeclaredColumns(t *testing.T) {
+	t.Parallel()
+	up := &pipeline.Asset{
+		Name: "ds.up", Type: pipeline.AssetTypeStarRocksQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable},
+		StarRocks:       pipeline.StarRocksConfig{TableModel: "primary_key", Keys: []string{"city"}},
+		Columns:         []pipeline.Column{{Name: "id", Type: "INT"}, {Name: "city", Type: "VARCHAR(20)"}},
+	}
+	u := byname.Upstreams{
+		Pipeline: &pipeline.Pipeline{Assets: []*pipeline.Asset{up}},
+		Render: func(context.Context, *pipeline.Asset) (string, error) {
+			return "SELECT 1 AS source_id, 'Rome' AS city", nil
+		},
+	}
+	names, err := u.Columns(context.Background(), nil, "SELECT * FROM ds.up", "starrocks")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"city", "id"}, names)
+
+	plain := *up
+	plain.StarRocks = pipeline.StarRocksConfig{}
+	u.Pipeline = &pipeline.Pipeline{Assets: []*pipeline.Asset{&plain}}
+	names, err = u.Columns(context.Background(), nil, "SELECT * FROM ds.up", "starrocks")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"source_id", "city"}, names, "a table built from the query keeps its names")
+}

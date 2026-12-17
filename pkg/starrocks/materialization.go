@@ -703,6 +703,24 @@ func init() { //nolint:gochecknoinits
 		}
 		return asset.ColumnNames()
 	}
+	byname.CreatedColumns[pipeline.AssetTypeStarRocksQuery] = func(asset *pipeline.Asset) []string {
+		if !createsTypedTable(asset) {
+			return nil
+		}
+		model, err := starRocksTableModel(asset)
+		if err != nil {
+			return nil
+		}
+		keys, err := starRocksKeyColumns(asset, model)
+		if err != nil {
+			return nil
+		}
+		var names []string
+		for _, c := range starRocksColumnOrder(asset, keys) {
+			names = append(names, c.Name)
+		}
+		return names
+	}
 }
 
 // typedTableInsertColumns returns the column list, with a leading space, that
