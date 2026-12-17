@@ -46,6 +46,7 @@ func InsertIntoWithSettings(a *pipeline.Asset, settings, source string) (string,
 	if err != nil {
 		return "", err
 	}
+	// Known gap: a query with both a sequence and a * stays wrapped, so Oracle rejects it (ORA-02287).
 	if unwrapped[a.Type] && namesInOrder(body, dialect, cols) {
 		return fmt.Sprintf("INSERT INTO %s\n%s", target, body), nil
 	}
