@@ -53,6 +53,28 @@ func TestClient_TableColumnNames(t *testing.T) {
 			},
 			want: []string{"id"},
 		},
+		{
+			name: "Redshift source in another database: read directly, RelationExists can't see it", config: RedShiftConfig{Database: "dev"}, table: "other.demo.items",
+			expect: func(mock pgxmock.PgxPoolIface) {
+				mock.ExpectQuery(`SELECT * FROM "other"."demo"."items" WHERE 1 = 0`).WillReturnRows(columnRows("id", "city"))
+			},
+			want: []string{"id", "city"},
+		},
+		{
+			name: "Redshift table missing in another database: an error, not a first run", config: RedShiftConfig{Database: "dev"}, table: "other.demo.items",
+			expect: func(mock pgxmock.PgxPoolIface) {
+				mock.ExpectQuery(`SELECT * FROM "other"."demo"."items" WHERE 1 = 0`).WillReturnError(errors.New(`relation "other.demo.items" does not exist`))
+			},
+			wantErr: "failed to read the columns",
+		},
+		{
+			name: "Redshift, own database named: main's RelationExists as before", config: RedShiftConfig{Database: "dev"}, table: "DEV.demo.items",
+			expect: func(mock pgxmock.PgxPoolIface) {
+				mock.ExpectQuery(redshiftSchemaQuery).WithArgs("items", "demo").WillReturnRows(countRow(0))
+				mock.ExpectQuery(redshiftExternalIn).WithArgs("items", "demo").WillReturnRows(countRow(0))
+			},
+			want: []string{},
+		},
 		{name: "a quoted name: an error from RelationExists, not a first run", config: Config{Database: "bruin"}, table: `demo."items"`, expect: func(pgxmock.PgxPoolIface) {}, wantErr: "is not a valid identifier"},
 	}
 	for _, tt := range tests {
