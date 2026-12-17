@@ -263,7 +263,13 @@ func Render() *cli.Command {
 
 				for i, conn := range cm.SelectedEnvironment.Connections.AthenaConnection {
 					if conn.Name == connName {
-						resultsLocation = cm.PreviewOf(&cm.SelectedEnvironment.Connections.AthenaConnection[i]).(*config.AthenaConnection).QueryResultsPath
+						preview := cm.PreviewOf(&cm.SelectedEnvironment.Connections.AthenaConnection[i]).(*config.AthenaConnection)
+						resultsLocation = preview.QueryResultsPath
+						if asset.Athena.Engine == "" && preview.Engine != "" {
+							assetCopy := *asset
+							assetCopy.Athena.Engine = preview.Engine
+							asset = &assetCopy
+						}
 						break
 					}
 				}
@@ -597,7 +603,7 @@ func (r *RenderCommand) renameSelfReferences(task *pipeline.Asset, sql string) (
 	if r.schemaPrefix == "" || r.tableRenamer == nil {
 		return sql, nil
 	}
-	dialect, err := sqlparser.AssetTypeToDialect(task.Type)
+	dialect, err := sqlparser.AssetToDialect(task)
 	if err != nil {
 		return sql, nil //nolint:nilerr // assets without a SQL dialect are rendered as-is
 	}

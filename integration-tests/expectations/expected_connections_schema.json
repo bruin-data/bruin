@@ -511,6 +511,9 @@
         "workgroup": {
           "type": "string"
         },
+        "engine": {
+          "type": "string"
+        },
         "profile": {
           "type": "string"
         },
@@ -521,8 +524,7 @@
       "additionalProperties": false,
       "type": "object",
       "required": [
-        "name",
-        "query_results_path"
+        "name"
       ]
     },
     "AttioConnection": {

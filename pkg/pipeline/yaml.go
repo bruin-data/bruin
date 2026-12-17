@@ -458,6 +458,7 @@ type athena struct {
 	BucketCount      int               `yaml:"bucket_count"`
 	TableProperties  map[string]string `yaml:"table_properties"`
 	Workgroup        string            `yaml:"workgroup"`
+	Engine           string            `yaml:"engine"`
 	Optimize         *bool             `yaml:"optimize"`
 	Vacuum           *bool             `yaml:"vacuum"`
 }
@@ -476,6 +477,7 @@ func (a athena) toConfig() AthenaConfig {
 		BucketCount:      a.BucketCount,
 		TableProperties:  a.TableProperties,
 		Workgroup:        a.Workgroup,
+		Engine:           a.Engine,
 		Optimize:         a.Optimize,
 		Vacuum:           a.Vacuum,
 	}

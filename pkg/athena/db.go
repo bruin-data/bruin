@@ -56,6 +56,14 @@ func (db *DB) GetResultsLocation() string {
 	return db.config.OutputBucket
 }
 
+// GetEngine returns the connection's configured Athena engine ("trino", "duckdb", or "" when unset).
+func (db *DB) GetEngine() string {
+	if db.config == nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(db.config.Engine))
+}
+
 func (db *DB) GetIngestrURI() (string, error) {
 	if db.config.Endpoint != "" {
 		if _, err := db.config.validateEndpoint(); err != nil {
@@ -196,10 +204,13 @@ func (db *DB) initializeDB(ctx context.Context) error {
 		return nil
 	}
 
-	if db.config.Endpoint != "" {
-		connector, err := newEndpointConnector(db.config)
+	if db.config.Endpoint != "" || strings.TrimSpace(db.config.OutputBucket) == "" {
+		connector, err := newDirectConnector(db.config)
 		if err != nil {
-			return errors.Wrap(err, "failed to create Athena client for custom endpoint")
+			if db.config.Endpoint != "" {
+				return errors.Wrap(err, "failed to create Athena client for custom endpoint")
+			}
+			return errors.Wrap(err, "failed to create Athena client")
 		}
 		db.conn = sqlx.NewDb(sql.OpenDB(connector), drv.DriverName)
 		return nil

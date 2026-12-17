@@ -73,10 +73,15 @@ func escapeAthenaString(s string) string {
 	return strings.ReplaceAll(s, "'", "''")
 }
 
+const (
+	tableTypeIceberg = "iceberg"
+	tableTypeHive    = "hive"
+)
+
 func resolveAthenaTableType(asset *pipeline.Asset) string {
 	tt := strings.ToLower(strings.TrimSpace(asset.Athena.TableType))
 	if tt == "" {
-		return "iceberg"
+		return tableTypeIceberg
 	}
 	return tt
 }
@@ -157,6 +162,10 @@ func ValidateTableOptions(asset *pipeline.Asset) error {
 
 	cfg := asset.Athena
 
+	if err := ValidateEngine(cfg.Engine); err != nil {
+		return err
+	}
+
 	if asset.Materialization.Type == pipeline.MaterializationTypeView {
 		if cfg.TableType != "" || cfg.Format != "" || cfg.WriteCompression != "" ||
 			len(cfg.BucketedBy) > 0 || cfg.BucketCount != 0 ||
@@ -166,7 +175,11 @@ func ValidateTableOptions(asset *pipeline.Asset) error {
 		return nil
 	}
 
-	if tt := strings.ToLower(strings.TrimSpace(cfg.TableType)); tt != "" && tt != "iceberg" && tt != "hive" {
+	if IsDuckDBEngine(asset) {
+		return validateDuckDBTableOptions(asset)
+	}
+
+	if tt := strings.ToLower(strings.TrimSpace(cfg.TableType)); tt != "" && tt != tableTypeIceberg && tt != tableTypeHive {
 		return fmt.Errorf("athena.table_type must be 'iceberg' or 'hive', got %q", cfg.TableType)
 	}
 	tableType := resolveAthenaTableType(asset)
@@ -175,7 +188,7 @@ func ValidateTableOptions(asset *pipeline.Asset) error {
 		if !validAthenaFormats[f] {
 			return fmt.Errorf("athena.format %q is not supported; supported formats are PARQUET, ORC, AVRO, JSON, TEXTFILE", cfg.Format)
 		}
-		if tableType == "iceberg" && !validAthenaIcebergFormats[f] {
+		if tableType == tableTypeIceberg && !validAthenaIcebergFormats[f] {
 			return fmt.Errorf("athena.format %q is not supported for Iceberg tables; supported formats are PARQUET, ORC, AVRO", cfg.Format)
 		}
 	}
@@ -201,19 +214,19 @@ func ValidateTableOptions(asset *pipeline.Asset) error {
 		}
 	}
 
-	if (len(cfg.BucketedBy) > 0 || cfg.BucketCount > 0) && tableType != "hive" {
+	if (len(cfg.BucketedBy) > 0 || cfg.BucketCount > 0) && tableType != tableTypeHive {
 		return errors.New("athena.bucketed_by and athena.bucket_count are only supported when athena.table_type is 'hive'")
 	}
-	if ((cfg.Optimize != nil && *cfg.Optimize) || (cfg.Vacuum != nil && *cfg.Vacuum)) && tableType != "iceberg" {
+	if ((cfg.Optimize != nil && *cfg.Optimize) || (cfg.Vacuum != nil && *cfg.Vacuum)) && tableType != tableTypeIceberg {
 		return errors.New("athena.optimize and athena.vacuum are only supported for Iceberg tables")
 	}
 	if (len(cfg.BucketedBy) > 0 || cfg.BucketCount > 0) && asset.Materialization.Strategy == pipeline.MaterializationStrategyAppend {
 		return errors.New("athena.bucketed_by and athena.bucket_count are not supported with the append strategy; Athena cannot INSERT INTO bucketed Hive tables")
 	}
-	if tableType == "hive" && athenaIcebergOnlyStrategies[asset.Materialization.Strategy] {
+	if tableType == tableTypeHive && athenaIcebergOnlyStrategies[asset.Materialization.Strategy] {
 		return fmt.Errorf("materialization strategy %s is not supported when athena.table_type is 'hive'; Athena supports it only for Iceberg tables", asset.Materialization.Strategy)
 	}
-	if tableType == "hive" && asset.Materialization.Strategy == pipeline.MaterializationStrategyDDL {
+	if tableType == tableTypeHive && asset.Materialization.Strategy == pipeline.MaterializationStrategyDDL {
 		if _, _, err := splitHiveDDLColumns(asset, effectivePartitionColumns(asset)); err != nil {
 			return err
 		}
@@ -333,7 +346,7 @@ func athenaCTASPropertyValue(key, value string) string {
 func buildAthenaCTASWithProperties(asset *pipeline.Asset, location, tempTableName string, partCols []string) []string {
 	cfg := asset.Athena
 	var props []string
-	if resolveAthenaTableType(asset) == "hive" {
+	if resolveAthenaTableType(asset) == tableTypeHive {
 		format := strings.ToUpper(strings.TrimSpace(cfg.Format))
 		if format == "" {
 			format = "PARQUET"
@@ -416,6 +429,19 @@ func buildIncrementalQuery(task *pipeline.Asset, query, location string) ([]stri
 	insert, err := byname.InsertInto(task, "SELECT * FROM "+tempTableName)
 	if err != nil {
 		return nil, err
+	}
+
+	if IsDuckDBEngine(task) {
+		effectiveLoc, err = requireAthenaTableLocation(task, location)
+		if err != nil {
+			return nil, err
+		}
+		return []string{
+			buildDuckDBTempCTAS(tempTableName, effectiveLoc, query),
+			fmt.Sprintf("\nDELETE FROM %s WHERE %s in (SELECT DISTINCT %s FROM %s)", task.Name, mat.IncrementalKey, mat.IncrementalKey, tempTableName),
+			insert,
+			"DROP TABLE IF EXISTS " + tempTableName,
+		}, nil
 	}
 
 	return withAthenaMaintenance(
@@ -509,6 +535,10 @@ func buildCreateReplaceQuery(task *pipeline.Asset, query, location string) ([]st
 	case pipeline.MaterializationStrategySCD2ByColumn:
 		return buildSCD2ByColumnFullRefresh(task, query, location)
 	default:
+		if IsDuckDBEngine(task) {
+			return buildDuckDBCreateReplaceQuery(task, query, location)
+		}
+
 		query = strings.TrimSuffix(query, ";")
 
 		tempTableName := "__bruin_tmp_" + helpers.PrefixGenerator()
@@ -591,7 +621,11 @@ func buildDDLQuery(asset *pipeline.Asset, query string, location string) ([]stri
 	effectiveLoc := resolveAthenaLocation(asset, location)
 	partCols := effectivePartitionColumns(asset)
 
-	if resolveAthenaTableType(asset) == "hive" {
+	if IsDuckDBEngine(asset) {
+		return buildDuckDBDDLQuery(asset, location, partCols)
+	}
+
+	if resolveAthenaTableType(asset) == tableTypeHive {
 		ddl, err := buildHiveDDLQuery(asset, effectiveLoc, partCols)
 		if err != nil {
 			return nil, err

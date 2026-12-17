@@ -32,7 +32,7 @@ func buildInsert(a *pipeline.Asset, target, settings, source string) (string, er
 		}
 		return fmt.Sprintf("INSERT INTO %s %s", target, source), nil
 	}
-	dialect, err := sqlparser.AssetTypeToDialect(a.Type)
+	dialect, err := sqlparser.AssetToDialect(a)
 	if err != nil {
 		return "", err
 	}

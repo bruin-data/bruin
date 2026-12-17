@@ -19,7 +19,7 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 	if c == nil || !types[a.Type] || !isSQL(a) || !Switching(ctx, a) {
 		return nil, nil
 	}
-	dialect, _ := sqlparser.AssetTypeToDialect(a.Type)
+	dialect, _ := sqlparser.AssetToDialect(a)
 	fail := func(p *ProblemError) error {
 		if a.SchemaEvolution.IsEnabled() {
 			return p

@@ -16,7 +16,7 @@ func WarnColumnsWithoutNames(renderer jinja.RendererInterface) AssetValidator {
 		if !byname.Switches(asset.Type) || !byname.Switching(ctx, asset) {
 			return nil, nil
 		}
-		dialect, err := sqlparser.AssetTypeToDialect(asset.Type)
+		dialect, err := sqlparser.AssetToDialect(asset)
 		if err != nil {
 			return nil, nil //nolint:nilerr
 		}
