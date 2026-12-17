@@ -64,8 +64,9 @@ func ExpandColumnNames(query, dialectName string, tables []TableColumns) (names 
 				c = quoted
 			}
 			if _, seen := cols.Get(c); !seen {
-				// only names are known; BigQuery fails to parse an empty type
-				cols.AppendNew(c, "UNKNOWN")
+				// only names are known; BigQuery fails to parse an empty type, and an UNKNOWN field
+				// leaves a STRUCT built from it untyped, so its `.*` can't expand
+				cols.AppendNew(c, "VARCHAR")
 			}
 		}
 		schema.keys = append(schema.keys, t.Name)
