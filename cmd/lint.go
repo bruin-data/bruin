@@ -546,6 +546,32 @@ func queryValidatorRules(logger logger.Logger, cfg *config.Config, connectionMan
 		})
 	}
 
+	// Trino and Dremio clients have no IsValid: only the by-name check, as the run does it.
+	for _, platform := range []struct {
+		configured bool
+		identifier string
+		taskType   pipeline.AssetType
+	}{
+		{len(cfg.SelectedEnvironment.Connections.Trino) > 0, "trino-validator", pipeline.AssetTypeTrinoQuery},
+		{len(cfg.SelectedEnvironment.Connections.Dremio) > 0, "dremio-validator", pipeline.AssetTypeDremioQuery},
+	} {
+		if !platform.configured {
+			continue
+		}
+		rules = append(rules, &lint.QueryValidatorRule{
+			Identifier:  platform.identifier,
+			TaskType:    platform.taskType,
+			Connections: connectionManager,
+			Extractor: &query.FileQuerySplitterExtractor{
+				Fs:       fs,
+				Renderer: renderer,
+			},
+			ByNameOnly:  true,
+			WorkerCount: 32,
+			Logger:      logger,
+		})
+	}
+
 	if len(cfg.SelectedEnvironment.Connections.RedShift) > 0 {
 		rules = append(rules, &lint.QueryValidatorRule{
 			Identifier:  "redshift-validator",

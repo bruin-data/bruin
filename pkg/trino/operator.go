@@ -70,17 +70,22 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		return errors.New("cannot enable materialization for tasks with multiple queries")
 	}
 
-	q := queries[0]
-	materialized, err := o.materializer.Render(t, q.String())
-	if err != nil {
-		return err
-	}
-	writer := ctx.Value(executor.KeyPrinter)
-	err = o.materializer.LogIfFullRefreshAndDDL(writer, t)
-	if err != nil {
-		return err
-	}
 	connName, err := p.GetConnectionNameForAsset(t)
+	if err != nil {
+		return err
+	}
+
+	q := queries[0]
+	writer := ctx.Value(executor.KeyPrinter)
+	insertNames, err := query.CheckByName(ctx, writer, o.extractor, o.devEnv, p, t, connName, q.String())
+	if err != nil {
+		return err
+	}
+	materialized, err := o.materializer.Render(t.WithInsertColumns(insertNames), q.String())
+	if err != nil {
+		return err
+	}
+	err = o.materializer.LogIfFullRefreshAndDDL(writer, t)
 	if err != nil {
 		return err
 	}

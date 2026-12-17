@@ -713,3 +713,38 @@ func TestQueryValidatorRule_ByNameOnly(t *testing.T) {
 		})
 	}
 }
+
+func TestQueryValidatorRule_ByNameOnlyTrinoDremio(t *testing.T) {
+	t.Parallel()
+	off := false
+	for _, typ := range []pipeline.AssetType{pipeline.AssetTypeTrinoQuery, pipeline.AssetTypeDremioQuery} {
+		t.Run(string(typ), func(t *testing.T) {
+			t.Parallel()
+			asset := &pipeline.Asset{
+				Name:            "ds.t",
+				Type:            typ,
+				Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+				SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off},
+				ExecutableFile:  pipeline.ExecutableFile{Content: "SELECT 'b' AS city, 1 AS id"},
+			}
+			ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
+				return []string{"id", "city"}, nil
+			}))
+			p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{"trino": "conn", "dremio": "conn"}}
+			connections := new(mockConnectionManager)
+			connections.On("GetConnection", "conn").Return(struct{}{}) // no IsValid
+			rule := &QueryValidatorRule{
+				TaskType:    typ,
+				Connections: connections,
+				Extractor:   &query.FileQuerySplitterExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
+				ByNameOnly:  true,
+				WorkerCount: 1,
+				Logger:      zap.NewNop().Sugar(),
+			}
+			issues, err := rule.ValidateAsset(ctx, p, asset)
+			require.NoError(t, err)
+			require.Len(t, issues, 1, "only the by-name warning, no 'not a valid instance'")
+			assert.Contains(t, issues[0].Description, "different order than the table's")
+		})
+	}
+}
