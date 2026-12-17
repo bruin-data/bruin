@@ -33,44 +33,69 @@ func InsertIntoWithClause(a *pipeline.Asset, clause, source string) (string, err
 }
 
 func buildInsert(a *pipeline.Asset, target, clause, source string) (string, error) {
-	cols := a.InsertColumns()
-	if len(cols) == 0 || !a.SchemaEvolution.IsEnabled() || !types[a.Type] {
+	list, selected, wrapped, ok, err := byName(a, source)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
 		if clause != "" {
 			target += " " + clause
 		}
 		return fmt.Sprintf("INSERT INTO %s %s", target, source), nil
 	}
+	target += " " + list
+	if clause != "" {
+		target += " " + clause
+	}
+	if !wrapped {
+		return fmt.Sprintf("INSERT INTO %s\n%s", target, selected), nil
+	}
+	return fmt.Sprintf("INSERT INTO %s %s", target, selected), nil
+}
+
+// ByName returns the insert's column list "(a, b)" and its source by name, for builders that write their own INSERT;
+// ok is false when the asset inserts by position.
+func ByName(a *pipeline.Asset, source string) (list, selected string, ok bool, err error) {
+	list, selected, _, ok, err = byName(a, source)
+	return list, selected, ok, err
+}
+
+func byName(a *pipeline.Asset, source string) (list, selected string, wrapped, ok bool, err error) {
+	cols := a.InsertColumns()
+	if len(cols) == 0 || !a.SchemaEvolution.IsEnabled() || !types[a.Type] {
+		return "", "", false, false, nil
+	}
 	dialect, err := sqlparser.AssetTypeToDialect(a.Type)
 	if err != nil {
-		return "", err
+		return "", "", false, false, err
 	}
 	quoted := make([]string, len(cols))
 	quote := true
 	for i, c := range cols {
 		// one identifier each, never split on dots: "event.name" stays one column
 		if quoted[i], err = sqlengine.ToIdentifier(c, &quote).SQL(dialect, nil); err != nil {
-			return "", fmt.Errorf("quoting the column %q: %w", c, err)
+			return "", "", false, false, fmt.Errorf("quoting the column %q: %w", c, err)
 		}
 	}
-	list := strings.Join(quoted, ", ")
-	// The ")" goes on its own line so a trailing "--" comment in the query can't hide it.
-	target += " (" + list + ")"
-	if clause != "" {
-		target += " " + clause
-	}
+	joined := strings.Join(quoted, ", ")
 	body, err := withoutTerminator(source, dialect)
 	if err != nil {
-		return "", err
+		return "", "", false, false, err
 	}
 	// Known gap: a query with both a sequence and a * stays wrapped, so Oracle rejects it (ORA-02287).
 	if unwrapped[a.Type] && namesInOrder(body, dialect, cols) {
-		return fmt.Sprintf("INSERT INTO %s\n%s", target, body), nil
+		return "(" + joined + ")", body, false, true, nil
 	}
-	alias := "AS q"
+	// The ")" goes on its own line so a trailing "--" comment in the query can't hide it.
+	return "(" + joined + ")", fmt.Sprintf("SELECT %s FROM (\n%s\n%s", joined, body, wrapEnd(a)), true, true, nil
+}
+
+// wrapEnd closes the by-name subquery; Oracle rejects AS before a table alias.
+func wrapEnd(a *pipeline.Asset) string {
 	if a.Type == pipeline.AssetTypeOracleQuery {
-		alias = "q" // Oracle rejects AS before a table alias
+		return ") q"
 	}
-	return fmt.Sprintf("INSERT INTO %s SELECT %s FROM (\n%s\n) %s", target, list, body, alias), nil
+	return ") AS q"
 }
 
 // unwrapped are the platforms whose subqueries reject valid queries (Oracle: a sequence's NEXTVAL; Postgres: a
