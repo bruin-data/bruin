@@ -32,6 +32,7 @@ var types = map[pipeline.AssetType]bool{
 	pipeline.AssetTypeDatabricksQuery: true,
 	pipeline.AssetTypeTrinoQuery:      true,
 	pipeline.AssetTypeDremioQuery:     true,
+	pipeline.AssetTypeVerticaQuery:    true,
 }
 
 // Switches reports whether assets of this type insert by column name when the flag is on.
