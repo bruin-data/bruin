@@ -71,7 +71,16 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	}
 
 	q := queries[0]
-	materialized, err := o.materializer.Render(t, q.String())
+	connName, err := p.GetConnectionNameForAsset(t)
+	if err != nil {
+		return err
+	}
+	writer := ctx.Value(executor.KeyPrinter)
+	insertNames, err := query.CheckByName(ctx, writer, o.extractor, o.devEnv, p, t, connName, q.String())
+	if err != nil {
+		return err
+	}
+	materialized, err := o.materializer.Render(t.WithInsertColumns(insertNames), q.String())
 	if err != nil {
 		return err
 	}
@@ -87,17 +96,11 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		q.Query = renderedQueries[0].Query
 	}
 
-	connName, err := p.GetConnectionNameForAsset(t)
-	if err != nil {
-		return err
-	}
-
 	conn, ok := o.connection.GetConnection(connName).(VerticaClient)
 	if !ok {
 		return errors.Errorf("'%s' either does not exist or is not a Vertica connection", connName)
 	}
 
-	writer := ctx.Value(executor.KeyPrinter)
 	queryToRun := q
 	if o.devEnv != nil {
 		queryToRun, err = o.devEnv.Modify(ctx, p, t, q)
