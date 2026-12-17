@@ -28,7 +28,6 @@ import (
 	"github.com/bruin-data/bruin/pkg/python"
 	"github.com/bruin-data/bruin/pkg/query"
 	"github.com/bruin-data/bruin/pkg/snowflake"
-	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/bruin-data/bruin/pkg/starrocks"
 	"github.com/bruin-data/bruin/pkg/tablename"
 	"github.com/pkg/errors"
@@ -1375,7 +1374,7 @@ func EnsurePipelineHasNoCycles(ctx context.Context, p *pipeline.Pipeline) ([]*Is
 
 	for _, task := range p.Assets {
 		for _, dep := range task.Upstreams {
-			if dep.Type == "uri" {
+			if dep.Type == "uri" || dep.Mode == pipeline.UpstreamModeSymbolic {
 				continue
 			}
 			if task.Name == dep.Value {
@@ -1395,7 +1394,7 @@ func EnsurePipelineHasNoCycles(ctx context.Context, p *pipeline.Pipeline) ([]*Is
 	g := graph.New(len(p.Assets))
 	for _, task := range p.Assets {
 		for _, dep := range task.Upstreams {
-			if dep.Type == "uri" {
+			if dep.Type == "uri" || dep.Mode == pipeline.UpstreamModeSymbolic {
 				continue
 			}
 			g.Add(taskNameToIndex[task.Name], taskNameToIndex[dep.Value])
@@ -1418,7 +1417,7 @@ func EnsurePipelineHasNoCycles(ctx context.Context, p *pipeline.Pipeline) ([]*Is
 		for _, taskIndex := range cycle {
 			task := p.Assets[taskIndex]
 			for _, dep := range task.Upstreams {
-				if dep.Type == "uri" {
+				if dep.Type == "uri" || dep.Mode == pipeline.UpstreamModeSymbolic {
 					continue
 				}
 				if _, ok := tasksInCycle[dep.Value]; !ok {
@@ -2863,64 +2862,37 @@ func (g *GlossaryChecker) EnsureParentDomainsExistInGlossary(ctx context.Context
 var ansiEscape = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 
 type UsedTableValidatorRule struct {
-	renderer        jinja.RendererInterface
-	parser          sqlparser.Parser
+	findMissing     func(context.Context, *pipeline.Pipeline, *pipeline.Asset) ([]string, error)
 	excludeWarnings bool
 }
 
 var usedTablesWarning = &SimpleRule{Identifier: "used-tables", Fast: true, Severity: ValidatorSeverityWarning}
 
-func (u UsedTableValidatorRule) Name() string {
+func (u *UsedTableValidatorRule) Name() string {
 	return "sql-syntax"
 }
 
-func (u UsedTableValidatorRule) IsFast() bool {
+func (u *UsedTableValidatorRule) IsFast() bool {
 	return true
 }
 
-func (u UsedTableValidatorRule) GetApplicableLevels() []Level {
+func (u *UsedTableValidatorRule) GetApplicableLevels() []Level {
 	return []Level{LevelPipeline, LevelAsset}
 }
 
-func (u UsedTableValidatorRule) GetSeverity() ValidatorSeverity {
+func (u *UsedTableValidatorRule) GetSeverity() ValidatorSeverity {
 	return ValidatorSeverityCritical
 }
 
-func (u UsedTableValidatorRule) Validate(ctx context.Context, p *pipeline.Pipeline) ([]*Issue, error) {
-	checker := sqlparser.NewDependencyChecker(u.parser, p)
-	assets, ok := ctx.Value(AssetsToValidateKey).([]*pipeline.Asset)
-	if !ok {
-		assets = p.Assets
-	}
-	excludeTag, _ := ctx.Value(excludeTagKey).(string)
-	issues := make([]*Issue, 0)
-	for _, asset := range assets {
-		if ContainsTag(asset.Tags, excludeTag) {
-			continue
-		}
-		found, err := u.validateAsset(ctx, p, asset, checker)
-		if err != nil {
-			return issues, err
-		}
-		issues = append(issues, found...)
-	}
-	return issues, nil
+func (u *UsedTableValidatorRule) Validate(ctx context.Context, p *pipeline.Pipeline) ([]*Issue, error) {
+	return CallFuncForEveryAsset(u.ValidateAsset)(ctx, p)
 }
 
-func (u UsedTableValidatorRule) ValidateAsset(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
-	return u.validateAsset(ctx, p, asset, sqlparser.NewDependencyChecker(u.parser, p))
-}
-
-func (u UsedTableValidatorRule) validateAsset(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset, checker *sqlparser.DependencyChecker) ([]*Issue, error) {
+func (u *UsedTableValidatorRule) ValidateAsset(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
 	issues := make([]*Issue, 0)
 
-	assetRenderer, err := u.renderer.CloneForAsset(ctx, p, asset)
-	if err != nil {
-		return nil, err
-	}
-
-	missingDeps, err := checker.MissingDependencies(asset, assetRenderer)
-	var invalid *sqlparser.InvalidQueryError
+	missingDeps, err := u.findMissing(ctx, p, asset)
+	var invalid *pipeline.InvalidQueryError
 	if errors.As(err, &invalid) {
 		return []*Issue{{Task: asset, Description: ansiEscape.ReplaceAllString(invalid.Error(), "")}}, nil
 	}
@@ -2950,7 +2922,7 @@ func (u UsedTableValidatorRule) validateAsset(ctx context.Context, p *pipeline.P
 	return issues, nil
 }
 
-func (u UsedTableValidatorRule) ValidateCrossPipeline(ctx context.Context, pipelines []*pipeline.Pipeline) ([]*Issue, error) {
+func (u *UsedTableValidatorRule) ValidateCrossPipeline(ctx context.Context, pipelines []*pipeline.Pipeline) ([]*Issue, error) {
 	// This rule doesn't need cross-pipeline validation
 	return []*Issue{}, nil
 }

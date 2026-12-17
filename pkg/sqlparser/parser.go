@@ -141,9 +141,7 @@ func (s *SQLParser) ColumnLineage(sql, dialect string, schema Schema) (*Lineage,
 }
 
 // InvalidQueryError distinguishes render and syntax errors from incomplete dependency analysis.
-type InvalidQueryError struct{ error }
-
-func (e *InvalidQueryError) Unwrap() error { return e.error }
+type InvalidQueryError = pipeline.InvalidQueryError
 
 func (s *SQLParser) UsedTables(sql, dialect string) ([]string, error) {
 	err := s.Start()
@@ -289,34 +287,8 @@ type QueryConfig struct {
 	Schema Schema `json:"schema"`
 }
 
-var assetTypeDialectMap = map[pipeline.AssetType]string{
-	pipeline.AssetTypeBigqueryQuery:     "bigquery",
-	pipeline.AssetTypeSnowflakeQuery:    "snowflake",
-	pipeline.AssetTypePostgresQuery:     "postgres",
-	pipeline.AssetTypeMySQLQuery:        "mysql",
-	pipeline.AssetTypeDorisQuery:        "doris",
-	pipeline.AssetTypeStarRocksQuery:    "starrocks",
-	pipeline.AssetTypeRedshiftQuery:     "redshift",
-	pipeline.AssetTypeAthenaQuery:       "athena",
-	pipeline.AssetTypeTrinoQuery:        "trino",
-	pipeline.AssetTypeDremioQuery:       "dremio",
-	pipeline.AssetTypeSailQuery:         "spark",
-	pipeline.AssetTypeSparkQuery:        "spark",
-	pipeline.AssetTypeFabricSparkQuery:  "spark",
-	pipeline.AssetTypeClickHouse:        "clickhouse",
-	pipeline.AssetTypeDatabricksQuery:   "databricks",
-	pipeline.AssetTypeMsSQLQuery:        "tsql",
-	pipeline.AssetTypeSynapseQuery:      "synapse",
-	pipeline.AssetTypeDuckDBQuery:       "duckdb",
-	pipeline.AssetTypeMotherduckQuery:   "duckdb",
-	pipeline.AssetTypeOracleQuery:       "oracle",
-	pipeline.AssetTypeFabricQuery:       "fabric",
-	pipeline.AssetTypeFabricQueryLegacy: "fabric",
-	pipeline.AssetTypeVerticaQuery:      "vertica",
-}
-
 func AssetTypeToDialect(assetType pipeline.AssetType) (string, error) {
-	dialect, ok := assetTypeDialectMap[assetType]
+	dialect, ok := pipeline.SQLAssetDialects[assetType]
 	if !ok {
 		return "", fmt.Errorf("unsupported asset type %s", assetType)
 	}
@@ -494,110 +466,20 @@ func (s *SQLParser) IsSingleSelectQuery(sql string, dialect string) (bool, error
 	return resp.IsSingleSelect, nil
 }
 
-func (s *SQLParser) GetMissingDependenciesForAsset(asset *pipeline.Asset, pipeline *pipeline.Pipeline, renderer jinja.RendererInterface) ([]string, error) {
-	return NewDependencyChecker(s, pipeline).MissingDependencies(asset, renderer)
-}
-
-// DependencyChecker shares the asset name index for one pipeline validation.
-type DependencyChecker struct {
-	parser     Parser
-	pipeline   *pipeline.Pipeline
-	assetNames map[string]bool
-}
-
-func NewDependencyChecker(p Parser, pl *pipeline.Pipeline) *DependencyChecker {
-	names := make(map[string]bool, len(pl.Assets))
-	for _, a := range pl.Assets {
-		names[strings.ToLower(a.Name)] = true
-	}
-	return &DependencyChecker{parser: p, pipeline: pl, assetNames: names}
-}
-
-func (c *DependencyChecker) MissingDependencies(asset *pipeline.Asset, renderer jinja.RendererInterface) ([]string, error) {
-	if err := c.parser.Start(); err != nil {
-		return []string{}, errors.Wrap(err, "failed to start sql parser")
-	}
-
-	dialect, err := AssetTypeToDialect(asset.Type)
-	if err != nil {
-		return []string{}, nil //nolint:nilerr
-	}
-
-	renderedQ, err := RenderAssetQuery(renderer, c.pipeline, asset)
-	if err != nil {
-		return []string{}, &InvalidQueryError{errors.Wrap(err, "failed to render the query before parsing the SQL")}
-	}
-
-	tables, err := c.parser.UsedTables(renderedQ, dialect)
-	if err != nil {
-		return []string{}, errors.Wrap(err, "failed to get used tables")
-	}
-	tables = append(tables, c.customCheckTables(asset, renderer, dialect)...)
-
-	if len(tables) == 0 && len(asset.Upstreams) == 0 {
+func (s *SQLParser) GetMissingDependenciesForAsset(asset *pipeline.Asset, pl *pipeline.Pipeline, renderer jinja.RendererInterface) ([]string, error) {
+	if !asset.CheckSQLDependencies() {
 		return []string{}, nil
 	}
-
-	usedTableNameMap := make(map[string]string, len(tables))
-	for _, table := range tables {
-		usedTableNameMap[strings.ToLower(table)] = table
+	query, err := RenderAssetQuery(renderer, pl, asset)
+	if err != nil {
+		return []string{}, &InvalidQueryError{Err: errors.Wrap(err, "failed to render the query before parsing the SQL")}
 	}
-
-	depsNameMap := make(map[string]string, len(asset.Upstreams))
-	for _, upstream := range asset.Upstreams {
-		if upstream.Type != "asset" {
-			continue
-		}
-
-		depsNameMap[strings.ToLower(upstream.Value)] = upstream.Value
-	}
-
-	missingDependencies := make([]string, 0)
-	for usedTable, actualReferenceName := range usedTableNameMap {
-		if usedTable == asset.Name || actualReferenceName == asset.Name {
-			continue
-		}
-
-		if _, ok := depsNameMap[usedTable]; ok {
-			continue
-		}
-
-		if !c.assetNames[usedTable] {
-			continue
-		}
-
-		missingDependencies = append(missingDependencies, actualReferenceName)
-	}
-
-	return missingDependencies, nil
-}
-
-func (c *DependencyChecker) customCheckTables(asset *pipeline.Asset, renderer jinja.RendererInterface, dialect string) []string {
-	var tables []string
-	for _, check := range asset.CustomChecks {
-		if strings.TrimSpace(check.Query) == "" {
-			continue
-		}
-		// Broken check queries are skipped so they cannot fail the asset's dependency lint.
-		rendered, err := renderWithPipelineMacros(renderer, c.pipeline, check.Query)
-		if err != nil {
-			continue
-		}
-		used, err := c.parser.UsedTables(rendered, dialect)
-		if err != nil {
-			continue
-		}
-		tables = append(tables, used...)
-	}
-	return tables
+	return pl.MissingSQLDependencies(asset, query)
 }
 
 // RenderAssetQuery applies the same pipeline macros to dependency and column analysis.
 func RenderAssetQuery(renderer jinja.RendererInterface, pl *pipeline.Pipeline, asset *pipeline.Asset) (string, error) {
-	return renderWithPipelineMacros(renderer, pl, asset.ExecutableFile.Content)
-}
-
-func renderWithPipelineMacros(renderer jinja.RendererInterface, pl *pipeline.Pipeline, query string) (string, error) {
+	query := asset.ExecutableFile.Content
 	if len(pl.Macros) == 0 {
 		return renderer.Render(query)
 	}

@@ -528,11 +528,8 @@ func tablesNamed(query, dialect string, name func(*sqlengine.Expr) string) ([]st
 	}
 	parsed, err := d.Parse(query, nil)
 	if err != nil {
-		// A leftover token can be dialect syntax the parser doesn't implement.
-		var pe *sqlengine.ParseError
-		var te *sqlengine.TokenError
-		if errors.As(err, &te) || (errors.As(err, &pe) && len(pe.Errors) > 0 && pe.Errors[0].Description != "Invalid expression / Unexpected token") {
-			return nil, &InvalidQueryError{err}
+		if sqlengine.IsSyntaxError(err) {
+			return nil, &InvalidQueryError{Err: err}
 		}
 		return nil, err
 	}

@@ -236,6 +236,8 @@ Additional metadata for the asset stored as key-value pairs. This can be used to
 
 ## `depends`
 
+SQL assets can omit this field to infer dependencies from the query, or use `depends: []` to opt out. [SQL asset dependencies](./sql.md#dependencies)
+
 The list of assets this asset depends on. This list determines the execution order. In other words, the asset will be executed only when all of the assets in the `depends` list have succeeded. The items of this list can be just a `String` with the name of the asset in the same pipeline or an `Object` which can contain the following attributes
 
 - `asset` : The name of the asset. Must be on the same pipeline

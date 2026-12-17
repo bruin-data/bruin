@@ -28,6 +28,20 @@ You can see the "Data Platforms" on the left sidebar to see supported types.
 The definition and the query body of a SQL asset must live in the **same `.sql` file**. You cannot split them — for example, you cannot keep the SQL in `hello_world.sql` and the YAML definition in a sibling `hello_world.asset.yml`. Bruin treats `<name>.asset.yml` files as standalone YAML assets (used for types like [ingestr](./ingestr.md), [sensor](./sensor.md), [seed](./seed.md), and [dashboard](./dashboard.md)), not as companion files to a `.sql` query. If you want a SQL asset, put the `/* @bruin ... @bruin */` header at the top of the `.sql` file containing the query.
 :::
 
+## Dependencies
+
+When a SQL asset omits `depends`, Bruin parses its query and adds upstream edges for tables that match assets in the same pipeline. For example, if a query joins `raw.orders` and `raw.customers`, Bruin schedules both assets before the query and shows them in lineage. Matching uses the full asset name and ignores case. A reference to `orders` alone will only match an asset named `orders`.
+
+If the query and the upstream asset resolve to different destination connections, Bruin skips the match. Declare cross-connection dependencies explicitly, including when two connection names point to the same warehouse.
+
+Bruin scans pre-hooks in order before the main query. If a pre-hook creates a temporary table from `raw.orders` and the query reads that table, Bruin treats `raw.orders` as the upstream source. A pipeline asset with the same name as the temporary table does not become a dependency.
+
+Tables read by the asset's [custom checks](/quality/custom) also become upstreams, since checks run after the asset. Checks that fail to render or parse are skipped.
+
+Bruin renders Jinja before detecting dependencies, so conditional SQL contributes the tables in the rendered branch. For incremental tables that Bruin can create on their first run, it also includes sources from the full-refresh branch because the destination may be missing. If rendering or parsing fails, the pipeline still loads with its configured dependencies. Use an explicit `depends` list for dynamic SQL, cross-pipeline URIs, or dependencies that apply across branches.
+
+An explicit list takes precedence for that asset, and inference will not add an upstream edge to an asset that already depends on this asset through declared execution dependencies. Set `depends: []` to disable SQL inference for it. Pipeline-level default dependencies still apply. Formatting an asset or saving other edits through the editor leaves an omitted `depends` field absent. Editing the dependency list itself in the editor writes it to `depends`. Otherwise, Bruin infers the upstreams again the next time it loads the pipeline. To write dependencies into asset files, run `bruin patch fill-asset-dependencies`.
+
 ## Examples
 
 The examples below show how to use SQL assets in your pipeline. Feel free to change them as you wish according to your needs.

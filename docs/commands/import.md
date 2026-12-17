@@ -6,7 +6,7 @@ The `import` commands allow you to automatically import existing resources as Br
 
 - `bruin import database` - Import database tables as Bruin assets
 - `bruin import bq-scheduled-queries` - Import BigQuery scheduled queries as Bruin assets
-- `bruin import snowflake-tasks` - Import Snowflake tasks as Bruin assets
+- `bruin import snowflake-tasks` - Import Snowflake tasks as SQL assets. Tasks with predecessors list both the predecessors and matching SQL sources as explicit dependencies. Tasks without predecessors use SQL dependency inference.
 - `bruin import odi` - Import Oracle Data Integrator XML exports as Bruin assets
 - `bruin import ssis` - Import SSIS packages and SQL Server Agent exports as SQL/Python assets
 - `bruin import tableau` - Import Tableau dashboards, workbooks, and data sources as Bruin assets
@@ -570,7 +570,7 @@ The command:
 - Runs `SHOW TASKS` against the Snowflake connection, scoped to one database (or one schema)
 - Writes each task's SQL body as an `sf.sql` asset
 - Turns each task's predecessors (the `AFTER` clause) into `depends` entries
-- Adds further dependencies from the SQL, the same way [`bruin patch fill-asset-dependencies`](./patch.md#fill-asset-dependencies) does
+- For tasks with predecessors, also adds the assets the SQL reads from, the same way [`bruin patch fill-asset-dependencies`](./patch.md#fill-asset-dependencies) does. Tasks without predecessors leave `depends` out, so Bruin [infers their dependencies](../assets/sql.md#dependencies) from the SQL each time it loads the pipeline
 
 There is no interactive selection. Every task the filters match is imported; narrow the set with `--schema` and `--task`.
 
@@ -619,7 +619,7 @@ Each task becomes `assets/<schema>/<task>.sql`, with schema and task names lower
 - **Type**: `sf.sql`
 - **Content**: The task's SQL body, unchanged
 - **Description**: The task comment, followed by its fully qualified name, warehouse, schedule, state, condition, predecessors and owner, for reference
-- **Dependencies**: One entry per predecessor task, plus any assets in the pipeline that the SQL reads from
+- **Dependencies**: One entry per predecessor task, plus any assets in the pipeline that the SQL reads from. Omitted for tasks without predecessors
 
 For a task created with:
 

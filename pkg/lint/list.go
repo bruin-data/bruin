@@ -1,12 +1,15 @@
 package lint
 
 import (
+	"context"
 	"slices"
 
 	"github.com/bruin-data/bruin/pkg/git"
 	"github.com/bruin-data/bruin/pkg/glossary"
 	"github.com/bruin-data/bruin/pkg/jinja"
+	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/python"
+	"github.com/bruin-data/bruin/pkg/sqldeps"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/samber/lo"
 	"github.com/spf13/afero"
@@ -413,9 +416,10 @@ func GetRules(fs afero.Fs, finder repoFinder, excludeWarnings bool, parser sqlpa
 	}
 
 	if parser != nil {
-		rules = append(rules, UsedTableValidatorRule{
-			renderer:        jinja.NewRendererWithYesterday("your-pipeline", "some-run-id"),
-			parser:          parser,
+		rules = append(rules, &UsedTableValidatorRule{
+			findMissing: func(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]string, error) {
+				return p.MissingSQLDependenciesForAsset(ctx, asset, sqldeps.Render, false)
+			},
 			excludeWarnings: excludeWarnings,
 		})
 	}
