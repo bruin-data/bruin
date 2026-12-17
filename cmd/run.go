@@ -1337,18 +1337,52 @@ func Run(isDebug *bool) *cli.Command {
 			// terminal output for it: the TUI would discard the error printed below.
 			useTUI := c.Bool("interactive") && interactiveTerminal && len(errs) == 0
 
+			if filter.PushMetaData {
+				foundPipeline.MetadataPush.Global = true
+			}
+
+			// Select the assets to run before building the masker, so it reads the
+			// connections of those assets only.
+			s := scheduler.NewScheduler(logger, foundPipeline, runID)
+			var succeededEarlier []string
+			if c.Bool("continue") {
+				if err := s.RestoreState(pipelineState); err != nil {
+					errorPrinter.Printf("Failed to restore state: %v\n", err)
+					return cli.Exit("", 1)
+				}
+				for _, asset := range pipelineState.State {
+					if asset.Status == scheduler.Succeeded.String() || asset.SucceededEarlier {
+						succeededEarlier = append(succeededEarlier, asset.Name)
+					}
+				}
+				if err := SkipDisabledAssets(context.Background(), filter, s, foundPipeline); err != nil { //nolint:contextcheck
+					errorPrinter.Printf("Failed to skip disabled assets: %v\n", err)
+					return cli.Exit("", 1)
+				}
+				if err := SkipStreamingAssets(context.Background(), filter, s, foundPipeline); err != nil { //nolint:contextcheck
+					errorPrinter.Printf("Failed to skip streaming assets: %v\n", err)
+					return cli.Exit("", 1)
+				}
+			} else {
+				// Apply the filter to mark assets based on include/exclude tags
+				if err := ApplyAllFilters(context.Background(), filter, s, foundPipeline); err != nil { //nolint:contextcheck
+					errorPrinter.Printf("Failed to filter assets: %v\n", err)
+					return cli.Exit("", 1)
+				}
+			}
+
 			// Build the masker up front so both the log-file and no-log-file paths below
 			// install it as the output sink.
 			var masker *mask.Masker
 			if c.Bool("mask-credentials") {
-				secrets, unreadable := collectRunSecrets(foundPipeline, cm, connectionManager)
+				secrets, unreadable := collectRunSecrets(foundPipeline, getPendingAssets(s), cm, connectionManager)
 				for _, unreadablePath := range unreadable {
 					warningPrinter.Printf("credential masking: cannot read %s; its contents will not be masked in logs\n", unreadablePath)
 				}
 				masker = mask.New(secrets)
 			}
 			// Connections read from a vault later in the run add their secrets as they are read.
-			vaultSecrets, readsVault := connectionManager.(interface{ MaskSecretsWith(masker *mask.Masker) })
+			vaultSecrets, readsVault := connectionManager.(lazySecretMasker)
 			if masker != nil && readsVault {
 				vaultSecrets.MaskSecretsWith(masker)
 			}
@@ -1356,6 +1390,7 @@ func Run(isDebug *bool) *cli.Command {
 			if !maskingActive {
 				masker = nil
 			}
+			s.MaskError = masker.Mask
 
 			// Pass ingestr output through verbatim (keeping \r) for live progress bars;
 			// needs a bare terminal: single worker, no TUI/log-file/masking.
@@ -1427,48 +1462,13 @@ func Run(isDebug *bool) *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			if filter.PushMetaData {
-				foundPipeline.MetadataPush.Global = true
-			}
-
-			s := scheduler.NewScheduler(logger, foundPipeline, runID)
-			s.MaskError = masker.Mask
-
-			if c.Bool("continue") {
-				if err := s.RestoreState(pipelineState); err != nil {
-					errorPrinter.Printf("Failed to restore state: %v\n", err)
-					return cli.Exit("", 1)
-				}
-				var succeeded []string
-				for _, asset := range pipelineState.State {
-					if asset.Status == scheduler.Succeeded.String() || asset.SucceededEarlier {
-						succeeded = append(succeeded, asset.Name)
-					}
-				}
-				if len(succeeded) > 0 {
-					slices.Sort(succeeded)
-					msg := fmt.Sprintf("--continue skips %d asset(s) that succeeded in an earlier run: %s\n", len(succeeded), strings.Join(succeeded, ", "))
-					warningPrinter.Print(msg)
-					// With a log file, the TUI sends regular output only to that file.
-					if realTerminal != nil && !runConfig.NoLogFile {
-						warningPrinter.Fprint(realTerminal, msg)
-					}
-				}
-				if err := SkipDisabledAssets(context.Background(), filter, s, foundPipeline); err != nil { //nolint:contextcheck
-					errorPrinter.Printf("Failed to skip disabled assets: %v\n", err)
-					return cli.Exit("", 1)
-				}
-				if err := SkipStreamingAssets(context.Background(), filter, s, foundPipeline); err != nil { //nolint:contextcheck
-					errorPrinter.Printf("Failed to skip streaming assets: %v\n", err)
-					return cli.Exit("", 1)
-				}
-			}
-
-			if !c.Bool("continue") {
-				// Apply the filter to mark assets based on include/exclude tags
-				if err := ApplyAllFilters(context.Background(), filter, s, foundPipeline); err != nil { //nolint:contextcheck
-					errorPrinter.Printf("Failed to filter assets: %v\n", err)
-					return cli.Exit("", 1)
+			if len(succeededEarlier) > 0 {
+				slices.Sort(succeededEarlier)
+				msg := fmt.Sprintf("--continue skips %d asset(s) that succeeded in an earlier run: %s\n", len(succeededEarlier), strings.Join(succeededEarlier, ", "))
+				warningPrinter.Print(msg)
+				// With a log file, the TUI sends regular output only to that file.
+				if realTerminal != nil && !runConfig.NoLogFile {
+					warningPrinter.Fprint(realTerminal, msg)
 				}
 			}
 
@@ -3008,18 +3008,28 @@ func generateLogFileName(runID, pipelineName string, assets []*pipeline.Asset) s
 	return fmt.Sprintf("%s__%s__%d_assets_%s", runID, pipelineName, len(assets), shortHash)
 }
 
+// lazySecretMasker is a connection manager that masks each vault connection's
+// secrets as it reads them, so they need not be read before the run starts.
+type lazySecretMasker interface {
+	MaskSecretsWith(masker *mask.Masker)
+}
+
 // collectRunSecrets collects inline secrets from every configured connection, plus
-// full secrets (incl. credential-file contents) for each connection the run uses, so
-// unused connections' files are never read. unreadable lists set-but-unreadable files.
-func collectRunSecrets(p *pipeline.Pipeline, cfg *config.Config, connMgr config.ConnectionDetailsGetter) (secrets, unreadable []string) {
+// full secrets (incl. credential-file contents) for each connection the given assets
+// use, so other connections' files are never read. When connMgr masks vault
+// connections itself, those are left to it: reading them here would contact the
+// vault for connections the run may never open.
+// unreadable lists set-but-unreadable files.
+func collectRunSecrets(p *pipeline.Pipeline, assets []*pipeline.Asset, cfg *config.Config, connMgr config.ConnectionDetailsGetter) (secrets, unreadable []string) {
 	if cfg != nil && cfg.SelectedEnvironment != nil {
 		secrets = append(secrets, mask.InlineSensitiveValues(cfg.SelectedEnvironment.Connections)...)
 	}
 	if p == nil || connMgr == nil {
 		return secrets, unreadable
 	}
+	_, masksVaultLazily := connMgr.(lazySecretMasker)
 	seen := map[string]bool{}
-	for _, asset := range p.Assets {
+	for _, asset := range assets {
 		names, err := p.GetAllConnectionNamesForAsset(asset)
 		if err != nil {
 			continue
@@ -3029,6 +3039,9 @@ func collectRunSecrets(p *pipeline.Pipeline, cfg *config.Config, connMgr config.
 				continue
 			}
 			seen[name] = true
+			if masksVaultLazily && cfg != nil && cfg.UsesExternalVault(name) {
+				continue
+			}
 			v, u := mask.SensitiveValues(connMgr.GetConnectionDetails(name))
 			secrets = append(secrets, v...)
 			unreadable = append(unreadable, u...)
