@@ -141,6 +141,14 @@ func (r *Renderer) SetContextValue(key string, value any) {
 	r.context.Set(key, value)
 }
 
+// CloneForWorker keeps the template inputs but gives each worker its own render lock.
+func (r *Renderer) CloneForWorker() *Renderer {
+	clone := *r
+	clone.context = exec.EmptyContext().Update(r.context)
+	clone.queryRenderLock = &sync.Mutex{}
+	return &clone
+}
+
 // WithRepositoryRoot returns a copy scoped to a trusted checkout root; without one, template file access is denied.
 func (r *Renderer) WithRepositoryRoot(root string) *Renderer {
 	clone := *r
