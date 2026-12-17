@@ -129,8 +129,7 @@ func TestMaterializer_Render(t *testing.T) {
    DELETE FROM my.asset t WHERE EXISTS (
       SELECT 1 FROM (SELECT 1 as dt) s WHERE s.dt = t.dt
    );
-   INSERT INTO my.asset
-SELECT 1 as dt
+   INSERT INTO my.asset SELECT 1 as dt
 ;
 END;`,
 		},
@@ -150,8 +149,7 @@ END;`,
    DELETE FROM my.asset target WHERE EXISTS (
       SELECT 1 FROM (SELECT 1 as batch_id) s WHERE s.batch_id = target.batch_id
    ) AND (target.dt >= DATE '2026-07-01');
-   INSERT INTO my.asset
-SELECT 1 as batch_id
+   INSERT INTO my.asset SELECT 1 as batch_id
 ;
 END;`,
 		},
@@ -279,8 +277,7 @@ END;`,
 			query: "SELECT 1",
 			want: `BEGIN
    EXECUTE IMMEDIATE 'TRUNCATE TABLE my.asset';
-   INSERT INTO my.asset
-SELECT 1
+   INSERT INTO my.asset SELECT 1
 ;
 END;`,
 		},
@@ -298,8 +295,7 @@ END;`,
 			query: "SELECT 1 as ts",
 			want: `BEGIN
    DELETE FROM my.asset WHERE ts BETWEEN '{{start_timestamp}}' AND '{{end_timestamp}}';
-   INSERT INTO my.asset
-SELECT 1 as ts
+   INSERT INTO my.asset SELECT 1 as ts
 ;
 END;`,
 		},
@@ -317,8 +313,7 @@ END;`,
 			query: "SELECT 1 as dt",
 			want: `BEGIN
    DELETE FROM my.asset WHERE dt BETWEEN '{{start_date}}' AND '{{end_date}}';
-   INSERT INTO my.asset
-SELECT 1 as dt
+   INSERT INTO my.asset SELECT 1 as dt
 ;
 END;`,
 		},

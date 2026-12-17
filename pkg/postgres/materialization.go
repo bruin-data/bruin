@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 )
@@ -62,7 +63,7 @@ func viewMaterializer(asset *pipeline.Asset, query string) (string, error) {
 }
 
 func buildAppendQuery(asset *pipeline.Asset, query string) (string, error) {
-	return fmt.Sprintf("INSERT INTO %s %s", QuoteIdentifier(asset.Name), query), nil
+	return byname.InsertIntoTable(asset, QuoteIdentifier(asset.Name), query)
 }
 
 func buildIncrementalQuery(task *pipeline.Asset, query string) (string, error) {
@@ -80,12 +81,16 @@ func buildIncrementalQuery(task *pipeline.Asset, query string) (string, error) {
 
 	tempTableName := "__bruin_tmp_" + helpers.PrefixGenerator()
 	quotedIncrementalKey := QuoteIdentifier(mat.IncrementalKey)
+	insert, err := byname.InsertIntoTable(task, QuoteIdentifier(task.Name), "SELECT * FROM "+tempTableName)
+	if err != nil {
+		return "", err
+	}
 
 	queries := []string{
 		"BEGIN TRANSACTION",
 		fmt.Sprintf("CREATE TEMP TABLE %s AS %s", tempTableName, strings.TrimSuffix(query, ";")),
 		ansisql.BuildIncrementalDelete(QuoteIdentifier(task.Name), fmt.Sprintf("%s in (SELECT DISTINCT %s FROM %s)", quotedIncrementalKey, quotedIncrementalKey, tempTableName), mat.IncrementalPredicate),
-		fmt.Sprintf("INSERT INTO %s SELECT * FROM %s", QuoteIdentifier(task.Name), tempTableName),
+		insert,
 		"DROP TABLE IF EXISTS " + tempTableName,
 		"COMMIT",
 	}
@@ -94,10 +99,14 @@ func buildIncrementalQuery(task *pipeline.Asset, query string) (string, error) {
 }
 
 func buildTruncateInsertQuery(task *pipeline.Asset, query string) (string, error) {
+	insert, err := byname.InsertIntoTable(task, QuoteIdentifier(task.Name), strings.TrimSuffix(query, ";"))
+	if err != nil {
+		return "", err
+	}
 	queries := []string{
 		"BEGIN TRANSACTION",
 		"TRUNCATE TABLE " + QuoteIdentifier(task.Name),
-		fmt.Sprintf("INSERT INTO %s %s", QuoteIdentifier(task.Name), strings.TrimSuffix(query, ";")),
+		insert,
 		"COMMIT",
 	}
 
@@ -283,6 +292,10 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 		return "", errors.New("time_granularity must be either 'date', or 'timestamp'")
 	}
 	quotedIncrementalKey := QuoteIdentifier(asset.Materialization.IncrementalKey)
+	insert, err := byname.InsertIntoTable(asset, QuoteIdentifier(asset.Name), strings.TrimSuffix(query, ";"))
+	if err != nil {
+		return "", err
+	}
 	queries := []string{
 		"BEGIN TRANSACTION",
 		fmt.Sprintf(`DELETE FROM %s WHERE %s BETWEEN '%s' AND '%s'`,
@@ -290,9 +303,7 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 			quotedIncrementalKey,
 			startVar,
 			endVar),
-		fmt.Sprintf(`INSERT INTO %s %s`,
-			QuoteIdentifier(asset.Name),
-			strings.TrimSuffix(query, ";")),
+		insert,
 		"COMMIT",
 	}
 

@@ -33,7 +33,11 @@ Defaults to the current directory (".") if not provided.
 
 For supported SQL assets, template rendering failures and SQL syntax errors fail validation even with `--fast --exclude-warnings`. Missing dependencies and syntax the parser cannot classify remain warnings. Use `bruin render` to inspect the rendered SQL before fixing it.
 
+SQL syntax diagnostics show the asset file range followed by the rendered range, for example `orders.sql:9:16-9:21 (rendered 8:16-8:21)`. Lines and columns start at 1 and the end is exclusive. Generated SQL points to the Jinja expression that produced it. If the source is unavailable, only the rendered location is shown.
+
 For CI that checks the exit code, use plain output. With `--output json`, validation reports critical issues as `"severity": "critical"` and exits 0 if it successfully produced the report. Check the JSON for critical issues before continuing.
+
+Local SQL validation reports up to three parser errors per asset, including errors in later statements. A later syntax error can fail validation even when the first statement only uses unrecognized syntax. Query execution still stops at the first parse error.
 
 ### Variable Schema Warnings
 

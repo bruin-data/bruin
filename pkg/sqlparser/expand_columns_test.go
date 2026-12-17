@@ -94,6 +94,13 @@ func TestExpandColumnNames(t *testing.T) {
 			wantErr: "could not be expanded",
 		},
 		{
+			name:    "bigquery: star over a struct built from table columns",
+			query:   "WITH x AS (SELECT order_id, ARRAY_AGG(STRUCT(country AS c, amount AS a) ORDER BY amount DESC)[OFFSET(0)] AS s FROM raw.orders GROUP BY order_id) SELECT order_id, s.* FROM x",
+			dialect: "bigquery",
+			tables:  tables,
+			want:    []string{"order_id", "c", "a"},
+		},
+		{
 			name:    "not a query",
 			query:   "DELETE FROM raw.orders",
 			dialect: "duckdb",

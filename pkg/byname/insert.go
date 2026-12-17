@@ -11,55 +11,114 @@ import (
 
 // InsertInto is "INSERT INTO <asset> <source>", or by column name when the asset carries its query's names (step 5).
 func InsertInto(a *pipeline.Asset, source string) (string, error) {
-	return InsertIntoWithSettings(a, "", source)
+	return buildInsert(a, a.Name, "", source)
+}
+
+// InsertIntoTable is InsertInto with the table written as the platform writes it (Postgres quotes each part).
+func InsertIntoTable(a *pipeline.Asset, table, source string) (string, error) {
+	return buildInsert(a, table, "", source)
 }
 
 // InsertIntoWithSettings is InsertInto with a ClickHouse SETTINGS clause, which goes after the column list.
 func InsertIntoWithSettings(a *pipeline.Asset, settings, source string) (string, error) {
-	target := a.Name
-	list, selected, ok, err := ByName(a, source)
+	if settings != "" {
+		settings = "SETTINGS " + settings
+	}
+	return buildInsert(a, a.Name, settings, source)
+}
+
+// InsertIntoWithClause is InsertInto with a clause that goes after the column list, such as Databricks' REPLACE WHERE.
+func InsertIntoWithClause(a *pipeline.Asset, clause, source string) (string, error) {
+	return buildInsert(a, a.Name, clause, source)
+}
+
+func buildInsert(a *pipeline.Asset, target, clause, source string) (string, error) {
+	list, selected, wrapped, ok, err := byName(a, source)
 	if err != nil {
 		return "", err
 	}
 	if !ok {
-		if settings != "" {
-			target += " SETTINGS " + settings
+		if clause != "" {
+			target += " " + clause
 		}
 		return fmt.Sprintf("INSERT INTO %s %s", target, source), nil
 	}
 	target += " " + list
-	if settings != "" {
-		target += " SETTINGS " + settings
+	if clause != "" {
+		target += " " + clause
+	}
+	if !wrapped {
+		return fmt.Sprintf("INSERT INTO %s\n%s", target, selected), nil
 	}
 	return fmt.Sprintf("INSERT INTO %s %s", target, selected), nil
 }
 
-// ByName returns the insert's column list "(a, b)" and "SELECT a, b FROM (<source>) AS q", for builders that
-// write their own INSERT; ok is false when the asset inserts by position.
+// ByName returns the insert's column list "(a, b)" and its source by name, for builders that write their own INSERT;
+// ok is false when the asset inserts by position.
 func ByName(a *pipeline.Asset, source string) (list, selected string, ok bool, err error) {
+	list, selected, _, ok, err = byName(a, source)
+	return list, selected, ok, err
+}
+
+func byName(a *pipeline.Asset, source string) (list, selected string, wrapped, ok bool, err error) {
 	cols := a.InsertColumns()
 	if len(cols) == 0 || !a.SchemaEvolution.IsEnabled() || !types[a.Type] {
-		return "", "", false, nil
+		return "", "", false, false, nil
 	}
 	dialect, err := sqlparser.AssetTypeToDialect(a.Type)
 	if err != nil {
-		return "", "", false, err
+		return "", "", false, false, err
 	}
 	quoted := make([]string, len(cols))
 	quote := true
 	for i, c := range cols {
 		// one identifier each, never split on dots: "event.name" stays one column
 		if quoted[i], err = sqlengine.ToIdentifier(c, &quote).SQL(dialect, nil); err != nil {
-			return "", "", false, fmt.Errorf("quoting the column %q: %w", c, err)
+			return "", "", false, false, fmt.Errorf("quoting the column %q: %w", c, err)
 		}
 	}
 	joined := strings.Join(quoted, ", ")
 	body, err := withoutTerminator(source, dialect)
 	if err != nil {
-		return "", "", false, err
+		return "", "", false, false, err
+	}
+	// Known gap: a query with both a sequence and a * stays wrapped, so Oracle rejects it (ORA-02287).
+	if unwrapped[a.Type] && namesInOrder(body, dialect, cols) {
+		return "(" + joined + ")", body, false, true, nil
 	}
 	// The ")" goes on its own line so a trailing "--" comment in the query can't hide it.
-	return "(" + joined + ")", fmt.Sprintf("SELECT %s FROM (\n%s\n) AS q", joined, body), true, nil
+	return "(" + joined + ")", fmt.Sprintf("SELECT %s FROM (\n%s\n%s", joined, body, wrapEnd(a)), true, true, nil
+}
+
+// wrapEnd closes the by-name subquery; Oracle rejects AS before a table alias.
+func wrapEnd(a *pipeline.Asset) string {
+	if a.Type == pipeline.AssetTypeOracleQuery {
+		return ") q"
+	}
+	return ") AS q"
+}
+
+// unwrapped are the platforms whose subqueries reject valid queries (Oracle: a sequence's NEXTVAL; Postgres: a
+// string literal typed as text instead of the column's type), so a query whose own SELECT list gives the names in
+// order is inserted as it is, after the column list.
+var unwrapped = map[pipeline.AssetType]bool{
+	pipeline.AssetTypeOracleQuery:   true,
+	pipeline.AssetTypePostgresQuery: true,
+	pipeline.AssetTypeRedshiftQuery: true,
+}
+
+// namesInOrder reports whether the query names its columns itself (no *), exactly cols in that order.
+func namesInOrder(query, dialect string, cols []string) bool {
+	names, err := QueryColumns(query, dialect)
+	if err != nil || len(names) != len(cols) {
+		return false
+	}
+	for i := range names {
+		if names[i] != cols[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // withoutTerminator cuts the query at its trailing ";" tokens, so a comment after them goes too and it fits in
