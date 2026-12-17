@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/bruin-data/bruin/pkg/path"
 	"github.com/pkg/errors"
@@ -133,11 +135,7 @@ func commentedYamlToTask(file afero.File, filePath string) (*Asset, error) {
 		contentBuilder.WriteByte('\n')
 	}
 
-	task.ExecutableFile = ExecutableFile{
-		Name:    filepath.Base(filePath),
-		Path:    absFilePath,
-		Content: strings.TrimSpace(contentBuilder.String()),
-	}
+	task.ExecutableFile = trimmedFile(absFilePath, contentBuilder.String(), commentRowEnd, nil)
 
 	return task, nil
 }
@@ -188,6 +186,7 @@ OUTER:
 func singleLineCommentsToTask(scanner *bufio.Scanner, commentMarker, filePath string) (*Asset, error) {
 	var allRows []string
 	var commentRows []string
+	var removed []int
 	for scanner.Scan() {
 		rowText := scanner.Text()
 
@@ -196,6 +195,7 @@ func singleLineCommentsToTask(scanner *bufio.Scanner, commentMarker, filePath st
 			continue
 		}
 
+		removed = append(removed, len(allRows)+len(removed)+1)
 		commentValue := strings.TrimSpace(strings.TrimPrefix(rowText, commentMarker))
 		if strings.HasPrefix(commentValue, configMarkerForInlineComments) {
 			commentRows = append(commentRows, strings.TrimPrefix(commentValue, configMarkerForInlineComments))
@@ -220,13 +220,41 @@ func singleLineCommentsToTask(scanner *bufio.Scanner, commentMarker, filePath st
 		return nil, &ParseError{"failed to parse comment formatted task in file " + filePath}
 	}
 
-	task.ExecutableFile = ExecutableFile{
-		Name:    filepath.Base(filePath),
-		Path:    absFilePath,
-		Content: strings.TrimSpace(strings.Join(allRows, "\n")),
-	}
+	task.ExecutableFile = trimmedFile(absFilePath, strings.Join(allRows, "\n"), 0, removed)
 
 	return task, nil
+}
+
+type contentOrigin struct {
+	lines, indent int
+	removed       []int
+}
+
+func trimmedFile(path, raw string, header int, removed []int) ExecutableFile {
+	f := ExecutableFile{Name: filepath.Base(path), Path: path, Content: strings.TrimSpace(raw)}
+	if filepath.Ext(path) == ".sql" {
+		prefix := raw[:len(raw)-len(strings.TrimLeftFunc(raw, unicode.IsSpace))]
+		f.origin = &contentOrigin{header + strings.Count(prefix, "\n"), utf8.RuneCountInString(prefix[strings.LastIndexByte(prefix, '\n')+1:]), removed}
+	}
+	return f
+}
+
+// FilePosition restores the header, inline comments and indentation removed from Content.
+func (f ExecutableFile) FilePosition(line, col int) (int, int) {
+	if f.origin == nil {
+		return line, col
+	}
+	if line == 1 {
+		col += f.origin.indent
+	}
+	line += f.origin.lines
+	for _, skipped := range f.origin.removed {
+		if skipped > line {
+			break
+		}
+		line++
+	}
+	return line, col
 }
 
 func commentRowsToTask(commentRows []string) (*Asset, error) {

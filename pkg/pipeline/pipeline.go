@@ -362,6 +362,7 @@ type ExecutableFile struct {
 	Name    string `json:"name"`
 	Path    string `json:"path"`
 	Content string `json:"content"`
+	origin  *contentOrigin
 }
 
 type TaskDefinitionFile struct {

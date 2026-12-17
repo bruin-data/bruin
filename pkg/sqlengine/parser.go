@@ -447,6 +447,7 @@ func (p *Parser) raiseError(message string, tok *Token) {
 	msg := fmt.Sprintf("%s. Line %d, Col: %d.\n  %s", message, tok.Line, tok.Col, formatted)
 	err := &ParseError{Msg: msg, Errors: []ParseErrorDetail{{
 		Description:  message,
+		Start:        int(tok.Start),
 		Line:         int(tok.Line),
 		Col:          int(tok.Col),
 		StartContext: startCtx,
