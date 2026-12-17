@@ -35,6 +35,12 @@ func (r recordingConnGetter) GetConnectionDetails(name string) any {
 	return r.fakeConnGetter.GetConnectionDetails(name)
 }
 
+// lazyMaskingConnGetter stands in for the external-vault manager, which masks each
+// vault connection as it reads it.
+type lazyMaskingConnGetter struct{ recordingConnGetter }
+
+func (lazyMaskingConnGetter) MaskSecretsWith(*mask.Masker) {}
+
 // TestCollectRunSecrets_ReadsOnlySelectedAssetsConnections proves connections are
 // read only for the assets the run selected, not for every asset in the pipeline.
 func TestCollectRunSecrets_ReadsOnlySelectedAssetsConnections(t *testing.T) {
@@ -60,10 +66,8 @@ func TestCollectRunSecrets_ReadsOnlySelectedAssetsConnections(t *testing.T) {
 	}
 }
 
-// TestCollectRunSecrets_SkipsVaultConnections proves a vault-backed connection is
-// not read up front: the vault connection manager masks it when the run opens it.
-func TestCollectRunSecrets_SkipsVaultConnections(t *testing.T) {
-	t.Parallel()
+// vaultLinkedConfig has one connection linked to an external vault and one local one.
+func vaultLinkedConfig() (*config.Config, *pipeline.Pipeline) {
 	cfg := &config.Config{
 		SelectedEnvironment: &config.Environment{
 			Connections: &config.Connections{
@@ -78,12 +82,20 @@ func TestCollectRunSecrets_SkipsVaultConnections(t *testing.T) {
 		{Name: "a", Type: pipeline.AssetTypePostgresQuery, Connection: "vault-pg"},
 		{Name: "b", Type: pipeline.AssetTypePostgresQuery, Connection: "local-pg"},
 	}}
-	connMgr := recordingConnGetter{
+	return cfg, p
+}
+
+// TestCollectRunSecrets_SkipsVaultConnections proves a vault-backed connection is
+// not read up front when the manager masks it itself as the run opens it.
+func TestCollectRunSecrets_SkipsVaultConnections(t *testing.T) {
+	t.Parallel()
+	cfg, p := vaultLinkedConfig()
+	connMgr := lazyMaskingConnGetter{recordingConnGetter{
 		fakeConnGetter: fakeConnGetter{conns: map[string]any{
 			"local-pg": &config.PostgresConnection{ConnectionMetadata: config.ConnectionMetadata{Name: "local-pg"}, Password: "LOCAL_PASSWORD"},
 		}},
 		read: map[string]bool{},
-	}
+	}}
 
 	collectRunSecrets(p, p.Assets, cfg, connMgr)
 
@@ -92,6 +104,26 @@ func TestCollectRunSecrets_SkipsVaultConnections(t *testing.T) {
 	}
 	if !connMgr.read["local-pg"] {
 		t.Errorf("local connection was not read")
+	}
+}
+
+// TestCollectRunSecrets_ReadsVaultLinkedConnectionsFromOtherBackends proves a
+// connection linked to a vault in .bruin.yml is still read when another secrets
+// backend (e.g. --secrets-backend aws) serves it: that manager masks nothing itself.
+func TestCollectRunSecrets_ReadsVaultLinkedConnectionsFromOtherBackends(t *testing.T) {
+	t.Parallel()
+	cfg, p := vaultLinkedConfig()
+	connMgr := recordingConnGetter{
+		fakeConnGetter: fakeConnGetter{conns: map[string]any{
+			"vault-pg": &config.PostgresConnection{ConnectionMetadata: config.ConnectionMetadata{Name: "vault-pg"}, Password: "BACKEND_PASSWORD"},
+		}},
+		read: map[string]bool{},
+	}
+
+	secrets, _ := collectRunSecrets(p, p.Assets, cfg, connMgr)
+
+	if !slices.Contains(secrets, "BACKEND_PASSWORD") {
+		t.Errorf("secret from the backend's connection not collected; got %v", secrets)
 	}
 }
 

@@ -1382,7 +1382,7 @@ func Run(isDebug *bool) *cli.Command {
 				masker = mask.New(secrets)
 			}
 			// Connections read from a vault later in the run add their secrets as they are read.
-			vaultSecrets, readsVault := connectionManager.(interface{ MaskSecretsWith(masker *mask.Masker) })
+			vaultSecrets, readsVault := connectionManager.(lazySecretMasker)
 			if masker != nil && readsVault {
 				vaultSecrets.MaskSecretsWith(masker)
 			}
@@ -3008,11 +3008,17 @@ func generateLogFileName(runID, pipelineName string, assets []*pipeline.Asset) s
 	return fmt.Sprintf("%s__%s__%d_assets_%s", runID, pipelineName, len(assets), shortHash)
 }
 
+// lazySecretMasker is a connection manager that masks each vault connection's
+// secrets as it reads them, so they need not be read before the run starts.
+type lazySecretMasker interface {
+	MaskSecretsWith(masker *mask.Masker)
+}
+
 // collectRunSecrets collects inline secrets from every configured connection, plus
 // full secrets (incl. credential-file contents) for each connection the given assets
-// use, so other connections' files are never read. Vault-backed connections are left
-// to the vault connection manager, which masks each one as it reads it; reading them
-// here would contact the vault for connections the run may never open.
+// use, so other connections' files are never read. When connMgr masks vault
+// connections itself, those are left to it: reading them here would contact the
+// vault for connections the run may never open.
 // unreadable lists set-but-unreadable files.
 func collectRunSecrets(p *pipeline.Pipeline, assets []*pipeline.Asset, cfg *config.Config, connMgr config.ConnectionDetailsGetter) (secrets, unreadable []string) {
 	if cfg != nil && cfg.SelectedEnvironment != nil {
@@ -3021,6 +3027,7 @@ func collectRunSecrets(p *pipeline.Pipeline, assets []*pipeline.Asset, cfg *conf
 	if p == nil || connMgr == nil {
 		return secrets, unreadable
 	}
+	_, masksVaultLazily := connMgr.(lazySecretMasker)
 	seen := map[string]bool{}
 	for _, asset := range assets {
 		names, err := p.GetAllConnectionNamesForAsset(asset)
@@ -3032,7 +3039,7 @@ func collectRunSecrets(p *pipeline.Pipeline, assets []*pipeline.Asset, cfg *conf
 				continue
 			}
 			seen[name] = true
-			if cfg != nil && cfg.UsesExternalVault(name) {
+			if masksVaultLazily && cfg != nil && cfg.UsesExternalVault(name) {
 				continue
 			}
 			v, u := mask.SensitiveValues(connMgr.GetConnectionDetails(name))
