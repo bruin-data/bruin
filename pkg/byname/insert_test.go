@@ -23,7 +23,7 @@ func TestInsertInto(t *testing.T) {
 	assert.Equal(t, "INSERT INTO ds.cities SELECT 1;", insertInto(t, asset(duck, false), "SELECT 1;"))
 	assert.Equal(t, "INSERT INTO ds.cities SELECT 1;", insertInto(t, asset(duck, true), "SELECT 1;"), "no names: positional")
 	assert.Equal(t, "INSERT INTO ds.cities SELECT 1;", insertInto(t, asset(duck, false).WithInsertColumns([]string{"a"}), "SELECT 1;"), "names without schema evolution")
-	assert.Equal(t, "INSERT INTO ds.cities SELECT 1;", insertInto(t, asset(pipeline.AssetTypePostgresQuery, true).WithInsertColumns([]string{"a"}), "SELECT 1;"), "a platform not switching yet inserts by position")
+	assert.Equal(t, "INSERT INTO ds.cities SELECT 1;", insertInto(t, asset(pipeline.AssetTypeMotherduckQuery, true).WithInsertColumns([]string{"a"}), "SELECT 1;"), "a platform not switching yet inserts by position")
 	assert.Equal(t,
 		"INSERT INTO ds.cities (\"id\", \"city\") SELECT \"id\", \"city\" FROM (\nSELECT * FROM t\n) AS q",
 		insertInto(t, asset(duck, true).WithInsertColumns([]string{"id", "city"}), " SELECT * FROM t; "))

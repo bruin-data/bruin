@@ -25,6 +25,8 @@ var types = map[pipeline.AssetType]bool{
 	pipeline.AssetTypeBigqueryQuery:  true,
 	pipeline.AssetTypeSnowflakeQuery: true,
 	pipeline.AssetTypeClickHouse:     true,
+	pipeline.AssetTypePostgresQuery:  true,
+	pipeline.AssetTypeRedshiftQuery:  true,
 }
 
 // Switches reports whether assets of this type insert by column name when the flag is on.

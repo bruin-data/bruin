@@ -11,12 +11,20 @@ import (
 
 // InsertInto is "INSERT INTO <asset> <source>", or by column name when the asset carries its query's names (step 5).
 func InsertInto(a *pipeline.Asset, source string) (string, error) {
-	return InsertIntoWithSettings(a, "", source)
+	return buildInsert(a, a.Name, "", source)
+}
+
+// InsertIntoTable is InsertInto with the table written as the platform writes it (Postgres quotes each part).
+func InsertIntoTable(a *pipeline.Asset, table, source string) (string, error) {
+	return buildInsert(a, table, "", source)
 }
 
 // InsertIntoWithSettings is InsertInto with a ClickHouse SETTINGS clause, which goes after the column list.
 func InsertIntoWithSettings(a *pipeline.Asset, settings, source string) (string, error) {
-	target := a.Name
+	return buildInsert(a, a.Name, settings, source)
+}
+
+func buildInsert(a *pipeline.Asset, target, settings, source string) (string, error) {
 	cols := a.InsertColumns()
 	if len(cols) == 0 || !a.SchemaEvolution.IsEnabled() || !types[a.Type] {
 		if settings != "" {
