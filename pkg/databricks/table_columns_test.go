@@ -21,6 +21,7 @@ func TestDB_TableColumnNames(t *testing.T) {
 	tests := []struct {
 		name    string
 		table   string
+		schema  string
 		setup   func(mock sqlmock.Sqlmock)
 		want    []string
 		wantErr string
@@ -74,12 +75,24 @@ func TestDB_TableColumnNames(t *testing.T) {
 			},
 			wantErr: "exists but its columns could not be read",
 		},
-		{name: "a one-part name: main's RelationExists error, nothing read", table: "orders", wantErr: "orders"},
+		{name: "a one-part name without a connection schema: main's RelationExists error, nothing read", table: "orders", wantErr: "orders"},
+		{
+			name:   "a one-part name is read in the connection's schema",
+			table:  "orders",
+			schema: "sales",
+			setup: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery("SHOW TABLES IN `sales` LIKE 'orders'").
+					WillReturnRows(sqlmock.NewRows(showTablesColumns).AddRow("sales", "orders", false))
+				mock.ExpectQuery("DESCRIBE TABLE `sales`.orders").WillReturnRows(describeRows("id"))
+			},
+			want: []string{"id"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			db, mock := newMockDB(t, sqlmock.QueryMatcherEqual)
+			db.config.Schema = tt.schema
 			if tt.setup != nil {
 				tt.setup(mock)
 			}

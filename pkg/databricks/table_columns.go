@@ -9,6 +9,9 @@ import (
 // TableColumnNames reads a table's column names in table order for the by-name insert. A table is missing (first
 // run) only when RelationExists says so; GetColumns runs DESCRIBE TABLE on the name as the INSERT writes it.
 func (db *DB) TableColumnNames(ctx context.Context, tableName string) ([]string, error) {
+	if !strings.Contains(tableName, ".") && db.config.Schema != "" {
+		tableName = quoteIdentifier(db.config.Schema) + "." + tableName // a source in the connection's schema
+	}
 	exists, err := db.RelationExists(ctx, tableName)
 	if err != nil {
 		return nil, err
