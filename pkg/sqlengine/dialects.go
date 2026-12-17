@@ -66,6 +66,8 @@ func init() {
 func dialectSettings_vertica() *DialectSettings {
 	s := dialectSettings_postgres()
 	s.TYPED_DIVISION = false
+	// identifiers are case-insensitive, quoted ones too, and keep the case they were created with
+	s.NORMALIZATION_STRATEGY = "CASE_INSENSITIVE"
 	return s
 }
 
