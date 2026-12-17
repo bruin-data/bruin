@@ -1763,6 +1763,12 @@ func (c *APIClient) SemanticModel(ctx context.Context, name string, input map[st
 	return c.operationJSON(ctx, http.MethodGet, "/semantic-models/"+url.PathEscape(name), input)
 }
 
+// PruneSemanticModels lists the models removed from the repo and what still uses them;
+// with confirm it deletes the ones nothing uses.
+func (c *APIClient) PruneSemanticModels(ctx context.Context, input map[string]any) (json.RawMessage, error) {
+	return c.operationJSON(ctx, http.MethodPost, "/semantic-models/prune", input)
+}
+
 func (c *APIClient) SemanticQuery(ctx context.Context, id string, input map[string]any) (json.RawMessage, error) {
 	return c.operationJSON(ctx, http.MethodPost, "/connection-sets/"+url.PathEscape(id)+"/query", input)
 }
