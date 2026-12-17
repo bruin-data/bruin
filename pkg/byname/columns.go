@@ -284,8 +284,11 @@ func foldsCase(d *sqlengine.Dialect) bool {
 
 // exactNames: names where case matters, folded (Snowflake, Postgres) or case-sensitive (ClickHouse).
 func exactNames(d *sqlengine.Dialect) bool {
-	return foldsCase(d) || (d != nil && nameCase(d) == sqlengine.NormCaseSensitive)
+	return foldsCase(d) || (d != nil && nameCase(d) == sqlengine.NormCaseSensitive && !caseInsensitiveColumns[d.Name])
 }
+
+// caseInsensitiveColumns: dialects whose table names are case-sensitive but column names are not.
+var caseInsensitiveColumns = map[string]bool{"starrocks": true, "doris": true}
 
 func exactNamesFor(dialect string) bool {
 	d, err := sqlengine.GetDialect(dialect)
