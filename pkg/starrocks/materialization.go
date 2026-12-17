@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 )
 
@@ -403,12 +404,21 @@ func withTableGrants(asset *pipeline.Asset, stmt string) (string, error) {
 }
 
 func buildAppendQuery(asset *pipeline.Asset, query string) (string, error) {
-	return withTableGrants(asset, fmt.Sprintf(
-		"INSERT INTO %s%s %s;",
-		quoteIdentifier(asset.Name),
-		typedTableInsertColumns(asset),
-		strings.TrimSuffix(strings.TrimSpace(query), ";"),
-	))
+	columns, source, err := insertParts(asset, query)
+	if err != nil {
+		return "", err
+	}
+	return withTableGrants(asset, fmt.Sprintf("INSERT INTO %s%s %s;", quoteIdentifier(asset.Name), columns, source))
+}
+
+// insertParts returns the column list, with a leading space, and the source of an insert into the asset's table:
+// by column name when the run found the query's names, otherwise the typed-table list and the query as before.
+func insertParts(asset *pipeline.Asset, query string) (string, string, error) {
+	list, selected, ok, err := byname.ByName(asset, query)
+	if err != nil || ok {
+		return " " + list, selected, err
+	}
+	return typedTableInsertColumns(asset), strings.TrimSuffix(strings.TrimSpace(query), ";"), nil
 }
 
 func buildIncrementalQuery(asset *pipeline.Asset, query string) (string, error) {
@@ -444,6 +454,37 @@ func buildIncrementalQuery(asset *pipeline.Asset, query string) (string, error) 
 		targetColumns = strings.Join(qualified, ", ")
 	}
 
+	list, selected, byName, err := byname.ByName(asset, "SELECT * FROM "+quoteIdentifier(newRowsTable))
+	if err != nil {
+		return "", err
+	}
+	// By name, the kept rows copy the target as is (the replacement is LIKE it) and the new rows go in by name.
+	insertRows := fmt.Sprintf(
+		`INSERT INTO %s%s
+SELECT %s
+FROM %s AS %s
+LEFT ANTI JOIN %s AS %s
+  ON %s.%s <=> %s.%s
+UNION ALL
+SELECT * FROM %s`,
+		quoteIdentifier(replacementTable), insertColumns, targetColumns, quoteIdentifier(asset.Name), targetAlias,
+		quoteIdentifier(newRowsTable), newRowsAlias, targetAlias, incrementalKey, newRowsAlias, incrementalKey,
+		quoteIdentifier(newRowsTable),
+	)
+	if byName {
+		insertRows = fmt.Sprintf(
+			`INSERT INTO %s
+SELECT %s.*
+FROM %s AS %s
+LEFT ANTI JOIN %s AS %s
+  ON %s.%s <=> %s.%s;
+INSERT INTO %s %s %s`,
+			quoteIdentifier(replacementTable), targetAlias, quoteIdentifier(asset.Name), targetAlias,
+			quoteIdentifier(newRowsTable), newRowsAlias, targetAlias, incrementalKey, newRowsAlias, incrementalKey,
+			quoteIdentifier(replacementTable), list, selected,
+		)
+	}
+
 	queries := []string{
 		"DROP TABLE IF EXISTS " + quoteIdentifier(newRowsTable),
 		fmt.Sprintf(`CREATE TABLE %s
@@ -456,27 +497,7 @@ AS
 		createTableLikeQuery(replacementTable, asset.Name),
 		// StarRocks rejects a correlated NOT EXISTS whose predicate is not a plain
 		// equality, so the rows to keep come from a null-safe anti join.
-		fmt.Sprintf(
-			`INSERT INTO %s%s
-SELECT %s
-FROM %s AS %s
-LEFT ANTI JOIN %s AS %s
-  ON %s.%s <=> %s.%s
-UNION ALL
-SELECT * FROM %s`,
-			quoteIdentifier(replacementTable),
-			insertColumns,
-			targetColumns,
-			quoteIdentifier(asset.Name),
-			targetAlias,
-			quoteIdentifier(newRowsTable),
-			newRowsAlias,
-			targetAlias,
-			incrementalKey,
-			newRowsAlias,
-			incrementalKey,
-			quoteIdentifier(newRowsTable),
-		),
+		insertRows,
 		replaceTableQuery(asset.Name, replacementTable),
 		"DROP TABLE IF EXISTS " + quoteIdentifier(newRowsTable),
 	}
@@ -495,12 +516,11 @@ SELECT * FROM %s`,
 // The operator sets it on a dedicated connection for the INSERT OVERWRITE alone;
 // see insertOverwriteSessionVariables.
 func buildTruncateInsertQuery(asset *pipeline.Asset, query string) (string, error) {
-	return withTableGrants(asset, fmt.Sprintf(
-		"INSERT OVERWRITE %s%s %s;",
-		quoteIdentifier(asset.Name),
-		typedTableInsertColumns(asset),
-		strings.TrimSuffix(strings.TrimSpace(query), ";"),
-	))
+	columns, source, err := insertParts(asset, query)
+	if err != nil {
+		return "", err
+	}
+	return withTableGrants(asset, fmt.Sprintf("INSERT OVERWRITE %s%s %s;", quoteIdentifier(asset.Name), columns, source))
 }
 
 // insertOverwriteSessionVariables returns the session variables a statement of
@@ -623,6 +643,10 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 		endVar = "{{end_date}}"
 	}
 
+	columns, source, err := insertParts(asset, query)
+	if err != nil {
+		return "", err
+	}
 	// StarRocks rejects BETWEEN in a DELETE on duplicate key tables, but accepts
 	// the same range as two comparisons.
 	incrementalKey := quoteColumnName(asset.Materialization.IncrementalKey)
@@ -635,12 +659,7 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 			incrementalKey,
 			endVar,
 		),
-		fmt.Sprintf(
-			"INSERT INTO %s%s %s",
-			quoteIdentifier(asset.Name),
-			typedTableInsertColumns(asset),
-			strings.TrimSuffix(strings.TrimSpace(query), ";"),
-		),
+		fmt.Sprintf("INSERT INTO %s%s %s", quoteIdentifier(asset.Name), columns, source),
 	}
 
 	return withTableGrants(asset, strings.Join(queries, ";\n")+";")

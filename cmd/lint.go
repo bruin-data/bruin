@@ -546,6 +546,27 @@ func queryValidatorRules(logger logger.Logger, cfg *config.Config, connectionMan
 		})
 	}
 
+	for _, platform := range []struct {
+		id    string
+		typ   pipeline.AssetType
+		found bool
+	}{
+		{"starrocks-validator", pipeline.AssetTypeStarRocksQuery, len(cfg.SelectedEnvironment.Connections.StarRocks) > 0},
+		{"doris-validator", pipeline.AssetTypeDorisQuery, len(cfg.SelectedEnvironment.Connections.Doris) > 0},
+	} {
+		if platform.found {
+			rules = append(rules, &lint.QueryValidatorRule{
+				Identifier:  platform.id,
+				TaskType:    platform.typ,
+				Connections: connectionManager,
+				Extractor:   &query.WholeFileExtractor{Fs: fs, Renderer: renderer},
+				ByNameOnly:  true,
+				WorkerCount: 32,
+				Logger:      logger,
+			})
+		}
+	}
+
 	if len(cfg.SelectedEnvironment.Connections.RedShift) > 0 {
 		rules = append(rules, &lint.QueryValidatorRule{
 			Identifier:  "redshift-validator",

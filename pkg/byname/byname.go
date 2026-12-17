@@ -15,7 +15,9 @@ func AppliesTo(asset *pipeline.Asset) bool {
 	}
 	m := asset.Materialization
 	merge := m.Strategy == pipeline.MaterializationStrategyMerge
-	return m.LoadsExistingTable() && !m.IsSCD2() && (!merge || asset.Type == pipeline.AssetTypeClickHouse)
+	// Doris truncate+insert swaps in a table built from the query, so it inserts nothing into the existing one
+	swaps := asset.Type == pipeline.AssetTypeDorisQuery && m.Strategy == pipeline.MaterializationStrategyTruncateInsert
+	return m.LoadsExistingTable() && !m.IsSCD2() && !swaps && (!merge || asset.Type == pipeline.AssetTypeClickHouse)
 }
 
 // types are the asset types that switch: the run prefetches their destinations and their builders insert
@@ -25,6 +27,8 @@ var types = map[pipeline.AssetType]bool{
 	pipeline.AssetTypeBigqueryQuery:  true,
 	pipeline.AssetTypeSnowflakeQuery: true,
 	pipeline.AssetTypeClickHouse:     true,
+	pipeline.AssetTypeStarRocksQuery: true,
+	pipeline.AssetTypeDorisQuery:     true,
 }
 
 // Switches reports whether assets of this type insert by column name when the flag is on.

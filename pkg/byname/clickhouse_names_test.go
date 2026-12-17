@@ -24,6 +24,10 @@ func TestNamesClickHouse(t *testing.T) {
 	assert.False(t, exactNamesFor("duckdb"))
 	assert.False(t, exactNamesFor("bigquery"))
 	assert.True(t, exactNamesFor("snowflake"))
+	// StarRocks and Doris: table names case-sensitive, column names not
+	assert.False(t, exactNamesFor("starrocks"))
+	assert.False(t, exactNamesFor("doris"))
+	assert.Nil(t, Compare([]string{"City", "id"}, []string{"city", "id"}, exactNamesFor("starrocks")))
 }
 
 func TestInsertIntoWithSettings(t *testing.T) {

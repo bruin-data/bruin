@@ -17,36 +17,49 @@ func InsertInto(a *pipeline.Asset, source string) (string, error) {
 // InsertIntoWithSettings is InsertInto with a ClickHouse SETTINGS clause, which goes after the column list.
 func InsertIntoWithSettings(a *pipeline.Asset, settings, source string) (string, error) {
 	target := a.Name
-	cols := a.InsertColumns()
-	if len(cols) == 0 || !a.SchemaEvolution.IsEnabled() || !types[a.Type] {
+	list, selected, ok, err := ByName(a, source)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
 		if settings != "" {
 			target += " SETTINGS " + settings
 		}
 		return fmt.Sprintf("INSERT INTO %s %s", target, source), nil
 	}
+	target += " " + list
+	if settings != "" {
+		target += " SETTINGS " + settings
+	}
+	return fmt.Sprintf("INSERT INTO %s %s", target, selected), nil
+}
+
+// ByName returns the insert's column list "(a, b)" and "SELECT a, b FROM (<source>) AS q", for builders that
+// write their own INSERT; ok is false when the asset inserts by position.
+func ByName(a *pipeline.Asset, source string) (list, selected string, ok bool, err error) {
+	cols := a.InsertColumns()
+	if len(cols) == 0 || !a.SchemaEvolution.IsEnabled() || !types[a.Type] {
+		return "", "", false, nil
+	}
 	dialect, err := sqlparser.AssetTypeToDialect(a.Type)
 	if err != nil {
-		return "", err
+		return "", "", false, err
 	}
 	quoted := make([]string, len(cols))
 	quote := true
 	for i, c := range cols {
 		// one identifier each, never split on dots: "event.name" stays one column
 		if quoted[i], err = sqlengine.ToIdentifier(c, &quote).SQL(dialect, nil); err != nil {
-			return "", fmt.Errorf("quoting the column %q: %w", c, err)
+			return "", "", false, fmt.Errorf("quoting the column %q: %w", c, err)
 		}
 	}
-	list := strings.Join(quoted, ", ")
-	// The ")" goes on its own line so a trailing "--" comment in the query can't hide it.
-	target += " (" + list + ")"
-	if settings != "" {
-		target += " SETTINGS " + settings
-	}
+	joined := strings.Join(quoted, ", ")
 	body, err := withoutTerminator(source, dialect)
 	if err != nil {
-		return "", err
+		return "", "", false, err
 	}
-	return fmt.Sprintf("INSERT INTO %s SELECT %s FROM (\n%s\n) AS q", target, list, body), nil
+	// The ")" goes on its own line so a trailing "--" comment in the query can't hide it.
+	return "(" + joined + ")", fmt.Sprintf("SELECT %s FROM (\n%s\n) AS q", joined, body), true, nil
 }
 
 // withoutTerminator cuts the query at its trailing ";" tokens, so a comment after them goes too and it fits in

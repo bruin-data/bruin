@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 )
 
@@ -70,11 +71,24 @@ func viewMaterializer(asset *pipeline.Asset, query string) (string, error) {
 }
 
 func buildAppendQuery(asset *pipeline.Asset, query string) (string, error) {
-	return fmt.Sprintf(
-		"INSERT INTO %s %s;",
-		quoteIdentifier(asset.Name),
-		strings.TrimSuffix(strings.TrimSpace(query), ";"),
-	), nil
+	insert, err := insertInto(asset, query)
+	if err != nil {
+		return "", err
+	}
+	return insert + ";", nil
+}
+
+// insertInto inserts the query into the asset's table: by column name when the run found the query's names,
+// otherwise by position as before.
+func insertInto(asset *pipeline.Asset, query string) (string, error) {
+	list, selected, ok, err := byname.ByName(asset, query)
+	if err != nil {
+		return "", err
+	}
+	if ok {
+		return fmt.Sprintf("INSERT INTO %s %s %s", quoteIdentifier(asset.Name), list, selected), nil
+	}
+	return fmt.Sprintf("INSERT INTO %s %s", quoteIdentifier(asset.Name), strings.TrimSuffix(strings.TrimSpace(query), ";")), nil
 }
 
 func buildIncrementalQuery(asset *pipeline.Asset, query string) (string, error) {
@@ -105,6 +119,16 @@ func buildIncrementalQuery(asset *pipeline.Asset, query string) (string, error) 
 		incrementalKey,
 	)
 
+	list, selected, byName, err := byname.ByName(asset, "SELECT * FROM "+quoteIdentifier(newRowsTable))
+	if err != nil {
+		return "", err
+	}
+	newRows := "\nUNION ALL\nSELECT * FROM " + quoteIdentifier(newRowsTable)
+	if byName {
+		// the replacement takes the target's columns from its kept rows; the new rows then go in by name
+		newRows = fmt.Sprintf(";\nINSERT INTO %s %s %s", quoteIdentifier(replacementTable), list, selected)
+	}
+
 	queries := []string{
 		"DROP TABLE IF EXISTS " + quoteIdentifier(newRowsTable),
 		fmt.Sprintf(`CREATE TABLE %s
@@ -122,9 +146,7 @@ WHERE NOT EXISTS (
   SELECT 1
   FROM %s AS %s
   WHERE %s
-)
-UNION ALL
-SELECT * FROM %s`,
+)%s`,
 			quoteIdentifier(replacementTable),
 			targetAlias,
 			quoteIdentifier(asset.Name),
@@ -132,7 +154,7 @@ SELECT * FROM %s`,
 			quoteIdentifier(newRowsTable),
 			newRowsAlias,
 			nullSafeJoin,
-			quoteIdentifier(newRowsTable),
+			newRows,
 		),
 		replaceTableQuery(asset.Name, replacementTable),
 		"DROP TABLE IF EXISTS " + quoteIdentifier(newRowsTable),
@@ -258,6 +280,10 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 		startVar = "{{start_date}}"
 		endVar = "{{end_date}}"
 	}
+	insert, err := insertInto(asset, query)
+	if err != nil {
+		return "", err
+	}
 
 	queries := []string{
 		fmt.Sprintf(
@@ -267,7 +293,7 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 			startVar,
 			endVar,
 		),
-		fmt.Sprintf("INSERT INTO %s %s", quoteIdentifier(asset.Name), strings.TrimSuffix(strings.TrimSpace(query), ";")),
+		insert,
 	}
 
 	return strings.Join(queries, ";\n") + ";", nil
