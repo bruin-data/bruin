@@ -713,3 +713,57 @@ func TestQueryValidatorRule_ByNameOnly(t *testing.T) {
 		})
 	}
 }
+
+// T-SQL clients have no dry run: the rule only runs the by-name check. SQL Server compares names ignoring
+// case, Fabric's warehouse is case-sensitive.
+func TestQueryValidatorRule_ByNameOnlyTSQL(t *testing.T) {
+	t.Parallel()
+	off := false
+	tests := []struct {
+		name      string
+		assetType pipeline.AssetType
+		conn      string
+		query     string
+		table     []string
+		want      string
+	}{
+		{"sql server, other order", pipeline.AssetTypeMsSQLQuery, "mssql", "SELECT 'b' AS city, 1 AS id", []string{"id", "city"}, `"city" is written into "id"`},
+		{"sql server, same names in another case", pipeline.AssetTypeMsSQLQuery, "mssql", "SELECT 1 AS ID, 'b' AS City", []string{"id", "city"}, ""},
+		{"synapse, other order", pipeline.AssetTypeSynapseQuery, "synapse", "SELECT 'b' AS city, 1 AS id", []string{"id", "city"}, `"city" is written into "id"`},
+		{"fabric, another case is another column", pipeline.AssetTypeFabricQuery, "fabric", "SELECT 1 AS id, 'b' AS City", []string{"id", "city"}, `the table has no column named "City"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			asset := &pipeline.Asset{
+				Name:            "dbo.t",
+				Type:            tt.assetType,
+				Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+				SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off},
+				ExecutableFile:  pipeline.ExecutableFile{Content: tt.query},
+			}
+			ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
+				return tt.table, nil
+			}))
+			p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{tt.conn: "c"}}
+			connections := new(mockConnectionManager)
+			connections.On("GetConnection", "c").Return(struct{}{})
+			rule := &QueryValidatorRule{
+				TaskType:    tt.assetType,
+				Connections: connections,
+				Extractor:   &query.WholeFileExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
+				ByNameOnly:  true,
+				WorkerCount: 1,
+				Logger:      zap.NewNop().Sugar(),
+			}
+			issues, err := rule.ValidateAsset(ctx, p, asset)
+			require.NoError(t, err)
+			if tt.want == "" {
+				assert.Empty(t, issues)
+				return
+			}
+			require.Len(t, issues, 1, "only the by-name warning")
+			assert.Contains(t, issues[0].Description, tt.want)
+		})
+	}
+}

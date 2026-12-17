@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/tablename"
@@ -102,7 +103,7 @@ func buildCreateReplaceQueryWithTypedColumns(asset *pipeline.Asset, query string
 }
 
 func buildAppendQuery(asset *pipeline.Asset, query string) (string, error) {
-	return fmt.Sprintf("INSERT INTO %s %s", asset.Name, query), nil
+	return byname.InsertInto(asset, query)
 }
 
 func buildIncrementalQuery(task *pipeline.Asset, query string) (string, error) {
@@ -125,11 +126,15 @@ func buildIncrementalQuery(task *pipeline.Asset, query string) (string, error) {
 		deleteQuery = fmt.Sprintf("DELETE target FROM %s AS target WHERE %s", task.Name, strings.Join(conditions, " AND "))
 	}
 
+	insert, err := byname.InsertInto(task, "SELECT * FROM "+tempTableName)
+	if err != nil {
+		return "", err
+	}
 	queries := []string{
 		"BEGIN TRANSACTION",
 		fmt.Sprintf("SELECT alias.* INTO %s FROM (%s\n) AS alias", tempTableName, query),
 		deleteQuery,
-		fmt.Sprintf("INSERT INTO %s SELECT * FROM %s", task.Name, tempTableName),
+		insert,
 		"DROP TABLE IF EXISTS " + tempTableName,
 		"COMMIT",
 	}
@@ -205,6 +210,10 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 		endVar = "{{end_date}}"
 	}
 
+	insert, err := byname.InsertInto(asset, strings.TrimSuffix(query, ";"))
+	if err != nil {
+		return "", err
+	}
 	queries := []string{
 		"BEGIN TRANSACTION",
 		fmt.Sprintf(`DELETE FROM %s WHERE %s BETWEEN '%s' AND '%s'`,
@@ -212,9 +221,7 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 			asset.Materialization.IncrementalKey,
 			startVar,
 			endVar),
-		fmt.Sprintf(`INSERT INTO %s %s`,
-			asset.Name,
-			strings.TrimSuffix(query, ";")),
+		insert,
 		"COMMIT",
 	}
 

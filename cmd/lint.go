@@ -579,6 +579,35 @@ func queryValidatorRules(logger logger.Logger, cfg *config.Config, connectionMan
 		logger.Debug("no Postgres connections found, skipping Postgres validation")
 	}
 
+	// T-SQL clients have no dry run: these rules only run the by-name check, as the run does
+	tsqlRules := []struct {
+		identifier  string
+		taskType    pipeline.AssetType
+		connections int
+	}{
+		{"mssql-validator", pipeline.AssetTypeMsSQLQuery, len(cfg.SelectedEnvironment.Connections.MsSQL)},
+		{"synapse-validator", pipeline.AssetTypeSynapseQuery, len(cfg.SelectedEnvironment.Connections.Synapse)},
+		{"fabric-validator", pipeline.AssetTypeFabricQuery, len(cfg.SelectedEnvironment.Connections.Fabric)},
+		{"fabric-legacy-validator", pipeline.AssetTypeFabricQueryLegacy, len(cfg.SelectedEnvironment.Connections.Fabric)},
+	}
+	for _, r := range tsqlRules {
+		if r.connections == 0 {
+			continue
+		}
+		rules = append(rules, &lint.QueryValidatorRule{
+			Identifier:  r.identifier,
+			TaskType:    r.taskType,
+			Connections: connectionManager,
+			Extractor: &query.WholeFileExtractor{
+				Fs:       fs,
+				Renderer: renderer,
+			},
+			ByNameOnly:  true,
+			WorkerCount: 32,
+			Logger:      logger,
+		})
+	}
+
 	duckDBRules := []struct {
 		identifier  string
 		taskType    pipeline.AssetType

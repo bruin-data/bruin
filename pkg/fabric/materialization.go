@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 )
@@ -71,7 +72,14 @@ func buildCreateReplaceQuery(asset *pipeline.Asset, query string) (string, error
 }
 
 func buildAppendQuery(asset *pipeline.Asset, query string) (string, error) {
-	return "INSERT INTO " + QuoteIdentifier(asset.Name) + "\n" + strings.TrimSuffix(query, ";"), nil
+	return insertInto(asset, strings.TrimSuffix(query, ";"))
+}
+
+// insertInto is byname.InsertInto with the target quoted, as Fabric's other statements write it.
+func insertInto(asset *pipeline.Asset, source string) (string, error) {
+	quoted := *asset
+	quoted.Name = QuoteIdentifier(asset.Name)
+	return byname.InsertInto(&quoted, source)
 }
 
 func buildDeleteInsertQuery(asset *pipeline.Asset, query string) (string, error) {
@@ -93,12 +101,16 @@ func buildDeleteInsertQuery(asset *pipeline.Asset, query string) (string, error)
 
 	deleteCondition := buildDeleteCondition(pkCols, tableName, tempName)
 	query = strings.TrimSuffix(query, ";")
+	insert, err := insertInto(asset, "SELECT * FROM "+tempName)
+	if err != nil {
+		return "", err
+	}
 
 	queries := []string{
 		"DROP TABLE IF EXISTS " + tempName,
 		"CREATE TABLE " + tempName + " AS\n" + query,
 		"DELETE FROM " + tableName + " WHERE EXISTS (\n  SELECT 1 FROM " + tempName + " WHERE " + deleteCondition + "\n)",
-		"INSERT INTO " + tableName + " SELECT * FROM " + tempName,
+		insert,
 		"DROP TABLE IF EXISTS " + tempName,
 	}
 
@@ -124,11 +136,15 @@ func buildTruncateInsertQuery(asset *pipeline.Asset, query string) (string, erro
 	}
 	tempName := QuoteIdentifier(tempFullName)
 	query = strings.TrimSuffix(query, ";")
+	insert, err := insertInto(asset, "SELECT * FROM "+tempName)
+	if err != nil {
+		return "", err
+	}
 
 	queries := []string{
 		"CREATE TABLE " + tempName + " AS\n" + query,
 		"TRUNCATE TABLE " + tableName,
-		"INSERT INTO " + tableName + " SELECT * FROM " + tempName,
+		insert,
 		"DROP TABLE IF EXISTS " + tempName,
 	}
 	return strings.Join(queries, ";\n") + ";", nil

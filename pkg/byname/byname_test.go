@@ -57,6 +57,8 @@ func TestAppliesTo(t *testing.T) {
 		{"time_interval", asset(pipeline.AssetTypeDuckDBQuery, table, pipeline.MaterializationStrategyTimeInterval), true},
 		{"merge matches by name", asset(pipeline.AssetTypeDuckDBQuery, table, pipeline.MaterializationStrategyMerge), false},
 		{"clickhouse merge inserts by position", asset(pipeline.AssetTypeClickHouse, table, pipeline.MaterializationStrategyMerge), true},
+		{"fabric merge is its delete+insert, by position", asset(pipeline.AssetTypeFabricQuery, table, pipeline.MaterializationStrategyMerge), true},
+		{"sql server merge matches by name", asset(pipeline.AssetTypeMsSQLQuery, table, pipeline.MaterializationStrategyMerge), false},
 		{"scd2", asset(pipeline.AssetTypeDuckDBQuery, table, pipeline.MaterializationStrategySCD2ByColumn), false},
 		{"create+replace", asset(pipeline.AssetTypeDuckDBQuery, table, pipeline.MaterializationStrategyCreateReplace), false},
 		{"view", asset(pipeline.AssetTypeDuckDBQuery, pipeline.MaterializationTypeView, ""), false},
