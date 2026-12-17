@@ -906,3 +906,45 @@ func TestQueryValidatorRule_ByNameOnlyVertica(t *testing.T) {
 	require.Len(t, issues, 1, "only the by-name warning")
 	assert.Contains(t, issues[0].Description, `"city" is written into "ID"`)
 }
+
+// Spark keeps a leading SET or USE for the session: the by-name check still reads the main query.
+func TestQueryValidatorRule_ByNameOnlyReadsMainQueryAfterSessionStatements(t *testing.T) {
+	t.Parallel()
+	off := false
+	asset := &pipeline.Asset{
+		Name:            "lake.ds.t",
+		Type:            pipeline.AssetTypeSparkQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off},
+		ExecutableFile:  pipeline.ExecutableFile{Content: "SET spark.sql.ansi.enabled = true;\nSELECT 'b' AS city, 1 AS id"},
+	}
+	for _, oneAsset := range []bool{true, false} {
+		t.Run(strconv.FormatBool(oneAsset), func(t *testing.T) {
+			t.Parallel()
+			ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
+				return []string{"id", "city"}, nil
+			}))
+			p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{"spark": "sp"}}
+			connections := new(mockConnectionManager)
+			connections.On("GetConnection", "sp").Return(struct{}{})
+			rule := &QueryValidatorRule{
+				TaskType:    pipeline.AssetTypeSparkQuery,
+				Connections: connections,
+				Extractor:   &query.FileQuerySplitterExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run"), PreserveSessionStatements: true, BackslashEscapes: true},
+				ByNameOnly:  true,
+				WorkerCount: 1,
+				Logger:      zap.NewNop().Sugar(),
+			}
+			var issues []*Issue
+			var err error
+			if oneAsset {
+				issues, err = rule.ValidateAsset(ctx, p, asset)
+			} else {
+				issues, err = rule.Validate(ctx, p)
+			}
+			require.NoError(t, err)
+			require.Len(t, issues, 1, "the order warning, not a skipped asset")
+			assert.Contains(t, issues[0].Description, `"city" is written into "id"`)
+		})
+	}
+}

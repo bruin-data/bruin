@@ -88,7 +88,8 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, asset 
 		return err
 	}
 	writer := ctx.Value(executor.KeyPrinter)
-	insertNames, err := query.CheckByName(ctx, writer, o.extractor, o.devEnv, p, asset, connectionName, mainQuery(queries))
+	checked, _ := query.MainQueryWithUse(queries)
+	insertNames, err := query.CheckByName(ctx, writer, o.extractor, o.devEnv, p, asset, connectionName, checked)
 	if err != nil {
 		return err
 	}
@@ -211,16 +212,6 @@ func changesSparkSession(statement string) bool {
 	default:
 		return false
 	}
-}
-
-// mainQuery is the first non-session statement, the one renderSparkQueries materializes.
-func mainQuery(queries []*query.Query) string {
-	for _, q := range queries {
-		if !isSparkSessionStatement(q.Query) {
-			return q.String()
-		}
-	}
-	return ""
 }
 
 func (o BasicOperator) renderQueries(asset *pipeline.Asset, queries []*query.Query) (string, error) {

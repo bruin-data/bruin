@@ -48,10 +48,13 @@ func TestBuildersInsertByName(t *testing.T) {
 	}
 }
 
-// The check reads the statement renderSparkQueries materializes, not a SET before it.
-func TestMainQuery(t *testing.T) {
+// The check reads the statement renderSparkQueries materializes after the USE before it, not a SET or RESET.
+func TestCheckedQuery(t *testing.T) {
 	t.Parallel()
-	queries := []*query.Query{{Query: "SET spark.sql.ansi.enabled = true"}, {Query: "SELECT 1 AS id"}}
-	assert.Equal(t, "SELECT 1 AS id", mainQuery(queries))
-	assert.Empty(t, mainQuery(queries[:1]))
+	queries := query.SplitQueriesPreservingSessionStatements("SET spark.sql.ansi.enabled = true; RESET; USE lake.sales; SELECT 1 AS id")
+	got, ok := query.MainQueryWithUse(queries)
+	require.True(t, ok)
+	assert.Equal(t, "USE lake.sales;\nSELECT 1 AS id", got)
+	_, ok = query.MainQueryWithUse(queries[:1])
+	assert.False(t, ok)
 }
