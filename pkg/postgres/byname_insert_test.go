@@ -36,7 +36,8 @@ func TestBuildersInsertByName(t *testing.T) {
 				t.Parallel()
 				// delete+insert inserts from its temp table
 				positional := `INSERT INTO "ds"."MyTable" ` + source
-				byName := `INSERT INTO ` + columns + source + "\n) AS q"
+				// a query that names its columns goes unwrapped, so a string literal still takes the column's type
+				byName := `INSERT INTO "ds"."MyTable" ("city", "id", "MyId")` + "\n" + source
 				if strategy == pipeline.MaterializationStrategyDeleteInsert {
 					positional = `INSERT INTO "ds"."MyTable" SELECT * FROM __bruin_tmp_`
 					byName = `INSERT INTO ` + columns + "SELECT * FROM __bruin_tmp_"

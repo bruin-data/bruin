@@ -64,10 +64,13 @@ func buildInsert(a *pipeline.Asset, target, settings, source string) (string, er
 	return fmt.Sprintf("INSERT INTO %s SELECT %s FROM (\n%s\n) %s", target, list, body, alias), nil
 }
 
-// unwrapped are the platforms whose subqueries reject valid queries (Oracle: a sequence's NEXTVAL), so a query
-// whose own SELECT list gives the names in order is inserted as it is, after the column list.
+// unwrapped are the platforms whose subqueries reject valid queries (Oracle: a sequence's NEXTVAL; Postgres: a
+// string literal typed as text instead of the column's type), so a query whose own SELECT list gives the names in
+// order is inserted as it is, after the column list.
 var unwrapped = map[pipeline.AssetType]bool{
-	pipeline.AssetTypeOracleQuery: true,
+	pipeline.AssetTypeOracleQuery:   true,
+	pipeline.AssetTypePostgresQuery: true,
+	pipeline.AssetTypeRedshiftQuery: true,
 }
 
 // namesInOrder reports whether the query names its columns itself (no *), exactly cols in that order.
