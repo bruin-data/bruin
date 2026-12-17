@@ -30,6 +30,8 @@ var types = map[pipeline.AssetType]bool{
 	pipeline.AssetTypeOracleQuery:     true,
 	pipeline.AssetTypeAthenaQuery:     true,
 	pipeline.AssetTypeDatabricksQuery: true,
+	pipeline.AssetTypeTrinoQuery:      true,
+	pipeline.AssetTypeDremioQuery:     true,
 }
 
 // Switches reports whether assets of this type insert by column name when the flag is on.
