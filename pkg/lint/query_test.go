@@ -713,3 +713,33 @@ func TestQueryValidatorRule_ByNameOnly(t *testing.T) {
 		})
 	}
 }
+
+func TestQueryValidatorRule_ByNameOnlyVertica(t *testing.T) {
+	t.Parallel()
+	off := false
+	asset := &pipeline.Asset{
+		Name:            "ds.t",
+		Type:            pipeline.AssetTypeVerticaQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off},
+		ExecutableFile:  pipeline.ExecutableFile{Content: "SELECT 'b' AS city, 1 AS id"},
+	}
+	ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
+		return []string{"ID", "City"}, nil // Vertica keeps the case a table was created with
+	}))
+	p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{"vertica": "v"}}
+	connections := new(mockConnectionManager)
+	connections.On("GetConnection", "v").Return(struct{}{})
+	rule := &QueryValidatorRule{
+		TaskType:    pipeline.AssetTypeVerticaQuery,
+		Connections: connections,
+		Extractor:   &query.WholeFileExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
+		ByNameOnly:  true,
+		WorkerCount: 1,
+		Logger:      zap.NewNop().Sugar(),
+	}
+	issues, err := rule.ValidateAsset(ctx, p, asset)
+	require.NoError(t, err)
+	require.Len(t, issues, 1, "only the by-name warning")
+	assert.Contains(t, issues[0].Description, `"city" is written into "ID"`)
+}
