@@ -8,8 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bruin-data/bruin/pkg/athena"
@@ -2893,16 +2895,43 @@ func (u UsedTableValidatorRule) Validate(ctx context.Context, p *pipeline.Pipeli
 		assets = p.Assets
 	}
 	excludeTag, _ := ctx.Value(excludeTagKey).(string)
+	// These checks read declared dependencies, never other assets' results.
+	// Keep custom renderers serial: CloneForAsset need not be concurrency-safe.
+	limit := 1
+	renderer, ok := u.renderer.(*jinja.Renderer)
+	if ok {
+		limit = min(4, runtime.GOMAXPROCS(0), len(assets))
+	}
+	workers := checker.Workers(limit)
+	results := make([]struct {
+		issues []*Issue
+		err    error
+	}, len(assets))
+	var wg sync.WaitGroup
+	for start, worker := range workers {
+		rule := u
+		if start != 0 {
+			rule.renderer = renderer.CloneForWorker()
+		}
+		wg.Go(func() {
+			for i := start; i < len(assets); i += len(workers) {
+				if ContainsTag(assets[i].Tags, excludeTag) {
+					continue
+				}
+				results[i].issues, results[i].err = rule.validateAsset(ctx, p, assets[i], worker)
+				if results[i].err != nil {
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
 	issues := make([]*Issue, 0)
-	for _, asset := range assets {
-		if ContainsTag(asset.Tags, excludeTag) {
-			continue
+	for _, result := range results {
+		if result.err != nil {
+			return issues, result.err
 		}
-		found, err := u.validateAsset(ctx, p, asset, checker)
-		if err != nil {
-			return issues, err
-		}
-		issues = append(issues, found...)
+		issues = append(issues, result.issues...)
 	}
 	return issues, nil
 }
@@ -2919,10 +2948,14 @@ func (u UsedTableValidatorRule) validateAsset(ctx context.Context, p *pipeline.P
 		return nil, err
 	}
 
+	var source jinja.SourceMap
+	if r, ok := assetRenderer.(*jinja.Renderer); ok && asset.ExecutableFile.Name != "" {
+		assetRenderer = r.WithSourceMap(&source)
+	}
 	missingDeps, err := checker.MissingDependencies(asset, assetRenderer)
 	var invalid *sqlparser.InvalidQueryError
 	if errors.As(err, &invalid) {
-		return []*Issue{{Task: asset, Description: ansiEscape.ReplaceAllString(invalid.Error(), "")}}, nil
+		return []*Issue{{Task: asset, Description: sqlLocation(asset.ExecutableFile, &source, invalid)}}, nil
 	}
 	if u.excludeWarnings {
 		return nil, nil

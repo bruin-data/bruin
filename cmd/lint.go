@@ -561,6 +561,21 @@ func queryValidatorRules(logger logger.Logger, cfg *config.Config, connectionMan
 		})
 	}
 
+	if len(cfg.SelectedEnvironment.Connections.Oracle) > 0 {
+		rules = append(rules, &lint.QueryValidatorRule{
+			Identifier:  "oracle-validator",
+			TaskType:    pipeline.AssetTypeOracleQuery,
+			Connections: connectionManager,
+			Extractor: &query.OracleScriptExtractor{
+				Fs:       fs,
+				Renderer: renderer,
+			},
+			ByNameOnly:  true,
+			WorkerCount: 32,
+			Logger:      logger,
+		})
+	}
+
 	if len(cfg.SelectedEnvironment.Connections.RedShift) > 0 {
 		rules = append(rules, &lint.QueryValidatorRule{
 			Identifier:  "redshift-validator",

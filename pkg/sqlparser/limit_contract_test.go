@@ -46,6 +46,8 @@ func TestAddLimitContract(t *testing.T) {
 		{"tsql top replaced", "SELECT TOP 20 id FROM t", "tsql", "SELECT TOP 6 id FROM t", 6},
 		{"tsql percent and ties removed", "SELECT TOP 10 PERCENT WITH TIES id FROM t ORDER BY id", "tsql", "SELECT TOP 7 id FROM t ORDER BY id", 7},
 		{"mysql offset comma syntax", "SELECT * FROM t LIMIT 2, 10", "mysql", "SELECT * FROM t LIMIT 7 OFFSET 2", 7},
+		{"mysql subtract negative", "SELECT 1--2 AS x FROM src", "mysql", "SELECT 1 - -2 AS x FROM src LIMIT 10", 10},
+		{"mysql spaced comment", "SELECT 1-- 2 AS x FROM src", "mysql", "SELECT 1 /* 2 AS x FROM src */ LIMIT 10", 10},
 		// Replacing a per-group limit currently drops BY, making it global.
 		{"clickhouse limit by removed", "SELECT * FROM t LIMIT 3 BY id", "clickhouse", "SELECT * FROM t LIMIT 7", 7},
 		{"parenthesized set keeps branch limit and gains outer", "(SELECT 1 UNION ALL SELECT 2 LIMIT 8)", "postgres", "(SELECT 1 UNION ALL SELECT 2 LIMIT 8) LIMIT 3", 3},

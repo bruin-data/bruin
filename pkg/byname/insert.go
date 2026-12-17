@@ -11,12 +11,20 @@ import (
 
 // InsertInto is "INSERT INTO <asset> <source>", or by column name when the asset carries its query's names (step 5).
 func InsertInto(a *pipeline.Asset, source string) (string, error) {
-	return InsertIntoWithSettings(a, "", source)
+	return buildInsert(a, a.Name, "", source)
+}
+
+// InsertIntoTable is InsertInto with the table written as the platform writes it (Postgres quotes each part).
+func InsertIntoTable(a *pipeline.Asset, table, source string) (string, error) {
+	return buildInsert(a, table, "", source)
 }
 
 // InsertIntoWithSettings is InsertInto with a ClickHouse SETTINGS clause, which goes after the column list.
 func InsertIntoWithSettings(a *pipeline.Asset, settings, source string) (string, error) {
-	target := a.Name
+	return buildInsert(a, a.Name, settings, source)
+}
+
+func buildInsert(a *pipeline.Asset, target, settings, source string) (string, error) {
 	cols := a.InsertColumns()
 	if len(cols) == 0 || !a.SchemaEvolution.IsEnabled() || !types[a.Type] {
 		if settings != "" {
@@ -46,7 +54,38 @@ func InsertIntoWithSettings(a *pipeline.Asset, settings, source string) (string,
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("INSERT INTO %s SELECT %s FROM (\n%s\n) AS q", target, list, body), nil
+	// Known gap: a query with both a sequence and a * stays wrapped, so Oracle rejects it (ORA-02287).
+	if unwrapped[a.Type] && namesInOrder(body, dialect, cols) {
+		return fmt.Sprintf("INSERT INTO %s\n%s", target, body), nil
+	}
+	alias := "AS q"
+	if a.Type == pipeline.AssetTypeOracleQuery {
+		alias = "q" // Oracle rejects AS before a table alias
+	}
+	return fmt.Sprintf("INSERT INTO %s SELECT %s FROM (\n%s\n) %s", target, list, body, alias), nil
+}
+
+// unwrapped are the platforms whose subqueries reject valid queries (Oracle: a sequence's NEXTVAL; Postgres: a
+// string literal typed as text instead of the column's type), so a query whose own SELECT list gives the names in
+// order is inserted as it is, after the column list.
+var unwrapped = map[pipeline.AssetType]bool{
+	pipeline.AssetTypeOracleQuery:   true,
+	pipeline.AssetTypePostgresQuery: true,
+	pipeline.AssetTypeRedshiftQuery: true,
+}
+
+// namesInOrder reports whether the query names its columns itself (no *), exactly cols in that order.
+func namesInOrder(query, dialect string, cols []string) bool {
+	names, err := QueryColumns(query, dialect)
+	if err != nil || len(names) != len(cols) {
+		return false
+	}
+	for i := range names {
+		if names[i] != cols[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // withoutTerminator cuts the query at its trailing ";" tokens, so a comment after them goes too and it fits in

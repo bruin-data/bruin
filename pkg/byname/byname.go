@@ -25,6 +25,9 @@ var types = map[pipeline.AssetType]bool{
 	pipeline.AssetTypeBigqueryQuery:  true,
 	pipeline.AssetTypeSnowflakeQuery: true,
 	pipeline.AssetTypeClickHouse:     true,
+	pipeline.AssetTypePostgresQuery:  true,
+	pipeline.AssetTypeRedshiftQuery:  true,
+	pipeline.AssetTypeOracleQuery:    true,
 	pipeline.AssetTypeAthenaQuery:    true,
 }
 

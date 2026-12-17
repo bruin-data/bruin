@@ -146,6 +146,10 @@ type InvalidQueryError struct{ error }
 func (e *InvalidQueryError) Unwrap() error { return e.error }
 
 func (s *SQLParser) UsedTables(sql, dialect string) ([]string, error) {
+	return s.usedTables(sql, dialect, nil)
+}
+
+func (s *SQLParser) usedTables(sql, dialect string, opts *sqlengine.ParseOptions) ([]string, error) {
 	err := s.Start()
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to start sql parser")
@@ -156,7 +160,7 @@ func (s *SQLParser) UsedTables(sql, dialect string) ([]string, error) {
 	if validUTF8(sql, dialect) {
 		decodeErr = s.callDirect(&tables, func() (any, error) {
 			var names []string
-			names, err = queryTables(sql, dialect)
+			names, err = tablesNamed(sql, dialect, getTableName, opts)
 			return map[string]any{"tables": names}, err
 		})
 		if err != nil {
@@ -513,6 +517,22 @@ func NewDependencyChecker(p Parser, pl *pipeline.Pipeline) *DependencyChecker {
 	return &DependencyChecker{parser: p, pipeline: pl, assetNames: names}
 }
 
+// Workers share the read-only pipeline index but not the parser's command lock.
+// A custom parser has no clone contract, so use it on one worker only.
+func (c *DependencyChecker) Workers(limit int) []*DependencyChecker {
+	workers := []*DependencyChecker{c}
+	p, ok := c.parser.(*SQLParser)
+	if !ok {
+		return workers
+	}
+	for len(workers) < limit {
+		worker := *c
+		worker.parser = newSQLParserInternal(p.tmpDir, p.randomize, p.MaxQueryLength)
+		workers = append(workers, &worker)
+	}
+	return workers
+}
+
 func (c *DependencyChecker) MissingDependencies(asset *pipeline.Asset, renderer jinja.RendererInterface) ([]string, error) {
 	if err := c.parser.Start(); err != nil {
 		return []string{}, errors.Wrap(err, "failed to start sql parser")
@@ -528,7 +548,7 @@ func (c *DependencyChecker) MissingDependencies(asset *pipeline.Asset, renderer 
 		return []string{}, &InvalidQueryError{errors.Wrap(err, "failed to render the query before parsing the SQL")}
 	}
 
-	tables, err := c.parser.UsedTables(renderedQ, dialect)
+	tables, err := c.assetTables(renderedQ, dialect)
 	if err != nil {
 		return []string{}, errors.Wrap(err, "failed to get used tables")
 	}
@@ -570,6 +590,14 @@ func (c *DependencyChecker) MissingDependencies(asset *pipeline.Asset, renderer 
 	}
 
 	return missingDependencies, nil
+}
+
+func (c *DependencyChecker) assetTables(query, dialect string) ([]string, error) {
+	if parser, ok := c.parser.(*SQLParser); ok {
+		raise := sqlengine.ErrorLevelRaise
+		return parser.usedTables(query, dialect, &sqlengine.ParseOptions{ErrorLevel: &raise})
+	}
+	return c.parser.UsedTables(query, dialect)
 }
 
 func (c *DependencyChecker) customCheckTables(asset *pipeline.Asset, renderer jinja.RendererInterface, dialect string) []string {
