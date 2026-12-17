@@ -263,6 +263,8 @@ func storedTable(table, dialect string) string {
 			continue
 		case !id.IsA(sqlengine.KIdentifier):
 			return table
+		case id.ArgB("quoted") && strings.Contains(id.Name(), "."):
+			return table // a dot inside a part can't be joined back unambiguously
 		case id.ArgB("quoted"):
 			parts = append(parts, id.Name())
 		default:

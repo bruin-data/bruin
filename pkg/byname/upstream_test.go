@@ -321,6 +321,12 @@ func TestUpstreamsPostgresStoredTableNames(t *testing.T) {
 		assert.Equal(t, []string{tt.read}, reads, tt.query)
 	}
 
+	// a dot inside a quoted part can't be joined back unambiguously: kept as written, for the reader to refuse
+	reads = nil
+	_, err := up.Columns(t.Context(), nil, `SELECT * FROM raw."Events.Archive"`, "postgres")
+	require.Error(t, err)
+	assert.Equal(t, []string{`raw."Events.Archive"`}, reads)
+
 	got, err := up.Columns(t.Context(), nil, `SELECT * FROM ds."Orders"`, "postgres")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"from_asset"}, got, "the quoted name is the asset's table")
