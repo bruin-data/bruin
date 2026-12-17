@@ -49,13 +49,13 @@ func TestInsertInto(t *testing.T) {
 		insertInto(t, asset(ora, true).WithInsertColumns([]string{"ID"}), "SELECT * FROM t"), "Oracle: a * stays wrapped")
 	ms := pipeline.AssetTypeMsSQLQuery
 	assert.Equal(t,
-		"INSERT INTO ds.cities ([id], [city])\nSELECT id, city FROM raw.cities ORDER BY id",
+		"INSERT INTO ds.cities ([id], [city])\nSELECT id, city FROM raw.cities ORDER BY id\n",
 		insertInto(t, asset(ms, true).WithInsertColumns([]string{"id", "city"}), "SELECT id, city FROM raw.cities ORDER BY id"), "T-SQL: ORDER BY stays at the top level")
 	assert.Equal(t,
 		"INSERT INTO ds.cities ([id]) SELECT [id] FROM (\nSELECT * FROM t\n) AS q",
 		insertInto(t, asset(ms, true).WithInsertColumns([]string{"id"}), "SELECT * FROM t"), "T-SQL: a * stays wrapped")
 	assert.Equal(t,
-		"INSERT INTO ds.cities ([id])\nSELECT id FROM dbo.source OPTION (RECOMPILE)",
+		"INSERT INTO ds.cities ([id])\nSELECT id FROM dbo.source OPTION (RECOMPILE)\n",
 		insertInto(t, asset(ms, true).WithInsertColumns([]string{"id"}), "SELECT id FROM dbo.source OPTION (RECOMPILE)"), "T-SQL: a query hint stays on the outer statement")
 	assert.Equal(t,
 		"INSERT INTO ds.cities (\"id\") SELECT \"id\" FROM (\nSELECT 1 AS id\n) AS q",
