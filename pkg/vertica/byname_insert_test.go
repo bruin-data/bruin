@@ -1,7 +1,6 @@
 package vertica
 
 import (
-	"regexp"
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
@@ -52,7 +51,7 @@ func TestBuildersInsertByName(t *testing.T) {
 			require.NoError(t, err)
 			assert.Contains(t, got, tt.byName)
 			if tt.strategy == pipeline.MaterializationStrategyDeleteInsert {
-				assert.Regexp(t, regexp.MustCompile(`SELECT \* FROM __bruin_tmp_\w+\n\) AS q`), got)
+				assert.Regexp(t, `SELECT \* FROM __bruin_tmp_\w+\n\) AS q`, got)
 			}
 		})
 	}
