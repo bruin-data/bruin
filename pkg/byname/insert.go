@@ -54,7 +54,34 @@ func buildInsert(a *pipeline.Asset, target, settings, source string) (string, er
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("INSERT INTO %s SELECT %s FROM (\n%s\n) AS q", target, list, body), nil
+	if unwrapped[a.Type] && namesInOrder(body, dialect, cols) {
+		return fmt.Sprintf("INSERT INTO %s\n%s", target, body), nil
+	}
+	alias := "AS q"
+	if a.Type == pipeline.AssetTypeOracleQuery {
+		alias = "q" // Oracle rejects AS before a table alias
+	}
+	return fmt.Sprintf("INSERT INTO %s SELECT %s FROM (\n%s\n) %s", target, list, body, alias), nil
+}
+
+// unwrapped are the platforms whose subqueries reject valid queries (Oracle: a sequence's NEXTVAL), so a query
+// whose own SELECT list gives the names in order is inserted as it is, after the column list.
+var unwrapped = map[pipeline.AssetType]bool{
+	pipeline.AssetTypeOracleQuery: true,
+}
+
+// namesInOrder reports whether the query names its columns itself (no *), exactly cols in that order.
+func namesInOrder(query, dialect string, cols []string) bool {
+	names, err := QueryColumns(query, dialect)
+	if err != nil || len(names) != len(cols) {
+		return false
+	}
+	for i := range names {
+		if names[i] != cols[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // withoutTerminator cuts the query at its trailing ";" tokens, so a comment after them goes too and it fits in

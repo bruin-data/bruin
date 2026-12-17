@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 )
 
@@ -139,7 +140,7 @@ func buildAppendQuery(asset *pipeline.Asset, query string) (string, error) {
 		return "", err
 	}
 	query = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(query), ";"))
-	return fmt.Sprintf("INSERT INTO %s %s", asset.Name, query), nil
+	return byname.InsertInto(asset, query)
 }
 
 // buildTruncateInsertQuery wraps TRUNCATE + INSERT in a PL/SQL block.
@@ -150,12 +151,15 @@ func buildTruncateInsertQuery(task *pipeline.Asset, query string) (string, error
 	}
 	query = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(query), ";"))
 	escapedName := escapeOracleString(task.Name)
+	insert, err := byname.InsertInto(task, query)
+	if err != nil {
+		return "", err
+	}
 	return fmt.Sprintf(`BEGIN
    EXECUTE IMMEDIATE 'TRUNCATE TABLE %s';
-   INSERT INTO %s
-%s
+   %s
 ;
-END;`, escapedName, task.Name, query), nil
+END;`, escapedName, insert), nil
 }
 
 func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error) {
@@ -185,12 +189,15 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 		endVar = "{{end_date}}"
 	}
 
+	insert, err := byname.InsertInto(asset, query)
+	if err != nil {
+		return "", err
+	}
 	return fmt.Sprintf(`BEGIN
    DELETE FROM %s WHERE %s BETWEEN '%s' AND '%s';
-   INSERT INTO %s
-%s
+   %s
 ;
-END;`, asset.Name, asset.Materialization.IncrementalKey, startVar, endVar, asset.Name, query), nil
+END;`, asset.Name, asset.Materialization.IncrementalKey, startVar, endVar, insert), nil
 }
 
 func buildDDLQuery(asset *pipeline.Asset, _ string) (string, error) {
@@ -282,12 +289,15 @@ func buildIncrementalQuery(task *pipeline.Asset, query string) (string, error) {
 		[]string{fmt.Sprintf("EXISTS (\n      SELECT 1 FROM (%s) s WHERE s.%s = %s.%s\n   )", query, mat.IncrementalKey, alias, mat.IncrementalKey)},
 		mat.IncrementalPredicate,
 	)
+	insert, err := byname.InsertInto(task, query)
+	if err != nil {
+		return "", err
+	}
 	return fmt.Sprintf(`BEGIN
    DELETE FROM %s %s WHERE %s;
-   INSERT INTO %s
-%s
+   %s
 ;
-END;`, task.Name, alias, strings.Join(conditions, " AND "), task.Name, query), nil
+END;`, task.Name, alias, strings.Join(conditions, " AND "), insert), nil
 }
 
 func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
