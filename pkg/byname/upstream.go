@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlengine"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
@@ -104,7 +105,7 @@ func (w *walk) columns(ctx context.Context, query, dialect string) ([]string, er
 		if table == "" {
 			continue // a table function such as range(3): nothing to read
 		}
-		a := w.asset(table)
+		a := w.asset(table, dialect)
 		if a == nil || w.onPath[a] || !isSQL(a) {
 			if w.u.ReadTable == nil {
 				missing = append(missing, table)
@@ -137,7 +138,7 @@ func (w *walk) columns(ctx context.Context, query, dialect string) ([]string, er
 	}
 	switch {
 	case err == nil:
-		if err := duplicateName(names, foldsCaseName(dialect)); err != nil {
+		if err := duplicateName(names, exactNamesFor(dialect)); err != nil {
 			return nil, err
 		}
 		return names, nil
@@ -206,12 +207,16 @@ func (w *walk) assetColumns(ctx context.Context, a *pipeline.Asset) ([]string, e
 }
 
 // asset finds the pipeline asset a table name refers to, exactly or ignoring case (as lineage's resolveUpstreamAsset).
-func (w *walk) asset(table string) *pipeline.Asset {
+func (w *walk) asset(table, dialect string) *pipeline.Asset {
 	if w.u.Pipeline == nil {
 		return nil
 	}
 	if a := w.u.Pipeline.GetAssetByName(table); a != nil {
 		return a
+	}
+	// on a case-sensitive dialect (ClickHouse) raw.Cities and raw.cities are different tables
+	if d, err := sqlengine.GetDialect(dialect); err != nil || d.NormalizationStrategy == sqlengine.NormCaseSensitive {
+		return nil
 	}
 	return w.u.Pipeline.GetAssetByNameCaseInsensitive(table)
 }

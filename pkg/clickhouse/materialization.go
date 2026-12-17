@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 )
@@ -46,7 +47,11 @@ func viewMaterializer(asset *pipeline.Asset, query string) ([]string, error) {
 }
 
 func buildAppendQuery(asset *pipeline.Asset, query string) ([]string, error) {
-	return []string{fmt.Sprintf("INSERT INTO %s %s", asset.Name, query)}, nil
+	insert, err := byname.InsertInto(asset, query)
+	if err != nil {
+		return nil, err
+	}
+	return []string{insert}, nil
 }
 
 func buildIncrementalQuery(task *pipeline.Asset, query string) ([]string, error) {
@@ -81,6 +86,10 @@ func buildIncrementalQuery(task *pipeline.Asset, query string) ([]string, error)
 		tempTableName = "__bruin_tmp_" + helpers.PrefixGenerator()
 	}
 
+	insert, err := byname.InsertIntoWithSettings(task, "insert_deduplicate = 0", "SELECT * FROM "+tempTableName)
+	if err != nil {
+		return nil, err
+	}
 	queries := []string{
 		fmt.Sprintf(
 			"CREATE TABLE %s ENGINE = MergeTree() PRIMARY KEY %s AS %s",
@@ -91,7 +100,7 @@ func buildIncrementalQuery(task *pipeline.Asset, query string) ([]string, error)
 		fmt.Sprintf("DELETE FROM %s WHERE %s in (SELECT DISTINCT %s FROM %s)", task.Name, mat.IncrementalKey, mat.IncrementalKey, tempTableName),
 		// An identical rerun must replace rows deleted above instead of being
 		// discarded by ClickHouse's block-level insert deduplication.
-		fmt.Sprintf("INSERT INTO %s SETTINGS insert_deduplicate = 0 SELECT * FROM %s", task.Name, tempTableName),
+		insert,
 		"DROP TABLE IF EXISTS " + tempTableName,
 	}
 
@@ -148,11 +157,19 @@ func buildMergeQuery(task *pipeline.Asset, query string) ([]string, error) {
 
 	// Validate that ClickHouse can plan an insert from the staged schema before
 	// deleting target rows. LIMIT 0 performs no write and avoids deduplication.
+	probe, err := byname.InsertInto(task, fmt.Sprintf("SELECT * FROM %s LIMIT 0", tempTableName))
+	if err != nil {
+		return nil, err
+	}
+	insert, err := byname.InsertIntoWithSettings(task, "insert_deduplicate = 0", "SELECT * FROM "+tempTableName)
+	if err != nil {
+		return nil, err
+	}
 	queries := []string{
 		fmt.Sprintf("CREATE TABLE %s ENGINE = MergeTree() PRIMARY KEY (%s) AS %s", tempTableName, keys, query),
-		fmt.Sprintf("INSERT INTO %s SELECT * FROM %s LIMIT 0", task.Name, tempTableName),
+		probe,
 		fmt.Sprintf("DELETE FROM %s WHERE %s", task.Name, deleteCondition),
-		fmt.Sprintf("INSERT INTO %s SETTINGS insert_deduplicate = 0 SELECT * FROM %s", task.Name, tempTableName),
+		insert,
 		"DROP TABLE IF EXISTS " + tempTableName,
 	}
 
@@ -161,11 +178,11 @@ func buildMergeQuery(task *pipeline.Asset, query string) ([]string, error) {
 
 func buildTruncateInsertQuery(task *pipeline.Asset, query string) ([]string, error) {
 	// ClickHouse doesn't support transactions, so we return individual statements
-	queries := []string{
-		"TRUNCATE TABLE " + task.Name,
-		fmt.Sprintf("INSERT INTO %s %s", task.Name, strings.TrimSuffix(query, ";")),
+	insert, err := byname.InsertInto(task, strings.TrimSuffix(query, ";"))
+	if err != nil {
+		return nil, err
 	}
-	return queries, nil
+	return []string{"TRUNCATE TABLE " + task.Name, insert}, nil
 }
 
 func buildCreateReplaceQuery(task *pipeline.Asset, query string) ([]string, error) {
@@ -523,13 +540,11 @@ func buildTimeIntervalQueryForCluster(asset *pipeline.Asset, query, clusterClaus
 	if clusterClause != "" {
 		deleteQuery = fmt.Sprintf("ALTER TABLE %s%s DELETE WHERE %s SETTINGS mutations_sync = 2", asset.Name, clusterClause, predicate)
 	}
-	queries := []string{
-		deleteQuery,
-		fmt.Sprintf(`INSERT INTO %s SETTINGS insert_deduplicate = 0 %s`,
-			asset.Name, query),
+	insert, err := byname.InsertIntoWithSettings(asset, "insert_deduplicate = 0", query)
+	if err != nil {
+		return nil, err
 	}
-
-	return queries, nil
+	return []string{deleteQuery, insert}, nil
 }
 
 func buildDDLQuery(asset *pipeline.Asset, query string) ([]string, error) {
@@ -618,10 +633,11 @@ func buildClusterQuery(asset *pipeline.Asset, query string, strategy pipeline.Ma
 		if strategy == pipeline.MaterializationStrategyTimeInterval {
 			return buildTimeIntervalQueryForCluster(asset, query, clusterClause)
 		}
-		return []string{
-			fmt.Sprintf("TRUNCATE TABLE %s%s SYNC", asset.Name, clusterClause),
-			fmt.Sprintf("INSERT INTO %s %s", asset.Name, query),
-		}, nil
+		insert, err := byname.InsertInto(asset, query)
+		if err != nil {
+			return nil, err
+		}
+		return []string{fmt.Sprintf("TRUNCATE TABLE %s%s SYNC", asset.Name, clusterClause), insert}, nil
 	default:
 		return fallback(asset, query)
 	}

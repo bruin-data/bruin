@@ -269,3 +269,21 @@ func TestUpstreamsSnowflakeQuotedTable(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"OTHER"}, got)
 }
+
+// ClickHouse names are case-sensitive: raw.Cities is read from the database, not taken from the raw.cities asset.
+func TestUpstreamsClickHouseExactAssetName(t *testing.T) {
+	t.Parallel()
+	asset := sqlAsset("raw.cities", "SELECT 1 AS id")
+	database := map[string][]string{"raw.Cities": {"id", "city"}}
+	up := Upstreams{
+		Pipeline:  &pipeline.Pipeline{Assets: []*pipeline.Asset{asset}},
+		Render:    func(context.Context, *pipeline.Asset) (string, error) { return "SELECT 1 AS id", nil },
+		ReadTable: func(_ context.Context, table string) ([]string, error) { return database[table], nil },
+	}
+	got, err := up.Columns(t.Context(), nil, "SELECT * FROM raw.Cities", "clickhouse")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"id", "city"}, got)
+	got, err = up.Columns(t.Context(), nil, "SELECT * FROM raw.cities", "clickhouse")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"id"}, got)
+}
