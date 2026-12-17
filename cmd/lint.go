@@ -546,6 +546,39 @@ func queryValidatorRules(logger logger.Logger, cfg *config.Config, connectionMan
 		})
 	}
 
+	if len(cfg.SelectedEnvironment.Connections.Spark) > 0 {
+		rules = append(rules, &lint.QueryValidatorRule{
+			Identifier:  "spark-validator",
+			TaskType:    pipeline.AssetTypeSparkQuery,
+			Connections: connectionManager,
+			Extractor: &query.FileQuerySplitterExtractor{
+				Fs:                        fs,
+				Renderer:                  renderer,
+				PreserveSessionStatements: true,
+				BackslashEscapes:          true,
+			},
+			ByNameOnly:  true,
+			WorkerCount: 32,
+			Logger:      logger,
+		})
+	}
+
+	if len(cfg.SelectedEnvironment.Connections.Sail) > 0 {
+		rules = append(rules, &lint.QueryValidatorRule{
+			Identifier:  "sail-validator",
+			TaskType:    pipeline.AssetTypeSailQuery,
+			Connections: connectionManager,
+			Extractor: &query.FileQuerySplitterExtractor{
+				Fs:               fs,
+				Renderer:         renderer,
+				BackslashEscapes: true,
+			},
+			ByNameOnly:  true,
+			WorkerCount: 32,
+			Logger:      logger,
+		})
+	}
+
 	if len(cfg.SelectedEnvironment.Connections.RedShift) > 0 {
 		rules = append(rules, &lint.QueryValidatorRule{
 			Identifier:  "redshift-validator",
