@@ -84,5 +84,6 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 var PositionalColumns = map[pipeline.AssetType]func(*pipeline.Asset) []string{}
 
 // CreatedColumns gives the columns, in table order, of a table a platform builds from the declared columns rather
-// than from the query (StarRocks and Doris typed tables); a `*` over that table reads these, not the query's names.
+// than from the query (StarRocks and Doris typed tables; views are always from the query); a `*` over that table
+// reads these, not the query's names.
 var CreatedColumns = map[pipeline.AssetType]func(*pipeline.Asset) []string{}

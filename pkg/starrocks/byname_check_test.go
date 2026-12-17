@@ -66,4 +66,12 @@ func TestStarOverTypedUpstreamReadsDeclaredColumns(t *testing.T) {
 	names, err = u.Columns(context.Background(), nil, "SELECT * FROM ds.up", "starrocks")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"source_id", "city"}, names, "a table built from the query keeps its names")
+
+	mv := *up
+	mv.Materialization = pipeline.Materialization{Type: pipeline.MaterializationTypeMaterializedView}
+	mv.StarRocks = pipeline.StarRocksConfig{DistributedBy: []string{"city"}}
+	u.Pipeline = &pipeline.Pipeline{Assets: []*pipeline.Asset{&mv}}
+	names, err = u.Columns(context.Background(), nil, "SELECT * FROM ds.up", "starrocks")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"source_id", "city"}, names, "a materialized view is built from its query")
 }

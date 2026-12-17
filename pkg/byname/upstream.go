@@ -196,7 +196,7 @@ func (w *walk) assetColumns(ctx context.Context, a *pipeline.Asset) ([]string, e
 		if len(r.names) == 0 {
 			r.err = fmt.Errorf("a %s asset without declared columns", s)
 		}
-	} else if f := CreatedColumns[a.Type]; f != nil && len(f(a)) > 0 {
+	} else if f := CreatedColumns[a.Type]; f != nil && a.Materialization.Type == pipeline.MaterializationTypeTable && len(f(a)) > 0 {
 		r.names = storedNames(f(a), dialect)
 	} else if w.u.Render == nil {
 		r.err = errors.New("cannot render the asset")

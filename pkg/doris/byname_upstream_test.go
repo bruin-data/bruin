@@ -28,4 +28,11 @@ func TestStarOverTypedUpstreamReadsDeclaredColumns(t *testing.T) {
 	names, err := u.Columns(context.Background(), nil, "SELECT * FROM ds.up", "doris")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"city", "id"}, names)
+
+	swapped := *up
+	swapped.Materialization.Strategy = pipeline.MaterializationStrategyTruncateInsert
+	u.Pipeline = &pipeline.Pipeline{Assets: []*pipeline.Asset{&swapped}}
+	names, err = u.Columns(context.Background(), nil, "SELECT * FROM ds.up", "doris")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"source_id", "city"}, names, "truncate+insert swaps in a table built from the query")
 }

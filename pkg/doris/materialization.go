@@ -310,7 +310,8 @@ func buildDDLQuery(asset *pipeline.Asset, _ string) (string, error) {
 
 func init() { //nolint:gochecknoinits
 	byname.CreatedColumns[pipeline.AssetTypeDorisQuery] = func(asset *pipeline.Asset) []string {
-		if len(asset.Columns) == 0 || !requiresTypedCreateTable(asset) {
+		// truncate+insert swaps in a table built from the query
+		if len(asset.Columns) == 0 || !requiresTypedCreateTable(asset) || asset.Materialization.Strategy == pipeline.MaterializationStrategyTruncateInsert {
 			return nil
 		}
 		model, err := dorisTableModel(asset)
