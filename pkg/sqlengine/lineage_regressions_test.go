@@ -7,6 +7,34 @@ import (
 	"testing"
 )
 
+func TestLineageRetryDiscardsFailedRewrite(t *testing.T) {
+	t.Parallel()
+	d := MustDialect("postgres")
+	parsed, err := d.ParseOne("SELECT 1 AS original", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempts := 0
+	rewrite := func(e *Expr, _ *OptimizeContext) *Expr {
+		attempts++
+		if attempts == 1 {
+			e.Set("expressions", []*Expr{Star()})
+			panic(&OptimizeError{Msg: "failed rewrite"})
+		}
+		return e
+	}
+	failBase := func(*Expr, *OptimizeContext) *Expr {
+		panic(&OptimizeError{Msg: "base failed"})
+	}
+	got, strictErr, err := OptimizeForLineage(parsed, nil, d, []OptimizerRule{rewrite}, []OptimizerRule{failBase})
+	if err != nil || strictErr == nil || strictErr.Error() != "failed rewrite" || attempts != 2 {
+		t.Fatalf("attempts %d, strict error %v, final error %v", attempts, strictErr, err)
+	}
+	if names := got.NamedSelects(); len(names) != 1 || names[0] != "original" {
+		t.Fatalf("retry inherited the failed rewrite: %v", names)
+	}
+}
+
 // regressionLineage computes column lineage the way Bruin's commands do: the lineage optimizer
 // rules, then every rule if those fail. It returns each output column as name=[table.column ...]
 // (the table columns it reads, sorted) and the optimized query, or "error: ..." and "".

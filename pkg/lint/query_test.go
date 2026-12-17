@@ -715,6 +715,131 @@ func TestQueryValidatorRule_ByNameOnly(t *testing.T) {
 	}
 }
 
+func TestQueryValidatorRule_ByNameOnlyAthena(t *testing.T) {
+	t.Parallel()
+	off := false
+	asset := &pipeline.Asset{
+		Name:            "ds.t",
+		Type:            pipeline.AssetTypeAthenaQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off},
+		ExecutableFile:  pipeline.ExecutableFile{Content: "SELECT 'b' AS city, 1 AS id"},
+	}
+	ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
+		return []string{"id", "city"}, nil
+	}))
+	p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{"athena": "ath"}}
+	connections := new(mockConnectionManager)
+	connections.On("GetConnection", "ath").Return(struct{}{})
+	rule := &QueryValidatorRule{
+		TaskType:    pipeline.AssetTypeAthenaQuery,
+		Connections: connections,
+		Extractor:   &query.WholeFileExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
+		ByNameOnly:  true,
+		WorkerCount: 1,
+		Logger:      zap.NewNop().Sugar(),
+	}
+	issues, err := rule.ValidateAsset(ctx, p, asset)
+	require.NoError(t, err)
+	require.Len(t, issues, 1, "only the by-name warning")
+	assert.Contains(t, issues[0].Description, `"city" is written into "id"`)
+}
+
+func TestQueryValidatorRule_ByNameOnlyOracle(t *testing.T) {
+	t.Parallel()
+	off := false
+	asset := &pipeline.Asset{
+		Name:            "ds.t",
+		Type:            pipeline.AssetTypeOracleQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off},
+		ExecutableFile:  pipeline.ExecutableFile{Content: "SELECT 'b' AS city, 1 AS id FROM dual"},
+	}
+	ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
+		return []string{"ID", "CITY"}, nil // Oracle stores unquoted names in upper case
+	}))
+	p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{"oracle": "ora"}}
+	connections := new(mockConnectionManager)
+	connections.On("GetConnection", "ora").Return(struct{}{})
+	rule := &QueryValidatorRule{
+		TaskType:    pipeline.AssetTypeOracleQuery,
+		Connections: connections,
+		Extractor:   &query.OracleScriptExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
+		ByNameOnly:  true,
+		WorkerCount: 1,
+		Logger:      zap.NewNop().Sugar(),
+	}
+	issues, err := rule.ValidateAsset(ctx, p, asset)
+	require.NoError(t, err)
+	require.Len(t, issues, 1, "only the by-name warning")
+	assert.Contains(t, issues[0].Description, `"CITY" is written into "ID"`)
+}
+
+func TestQueryValidatorRule_ByNameOnlyDatabricks(t *testing.T) {
+	t.Parallel()
+	off := false
+	asset := &pipeline.Asset{
+		Name:            "ds.t",
+		Type:            pipeline.AssetTypeDatabricksQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off},
+		ExecutableFile:  pipeline.ExecutableFile{Content: "SELECT 'b' AS city, 1 AS id"},
+	}
+	ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
+		return []string{"id", "city"}, nil
+	}))
+	p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{"databricks": "dbx"}}
+	connections := new(mockConnectionManager)
+	connections.On("GetConnection", "dbx").Return(struct{}{})
+	rule := &QueryValidatorRule{
+		TaskType:    pipeline.AssetTypeDatabricksQuery,
+		Connections: connections,
+		Extractor:   &query.WholeFileExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
+		ByNameOnly:  true,
+		WorkerCount: 1,
+		Logger:      zap.NewNop().Sugar(),
+	}
+	issues, err := rule.ValidateAsset(ctx, p, asset)
+	require.NoError(t, err)
+	require.Len(t, issues, 1, "only the by-name warning")
+	assert.Contains(t, issues[0].Description, `"city" is written into "id"`)
+}
+
+func TestQueryValidatorRule_ByNameOnlyTrinoDremio(t *testing.T) {
+	t.Parallel()
+	off := false
+	for _, typ := range []pipeline.AssetType{pipeline.AssetTypeTrinoQuery, pipeline.AssetTypeDremioQuery} {
+		t.Run(string(typ), func(t *testing.T) {
+			t.Parallel()
+			asset := &pipeline.Asset{
+				Name:            "ds.t",
+				Type:            typ,
+				Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+				SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off},
+				ExecutableFile:  pipeline.ExecutableFile{Content: "SELECT 'b' AS city, 1 AS id"},
+			}
+			ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
+				return []string{"id", "city"}, nil
+			}))
+			p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{"trino": "conn", "dremio": "conn"}}
+			connections := new(mockConnectionManager)
+			connections.On("GetConnection", "conn").Return(struct{}{}) // no IsValid
+			rule := &QueryValidatorRule{
+				TaskType:    typ,
+				Connections: connections,
+				Extractor:   &query.FileQuerySplitterExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
+				ByNameOnly:  true,
+				WorkerCount: 1,
+				Logger:      zap.NewNop().Sugar(),
+			}
+			issues, err := rule.ValidateAsset(ctx, p, asset)
+			require.NoError(t, err)
+			require.Len(t, issues, 1, "only the by-name warning, no 'not a valid instance'")
+			assert.Contains(t, issues[0].Description, "different order than the table's")
+		})
+	}
+}
+
 // A ddl asset built from its columns has no query (the splitter returns none): a by-name-only rule has nothing
 // to check.
 func TestQueryValidatorRule_ByNameOnlySkipsAssetWithoutQuery(t *testing.T) {
@@ -750,4 +875,34 @@ func TestQueryValidatorRule_ByNameOnlySkipsAssetWithoutQuery(t *testing.T) {
 			assert.Empty(t, issues)
 		})
 	}
+}
+
+func TestQueryValidatorRule_ByNameOnlyVertica(t *testing.T) {
+	t.Parallel()
+	off := false
+	asset := &pipeline.Asset{
+		Name:            "ds.t",
+		Type:            pipeline.AssetTypeVerticaQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off},
+		ExecutableFile:  pipeline.ExecutableFile{Content: "SELECT 'b' AS city, 1 AS id"},
+	}
+	ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
+		return []string{"ID", "City"}, nil // Vertica keeps the case a table was created with
+	}))
+	p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{"vertica": "v"}}
+	connections := new(mockConnectionManager)
+	connections.On("GetConnection", "v").Return(struct{}{})
+	rule := &QueryValidatorRule{
+		TaskType:    pipeline.AssetTypeVerticaQuery,
+		Connections: connections,
+		Extractor:   &query.WholeFileExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
+		ByNameOnly:  true,
+		WorkerCount: 1,
+		Logger:      zap.NewNop().Sugar(),
+	}
+	issues, err := rule.ValidateAsset(ctx, p, asset)
+	require.NoError(t, err)
+	require.Len(t, issues, 1, "only the by-name warning")
+	assert.Contains(t, issues[0].Description, `"city" is written into "ID"`)
 }
