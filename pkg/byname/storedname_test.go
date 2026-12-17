@@ -3,6 +3,7 @@ package byname
 import (
 	"testing"
 
+	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -38,4 +39,23 @@ func TestStoredNamesSnowflake(t *testing.T) {
 	require.NotNil(t, m, `"lower" and LOWER are different Snowflake columns`)
 	assert.Equal(t, []string{"lower"}, m.NotInTable)
 	assert.Nil(t, Compare([]string{"city"}, []string{"CITY"}, false))
+}
+
+// Oracle folds unquoted names to upper case like Snowflake, and compares them exactly.
+func TestStoredNamesOracle(t *testing.T) {
+	t.Parallel()
+
+	names, err := QueryColumns(`SELECT city, "MyId", Mixed AS Alias FROM s.t`, "oracle")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"CITY", "MyId", "ALIAS"}, names)
+
+	_, err = QueryColumns(`SELECT id, "ID" FROM s.t`, "oracle")
+	require.ErrorContains(t, err, "appears twice", `id and "ID" are the same column`)
+
+	names, err = QueryColumns(`SELECT "id", id FROM s.t`, "oracle")
+	require.NoError(t, err, `"id" and ID are two columns`)
+	assert.Equal(t, []string{"id", "ID"}, names)
+
+	assert.True(t, exactNamesFor("oracle"))
+	assert.True(t, Switches(pipeline.AssetTypeOracleQuery))
 }

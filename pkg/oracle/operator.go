@@ -107,7 +107,11 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, asset 
 
 	var lastQuery *query.Query
 	for _, q := range queries {
-		materialized, err := o.materializer.Render(asset, q.String())
+		insertNames, err := query.CheckByName(ctx, writer, o.extractor, o.devEnv, p, asset, connName, q.String())
+		if err != nil {
+			return err
+		}
+		materialized, err := o.materializer.Render(asset.WithInsertColumns(insertNames), q.String())
 		if err != nil {
 			return err
 		}
