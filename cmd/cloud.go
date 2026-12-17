@@ -8525,7 +8525,7 @@ func cloudSemanticModelsPrune() *cli.Command {
 		&cli.BoolFlag{Name: "dry-run", Usage: "list models removed from the repo and what still uses them, without deleting"},
 		&cli.BoolFlag{Name: "yes", Usage: "delete the removed models nothing uses"},
 	}
-	cmd := cloudOperation("prune", "Delete semantic models removed from the repo that no dashboard or model uses", flags, map[string]string{"dry_run": "dry-run", "yes": "yes"}, false, func(client *bruincloud.APIClient, ctx context.Context, input map[string]any) (json.RawMessage, error) {
+	cmd := cloudOperation("prune", "Delete semantic models removed from the repo that no dashboard or model uses", flags, map[string]string{"dry_run": "dry-run"}, false, func(client *bruincloud.APIClient, ctx context.Context, input map[string]any) (json.RawMessage, error) {
 		body := map[string]any{}
 		if dryRun, _ := input["dry_run"].(bool); !dryRun {
 			body["confirm"] = true
