@@ -66,24 +66,9 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 		}
 		return names, nil
 	}
-	if f := PositionalColumns[a.Type]; f != nil {
-		if cols := f(a); len(cols) > 0 {
-			dest = cols
-			m = Compare(names, dest, exactNamesFor(dialect))
-		}
-	}
 	// a different number of columns already fails the positional insert with the database's own error
 	if m != nil && w != nil && len(names) == len(dest) {
 		fmt.Fprintf(w, "warning: %s\n", m.Warning())
 	}
 	return nil, nil
 }
-
-// PositionalColumns gives the columns a platform's positional insert names itself, when it does (a StarRocks table
-// built from declared columns): the order check compares the query with those instead of the table's order.
-var PositionalColumns = map[pipeline.AssetType]func(*pipeline.Asset) []string{}
-
-// CreatedColumns gives the columns, in table order, of a table a platform builds from the declared columns rather
-// than from the query (StarRocks and Doris typed tables; views are always from the query); a `*` over that table
-// reads these, not the query's names.
-var CreatedColumns = map[pipeline.AssetType]func(*pipeline.Asset) []string{}

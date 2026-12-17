@@ -696,33 +696,6 @@ func createsTypedTable(asset *pipeline.Asset) bool {
 	return len(asset.Columns) > 0 && requiresTypedCreateTable(asset)
 }
 
-func init() { //nolint:gochecknoinits
-	byname.PositionalColumns[pipeline.AssetTypeStarRocksQuery] = func(asset *pipeline.Asset) []string {
-		if !createsTypedTable(asset) {
-			return nil
-		}
-		return asset.ColumnNames()
-	}
-	byname.CreatedColumns[pipeline.AssetTypeStarRocksQuery] = func(asset *pipeline.Asset) []string {
-		if !createsTypedTable(asset) {
-			return nil
-		}
-		model, err := starRocksTableModel(asset)
-		if err != nil {
-			return nil
-		}
-		keys, err := starRocksKeyColumns(asset, model)
-		if err != nil {
-			return nil
-		}
-		var names []string
-		for _, c := range starRocksColumnOrder(asset, keys) {
-			names = append(names, c.Name)
-		}
-		return names
-	}
-}
-
 // typedTableInsertColumns returns the column list, with a leading space, that
 // an insert into the asset's table names. A table created from typed columns
 // puts its key columns first, so its order can differ from the declared order
