@@ -11,12 +11,20 @@ import (
 
 // InsertInto is "INSERT INTO <asset> <source>", or by column name when the asset carries its query's names (step 5).
 func InsertInto(a *pipeline.Asset, source string) (string, error) {
-	return InsertIntoWithSettings(a, "", source)
+	return buildInsert(a, a.Name, "", source)
+}
+
+// InsertIntoTable is InsertInto with the table written as the platform writes it (Postgres quotes each part).
+func InsertIntoTable(a *pipeline.Asset, table, source string) (string, error) {
+	return buildInsert(a, table, "", source)
 }
 
 // InsertIntoWithSettings is InsertInto with a ClickHouse SETTINGS clause, which goes after the column list.
 func InsertIntoWithSettings(a *pipeline.Asset, settings, source string) (string, error) {
-	target := a.Name
+	return buildInsert(a, a.Name, settings, source)
+}
+
+func buildInsert(a *pipeline.Asset, target, settings, source string) (string, error) {
 	cols := a.InsertColumns()
 	if len(cols) == 0 || !a.SchemaEvolution.IsEnabled() || !types[a.Type] {
 		if settings != "" {
@@ -57,10 +65,13 @@ func InsertIntoWithSettings(a *pipeline.Asset, settings, source string) (string,
 	return fmt.Sprintf("INSERT INTO %s SELECT %s FROM (\n%s\n) %s", target, list, body, alias), nil
 }
 
-// unwrapped are the platforms whose subqueries reject valid queries (Oracle: a sequence's NEXTVAL), so a query
-// whose own SELECT list gives the names in order is inserted as it is, after the column list.
+// unwrapped are the platforms whose subqueries reject valid queries (Oracle: a sequence's NEXTVAL; Postgres: a
+// string literal typed as text instead of the column's type), so a query whose own SELECT list gives the names in
+// order is inserted as it is, after the column list.
 var unwrapped = map[pipeline.AssetType]bool{
-	pipeline.AssetTypeOracleQuery: true,
+	pipeline.AssetTypeOracleQuery:   true,
+	pipeline.AssetTypePostgresQuery: true,
+	pipeline.AssetTypeRedshiftQuery: true,
 }
 
 // namesInOrder reports whether the query names its columns itself (no *), exactly cols in that order.
