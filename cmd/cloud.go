@@ -8515,7 +8515,31 @@ func CloudSemanticModels() *cli.Command {
 			return c.SemanticModel(ctx, name, input)
 		}),
 		cloudSemanticModelQuery(),
+		cloudSemanticModelsPrune(),
 	}}
+}
+
+// cloudSemanticModelsPrune previews with --dry-run and deletes only with --yes, so a bare call changes nothing.
+func cloudSemanticModelsPrune() *cli.Command {
+	flags := []cli.Flag{
+		&cli.BoolFlag{Name: "dry-run", Usage: "list models removed from the repo and what still uses them, without deleting"},
+		&cli.BoolFlag{Name: "yes", Usage: "delete the removed models nothing uses"},
+	}
+	cmd := cloudOperation("prune", "Delete semantic models removed from the repo that no dashboard or model uses", flags, map[string]string{"dry_run": "dry-run"}, false, func(client *bruincloud.APIClient, ctx context.Context, input map[string]any) (json.RawMessage, error) {
+		body := map[string]any{}
+		if dryRun, _ := input["dry_run"].(bool); !dryRun {
+			body["confirm"] = true
+		}
+		return client.PruneSemanticModels(ctx, body)
+	})
+	action := cmd.Action
+	cmd.Action = func(ctx context.Context, c *cli.Command) error {
+		if !c.Bool("dry-run") && !c.Bool("yes") {
+			return errors.New("preview with --dry-run, or delete the unused models with --yes")
+		}
+		return action(ctx, c)
+	}
+	return cmd
 }
 
 func cloudSemanticModelQuery() *cli.Command {

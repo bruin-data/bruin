@@ -131,7 +131,7 @@ func (t *tokenizerCore) scanMySQLExecutableComment() {
 
 func customizeMySQL(d *Dialect) {
 	P := d.P
-	d.tok.mysqlExecutableComments = true
+	d.tok.mysqlComments = true
 	P.STATEMENT_PARSERS[TK_MYSQL_CONDITIONAL] = func(p *Parser) *Expr { return VarExpr(p.prev.Text) }
 	P.QUERY_MODIFIER_PARSERS[TK_MYSQL_CONDITIONAL] = func(p *Parser) (string, any) {
 		// A conditional WHERE must remain before GROUP BY, ORDER BY and LIMIT.

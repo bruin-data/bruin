@@ -1,10 +1,28 @@
 package sqlparser
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+func BenchmarkSelectFromCTE(b *testing.B) {
+	p := newBenchParser(b)
+	cols := make([]string, 1000)
+	for i := range cols {
+		cols[i] = fmt.Sprintf("x + %d AS c%d", i, i)
+	}
+	prefix := "WITH a AS (SELECT " + strings.Join(cols, ", ") + " FROM t)"
+	query, want := prefix+" SELECT c0 FROM a", prefix+" SELECT * FROM a"
+	for b.Loop() {
+		got, err := p.SelectFromCTE(query, "postgres", "a")
+		if err != nil || got != want {
+			b.Fatalf("unexpected CTE result (%d bytes): %v", len(got), err)
+		}
+	}
+}
 
 func TestSelectFromCTEContract(t *testing.T) {
 	t.Parallel()
@@ -19,16 +37,14 @@ func TestSelectFromCTEContract(t *testing.T) {
 	}
 	for _, tc := range []struct{ name, query, cte, want string }{
 		{"case insensitive", "WITH Mixed AS (SELECT 1 AS id) SELECT id * 9 FROM Mixed", "mIxEd", "WITH Mixed AS (SELECT 1 AS id) SELECT * FROM Mixed"},
-		// Rendering the target without quoting changes Odd Name into table Odd
-		// with alias Name. Characterize the bug rather than reparsing expectations.
-		{"quoted", "WITH \"Odd Name\" AS (SELECT 1 AS id) SELECT id * 9 FROM \"Odd Name\"", "Odd Name", "WITH \"Odd Name\" AS (SELECT 1 AS id) SELECT * FROM Odd AS Name"},
+		{"quoted", `WITH "Odd Name" AS (SELECT 1 AS id) SELECT id * 9 FROM "Odd Name"`, "Odd Name", `WITH "Odd Name" AS (SELECT 1 AS id) SELECT * FROM "Odd Name"`},
 		{"recursive", "WITH RECURSIVE walk AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM walk WHERE n < 2) SELECT n * 9 FROM walk", "walk", "WITH RECURSIVE walk AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM walk WHERE n < 2) SELECT * FROM walk"},
 		// Only the top-level WITH is considered; nested CTEs are not assertion targets.
 		{"top level over nested", "WITH outer_cte AS (WITH inner_cte AS (SELECT 1 AS id) SELECT * FROM inner_cte) SELECT id * 9 FROM outer_cte", "outer_cte", "WITH outer_cte AS (WITH inner_cte AS (SELECT 1 AS id) SELECT * FROM inner_cte) SELECT * FROM outer_cte"},
 		{"last case-insensitive match wins", "WITH a AS (SELECT 1 AS x), A AS (SELECT 2 AS x) SELECT * FROM a", "a", "WITH a AS (SELECT 1 AS x), A AS (SELECT 2 AS x) SELECT * FROM A"},
 		{"outer clauses discarded", "WITH a AS (SELECT 1 AS x) SELECT * FROM a ORDER BY x LIMIT 2", "a", "WITH a AS (SELECT 1 AS x) SELECT * FROM a"},
-		// The selected name is rendered without preserving its identifier quoting.
-		{"dotted quoted name loses quotes", `WITH "a.b" AS (SELECT 1) SELECT 2`, "a.b", `WITH "a.b" AS (SELECT 1) SELECT * FROM a.b`},
+		{"dotted quoted name", `WITH "a.b" AS (SELECT 1) SELECT 2`, "a.b", `WITH "a.b" AS (SELECT 1) SELECT * FROM "a.b"`},
+		{"escaped quote", `WITH "a""b" AS (SELECT 1) SELECT 2`, `a"b`, `WITH "a""b" AS (SELECT 1) SELECT * FROM "a""b"`},
 		{"named output columns retained", "WITH a(x, y) AS (SELECT 1, 2) SELECT x FROM a", "a", "WITH a(x, y) AS (SELECT 1, 2) SELECT * FROM a"},
 		{"materialized cte retained", "WITH a AS MATERIALIZED (SELECT 1) SELECT * FROM a", "a", "WITH a AS MATERIALIZED (SELECT 1) SELECT * FROM a"},
 		{"writing cte retained", "WITH gone AS (DELETE FROM t RETURNING id) SELECT * FROM gone", "gone", "WITH gone AS (DELETE FROM t RETURNING id) SELECT * FROM gone"},

@@ -71,8 +71,8 @@ func ExpandColumnNames(query, dialectName string, tables []TableColumns) (names 
 		schema.keys = append(schema.keys, t.Name)
 		schema.tables[t.Name] = cols
 	}
-	rules := []sqlengine.OptimizerRule{sqlengine.RuleQualify}
-	optimized, _, oerr := optimizeWithFallbacks(parsed, schema, d, rules, rules)
+	nested := schemaDictToSchemaObject(alignSchemaCasing(schema, parsed))
+	optimized, _, oerr := sqlengine.OptimizeForLineage(parsed, nested, d, nil, []sqlengine.OptimizerRule{sqlengine.RuleQualify})
 	if oerr != nil {
 		return nil, errors.Wrap(oerr, "schema error")
 	}
