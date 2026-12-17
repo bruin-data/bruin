@@ -458,6 +458,9 @@ func (p *Parser) raiseError(message string, tok *Token) {
 		panic(parsePanic{err})
 	}
 	p.errors = append(p.errors, err)
+	if p.errorLevel == ErrorLevelRaise && len(p.errors) >= p.maxErrors {
+		p.checkErrors()
+	}
 }
 
 func (p *Parser) validateExpression(e *Expr, args []*Expr) *Expr {
@@ -581,7 +584,6 @@ func (p *Parser) parseBatchStatements(parseMethod func(p *Parser) *Expr, sepFirs
 				p.raiseError("ELSE without a matching IF", p.curr)
 			}
 			expressions = append(expressions, p.parseAsCommand(p.curr))
-			p.checkErrors()
 			continue
 		}
 		if len(expressions) > 0 && !p.next.ok() && p.match(TK_END) {
@@ -605,7 +607,6 @@ func (p *Parser) parseBatchStatements(parseMethod func(p *Parser) *Expr, sepFirs
 		if p.index < p.tokensSize {
 			p.raiseError("Invalid expression / Unexpected token", nil)
 		}
-		p.checkErrors()
 	}
 	return expressions
 }
@@ -645,7 +646,9 @@ func (p *Parser) parseImpl(parseMethod func(p *Parser) *Expr, rawTokens []*Token
 		chunks[i] = all[sp.a:sp.b:sp.b]
 	}
 	p.chunks = chunks
-	return p.parseBatchStatements(parseMethod, false)
+	expressions := p.parseBatchStatements(parseMethod, false)
+	p.checkErrors()
+	return expressions
 }
 
 // Logger receives log messages: parse errors and generator unsupported-feature messages under

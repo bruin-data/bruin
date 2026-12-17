@@ -723,6 +723,9 @@ func (p *Parser) parsePartitionedOf() *Expr {
 		expression = p.parsePartitionBoundSpec()
 	} else {
 		p.raiseError("Expecting either DEFAULT or FOR VALUES clause.", nil)
+		if p.errorLevel == ErrorLevelRaise {
+			return nil
+		}
 		// raiseError does not panic at lenient error levels; fail anyway (the message keeps its
 		// historical wording).
 		panic(&ValueError{Msg: "cannot access local variable 'expression' where it is not associated with a value"})

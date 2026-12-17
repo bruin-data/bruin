@@ -37,6 +37,8 @@ SQL syntax diagnostics show the asset file range followed by the rendered range,
 
 For CI that checks the exit code, use plain output. With `--output json`, validation reports critical issues as `"severity": "critical"` and exits 0 if it successfully produced the report. Check the JSON for critical issues before continuing.
 
+Local SQL validation reports up to three parser errors per asset, including errors in later statements. A later syntax error can fail validation even when the first statement only uses unrecognized syntax. Query execution still stops at the first parse error.
+
 ### Variable Schema Warnings
 
 Pipeline validation checks [custom variable schemas and values](../variables/custom.md) as warnings, including with `--fast`. Each variable is checked independently, and values from `--var` or `--variant` are checked in place of the declared defaults. These warnings do not change the exit status or block `bruin run`. Missing variable defaults remain errors, as before.
