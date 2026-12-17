@@ -49,7 +49,7 @@ func IsDuckDBEngine(asset *pipeline.Asset) bool {
 func validateDuckDBTableOptions(asset *pipeline.Asset) error {
 	cfg := asset.Athena
 
-	if tt := strings.ToLower(strings.TrimSpace(cfg.TableType)); tt != "" && tt != "iceberg" && tt != "hive" {
+	if tt := strings.ToLower(strings.TrimSpace(cfg.TableType)); tt != "" && tt != tableTypeIceberg && tt != tableTypeHive {
 		return fmt.Errorf("athena.table_type must be 'iceberg' or 'hive', got %q", cfg.TableType)
 	}
 	tableType := resolveAthenaTableType(asset)
@@ -58,7 +58,7 @@ func validateDuckDBTableOptions(asset *pipeline.Asset) error {
 		if f == "TEXTFILE" {
 			return errors.New("athena.format 'TEXTFILE' is not supported on Athena DuckDB; use 'CSV' instead")
 		}
-		if tableType == "iceberg" {
+		if tableType == tableTypeIceberg {
 			if !validDuckDBIcebergFormats[f] {
 				return fmt.Errorf("athena.format %q is not supported for Iceberg tables on Athena DuckDB; supported format is PARQUET", cfg.Format)
 			}
@@ -83,7 +83,7 @@ func validateDuckDBTableOptions(asset *pipeline.Asset) error {
 	if duckdbUnsupportedStrategies[asset.Materialization.Strategy] {
 		return fmt.Errorf("materialization strategy %s is not supported on Athena DuckDB (MERGE INTO is not supported)", asset.Materialization.Strategy)
 	}
-	if tableType == "hive" && athenaIcebergOnlyStrategies[asset.Materialization.Strategy] {
+	if tableType == tableTypeHive && athenaIcebergOnlyStrategies[asset.Materialization.Strategy] {
 		return fmt.Errorf("materialization strategy %s is not supported when athena.table_type is 'hive'; Athena supports it only for Iceberg tables", asset.Materialization.Strategy)
 	}
 
@@ -153,7 +153,7 @@ func buildDuckDBAthenaWithProperties(asset *pipeline.Asset, location, tableSubpa
 	tableType := resolveAthenaTableType(asset)
 
 	var props []string
-	if tableType == "hive" {
+	if tableType == tableTypeHive {
 		format := strings.ToLower(strings.TrimSpace(cfg.Format))
 		if format == "" {
 			format = "parquet"
