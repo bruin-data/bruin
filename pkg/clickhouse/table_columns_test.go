@@ -42,9 +42,11 @@ type describeRows struct {
 func (r *describeRows) Columns() []string { return []string{"name", "type", "default_type"} }
 func (r *describeRows) Next() bool        { r.i++; return r.i <= len(r.names) }
 func (r *describeRows) Scan(dest ...any) error {
-	*dest[0].(*string) = r.names[r.i-1]
+	// "name:KIND" sets default_type, e.g. "total:MATERIALIZED"
+	name, kind, _ := strings.Cut(r.names[r.i-1], ":")
+	*dest[0].(*string) = name
 	*dest[1].(*string) = "String"
-	*dest[2].(*string) = ""
+	*dest[2].(*string) = kind
 	return nil
 }
 
@@ -73,6 +75,13 @@ func TestClient_TableColumnNames(t *testing.T) {
 			[]string{"id"},
 			"",
 			[]string{"SELECT currentDatabase()", lookup, "DESCRIBE TABLE events"},
+		},
+		{
+			"only the columns SELECT * returns", "analytics.events", 1,
+			[]string{"id", "d:DEFAULT", "m:MATERIALIZED", "a:ALIAS", "e:EPHEMERAL"},
+			[]string{"id", "d"},
+			"",
+			[]string{lookup, "DESCRIBE TABLE analytics.events"},
 		},
 		{
 			"missing table: no names (first run), no DESCRIBE", "analytics.missing", 0, nil,
