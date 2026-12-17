@@ -468,6 +468,17 @@ func (g *Generator) divSQL(expression *Expr) string {
 		}
 	} else if !g.d.S.TYPED_DIVISION && expression.ArgB("typed") {
 		if divIsInt(l) && divIsInt(r) {
+			// DuckDB // returns NULL on division by zero. A nonzero literal
+			// avoids that difference and keeps large quotients out of DOUBLE.
+			if g.d.Name == "duckdb" && r.Unnest().IsInt() && divIsDuckInteger(l) {
+				denom := r.Unnest()
+				if denom.IsA(KNeg) {
+					denom = denom.This()
+				}
+				if strings.Trim(denom.ThisS(), "0") != "" {
+					return g.sql(New(KIntDiv, "this", l, "expression", r))
+				}
+			}
 			// Native integer division depends on the target's operand types, which may differ
 			// from the source's (FLOOR(int) is DOUBLE in DuckDB), unless the operands are integer
 			// literals, casts or integer quotients.
@@ -479,6 +490,19 @@ func (g *Generator) divSQL(expression *Expr) string {
 	}
 
 	return g.binary(expression, "/")
+}
+
+func divIsDuckInteger(e *Expr) bool {
+	e = divUnparen(e)
+	switch e.kind {
+	case KCount:
+		return true
+	case KNeg, KFilter, KWindow:
+		return divIsDuckInteger(e.This())
+	case KAdd, KSub, KMul, KMod:
+		return divIsDuckInteger(e.Left()) && divIsDuckInteger(e.Right())
+	}
+	return divIsNativeInt(e)
 }
 
 func divUnparen(e *Expr) *Expr {
