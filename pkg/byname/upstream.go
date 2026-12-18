@@ -93,7 +93,7 @@ type walk struct {
 	u      Upstreams
 	memo   map[*pipeline.Asset]result
 	onPath map[*pipeline.Asset]bool
-	typed  map[*pipeline.Asset][]sqlparser.Column
+	typed  map[typedKey][]sqlparser.Column
 }
 
 func (w *walk) columns(ctx context.Context, query, dialect, namespace string) ([]string, error) {

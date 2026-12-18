@@ -207,6 +207,7 @@ func TestCheckTypesNewColumns(t *testing.T) {
 	tests := []struct {
 		name      string
 		query     string
+		dest      []sqlparser.Column // the destination's columns, when not just id
 		want      []sqlparser.Column
 		wantReads []string
 	}{
@@ -229,6 +230,13 @@ func TestCheckTypesNewColumns(t *testing.T) {
 			wantReads: []string{"ds.target", "raw.customers"},
 		},
 		{
+			name:      "a star over an upstream SQL asset whose new column types itself: nothing is read",
+			query:     "SELECT * FROM ds.l1",
+			dest:      []sqlparser.Column{{Name: "id", Type: "INT64"}, {Name: "country", Type: "STRING"}},
+			want:      []sqlparser.Column{{Name: "signup_date", Type: "DATE"}},
+			wantReads: []string{"ds.target"},
+		},
+		{
 			name:      "a source the database can't type stays unknown",
 			query:     "SELECT id, extra FROM raw.unknown",
 			want:      []sqlparser.Column{{Name: "extra"}},
@@ -246,6 +254,9 @@ func TestCheckTypesNewColumns(t *testing.T) {
 				mu.Unlock()
 				if table == "raw.unknown" {
 					return []sqlparser.Column{{Name: "id"}, {Name: "extra"}}, nil
+				}
+				if table == "ds.target" && tt.dest != nil {
+					return tt.dest, nil
 				}
 				return database[table], nil
 			})
