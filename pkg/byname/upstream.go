@@ -66,6 +66,8 @@ type Upstreams struct {
 	Render func(ctx context.Context, a *pipeline.Asset) (string, error)
 	// ReadTable returns a table's columns from the database in table order (4c); empty means it does not exist.
 	ReadTable func(ctx context.Context, table string) ([]string, error)
+	// Namespace is the asset's USE before its query: its one-part table names are read in it.
+	Namespace string
 }
 
 // Columns returns the names of the query the asset runs: its final SELECT's names, with a `*` expanded from SQL,
@@ -75,7 +77,7 @@ func (u Upstreams) Columns(ctx context.Context, self *pipeline.Asset, query, dia
 	if self != nil {
 		w.onPath[self] = true
 	}
-	return w.columns(ctx, query, dialect)
+	return w.columns(ctx, query, dialect, u.Namespace)
 }
 
 type result struct {
@@ -90,7 +92,7 @@ type walk struct {
 	onPath map[*pipeline.Asset]bool
 }
 
-func (w *walk) columns(ctx context.Context, query, dialect string) ([]string, error) {
+func (w *walk) columns(ctx context.Context, query, dialect, namespace string) ([]string, error) {
 	names, err := QueryColumns(query, dialect)
 	var nn *NoNamesError
 	if err == nil || !errors.As(err, &nn) || !nn.Star {
@@ -105,13 +107,17 @@ func (w *walk) columns(ctx context.Context, query, dialect string) ([]string, er
 		if table == "" {
 			continue // a table function such as range(3): nothing to read
 		}
-		a := w.asset(table, dialect)
+		name := storedTable(table, dialect)
+		if namespace != "" && !strings.Contains(table, ".") {
+			name = storedTable(namespace+"."+table, dialect)
+		}
+		a := w.asset(name, dialect)
 		if a == nil || w.onPath[a] || !isSQL(a) {
 			if w.u.ReadTable == nil {
 				missing = append(missing, table)
 				continue
 			}
-			cols, err := w.u.ReadTable(ctx, table)
+			cols, err := w.u.ReadTable(ctx, name)
 			switch {
 			case err != nil:
 				readErr = keepReal(readErr, &StarError{Detail: fmt.Sprintf("reading table %q failed: %v", table, err), Err: err})
@@ -188,7 +194,10 @@ func (w *walk) assetColumns(ctx context.Context, a *pipeline.Asset) ([]string, e
 		for _, c := range a.Columns {
 			r.names = append(r.names, c.Name)
 		}
-		r.names = storedNames(r.names, dialect)
+		if a.Type != pipeline.AssetTypePostgresQuery {
+			// Postgres creates them quoted, so they keep their case
+			r.names = storedNames(r.names, dialect)
+		}
 		if len(r.names) == 0 {
 			r.err = fmt.Errorf("a %s asset without declared columns", s)
 		}
@@ -197,7 +206,7 @@ func (w *walk) assetColumns(ctx context.Context, a *pipeline.Asset) ([]string, e
 	} else if query, err := w.u.Render(ctx, a); err != nil {
 		r.err = fmt.Errorf("render: %w", err)
 	} else {
-		r.names, r.err = w.columns(ctx, query, dialect)
+		r.names, r.err = w.columns(ctx, query, dialect, "")
 		if r.err == nil && a.Materialization.IsSCD2() {
 			r.names = append(r.names, storedNames(scd2Columns(a), dialect)...)
 		}
@@ -214,8 +223,8 @@ func (w *walk) asset(table, dialect string) *pipeline.Asset {
 	if a := w.u.Pipeline.GetAssetByName(table); a != nil {
 		return a
 	}
-	// on a case-sensitive dialect (ClickHouse) raw.Cities and raw.cities are different tables
-	if d, err := sqlengine.GetDialect(dialect); err != nil || d.NormalizationStrategy == sqlengine.NormCaseSensitive {
+	// on a case-sensitive dialect (ClickHouse), or with Postgres' stored names, raw.Cities and raw.cities are different tables
+	if d, err := sqlengine.GetDialect(dialect); err != nil || nameCase(d) == sqlengine.NormCaseSensitive || nameCase(d) == sqlengine.NormLowercase {
 		return nil
 	}
 	return w.u.Pipeline.GetAssetByNameCaseInsensitive(table)
@@ -238,4 +247,34 @@ func scd2Columns(a *pipeline.Asset) []string {
 		return []string{"bruin_valid_from", "bruin_valid_until", "bruin_is_current"}
 	}
 	return []string{"_valid_from", "_valid_until", "_is_current"}
+}
+
+// storedTable is a table the query names, written as Postgres asset names are (quoted as written): each part
+// as stored, so Raw.Events is raw.events and raw."Events" is raw.Events. Other dialects keep the query's text.
+func storedTable(table, dialect string) string {
+	d, err := sqlengine.GetDialect(dialect)
+	if err != nil || nameCase(d) != sqlengine.NormLowercase {
+		return table
+	}
+	t, err := d.ParseOneInto(sqlengine.KTable, table, nil)
+	if err != nil || t == nil {
+		return table
+	}
+	var parts []string
+	for _, key := range []string{"catalog", "db", "this"} {
+		id := t.ArgE(key)
+		switch {
+		case id == nil:
+			continue
+		case !id.IsA(sqlengine.KIdentifier):
+			return table
+		case id.ArgB("quoted") && strings.Contains(id.Name(), "."):
+			return table // a dot inside a part can't be joined back unambiguously
+		case id.ArgB("quoted"):
+			parts = append(parts, id.Name())
+		default:
+			parts = append(parts, d.NormalizeIdentifier(id.Copy()).Name())
+		}
+	}
+	return strings.Join(parts, ".")
 }

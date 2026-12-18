@@ -8,21 +8,24 @@ import (
 )
 
 // AppliesTo reports whether the asset inserts into its existing table by position: every strategy that
-// loads an existing table, except SCD2 and merge, which match columns by name; ClickHouse and Fabric merge insert by position.
+// loads an existing table, except SCD2 and merge, which match columns by name; ClickHouse merge inserts by position.
+// mergeInserts are the platforms whose merge is a positional INSERT (an upsert), not a MERGE that matches by name.
+var mergeInserts = map[pipeline.AssetType]bool{
+	pipeline.AssetTypeClickHouse:        true,
+	pipeline.AssetTypeStarRocksQuery:    true,
+	pipeline.AssetTypeFabricQuery:       true, // Fabric's merge is a delete+insert
+	pipeline.AssetTypeFabricQueryLegacy: true,
+}
+
 func AppliesTo(asset *pipeline.Asset) bool {
 	if asset == nil {
 		return false
 	}
 	m := asset.Materialization
 	merge := m.Strategy == pipeline.MaterializationStrategyMerge
-	return m.LoadsExistingTable() && !m.IsSCD2() && (!merge || positionalMerge[asset.Type])
-}
-
-// positionalMerge are the types whose merge is an INSERT by position: ClickHouse's, and Fabric's delete+insert.
-var positionalMerge = map[pipeline.AssetType]bool{
-	pipeline.AssetTypeClickHouse:        true,
-	pipeline.AssetTypeFabricQuery:       true,
-	pipeline.AssetTypeFabricQueryLegacy: true,
+	// Doris truncate+insert swaps in a table built from the query, so it inserts nothing into the existing one
+	swaps := asset.Type == pipeline.AssetTypeDorisQuery && m.Strategy == pipeline.MaterializationStrategyTruncateInsert
+	return m.LoadsExistingTable() && !m.IsSCD2() && !swaps && (!merge || mergeInserts[asset.Type])
 }
 
 // types are the asset types that switch: the run prefetches their destinations and their builders insert
@@ -32,11 +35,23 @@ var types = map[pipeline.AssetType]bool{
 	pipeline.AssetTypeBigqueryQuery:     true,
 	pipeline.AssetTypeSnowflakeQuery:    true,
 	pipeline.AssetTypeClickHouse:        true,
+	pipeline.AssetTypePostgresQuery:     true,
+	pipeline.AssetTypeRedshiftQuery:     true,
 	pipeline.AssetTypeMsSQLQuery:        true,
 	pipeline.AssetTypeSynapseQuery:      true,
 	pipeline.AssetTypeFabricQuery:       true,
 	pipeline.AssetTypeFabricQueryLegacy: true,
 	pipeline.AssetTypeOracleQuery:       true,
+	pipeline.AssetTypeAthenaQuery:       true,
+	pipeline.AssetTypeDatabricksQuery:   true,
+	pipeline.AssetTypeTrinoQuery:        true,
+	pipeline.AssetTypeDremioQuery:       true,
+	pipeline.AssetTypeVerticaQuery:      true,
+	pipeline.AssetTypeSparkQuery:        true,
+	pipeline.AssetTypeSailQuery:         true,
+	pipeline.AssetTypeStarRocksQuery:    true,
+	pipeline.AssetTypeDorisQuery:        true,
+	pipeline.AssetTypeMySQLQuery:        true,
 }
 
 // Switches reports whether assets of this type insert by column name when the flag is on.

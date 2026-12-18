@@ -79,13 +79,22 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, asset 
 		return errors.New("MySQL operator can only handle a single query when materialization is enabled")
 	}
 
-	q := queries[0]
-	materialized, err := o.materializer.Render(asset, q.String())
+	connName, err := p.GetConnectionNameForAsset(asset)
 	if err != nil {
 		return err
 	}
 
 	writer := ctx.Value(executor.KeyPrinter)
+	q := queries[0]
+	insertNames, err := query.CheckByName(ctx, writer, o.extractor, o.devEnv, p, asset, connName, q.String())
+	if err != nil {
+		return err
+	}
+	materialized, err := o.materializer.Render(asset.WithInsertColumns(insertNames), q.String())
+	if err != nil {
+		return err
+	}
+
 	if err := o.materializer.LogIfFullRefreshAndDDL(writer, asset); err != nil {
 		return err
 	}
@@ -101,11 +110,6 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, asset 
 			return errors.New("rendered queries unexpectedly empty")
 		}
 		q.Query = renderedQueries[0].Query
-	}
-
-	connName, err := p.GetConnectionNameForAsset(asset)
-	if err != nil {
-		return err
 	}
 
 	rawConn := o.connection.GetConnection(connName)

@@ -58,7 +58,7 @@ func TestTruncateInsertOtherPlatformsUnchanged(t *testing.T) {
 	on := true
 	a := &pipeline.Asset{
 		Name:            "ds.t",
-		Type:            pipeline.AssetTypeVerticaQuery,
+		Type:            pipeline.AssetTypeMotherduckQuery,
 		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyTruncateInsert},
 		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
 	}

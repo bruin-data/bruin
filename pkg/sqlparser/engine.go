@@ -486,7 +486,7 @@ func QueryTables(query, dialect string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return tablesNamed(query, dialect, func(t *sqlengine.Expr) string { return TableName(t, d) })
+	return tablesNamed(query, dialect, func(t *sqlengine.Expr) string { return TableName(t, d) }, nil)
 }
 
 // TableName is the name QueryTables gives a table reference.
@@ -518,21 +518,28 @@ func TableName(table *sqlengine.Expr, d *sqlengine.Dialect) string {
 
 // queryTables preserves typed errors for the in-process caller before command serialization.
 func queryTables(query, dialect string) ([]string, error) {
-	return tablesNamed(query, dialect, getTableName)
+	return tablesNamed(query, dialect, getTableName, nil)
 }
 
-func tablesNamed(query, dialect string, name func(*sqlengine.Expr) string) ([]string, error) {
+func tablesNamed(query, dialect string, name func(*sqlengine.Expr) string, opts *sqlengine.ParseOptions) ([]string, error) {
 	d, err := getDialect(dialect)
 	if err != nil {
 		return nil, err
 	}
-	parsed, err := d.Parse(query, nil)
+	parsed, err := d.Parse(query, opts)
 	if err != nil {
 		// A leftover token can be dialect syntax the parser doesn't implement.
 		var pe *sqlengine.ParseError
 		var te *sqlengine.TokenError
-		if errors.As(err, &te) || (errors.As(err, &pe) && len(pe.Errors) > 0 && pe.Errors[0].Description != "Invalid expression / Unexpected token") {
+		if errors.As(err, &te) {
 			return nil, &InvalidQueryError{err}
+		}
+		if errors.As(err, &pe) {
+			for _, detail := range pe.Errors {
+				if detail.Description != "Invalid expression / Unexpected token" {
+					return nil, &InvalidQueryError{err}
+				}
+			}
 		}
 		return nil, err
 	}
