@@ -28,6 +28,8 @@ type Cache struct {
 	versions map[string]int
 	// Validating is set by bruin validate: a table another pipeline asset builds may not exist yet.
 	Validating bool
+	// added holds, per destination, the query's columns the table doesn't have yet (schema evolution on).
+	added map[cacheKey][]string
 }
 
 type cacheKey struct{ connection, table string }
@@ -93,6 +95,26 @@ func (c *Cache) read(ctx context.Context, connection, table string) <-chan singl
 		c.mu.Unlock()
 		return cols, nil
 	})
+}
+
+func (c *Cache) setNewColumns(connection, table string, cols []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.added == nil {
+		c.added = map[cacheKey][]string{}
+	}
+	if len(cols) == 0 {
+		delete(c.added, cacheKey{connection, table})
+		return
+	}
+	c.added[cacheKey{connection, table}] = cols
+}
+
+// NewColumns returns the query's columns the asset's table doesn't have, as the last check found them.
+func (c *Cache) NewColumns(connection, table string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.added[cacheKey{connection, table}]
 }
 
 // Forget drops a table after an asset wrote it, under every spelling (t, main.t, db.main.t) and

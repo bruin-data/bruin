@@ -63,7 +63,7 @@ func TestCheck(t *testing.T) {
 			a.Type = pipeline.AssetTypeMotherduckQuery
 			return a
 		}(), query: "SELECT count(*) FROM raw.src", wantNoQuery: true},
-		{name: "merge: nothing to check", asset: asset(&on, pipeline.MaterializationStrategyMerge), query: "SELECT count(*) FROM raw.src", wantNoQuery: true},
+		{name: "flag off, merge: nothing to check", asset: asset(&off, pipeline.MaterializationStrategyMerge), query: "SELECT count(*) FROM raw.src", wantNoQuery: true},
 		{name: "flag on, same names: no warning", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT ID, City FROM raw.src", wantNames: []string{"ID", "City"}},
 		{name: "flag on, same names in another order", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT city, id FROM raw.src", wantNames: []string{"city", "id"}},
 		{name: "flag on, fewer columns: the rest get NULL", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT city FROM raw.src", wantNames: []string{"city"}},
@@ -118,6 +118,57 @@ func TestCheck(t *testing.T) {
 			if tt.wantNoQuery {
 				assert.False(t, queried, "the query is not needed")
 			}
+		})
+	}
+}
+
+func TestCheckKeepsNewColumns(t *testing.T) {
+	t.Parallel()
+	on, off := true, false
+	asset := func(enabled bool, strategy pipeline.MaterializationStrategy) *pipeline.Asset {
+		return &pipeline.Asset{
+			Name:            "ds.target",
+			Type:            pipeline.AssetTypeDuckDBQuery,
+			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &enabled},
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: strategy},
+		}
+	}
+	tests := []struct {
+		name      string
+		asset     *pipeline.Asset
+		query     string
+		wantErr   string
+		wantNames []string
+		wantNew   []string
+	}{
+		{name: "append: kept, still fails until ALTER", asset: asset(on, pipeline.MaterializationStrategyAppend), query: "SELECT id, city, country FROM raw.src", wantErr: `the table has no column named "country"`, wantNew: []string{"country"}},
+		{name: "merge: kept, the merge matches by name", asset: asset(on, pipeline.MaterializationStrategyMerge), query: "SELECT id, Country, zip FROM raw.src", wantNew: []string{"Country", "zip"}},
+		{name: "scd2: kept", asset: asset(on, pipeline.MaterializationStrategySCD2ByColumn), query: "SELECT id, country FROM raw.src", wantNew: []string{"country"}},
+		{name: "merge without new columns: nothing kept, no names", asset: asset(on, pipeline.MaterializationStrategyMerge), query: "SELECT city, id FROM raw.src"},
+		{name: "append without new columns: nothing kept", asset: asset(on, pipeline.MaterializationStrategyAppend), query: "SELECT CITY FROM raw.src", wantNames: []string{"CITY"}},
+		{name: "flag off: nothing kept", asset: asset(off, pipeline.MaterializationStrategyAppend), query: "SELECT id, city, country FROM raw.src"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c := NewCache(func(_ context.Context, _, table string) ([]string, error) {
+				return map[string][]string{"ds.target": {"id", "city"}}[table], nil
+			})
+			c.setNewColumns("duck", "ds.target", []string{"stale"}) // from an earlier check: replaced
+			up := Upstreams{Pipeline: &pipeline.Pipeline{Assets: []*pipeline.Asset{tt.asset}}}
+			var out bytes.Buffer
+			names, err := Check(WithCache(context.Background(), c), &out, up, "duck", tt.asset, func(context.Context) (string, error) { return tt.query, nil })
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tt.wantNames, names)
+			want := tt.wantNew
+			if !tt.asset.SchemaEvolution.IsEnabled() {
+				want = []string{"stale"} // the setting-off path doesn't touch it
+			}
+			assert.Equal(t, want, c.NewColumns("duck", "ds.target"))
 		})
 	}
 }
