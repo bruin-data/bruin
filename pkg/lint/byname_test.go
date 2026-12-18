@@ -21,6 +21,9 @@ func TestWarnColumnsWithoutNames(t *testing.T) {
 			ExecutableFile:  pipeline.ExecutableFile{Content: q},
 		}
 	}
+	on := true
+	evolvingMerge := asset(pipeline.AssetTypeBigqueryQuery, pipeline.MaterializationStrategyMerge, "SELECT id, count(*) FROM t GROUP BY id")
+	evolvingMerge.SchemaEvolution = &pipeline.SchemaEvolution{Enabled: &on}
 	fullRefresh := asset(pipeline.AssetTypeDuckDBQuery, pipeline.MaterializationStrategyAppend, "SELECT count(*) FROM t")
 	fullRefresh.Parameters = pipeline.ParameterMap{"full_refresh": "true"}
 	tests := []struct {
@@ -35,6 +38,8 @@ func TestWarnColumnsWithoutNames(t *testing.T) {
 		{"create+replace makes its table from the query", asset(pipeline.AssetTypeBigqueryQuery, pipeline.MaterializationStrategyCreateReplace, "SELECT count(*) FROM t"), ""},
 		{"platform not switching yet", asset(pipeline.AssetTypeMotherduckQuery, pipeline.MaterializationStrategyAppend, "SELECT count(*) FROM t"), ""},
 		{"full_refresh recreates the table from the query", fullRefresh, ""},
+		{"merge with schema evolution on is checked at run time too", evolvingMerge, "a column has no name"},
+		{"merge with schema evolution off: not checked", asset(pipeline.AssetTypeBigqueryQuery, pipeline.MaterializationStrategyMerge, "SELECT id, count(*) FROM t GROUP BY id"), ""},
 	}
 	validate := WarnColumnsWithoutNames(jinja.NewRendererWithYesterday("your-pipeline", "some-run-id"))
 	for _, tt := range tests {

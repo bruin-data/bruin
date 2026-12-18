@@ -15,10 +15,12 @@ import (
 // Check runs before a positional insert into an existing table (4d): it reads the destination's columns and the
 // query's column names. With schema_evolution enabled a failure fails the asset; otherwise it is only a warning.
 // It returns the names to insert by (step 5) when schema_evolution is enabled and the check passes.
+// With schema_evolution on it also runs for merge and SCD2, and keeps the query's new columns in the cache.
 // query returns the asset's query as the run executes it; it is called only when the check runs.
 func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a *pipeline.Asset, query func(context.Context) (string, error)) (names []string, err error) {
 	c := CacheFromContext(ctx)
-	if c == nil || !types[a.Type] || !isSQL(a) || !Switching(ctx, a) {
+	switching := Switching(ctx, a)
+	if c == nil || !types[a.Type] || !isSQL(a) || !switching && !Evolving(ctx, a) {
 		return nil, nil
 	}
 	dialect, _ := sqlparser.AssetTypeToDialect(a.Type)
@@ -65,9 +67,17 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 	}
 	m := Compare(names, dest, exactNamesFor(dialect))
 	if a.SchemaEvolution.IsEnabled() {
-		if m != nil && len(m.NotInTable) > 0 {
+		var added []string
+		if m != nil {
+			added = m.NotInTable
+		}
+		c.setNewColumns(connection, a.Name, added)
+		if !switching {
+			return nil, nil // merge and SCD2 match columns by name themselves
+		}
+		if len(added) > 0 {
 			// by name, the order doesn't matter and missing columns get NULL; new columns need ALTER, not supported yet
-			return nil, fail(&ProblemError{What: "the table has no column named " + quoteList(m.NotInTable), Todo: "Add the column to the table, or rename it in the query."})
+			return nil, fail(&ProblemError{What: "the table has no column named " + quoteList(added), Todo: "Add the column to the table, or rename it in the query."})
 		}
 		return names, nil
 	}
