@@ -476,7 +476,7 @@ func (p *Parser) parseIntervalSpan(this *Expr) *Expr {
 	}
 
 	interval := New(KInterval, "this", this, "unit", unit, "fraction_in_string", fractionInString)
-	if p.d.Name == "duckdb" && this.IsA(KParen) && !this.Unnest().IsInt() {
+	if p.d.Name == "duckdb" && fractionInString == nil && (this.IsA(KParen) && !this.Unnest().IsInt() || this.IsString() && strings.Contains(this.ThisS(), ".")) {
 		interval.Meta()["duckdb_unit_constructor"] = true
 	}
 	return p.expression(interval)

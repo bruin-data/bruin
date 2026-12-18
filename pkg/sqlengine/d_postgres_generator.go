@@ -806,6 +806,9 @@ func postgresIntervalSQL(g *Generator, expression *Expr) string {
 	this := expression.This()
 	if g.d.Name == "postgres" && (unit == "day" || unit == "days") && expression.MetaGet("duckdb_unit_constructor") == true {
 		// DuckDB truncates the quantity before constructing a whole-day interval.
+		if this.IsString() {
+			this = CastExpr(this, DT_DECIMAL, true, nil)
+		}
 		expression.Set("this", New(KTrunc, "this", this.Unnest()))
 	}
 	if strings.HasPrefix(unit, "quarter") && this.IsA(KLiteral) {
