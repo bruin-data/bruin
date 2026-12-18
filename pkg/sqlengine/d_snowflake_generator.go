@@ -456,6 +456,12 @@ func snowflakeChainHasIntervalValue(e *Expr) bool {
 // PostgreSQL applies months before days and time, regardless of named argument order.
 // Combine years and months before DATEADD to clamp the day of month only once.
 func snowflakeAddMakeInterval(g *Generator, date, interval *Expr, subtract bool) string {
+	if date.Type() == nil {
+		annotateTypes(date, g.d)
+	}
+	if dhIsType(date, DT_DATE) {
+		date = CastExpr(date, DT_TIMESTAMPNTZ, true, nil)
+	}
 	result := g.sql(date)
 	var years string
 	for _, spec := range KMakeInterval.ArgTypes() {
