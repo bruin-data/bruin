@@ -12,6 +12,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/jinja"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/query"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -1031,4 +1032,143 @@ func TestQueryValidatorRule_ByNameOnlyTSQL(t *testing.T) {
 			assert.Contains(t, issues[0].Description, tt.want)
 		})
 	}
+}
+
+func TestQueryValidatorRule_ReportsNewColumns(t *testing.T) {
+	t.Parallel()
+	on := true
+	newAsset := func(content string) *pipeline.Asset {
+		return &pipeline.Asset{
+			Name:            "ds.t",
+			Type:            pipeline.AssetTypeBigqueryQuery,
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
+			ExecutableFile:  pipeline.ExecutableFile{Content: content},
+		}
+	}
+	tests := []struct {
+		name        string
+		query       string
+		exclude     bool
+		renderErr   error
+		wantIssues  []string
+		wantWarning []bool
+		wantDryRun  bool
+	}{
+		{
+			name:        "new columns: reported with their types, rendered, and the dry run checks the query alone",
+			query:       "SELECT id, DATE '2024-01-01' AS signup_date FROM raw.src",
+			wantIssues:  []string{`The run will add the query's new columns to the table (schema evolution): "signup_date" DATE.`},
+			wantWarning: []bool{true},
+			wantDryRun:  true,
+		},
+		{
+			name:       "warnings excluded: no report, the dry run still checks the query alone",
+			query:      "SELECT id, DATE '2024-01-01' AS signup_date FROM raw.src",
+			exclude:    true,
+			wantDryRun: true,
+		},
+		{
+			name:        "a materialization error is still reported, as the run would fail on it",
+			query:       "SELECT id, DATE '2024-01-01' AS signup_date FROM raw.src",
+			renderErr:   errors.New("incremental_key must be a date or timestamp"),
+			wantIssues:  []string{`"signup_date" DATE`, "Failed to materialize query: incremental_key must be a date or timestamp"},
+			wantWarning: []bool{true, false},
+			wantDryRun:  true,
+		},
+		{
+			name:        "a new column without a type: the run would fail, so it's an error",
+			query:       "SELECT id, extra FROM raw.src",
+			wantIssues:  []string{"Define its type in the query: CAST(extra AS <type>) AS extra."},
+			wantWarning: []bool{false},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			asset := newAsset(tt.query)
+			c := byname.NewTypedCache(func(context.Context, string, string) ([]sqlparser.Column, error) {
+				return []sqlparser.Column{{Name: "id", Type: "INT64"}}, nil
+			})
+			c.Validating = true
+			ctx := byname.WithCache(t.Context(), c)
+			p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{"google_cloud_platform": "gcp"}}
+			validator := new(mockValidator)
+			if tt.wantDryRun {
+				validator.On("IsValid", mock.Anything, mock.MatchedBy(func(q *query.Query) bool { return q.Query == tt.query })).Return(true, nil)
+			}
+			connections := new(mockConnectionManager)
+			connections.On("GetConnection", "gcp").Return(validator)
+			mat := new(mockMaterializer)
+			byNameColumns := mock.MatchedBy(func(a *pipeline.Asset) bool { return len(a.InsertColumns()) == 2 })
+			mat.On("Render", byNameColumns, tt.query).Return("INSERT INTO ds.t (`id`, `signup_date`) "+tt.query, tt.renderErr).Maybe()
+			rule := &QueryValidatorRule{
+				TaskType:        pipeline.AssetTypeBigqueryQuery,
+				Connections:     connections,
+				Extractor:       &query.WholeFileExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
+				Materializer:    mat,
+				ExcludeWarnings: tt.exclude,
+				WorkerCount:     1,
+				Logger:          zap.NewNop().Sugar(),
+			}
+			issues, err := rule.ValidateAsset(ctx, p, asset)
+			require.NoError(t, err)
+			require.Len(t, issues, len(tt.wantIssues))
+			for i, want := range tt.wantIssues {
+				assert.Contains(t, issues[i].Description, want)
+				assert.Equal(t, tt.wantWarning[i], issues[i].warning != nil)
+			}
+			validator.AssertExpectations(t)
+			if tt.wantDryRun {
+				mat.AssertNumberOfCalls(t, "Render", 1)
+			}
+		})
+	}
+}
+
+func TestQueryValidatorRule_NewColumnsDontLeakBetweenAssets(t *testing.T) {
+	t.Parallel()
+	on, off := true, false
+	asset := func(enabled *bool, content string) *pipeline.Asset {
+		return &pipeline.Asset{
+			Name:            "ds.t",
+			Type:            pipeline.AssetTypeBigqueryQuery,
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: enabled},
+			ExecutableFile:  pipeline.ExecutableFile{Content: content},
+		}
+	}
+	c := byname.NewTypedCache(func(context.Context, string, string) ([]sqlparser.Column, error) {
+		return []sqlparser.Column{{Name: "id", Type: "INT64"}}, nil
+	})
+	c.Validating = true
+	ctx := byname.WithCache(t.Context(), c) // one cache for every pipeline, as in bruin validate
+	validate := func(a *pipeline.Asset) []*Issue {
+		t.Helper()
+		p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{a}, DefaultConnections: map[string]string{"google_cloud_platform": "gcp"}}
+		validator := new(mockValidator)
+		validator.On("IsValid", mock.Anything, mock.Anything).Return(true, nil)
+		connections := new(mockConnectionManager)
+		connections.On("GetConnection", "gcp").Return(validator)
+		mat := new(mockMaterializer)
+		mat.On("Render", mock.Anything, mock.Anything).Return("INSERT INTO ds.t SELECT 1", nil)
+		rule := &QueryValidatorRule{
+			TaskType:     pipeline.AssetTypeBigqueryQuery,
+			Connections:  connections,
+			Extractor:    &query.WholeFileExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
+			Materializer: mat,
+			WorkerCount:  1,
+			Logger:       zap.NewNop().Sugar(),
+		}
+		issues, err := rule.ValidateAsset(ctx, p, a)
+		require.NoError(t, err)
+		return issues
+	}
+
+	first := validate(asset(&on, "SELECT id, DATE '2024-01-01' AS signup_date FROM raw.src"))
+	require.Len(t, first, 1)
+	assert.Contains(t, first[0].Description, `"signup_date" DATE`)
+
+	later := validate(asset(&off, "SELECT id FROM raw.src"))
+	assert.Empty(t, later, "a later asset on the same table never gets the earlier asset's new columns")
 }
