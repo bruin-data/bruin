@@ -206,15 +206,16 @@ func TestCheckTypesNewColumns(t *testing.T) {
 		},
 	}
 	tests := []struct {
-		name        string
-		query       string
-		dest        []sqlparser.Column // the destination's columns, when not just id
-		describe    []sqlparser.Column
-		describeErr error
-		noDescribe  bool
-		want        []sqlparser.Column
-		wantErr     string
-		wantReads   []string
+		name          string
+		query         string
+		dest          []sqlparser.Column // the destination's columns, when not just id
+		describe      []sqlparser.Column
+		describeErr   error
+		noDescribe    bool
+		wantDescribed string // the query the database is asked to describe, when checked
+		want          []sqlparser.Column
+		wantErr       string
+		wantReads     []string
 	}{
 		{
 			name:      "the query's own SQL types the new column: its source is not read",
@@ -247,6 +248,14 @@ func TestCheckTypesNewColumns(t *testing.T) {
 			describe:  []sqlparser.Column{{Name: "id", Type: "INT64"}, {Name: "extra", Type: "BIGNUMERIC"}},
 			want:      []sqlparser.Column{{Name: "extra", Type: "BIGNUMERIC"}},
 			wantReads: []string{"ds.target", "raw.unknown"},
+		},
+		{
+			name:          "the database describes the query without its trailing ;",
+			query:         "SELECT id, extra FROM raw.unknown; -- done",
+			describe:      []sqlparser.Column{{Name: "id", Type: "INT64"}, {Name: "extra", Type: "BIGNUMERIC"}},
+			wantDescribed: "SELECT id, extra FROM raw.unknown",
+			want:          []sqlparser.Column{{Name: "extra", Type: "BIGNUMERIC"}},
+			wantReads:     []string{"ds.target", "raw.unknown"},
 		},
 		{
 			name:       "no type anywhere: the asset fails with the reason and the CAST hint",
@@ -286,7 +295,12 @@ func TestCheckTypesNewColumns(t *testing.T) {
 			p := &pipeline.Pipeline{Assets: []*pipeline.Asset{seed, upstream, target}}
 			up := Upstreams{Pipeline: p, Render: func(_ context.Context, a *pipeline.Asset) (string, error) { return a.ExecutableFile.Content, nil }}
 			if !tt.noDescribe {
-				c.Describe = func(context.Context, string, string) ([]sqlparser.Column, error) { return tt.describe, tt.describeErr }
+				c.Describe = func(_ context.Context, _, q string) ([]sqlparser.Column, error) {
+					if tt.wantDescribed != "" {
+						assert.Equal(t, tt.wantDescribed, q)
+					}
+					return tt.describe, tt.describeErr
+				}
 			}
 			_, err := Check(WithCache(context.Background(), c), nil, up, "bq", target, func(context.Context) (string, error) { return tt.query, nil })
 			require.NoError(t, err, "a type is needed only by the ALTER, which reports untyped columns")

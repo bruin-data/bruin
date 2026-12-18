@@ -83,7 +83,7 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 				newCols = append(newCols, sqlparser.Column{Name: n, Type: types[n]})
 			}
 		}
-		untyped := describeUntyped(ctx, c, connection, q, newCols, exactNamesFor(dialect))
+		untyped := describeUntyped(ctx, c, connection, q, dialect, newCols)
 		c.setNewColumns(connection, a.Name, newCols, untyped)
 		if !switching {
 			return nil, nil // merge and SCD2 match columns by name themselves
@@ -103,7 +103,7 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 
 // describeUntyped asks the database for the types of the new columns the SQL couldn't type, filling them in. It
 // returns the problem for the ones still untyped, with the reason, or nil.
-func describeUntyped(ctx context.Context, c *Cache, connection, q string, cols []sqlparser.Column, exact bool) *ProblemError {
+func describeUntyped(ctx context.Context, c *Cache, connection, q, dialect string, cols []sqlparser.Column) *ProblemError {
 	missing := func() []string {
 		var names []string
 		for _, col := range cols {
@@ -118,13 +118,18 @@ func describeUntyped(ctx context.Context, c *Cache, connection, q string, cols [
 	}
 	reason := "Bruin can't ask the database for a query's column types here"
 	if c.Describe != nil {
-		if described, err := c.Describe(ctx, connection, q); err != nil {
+		// a trailing ";" doesn't fit in DESCRIBE (...)
+		body, err := withoutTerminator(q, dialect)
+		if err != nil {
+			body = q
+		}
+		if described, err := c.Describe(ctx, connection, body); err != nil {
 			reason = "asking the database for the query's column types failed: " + err.Error()
 		} else {
 			reason = "the database didn't return its type"
 			for i := range cols {
 				if cols[i].Type == "" {
-					cols[i].Type = typeOf(described, cols[i].Name, exact)
+					cols[i].Type = typeOf(described, cols[i].Name, exactNamesFor(dialect))
 				}
 			}
 		}
