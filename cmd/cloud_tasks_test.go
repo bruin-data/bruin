@@ -13,20 +13,23 @@ import (
 )
 
 func TestCloudTaskRollout(t *testing.T) {
-	for _, flag := range []string{"", "false", "1", "true"} {
+	for _, flag := range []string{"", "false", "1"} {
 		t.Setenv("BRUIN_SCHEDULED_TASKS_ENABLED", flag)
 		cloud := Cloud(nil)
 		legacy := cloud.Command("scheduled-agents")
 		require.NotNil(t, legacy)
 		assert.NotNil(t, legacy.Command("run-states"))
-		if flag == "true" {
-			assert.NotContains(t, cloud.VisibleCommands(), legacy)
-			assert.Contains(t, cloud.VisibleCommands(), cloud.Command("tasks"))
-		} else {
-			assert.Contains(t, cloud.VisibleCommands(), legacy)
-			assert.Nil(t, cloud.Command("tasks"))
-		}
+		assert.Contains(t, cloud.VisibleCommands(), legacy)
+		assert.Nil(t, cloud.Command("tasks"))
 	}
+
+	t.Setenv("BRUIN_SCHEDULED_TASKS_ENABLED", "true")
+	cloud := Cloud(nil)
+	legacy := cloud.Command("scheduled-agents")
+	require.NotNil(t, legacy)
+	assert.NotNil(t, legacy.Command("run-states"))
+	assert.NotContains(t, cloud.VisibleCommands(), legacy)
+	assert.Contains(t, cloud.VisibleCommands(), cloud.Command("tasks"))
 }
 
 func TestCloudTasks(t *testing.T) {
