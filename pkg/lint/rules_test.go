@@ -4402,7 +4402,7 @@ func TestOfflineSQLValidation(t *testing.T) {
 		}
 		assert.Contains(t, got["broken"], "WHERE")
 		assert.Contains(t, got["template"], "missing_fn")
-		assert.Contains(t, got["quote"], "Error tokenizing")
+		assert.Contains(t, got["quote"], "[SQL002] Unterminated string")
 		assert.Equal(t, !exclude, got["valid"] != "")
 	}
 }

@@ -27,11 +27,11 @@ var contractDialects = []string{
 	"spark", "starrocks", "synapse", "trino", "tsql", "vertica",
 }
 
-// The engine's error location and ANSI highlighting are observable in Go errors.
+// The engine's plain messages and locations are observable in Go errors.
 // These literals deliberately do not ask the parser to format expectations.
 const (
-	contractSelectFromError     = "Expected table name but got <Token token_type: TokenType.SENTINEL, text: SENTINEL, line: 1, col: 1, start: 0, end: 0, comments: []>. Line 1, Col: 11.\n  SELECT \x1b[4mFROM\x1b[0m"
-	contractSelectStarFromError = "Expected table name but got <Token token_type: TokenType.SENTINEL, text: SENTINEL, line: 1, col: 1, start: 0, end: 0, comments: []>. Line 1, Col: 13.\n  SELECT * \x1b[4mFROM\x1b[0m"
+	contractSelectFromError     = "[SQL003] Expected a table name. Line 1, Col: 11.\n  SELECT FROM"
+	contractSelectStarFromError = "[SQL003] Expected a table name. Line 1, Col: 13.\n  SELECT * FROM"
 )
 
 func TestSQLParserContractDialectCoverage(t *testing.T) {

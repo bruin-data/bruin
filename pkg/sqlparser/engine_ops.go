@@ -236,8 +236,8 @@ func addLimit(query string, limit int, dialectName string) (any, error) {
 		return map[string]any{"error": "cannot parse query"}, nil //nolint:nilerr // reported in the response's error field
 	}
 	parsed, err := d.ParseOne(query, nil)
-	if err != nil || parsed == nil {
-		return map[string]any{"error": "cannot parse query"}, nil //nolint:nilerr // reported in the response's error field
+	if err != nil {
+		return nil, err
 	}
 	if !parsed.IsA(sqlengine.KQuery) {
 		return nil, attrErr(parsed, "limit")
