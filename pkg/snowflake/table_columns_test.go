@@ -108,3 +108,51 @@ func TestTableColumns(t *testing.T) {
 	assert.Equal(t, []sqlparser.Column{{Name: "ID", Type: "NUMBER(38,0)"}, {Name: "MyId", Type: "VARCHAR(16777216)"}}, got, "types from the same DESCRIBE")
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestQueryColumns(t *testing.T) {
+	t.Parallel()
+	const q = "SELECT * FROM raw.src"
+	col := sqlmock.NewColumn
+
+	t.Run("driver metadata as Snowflake types", func(t *testing.T) {
+		t.Parallel()
+		db, mock := newRelationTestDB(t, sqlmock.QueryMatcherEqual)
+		mock.ExpectQuery(q).WillReturnRows(sqlmock.NewRowsWithColumnDefinition(
+			col("AMOUNT").OfType("FIXED", 0).WithPrecisionAndScale(10, 2),
+			col("N").OfType("FIXED", 0),
+			col("NAME").OfType("TEXT", "").WithLength(20),
+			col("NOTE").OfType("TEXT", ""),
+			col("RATIO").OfType("REAL", 0.0),
+			col("BLOB").OfType("BINARY", nil).WithLength(8),
+			col("RAW").OfType("BINARY", nil),
+			col("TS").OfType("TIMESTAMP_NTZ", nil).WithPrecisionAndScale(0, 9),
+			col("T").OfType("TIME", nil),
+			col("D").OfType("date", nil),
+			col("V").OfType("VARIANT", nil),
+		))
+		got, err := db.QueryColumns(t.Context(), q)
+		require.NoError(t, err)
+		assert.Equal(t, []sqlparser.Column{
+			{Name: "AMOUNT", Type: "NUMBER(10,2)"},
+			{Name: "N", Type: "NUMBER"},
+			{Name: "NAME", Type: "VARCHAR(20)"},
+			{Name: "NOTE", Type: "VARCHAR"},
+			{Name: "RATIO", Type: "FLOAT"},
+			{Name: "BLOB", Type: "BINARY(8)"},
+			{Name: "RAW", Type: "BINARY"},
+			{Name: "TS", Type: "TIMESTAMP_NTZ(9)"},
+			{Name: "T", Type: "TIME"},
+			{Name: "D", Type: "DATE"},
+			{Name: "V", Type: "VARIANT"},
+		}, got)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("a query that doesn't compile", func(t *testing.T) {
+		t.Parallel()
+		db, mock := newRelationTestDB(t, sqlmock.QueryMatcherEqual)
+		mock.ExpectQuery(q).WillReturnError(errors.New("invalid identifier 'AMOUNT'"))
+		_, err := db.QueryColumns(t.Context(), q)
+		require.ErrorContains(t, err, "failed to describe the query: invalid identifier 'AMOUNT'")
+	})
+}
