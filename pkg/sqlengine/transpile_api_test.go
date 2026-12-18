@@ -18,6 +18,13 @@ func TestTranspileCrossDialect(t *testing.T) {
 		expect string
 	}{
 		{
+			name:   "bigquery bitwise precedence to postgres",
+			read:   "bigquery",
+			write:  "postgres",
+			sql:    "SELECT 1 | 2 & 4, 3 & 4 >> 1",
+			expect: "SELECT 1 | (2 & 4), 3 & (4 >> 1)",
+		},
+		{
 			name:   "duckdb epoch_ms to bigquery",
 			read:   "duckdb",
 			write:  "bigquery",

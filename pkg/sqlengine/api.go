@@ -174,6 +174,9 @@ func Transpile(sql, readDialect, writeDialect string, opts *TranspileOptions) (o
 			if normErr != nil {
 				return nil, normErr
 			}
+		} else if src.Name == "bigquery" && dst.Name != "bigquery" {
+			// Targets such as PostgreSQL read mixed bitwise operators left to right.
+			parenthesizeBitwiseOperands(stmt, src)
 		}
 		rendered, err := dst.GenerateOwned(stmt, genOpts)
 		if err != nil {
