@@ -56,10 +56,10 @@ func (s *GeneratorSettings) buildDispatch() {
 // changes.
 func keepExtractSQL(f GenFunc) GenFunc {
 	return func(g *Generator, e *Expr) string {
-		if g.d.Name == "tsql" && e.MetaGet("datefirst") != true {
+		if g.d.Is("tsql") && e.MetaGet("datefirst") != true {
 			return f(g, e)
 		}
-		if g.d.Name != "tsql" && e.MetaGet("datefirst") == true {
+		if !g.d.Is("tsql") && e.MetaGet("datefirst") == true {
 			g.unsupported("T-SQL DATEPART(weekday) depends on @@DATEFIRST; assuming 7 (Sunday)")
 		}
 		if part, ok := e.MetaGet("extract_part").(*Expr); ok && part != nil && g.d != nil && g.d.P != nil {

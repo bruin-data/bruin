@@ -9,6 +9,16 @@ func TestDateFirstAssumption(t *testing.T) {
 		t.Fatal(err)
 	}
 	level := ErrorLevelRaise
+	for _, name := range []string{"synapse", "fabric"} {
+		d := MustDialect(name)
+		native, err := d.ParseOne("SELECT DATEPART(dw, d)", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Generate(native, &GenerateOptions{UnsupportedLevel: &level}); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
 	if _, err := MustDialect("duckdb").Generate(e, &GenerateOptions{UnsupportedLevel: &level}); err == nil {
 		t.Error("strict generation must not assume Sunday is the first day")
 	}
