@@ -39,6 +39,8 @@ func TestTranspileRows(t *testing.T) {
 		{"postgres", "duckdb", `SELECT 'a_c' LIKE 'a\_c', 'abc' LIKE 'a\_c'`},
 		{"clickhouse", "duckdb", `SELECT length('café'), lengthUTF8('café')`},
 		{"sqlite", "duckdb", `SELECT 7 / 2, NULL, ''`},
+		{"sqlite", "duckdb", `SELECT 'ABC' LIKE 'a%', 'É' LIKE 'é', 'É' COLLATE NOCASE = 'é', 'A' = 'a' COLLATE NOCASE, 'Ab' NOT LIKE 'a_', NULL LIKE 'x'`},
+		{"sqlite", "duckdb", `SELECT 1 COLLATE NOCASE = 1.0, a COLLATE NOCASE <> b, 'ABC' LIKE 'a%' ESCAPE '!' FROM (SELECT 1 a, 1.0 b) t`},
 	} {
 		out := transpileOne(t, c.read, c.write, c.sql)
 		if err := enc.Encode([4]string{c.read, c.write, c.sql, out}); err != nil {

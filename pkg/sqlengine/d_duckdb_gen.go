@@ -470,6 +470,13 @@ func duckdbCustomizeGenerator(d *Dialect) {
 	M[KTimestampTzFromParts] = duckdbTimestamptzfrompartsSQL
 	M[KCountIf] = duckdbCountifSQL
 	M[KLike] = func(g *Generator, e *Expr) string {
+		if e.MetaGet("sqlite_ascii") == true {
+			if escape := e.Parent(); escape.IsA(KEscape) && (!escape.Expression().IsString() || strings.ToLower(escape.Expression().ThisS()) != strings.ToUpper(escape.Expression().ThisS())) {
+				g.unsupported("SQLite ASCII folding with an explicit LIKE escape may differ in DuckDB")
+			} else {
+				e = duckdbFoldASCII(e)
+			}
+		}
 		if e.MetaGet("implicit_backslash_escape") == true {
 			like := e.Copy()
 			delete(like.Meta(), "implicit_backslash_escape")
@@ -576,6 +583,8 @@ func duckdbCustomizeGenerator(d *Dialect) {
 	H.withingroupSQL = duckdbWithingroupSQL
 	H.chrSQL = duckdbChrSQL
 	H.collateSQL = duckdbCollateSQL
+	H.eqSQL = duckdbSQLiteComparison
+	H.neqSQL = duckdbSQLiteComparison
 	H.padSQL = duckdbPadSQL
 	H.randSQL = duckdbRandSQL
 	H.hexSQL = duckdbHexSQL
@@ -1696,9 +1705,50 @@ func duckdbChrSQL(g *Generator, e *Expr, _ string) string {
 	return g.fn("CHR", arg)
 }
 
+func duckdbSQLiteComparison(g *Generator, e *Expr) string {
+	op := "="
+	if e.IsA(KNEQ) {
+		op = "<>"
+	}
+	l, r := e.This(), e.Expression()
+	nocase := func(x *Expr) bool { return x.IsA(KCollate) && x.MetaGet("sqlite_ascii") == true }
+	if !nocase(l) && !nocase(r) {
+		return g.binary(e, op)
+	}
+	if nocase(l) {
+		l = l.This()
+	}
+	if nocase(r) {
+		r = r.This()
+	}
+	plain := dhBinop(e.Kind(), l.Copy(), r.Copy())
+	if l.IsNumber() || r.IsNumber() {
+		return g.binary(plain, op)
+	}
+	folded := g.binary(duckdbFoldASCII(plain), op)
+	if l.IsString() && r.IsString() {
+		return folded
+	}
+	return "CASE WHEN " + g.fn("TYPEOF", l) + " = 'VARCHAR' AND " + g.fn("TYPEOF", r) + " = 'VARCHAR' THEN " + folded + " ELSE " + g.binary(plain, op) + " END"
+}
+
+// SQLite folds only A-Z. DuckDB's NOCASE and ILIKE also fold non-ASCII letters.
+func duckdbFoldASCII(e *Expr) *Expr {
+	fold := func(x *Expr) *Expr {
+		if x.IsA(KCollate) && x.MetaGet("sqlite_ascii") == true {
+			x = x.This()
+		}
+		return duckdbFunc("TRANSLATE", CastExpr(x.Copy(), DT_TEXT, true, nil), LiteralString("ABCDEFGHIJKLMNOPQRSTUVWXYZ"), LiteralString("abcdefghijklmnopqrstuvwxyz"))
+	}
+	return New(e.Kind(), "this", fold(e.This()), "expression", fold(e.Expression()), "negate", e.Arg("negate"))
+}
+
 // duckdbCollateSQL translates Snowflake collation specifiers: defaults are dropped, the rest are
 // joined with dots, and ones with no DuckDB equivalent are reported as unsupported.
 func duckdbCollateSQL(g *Generator, e *Expr) string {
+	if e.MetaGet("sqlite_ascii") == true {
+		g.unsupported("DuckDB NOCASE folds non-ASCII letters unlike SQLite")
+	}
 	if !e.Expression().IsString() {
 		return g.baseCollateSQL(e)
 	}
