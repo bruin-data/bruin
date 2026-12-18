@@ -51,7 +51,16 @@ func (db *DB) readColumnNames(ctx context.Context, tableName string) ([]string, 
 		TableName:    aws.String(strings.ToLower(tn.Table)),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
+		// e.g. a role without athena:GetTableMetadata: read with SQL, as before
+		columns, sqlErr := db.GetColumns(ctx, strings.ToLower(tn.Schema), strings.ToLower(tn.Table))
+		if sqlErr != nil {
+			return nil, fmt.Errorf("failed to read the columns of table '%s': %w; %w", tableName, err, sqlErr)
+		}
+		names := make([]string, len(columns))
+		for i, c := range columns {
+			names[i] = c.Name
+		}
+		return names, nil
 	}
 	if out.TableMetadata == nil {
 		return nil, nil

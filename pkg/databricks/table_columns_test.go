@@ -1,6 +1,7 @@
 package databricks
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -57,6 +58,7 @@ func TestDB_TableColumnNames(t *testing.T) {
 			name:  "missing table: the read fails, RelationExists says missing (first run)",
 			table: "sales.orders",
 			setup: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery("DESCRIBE TABLE sales.orders").WillReturnError(errors.New("[TABLE_OR_VIEW_NOT_FOUND] The table or view `sales`.`orders` cannot be found"))
 				mock.ExpectQuery("SHOW TABLES IN `sales` LIKE 'orders'").WillReturnRows(sqlmock.NewRows(showTablesColumns))
 			},
 			want: []string{},

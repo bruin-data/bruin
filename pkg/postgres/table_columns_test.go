@@ -32,6 +32,7 @@ func TestClient_TableColumnNames(t *testing.T) {
 		{
 			name: "missing table: the read fails, RelationExists says missing (first run)", config: Config{Database: "bruin"}, table: "demo.items",
 			expect: func(mock pgxmock.PgxPoolIface) {
+				mock.ExpectQuery(`SELECT * FROM "demo"."items" WHERE 1 = 0`).WillReturnError(errors.New(`ERROR: relation "demo.items" does not exist (SQLSTATE 42P01)`))
 				mock.ExpectQuery(regclassQuery).WithArgs(`"demo"."items"`).WillReturnRows(boolRow(false))
 			},
 			want: []string{},

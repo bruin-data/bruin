@@ -28,6 +28,7 @@ func TestDB_TableColumnNames(t *testing.T) {
 		{
 			name: "missing table: the read fails, RelationExists says missing (first run)",
 			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery("SELECT TOP 0 * FROM [dbo].[orders]").WillReturnError(errors.New("mssql: Invalid object name 'dbo.orders'."))
 				mock.ExpectQuery(exists).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(0))
 			},
 			want: []string{},

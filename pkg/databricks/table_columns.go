@@ -67,11 +67,14 @@ func (db *DB) catalogColumnNames(ctx context.Context, tableName string) ([]strin
 	if base == "" {
 		base = "https://" + strings.TrimSuffix(strings.TrimPrefix(db.config.Host, "https://"), "/")
 	}
+	// a stalled API must leave the SQL fallback time within the caller's deadline
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/2.1/unity-catalog/tables/"+url.PathEscape(catalog+"."+rel.schema+"."+rel.table), nil)
 	if err != nil || db.authenticator().Authenticate(req) != nil {
 		return nil, false
 	}
-	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, false
 	}

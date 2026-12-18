@@ -31,8 +31,9 @@ func TestClient_TableColumnNames(t *testing.T) {
 			want: []string{"ID", "CITY", "MyCol"},
 		},
 		{
-			name: "missing table: no columns, a first run",
+			name: "missing table: the read fails, RelationExists says missing (first run)",
 			mock: func(m sqlmock.Sqlmock) {
+				m.ExpectQuery("SELECT * FROM analytics.cities WHERE 1 = 0").WillReturnError(errors.New("ORA-00942: table or view does not exist"))
 				m.ExpectQuery(exists).WithArgs(existsArgs...).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 			},
 			want: []string{},

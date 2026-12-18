@@ -47,6 +47,7 @@ func TestTableColumnNames(t *testing.T) {
 			name:  "missing table: the read fails, RelationExists says missing (first run)",
 			table: "analytics.orders",
 			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(`DESCRIBE TABLE analytics.orders`).WillReturnError(errors.New("002003 (42S02): SQL compilation error: Table 'ANALYTICS.ORDERS' does not exist or not authorized."))
 				mock.ExpectQuery(`SHOW TERSE OBJECTS LIKE 'orders' IN SCHEMA analytics`).WillReturnRows(showObjectsRows())
 				mock.ExpectQuery(`SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'ANALYTICS' AND TABLE_NAME = 'ORDERS'`).
 					WillReturnRows(countRows("0"))

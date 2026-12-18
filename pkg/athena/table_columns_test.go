@@ -45,6 +45,14 @@ func TestDB_TableColumnNames(t *testing.T) {
 		return "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema IN (" + schema + ") AND table_name IN (" + table + ")"
 	}
 	count := func(n int64) *sqlmock.Rows { return sqlmock.NewRows([]string{"_col0"}).AddRow(n) }
+	columns := "FROM information_schema.columns WHERE table_schema = 'staging' AND table_name = 'events'"
+	columnRows := func(names ...string) *sqlmock.Rows {
+		rows := sqlmock.NewRows([]string{"column_name", "data_type", "is_nullable"})
+		for _, n := range names {
+			rows.AddRow(n, "varchar", "YES")
+		}
+		return rows
+	}
 	notFound := errors.New("MetadataException: EntityNotFoundException: Table events not found")
 	tests := []struct {
 		name    string
@@ -74,16 +82,28 @@ func TestDB_TableColumnNames(t *testing.T) {
 			table: "staging.events",
 			api:   &fakeMetadata{err: notFound},
 			expect: func(m sqlmock.Sqlmock) {
+				m.ExpectQuery(regexp.QuoteMeta(columns)).WillReturnRows(columnRows())
 				m.ExpectQuery(regexp.QuoteMeta(exists("'staging', 'staging'", "'events', 'events'"))).WillReturnRows(count(0))
 			},
 			want:  []string{},
 			asked: []string{"AwsDataCatalog.staging.events"},
 		},
 		{
-			name:  "the catalog call fails for an existing table: its error, not a first run",
+			name:  "a role without GetTableMetadata: the SQL read, as before",
 			table: "staging.events",
 			api:   &fakeMetadata{err: errors.New("AccessDeniedException: not authorized")},
 			expect: func(m sqlmock.Sqlmock) {
+				m.ExpectQuery(regexp.QuoteMeta(columns)).WillReturnRows(columnRows("id", "city"))
+			},
+			want:  []string{"id", "city"},
+			asked: []string{"AwsDataCatalog.staging.events"},
+		},
+		{
+			name:  "both reads fail for an existing table: their errors, not a first run",
+			table: "staging.events",
+			api:   &fakeMetadata{err: errors.New("AccessDeniedException: not authorized")},
+			expect: func(m sqlmock.Sqlmock) {
+				m.ExpectQuery(regexp.QuoteMeta(columns)).WillReturnError(errors.New("AccessDenied on information_schema"))
 				m.ExpectQuery(regexp.QuoteMeta(exists("'staging', 'staging'", "'events', 'events'"))).WillReturnRows(count(1))
 			},
 			asked:   []string{"AwsDataCatalog.staging.events"},

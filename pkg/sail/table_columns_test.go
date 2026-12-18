@@ -30,6 +30,7 @@ func TestClient_TableColumnNames(t *testing.T) {
 			name:  "missing table: the read fails, RelationExists says missing (first run)",
 			table: "ds.events",
 			expect: func(m sqlmock.Sqlmock) {
+				m.ExpectQuery("SELECT * FROM `ds`.`events` LIMIT 0").WillReturnError(errors.New("table not found: ds.events"))
 				m.ExpectQuery("SHOW TABLES IN `ds`").WillReturnRows(sqlmock.NewRows(showTablesColumns))
 			},
 			want: []string{},
