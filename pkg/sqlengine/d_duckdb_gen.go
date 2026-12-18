@@ -440,7 +440,7 @@ func duckdbCustomizeGenerator(d *Dialect) {
 	M[KCountIf] = duckdbCountifSQL
 	M[KLike] = func(g *Generator, e *Expr) string {
 		if e.MetaGet("sqlite_ascii") == true {
-			if e.Parent().IsA(KEscape) {
+			if escape := e.Parent(); escape.IsA(KEscape) && (!escape.Expression().IsString() || strings.ToLower(escape.Expression().ThisS()) != strings.ToUpper(escape.Expression().ThisS())) {
 				g.unsupported("SQLite ASCII folding with an explicit LIKE escape may differ in DuckDB")
 			} else {
 				e = duckdbFoldASCII(e)
@@ -552,8 +552,8 @@ func duckdbCustomizeGenerator(d *Dialect) {
 	H.withingroupSQL = duckdbWithingroupSQL
 	H.chrSQL = duckdbChrSQL
 	H.collateSQL = duckdbCollateSQL
-	H.eqSQL = func(g *Generator, e *Expr) string { return g.baseEqSQL(duckdbFoldASCII(e)) }
-	H.neqSQL = func(g *Generator, e *Expr) string { return g.baseNeqSQL(duckdbFoldASCII(e)) }
+	H.eqSQL = duckdbSQLiteComparison
+	H.neqSQL = duckdbSQLiteComparison
 	H.padSQL = duckdbPadSQL
 	H.randSQL = duckdbRandSQL
 	H.hexSQL = duckdbHexSQL
@@ -1674,20 +1674,42 @@ func duckdbChrSQL(g *Generator, e *Expr, _ string) string {
 	return g.fn("CHR", arg)
 }
 
-// SQLite folds only A-Z. DuckDB's NOCASE and ILIKE also fold non-ASCII letters.
-func duckdbFoldASCII(e *Expr) *Expr {
+func duckdbSQLiteComparison(g *Generator, e *Expr) string {
+	op := "="
+	if e.IsA(KNEQ) {
+		op = "<>"
+	}
 	l, r := e.This(), e.Expression()
 	nocase := func(x *Expr) bool { return x.IsA(KCollate) && x.MetaGet("sqlite_ascii") == true }
-	if !e.IsA(KLike) && !nocase(l) && !nocase(r) {
-		return e
+	if !nocase(l) && !nocase(r) {
+		return g.binary(e, op)
 	}
+	if nocase(l) {
+		l = l.This()
+	}
+	if nocase(r) {
+		r = r.This()
+	}
+	plain := dhBinop(e.Kind(), l.Copy(), r.Copy())
+	if l.IsNumber() || r.IsNumber() {
+		return g.binary(plain, op)
+	}
+	folded := g.binary(duckdbFoldASCII(plain), op)
+	if l.IsString() && r.IsString() {
+		return folded
+	}
+	return "CASE WHEN " + g.fn("TYPEOF", l) + " = 'VARCHAR' AND " + g.fn("TYPEOF", r) + " = 'VARCHAR' THEN " + folded + " ELSE " + g.binary(plain, op) + " END"
+}
+
+// SQLite folds only A-Z. DuckDB's NOCASE and ILIKE also fold non-ASCII letters.
+func duckdbFoldASCII(e *Expr) *Expr {
 	fold := func(x *Expr) *Expr {
-		if nocase(x) {
+		if x.IsA(KCollate) && x.MetaGet("sqlite_ascii") == true {
 			x = x.This()
 		}
 		return duckdbFunc("TRANSLATE", CastExpr(x.Copy(), DT_TEXT, true, nil), LiteralString("ABCDEFGHIJKLMNOPQRSTUVWXYZ"), LiteralString("abcdefghijklmnopqrstuvwxyz"))
 	}
-	return New(e.Kind(), "this", fold(l), "expression", fold(r), "negate", e.Arg("negate"))
+	return New(e.Kind(), "this", fold(e.This()), "expression", fold(e.Expression()), "negate", e.Arg("negate"))
 }
 
 // duckdbCollateSQL translates Snowflake collation specifiers: defaults are dropped, the rest are

@@ -12,8 +12,12 @@ func customizeSQLite(d *Dialect) {
 	like := P.RANGE_PARSERS[TK_LIKE]
 	P.RANGE_PARSERS[TK_LIKE] = func(p *Parser, this *Expr) *Expr {
 		e := like(p, this)
-		if e.IsA(KLike) {
-			e.Meta()["sqlite_ascii"] = true
+		predicate := e
+		if e.IsA(KEscape) {
+			predicate = e.This()
+		}
+		if predicate.IsA(KLike) {
+			predicate.Meta()["sqlite_ascii"] = true
 		}
 		return e
 	}
