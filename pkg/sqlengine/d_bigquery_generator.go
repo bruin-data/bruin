@@ -415,7 +415,15 @@ func customizeBigQueryGenerator(d *Dialect) {
 		}
 		return g.fn(name, e.Arg("this"), e.Arg("form"))
 	}
-	T[KPartitionedByProperty] = func(g *Generator, e *Expr) string { return "PARTITION BY " + g.sqlKey(e, "this") }
+	T[KPartitionedByProperty] = func(g *Generator, e *Expr) string {
+		if columns := e.This(); columns.IsA(KSchema) {
+			if len(columns.Expressions()) > 0 {
+				return "WITH PARTITION COLUMNS " + g.sql(columns)
+			}
+			return "WITH PARTITION COLUMNS"
+		}
+		return "PARTITION BY " + g.sqlKey(e, "this")
+	}
 	T[KRegexpExtract] = func(g *Generator, e *Expr) string {
 		return g.fn("REGEXP_EXTRACT", e.Arg("this"), e.Arg("expression"), e.Arg("position"), e.Arg("occurrence"))
 	}
