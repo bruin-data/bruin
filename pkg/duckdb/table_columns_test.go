@@ -63,3 +63,15 @@ func TestClient_TableColumnsHaveTypes(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, missing, "first run")
 }
+
+func TestClient_QueryColumnsDescribesAQuery(t *testing.T) {
+	t.Parallel()
+	client := newTestClient(t, "describe.duckdb")
+	execAll(t, client, "CREATE TABLE amounts (id BIGINT, amount DECIMAL(18, 2))")
+	got, err := client.QueryColumns(context.Background(), "SELECT id, SUM(amount) AS total, CAST(id AS VARCHAR) AS label FROM amounts GROUP BY id")
+	require.NoError(t, err)
+	assert.Equal(t, []sqlparser.Column{{Name: "id", Type: "BIGINT"}, {Name: "total", Type: "DECIMAL(38,2)"}, {Name: "label", Type: "VARCHAR"}}, got)
+
+	_, err = client.QueryColumns(context.Background(), "SELECT nope FROM amounts")
+	require.ErrorContains(t, err, "failed to read the columns of the query")
+}

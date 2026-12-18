@@ -232,6 +232,7 @@ func Lint(isDebug *bool) *cli.Command {
 			lintCtx = context.WithValue(lintCtx, pipeline.RunConfigExecutionDate, defaultExecutionDate)
 			lintCtx = context.WithValue(lintCtx, pipeline.RunConfigRunID, runID)
 			bynameCache := byname.NewTypedCache(tableColumnsFetcher(connectionManager))
+			bynameCache.Describe = queryColumnsDescriber(connectionManager)
 			bynameCache.Validating = true
 			lintCtx = byname.WithCache(lintCtx, bynameCache)
 

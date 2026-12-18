@@ -1565,6 +1565,7 @@ func Run(isDebug *bool) *cli.Command {
 
 			// Read the columns of the tables that positional inserts write into, in the background, through the run's own clients.
 			schemaCache := byname.NewTypedCache(tableColumnsFetcher(connectionManager))
+			schemaCache.Describe = queryColumnsDescriber(connectionManager)
 			exeCtx = byname.WithCache(exeCtx, schemaCache)
 			byname.Prefetch(exeCtx, schemaCache, foundPipeline, pendingAssets)
 

@@ -1,14 +1,20 @@
 package bigquery
 
 import (
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"cloud.google.com/go/bigquery"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/google"
+	"google.golang.org/api/option"
 )
 
 func TestClient_TableColumnNames(t *testing.T) {
@@ -110,4 +116,37 @@ func TestFieldType(t *testing.T) {
 			assert.Equal(t, tt.want, fieldType(tt.field))
 		})
 	}
+}
+
+func TestClient_QueryColumnsFromDryRun(t *testing.T) {
+	t.Parallel()
+	var dryRuns atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Configuration struct {
+				DryRun bool `json:"dryRun"`
+			} `json:"configuration"`
+		}
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		if body.Configuration.DryRun {
+			dryRuns.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jobReference":{"projectId":"test-project","jobId":"j"},"configuration":{"dryRun":true,"query":{"query":"q"}},
+			"status":{"state":"DONE"},"statistics":{"query":{"schema":{"fields":[
+				{"name":"id","type":"INTEGER"},
+				{"name":"tags","type":"STRING","mode":"REPEATED"},
+				{"name":"geo","type":"RECORD","fields":[{"name":"lat","type":"FLOAT"}]}]}}}}`))
+	}))
+	defer server.Close()
+	bq, err := bigquery.NewClient(t.Context(), "test-project", option.WithEndpoint(server.URL),
+		option.WithCredentials(&google.Credentials{ProjectID: "test-project", TokenSource: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "t"})}))
+	require.NoError(t, err)
+	defer bq.Close()
+	client := &Client{client: bq, config: &Config{ProjectID: "test-project"}}
+
+	got, err := client.QueryColumns(t.Context(), "SELECT id, tags, geo FROM ds.t")
+	require.NoError(t, err)
+	assert.Equal(t, []sqlparser.Column{{Name: "id", Type: "INT64"}, {Name: "tags", Type: "ARRAY<STRING>"}, {Name: "geo", Type: "STRUCT<`lat` FLOAT64>"}}, got)
+	assert.Equal(t, int32(1), dryRuns.Load(), "one dry run, nothing executed")
 }

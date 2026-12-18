@@ -83,7 +83,8 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 				newCols = append(newCols, sqlparser.Column{Name: n, Type: types[n]})
 			}
 		}
-		c.setNewColumns(connection, a.Name, newCols)
+		untyped := describeUntyped(ctx, c, connection, q, dialect, newCols)
+		c.setNewColumns(connection, a.Name, newCols, untyped)
 		if !switching {
 			return nil, nil // merge and SCD2 match columns by name themselves
 		}
@@ -98,6 +99,50 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 		fmt.Fprintf(w, "warning: %s\n", m.Warning())
 	}
 	return nil, nil
+}
+
+// describeUntyped asks the database for the types of the new columns the SQL couldn't type, filling them in. It
+// returns the problem for the ones still untyped, with the reason, or nil.
+func describeUntyped(ctx context.Context, c *Cache, connection, q, dialect string, cols []sqlparser.Column) *ProblemError {
+	missing := func() []string {
+		var names []string
+		for _, col := range cols {
+			if col.Type == "" {
+				names = append(names, col.Name)
+			}
+		}
+		return names
+	}
+	if len(missing()) == 0 {
+		return nil
+	}
+	reason := "Bruin can't ask the database for a query's column types here"
+	if c.Describe != nil {
+		// a trailing ";" doesn't fit in DESCRIBE (...)
+		body, err := withoutTerminator(q, dialect)
+		if err != nil {
+			body = q
+		}
+		if described, err := c.Describe(ctx, connection, body); err != nil {
+			reason = "asking the database for the query's column types failed: " + err.Error()
+		} else {
+			reason = "the database didn't return its type"
+			for i := range cols {
+				if cols[i].Type == "" {
+					cols[i].Type = typeOf(described, cols[i].Name, exactNamesFor(dialect))
+				}
+			}
+		}
+	}
+	names := missing()
+	if len(names) == 0 {
+		return nil
+	}
+	return &ProblemError{
+		What: fmt.Sprintf("Bruin couldn't find the type of the new column %s: the query's SQL and its sources don't tell it, and %s",
+			quoteList(names), reason),
+		Todo: fmt.Sprintf("Define its type in the query: CAST(%s AS <type>) AS %s.", names[0], names[0]),
+	}
 }
 
 // splitUse takes the USE statements a session runs before the query (Spark keeps them): it returns the query and

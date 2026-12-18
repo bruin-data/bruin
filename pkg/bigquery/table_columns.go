@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"cloud.google.com/go/bigquery"
+	"github.com/bruin-data/bruin/pkg/query"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
@@ -47,6 +48,19 @@ func (d *Client) TableColumns(ctx context.Context, tableName string) ([]sqlparse
 	}
 	cols := make([]sqlparser.Column, len(meta.Schema))
 	for i, f := range meta.Schema {
+		cols[i] = sqlparser.Column{Name: f.Name, Type: fieldType(f)}
+	}
+	return cols, nil
+}
+
+// QueryColumns returns a query's output columns with their types from a dry run, which is not billed.
+func (d *Client) QueryColumns(ctx context.Context, q string) ([]sqlparser.Column, error) {
+	stats, err := d.QueryDryRun(ctx, &query.Query{Query: q})
+	if err != nil {
+		return nil, err
+	}
+	cols := make([]sqlparser.Column, len(stats.Schema))
+	for i, f := range stats.Schema {
 		cols[i] = sqlparser.Column{Name: f.Name, Type: fieldType(f)}
 	}
 	return cols, nil
