@@ -254,6 +254,10 @@ func customizePostgresParser(d *Dialect) {
 			return buildFormattedTime(KTimeToStr, "", nil)(args, d)
 		}
 		// Quoted text is literal even when it spells a field like YYYY.
+		mapping, trie := fields, fieldTrie
+		if d.Name != "postgres" {
+			mapping, trie = d.S.TIME_MAPPING, d.timeTrie
+		}
 		var b strings.Builder
 		var padded []bool
 		for i, part := range strings.Split(f.ThisS(), `"`) {
@@ -263,7 +267,7 @@ func customizePostgresParser(d *Dialect) {
 						padded = append(padded, field == "Month" || field == "Day")
 					}
 				}
-				mapped, _ := formatTime(part, fields, fieldTrie)
+				mapped, _ := formatTime(part, mapping, trie)
 				b.WriteString(mapped)
 			} else {
 				b.WriteString(strings.ReplaceAll(part, "%", "%%"))

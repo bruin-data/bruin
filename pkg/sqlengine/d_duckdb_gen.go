@@ -281,7 +281,7 @@ func duckdbCustomizeGenerator(d *Dialect) {
 		if f := e.ArgE("format"); f != nil {
 			if pads, _ := f.MetaGet("pg_padding").([]bool); len(pads) > 0 {
 				var parts []string
-				format := f.ThisS()
+				format, _ := formatTime(f.ThisS(), g.d.S.INVERSE_TIME_MAPPING, g.d.inverseTimeTrie)
 				start := 0
 				for _, pos := range duckdbNameField.FindAllStringIndex(format, -1) {
 					field := format[pos[0]:pos[1]]

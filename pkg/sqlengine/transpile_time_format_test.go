@@ -13,6 +13,7 @@ func TestTimeFormatLiterals(t *testing.T) {
 		{"duckdb", "postgres", duck, pg},
 		{"postgres", "duckdb", pg, duck},
 		{"postgres", "duckdb", `SELECT TO_CHAR(ts, 'Mon YYYY Dy')`, `SELECT STRFTIME(ts, '%b %Y %a')`},
+		{"redshift", "duckdb", `SELECT TO_CHAR(ts, 'MON "label"')`, `SELECT STRFTIME(ts, '%b label')`},
 		{"postgres", "postgres", pg, pg},
 		{"postgres", "oracle", pg, pg},
 		{"postgres", "oracle", `SELECT TO_CHAR(ts, 'SS.MS "MS"')`, `SELECT TO_CHAR(ts, 'SS.FF3 "MS"')`},

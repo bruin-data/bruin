@@ -24,6 +24,7 @@ func TestTranspileRows(t *testing.T) {
 		{"duckdb", "postgres", `SELECT strftime(TIMESTAMP '2024-03-03 11:22:33','%Y-%m-%dT%H:%M:%S')`},
 		{"postgres", "duckdb", `SELECT to_char(TIMESTAMP '2024-03-03 11:22:33','YYYY-MM-DD"T"HH24:MI:SS')`},
 		{"postgres", "duckdb", `SELECT to_char(DATE '2024-03-03','Mon YYYY'), to_char(DATE '2024-03-03','Dy Day Month FMMonth "Mon"')`},
+		{"postgres", "duckdb", `SELECT to_char(TIMESTAMP '2024-03-03 11:22:33.456','Day HH24:MI:SS.MS')`},
 		{"clickhouse", "duckdb", `SELECT formatDateTime(TIMESTAMP '2024-03-03 01:02:03','%H:%i','Asia/Tokyo')`},
 		{"postgres", "duckdb", `SELECT 'abc'::varchar(2), 'a '::char(2) = 'a'::char(2), NULL::varchar(3)`},
 		{"postgres", "duckdb", `SELECT regexp_matches('abc','z')`},
