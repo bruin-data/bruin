@@ -817,10 +817,15 @@ func TestBasicOperator_RunTask_AddsNewColumnsAfterTheLimitCheck(t *testing.T) {
 	const raw = "SELECT id, DATE '2024-01-01' AS signup_date FROM raw.src"
 	client := &limitCheckingClient{mockQuerierWithResult: new(mockQuerierWithResult)}
 	var ran []string
+	var skipsCheck []bool
 	client.On("CreateDataSetIfNotExist", mock.AnythingOfType("*pipeline.Asset"), mock.Anything).Return(nil)
 	client.On("UsesApplicationDefaultCredentials").Return(false)
 	client.On("RunQueryWithoutResult", mock.Anything, mock.AnythingOfType("*query.Query")).
-		Run(func(args mock.Arguments) { ran = append(ran, args.Get(1).(*query.Query).Query) }).Return(nil)
+		Run(func(args mock.Arguments) {
+			ran = append(ran, args.Get(1).(*query.Query).Query)
+			checked, _ := args.Get(0).(context.Context).Value(queryLimitsCheckedContextKey{}).(bool)
+			skipsCheck = append(skipsCheck, checked)
+		}).Return(nil)
 	extractor := new(mockExtractor)
 	extractor.On("ExtractQueriesFromString", raw).Return([]*query.Query{{Query: raw}}, nil)
 	mat := new(mockMaterializer)
@@ -848,4 +853,5 @@ func TestBasicOperator_RunTask_AddsNewColumnsAfterTheLimitCheck(t *testing.T) {
 	require.Len(t, ran, 2)
 	assert.Equal(t, "ALTER TABLE ds.t ADD COLUMN IF NOT EXISTS `signup_date` DATE", ran[0])
 	assert.Contains(t, ran[1], "INSERT INTO ds.t")
+	assert.Equal(t, []bool{false, false}, skipsCheck, "the whole statement is estimated when it runs: a merge also reads the table")
 }

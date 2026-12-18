@@ -149,8 +149,10 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 
 	if checker, ok := conn.(queryLimitChecker); ok {
 		limited := annotatedQuery
-		if adds, _ := byname.AddColumns(byname.CacheFromContext(ctx), connName, t); len(adds) > 0 {
-			// the insert names columns the table gets just before it, so estimate the query it reads instead
+		adds, _ := byname.AddColumns(byname.CacheFromContext(ctx), connName, t)
+		if len(adds) > 0 {
+			// the insert names columns the table gets just before it: estimate the query it reads now, and the
+			// whole statement (a merge also reads the table) when it runs, after the ALTER
 			if limited, err = o.plainQuery(ctx, p, t, plain); err != nil {
 				return err
 			}
@@ -158,7 +160,9 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		if err := checker.CheckQueryLimits(ctx, limited); err != nil {
 			return err
 		}
-		ctx = context.WithValue(ctx, queryLimitsCheckedContextKey{}, true)
+		if len(adds) == 0 {
+			ctx = context.WithValue(ctx, queryLimitsCheckedContextKey{}, true)
+		}
 	}
 
 	if t.Materialization.Type != pipeline.MaterializationTypeNone {
