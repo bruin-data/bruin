@@ -58,10 +58,6 @@ Bulk-flip the status of every run in the backfill to **success** or **failed**. 
 
 Bruin polls every 3 seconds while the mark operation propagates.
 
-### Exclude assets across all runs
-
-Select one or more assets in the pipeline and mark them as **skipped** in every child run. The selected assets are treated as already-succeeded so they don't actually execute. Useful when a single expensive asset doesn't need backfilling but the rest do.
-
 ### Per-run actions
 
 For retries, cancels, and per-asset reruns inside a single backfill run, open that run from the table and use the [run detail](/cloud/runs#run-detail) controls.
@@ -92,4 +88,3 @@ For retries, cancels, and per-asset reruns inside a single backfill run, open th
 - [Built-in variables](/variables/built-in) — `start_timestamp` / `end_timestamp` per child interval.
 - [Interval modifiers](/assets/interval-modifiers) — shift the data window an asset sees within each interval.
 - [`bruin run`](/commands/run) — the underlying command, especially `--start-date` / `--end-date` semantics.
-- [FAQ → Can I skip a single asset from scheduled runs?](/cloud/faq#can-i-skip-a-single-asset-from-scheduled-runs) — similar pattern using *exclude assets*.

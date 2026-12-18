@@ -12,9 +12,8 @@ Short answers to common Bruin Cloud questions, including patterns that look plau
 
 Yes. Set [`enabled: false`](/assets/definition-schema#enabled) in the asset definition. Bruin marks that asset as skipped instead of executing it, and downstream assets can continue running. You can also template this value from a variable, as long as it renders to `true` or `false`.
 
-Other supported patterns are:
+Another supported pattern:
 
-- **One-off:** mark the asset as successful before the run starts. Open the pipeline page, find the asset for the next interval, and mark it successful. Downstream assets treat it as completed.
 - **Different cadence:** move the asset to its own pipeline. Give it a different schedule, or leave that pipeline disabled and trigger it manually with **New run**. See [Pipelines](/cloud/pipelines#enable-a-pipeline).
 
 ### Can I run different assets on different schedules within one pipeline?

@@ -148,7 +148,6 @@ Each tool checks its concrete permission. A personal token must contain that per
 | `backfill-trigger-tool` | write | `pipeline:run:trigger` | Trigger a backfill over a date range. |
 | `backfill-delete-tool` | write | `pipeline:run:delete` | Delete a backfill. |
 | `backfill-mark-tool` | write | `pipeline:run:mark-as` | Mark backfill runs with a status. |
-| `backfill-skip-assets-tool` | write | `pipeline:run:mark-as` | Skip selected assets in a backfill. |
 | `mark-pipeline-run-tool` | write | `pipeline:run:mark-as` | Mark a pipeline run's status. |
 | `mark-asset-run-tool` | write | `pipeline:run:asset-instance:mark-as` | Mark an asset run's status. |
 | `mark-external-dependency-tool` | write | `pipeline:run:asset-instance:mark-as` | Mark an external dependency's status. |
