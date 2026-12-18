@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -35,6 +36,7 @@ func TestAddNewColumns(t *testing.T) {
 			reads++
 			return []sqlparser.Column{{Name: "id", Type: "BIGINT"}}, nil
 		})
+		c.Adder = func(string) byname.ColumnAdder { return testAdder{} }
 		ctx := byname.WithCache(context.Background(), c)
 		names, err := byname.Check(ctx, nil, byname.Upstreams{}, "duck", asset, func(context.Context) (string, error) { return query, nil })
 		require.NoError(t, err)
@@ -52,8 +54,8 @@ func TestAddNewColumns(t *testing.T) {
 		})
 		require.NoError(t, err)
 		assert.Equal(t, []string{
-			`ALTER TABLE dev_ds.target ADD COLUMN IF NOT EXISTS "signup_date" DATE`,
-			`ALTER TABLE dev_ds.target ADD COLUMN IF NOT EXISTS "amount" DECIMAL(10, 2)`,
+			`ALTER TABLE dev_ds.target ADD COLUMN "signup_date" DATE`,
+			`ALTER TABLE dev_ds.target ADD COLUMN "amount" DECIMAL(10, 2)`,
 		}, ran)
 		before := *reads
 		_, err = byname.CacheFromContext(ctx).Columns(ctx, "duck", "ds.target")
@@ -77,4 +79,12 @@ func TestAddNewColumns(t *testing.T) {
 		})
 		require.NoError(t, err)
 	})
+}
+
+// testAdder stands in for a platform client that adds columns, one ALTER each.
+type testAdder struct{}
+
+func (testAdder) AddColumnSQL(table string, col sqlparser.Column) (string, error) {
+	name, err := byname.QuoteColumn(col.Name, "duckdb")
+	return fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, name, col.Type), err
 }

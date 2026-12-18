@@ -1582,6 +1582,7 @@ func Run(isDebug *bool) *cli.Command {
 			schemaCache := byname.NewTypedCache(tableColumnsFetcher(connectionManager))
 			schemaCache.Describe = queryColumnsDescriber(connectionManager)
 			schemaCache.AssetContext = snowflakeAssetContext
+			schemaCache.Adder = columnAdder(connectionManager)
 			exeCtx = byname.WithCache(exeCtx, schemaCache)
 			byname.Prefetch(exeCtx, schemaCache, foundPipeline, getPendingMainAssets(s))
 
