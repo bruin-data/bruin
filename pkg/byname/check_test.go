@@ -323,3 +323,21 @@ func TestCheckTypesNewColumns(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckDropsEarlierNewColumns(t *testing.T) {
+	t.Parallel()
+	on := true
+	c := NewCache(func(context.Context, string, string) ([]string, error) { return nil, nil }) // first run: no table
+	c.setNewColumns("bq", "ds.target", []sqlparser.Column{{Name: "stale", Type: "STRING"}}, nil)
+	a := &pipeline.Asset{
+		Name:            "ds.target",
+		Type:            pipeline.AssetTypeBigqueryQuery,
+		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+	}
+	_, err := Check(WithCache(context.Background(), c), nil, Upstreams{}, "bq", a, func(context.Context) (string, error) { return "SELECT 1 AS id", nil })
+	require.NoError(t, err)
+	got, untyped := c.NewColumns("bq", "ds.target")
+	assert.Empty(t, got, "a check that stops early never leaves an earlier check's columns behind")
+	require.NoError(t, untyped)
+}

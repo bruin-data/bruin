@@ -319,6 +319,9 @@ var newColumnsReport = &SimpleRule{Identifier: "schema-evolution-new-columns", S
 
 // newColumns reports the query's columns the run would add to the asset's table, or why it can't (no type).
 func newColumns(ctx context.Context, asset *pipeline.Asset, connName string) (bool, *Issue) {
+	if !asset.SchemaEvolution.IsEnabled() {
+		return false, nil // the check keeps new columns only with the setting on
+	}
 	c := byname.CacheFromContext(ctx)
 	stmts, err := byname.AddColumns(c, connName, asset)
 	if err != nil {

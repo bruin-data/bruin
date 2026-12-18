@@ -1112,3 +1112,50 @@ func TestQueryValidatorRule_ReportsNewColumns(t *testing.T) {
 		})
 	}
 }
+
+func TestQueryValidatorRule_NewColumnsDontLeakBetweenAssets(t *testing.T) {
+	t.Parallel()
+	on, off := true, false
+	asset := func(enabled *bool, content string) *pipeline.Asset {
+		return &pipeline.Asset{
+			Name:            "ds.t",
+			Type:            pipeline.AssetTypeBigqueryQuery,
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: enabled},
+			ExecutableFile:  pipeline.ExecutableFile{Content: content},
+		}
+	}
+	c := byname.NewTypedCache(func(context.Context, string, string) ([]sqlparser.Column, error) {
+		return []sqlparser.Column{{Name: "id", Type: "INT64"}}, nil
+	})
+	c.Validating = true
+	ctx := byname.WithCache(t.Context(), c) // one cache for every pipeline, as in bruin validate
+	validate := func(a *pipeline.Asset) []*Issue {
+		t.Helper()
+		p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{a}, DefaultConnections: map[string]string{"google_cloud_platform": "gcp"}}
+		validator := new(mockValidator)
+		validator.On("IsValid", mock.Anything, mock.Anything).Return(true, nil)
+		connections := new(mockConnectionManager)
+		connections.On("GetConnection", "gcp").Return(validator)
+		mat := new(mockMaterializer)
+		mat.On("Render", mock.Anything, mock.Anything).Return("INSERT INTO ds.t SELECT 1", nil)
+		rule := &QueryValidatorRule{
+			TaskType:     pipeline.AssetTypeBigqueryQuery,
+			Connections:  connections,
+			Extractor:    &query.WholeFileExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
+			Materializer: mat,
+			WorkerCount:  1,
+			Logger:       zap.NewNop().Sugar(),
+		}
+		issues, err := rule.ValidateAsset(ctx, p, a)
+		require.NoError(t, err)
+		return issues
+	}
+
+	first := validate(asset(&on, "SELECT id, DATE '2024-01-01' AS signup_date FROM raw.src"))
+	require.Len(t, first, 1)
+	assert.Contains(t, first[0].Description, `"signup_date" DATE`)
+
+	later := validate(asset(&off, "SELECT id FROM raw.src"))
+	assert.Empty(t, later, "a later asset on the same table never gets the earlier asset's new columns")
+}
