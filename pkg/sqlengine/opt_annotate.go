@@ -2,6 +2,8 @@ package sqlengine
 
 import (
 	"fmt"
+	"math"
+	"math/big"
 	"strings"
 	"sync"
 	"time"
@@ -1264,7 +1266,7 @@ func (a *TypeAnnotator) annotateLiteral(expression *Expr) *Expr {
 	if expression.IsString() {
 		a.setType(expression, DT_VARCHAR)
 	} else if expression.IsInt() {
-		a.setType(expression, DT_INT)
+		a.setType(expression, intLiteralType(expression.Name()))
 	} else {
 		a.setType(expression, DT_DOUBLE)
 	}
@@ -1272,6 +1274,16 @@ func (a *TypeAnnotator) annotateLiteral(expression *Expr) *Expr {
 	expression.Meta()["nonnull"] = true
 
 	return expression
+}
+
+// intLiteralType is the smallest integer type that holds an integer literal, as databases type it: DuckDB makes
+// 3000000000 a BIGINT, not an INT. Past BIGINT dialects differ, so it stays INT, as sqlglot types it. A negative
+// literal is a KNeg over a positive one.
+func intLiteralType(digits string) DType {
+	if v, ok := new(big.Int).SetString(digits, 10); ok && v.IsInt64() && v.Int64() > math.MaxInt32 {
+		return DT_BIGINT
+	}
+	return DT_INT
 }
 
 // annotateByArgs types expression by coercing the types of args, without promotion or array
