@@ -277,7 +277,7 @@ var insertByNameWarning = &SimpleRule{Identifier: "insert-by-name", Severity: Va
 // byName runs the run's by-name check. Flag on: the asset gets the names to insert by, so the dry run checks the
 // same INSERT, and a failing check is the run's error. Flag off: the run's warning, and the INSERT stays positional.
 func (q *QueryValidatorRule) byName(ctx context.Context, p *pipeline.Pipeline, asset, renderAsset *pipeline.Asset, rawQuery string) (*pipeline.Asset, *Issue) {
-	if !byname.Switches(asset.Type) || !(byname.AppliesTo(asset) || byname.Evolving(ctx, asset)) {
+	if !byname.Switches(asset.Type) || !byname.AppliesTo(asset) && !byname.Evolving(ctx, asset) {
 		return renderAsset, nil
 	}
 	if !asset.SchemaEvolution.IsEnabled() {

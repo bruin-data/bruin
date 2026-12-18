@@ -20,7 +20,7 @@ import (
 func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a *pipeline.Asset, query func(context.Context) (string, error)) (names []string, err error) {
 	c := CacheFromContext(ctx)
 	switching := Switching(ctx, a)
-	if c == nil || !types[a.Type] || !isSQL(a) || !(switching || Evolving(ctx, a)) {
+	if c == nil || !types[a.Type] || !isSQL(a) || !switching && !Evolving(ctx, a) {
 		return nil, nil
 	}
 	dialect, _ := sqlparser.AssetTypeToDialect(a.Type)

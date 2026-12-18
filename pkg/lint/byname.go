@@ -14,7 +14,7 @@ import (
 func WarnColumnsWithoutNames(renderer jinja.RendererInterface) AssetValidator {
 	return func(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
 		// with schema evolution on, merge and SCD2 are checked at run time too
-		if !byname.Switches(asset.Type) || !(byname.Switching(ctx, asset) || byname.Evolving(ctx, asset)) {
+		if !byname.Switches(asset.Type) || !byname.Switching(ctx, asset) && !byname.Evolving(ctx, asset) {
 			return nil, nil
 		}
 		dialect, err := sqlparser.AssetTypeToDialect(asset.Type)
