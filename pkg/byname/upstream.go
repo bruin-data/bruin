@@ -66,6 +66,8 @@ type Upstreams struct {
 	Render func(ctx context.Context, a *pipeline.Asset) (string, error)
 	// ReadTable returns a table's columns from the database in table order (4c); empty means it does not exist.
 	ReadTable func(ctx context.Context, table string) ([]string, error)
+	// ReadSchema is ReadTable with the columns' types, for Types.
+	ReadSchema func(ctx context.Context, table string) ([]sqlparser.Column, error)
 	// Namespace is the asset's USE before its query: its one-part table names are read in it.
 	Namespace string
 }
@@ -85,11 +87,13 @@ type result struct {
 	err   error
 }
 
-// walk remembers each upstream asset's names for one asset's check and guards against loops.
+// walk remembers each upstream asset's names (and, for Types, typed columns) for one asset's check and guards
+// against loops.
 type walk struct {
 	u      Upstreams
 	memo   map[*pipeline.Asset]result
 	onPath map[*pipeline.Asset]bool
+	typed  map[typedKey][]sqlparser.Column
 }
 
 func (w *walk) columns(ctx context.Context, query, dialect, namespace string) ([]string, error) {
@@ -107,11 +111,7 @@ func (w *walk) columns(ctx context.Context, query, dialect, namespace string) ([
 		if table == "" {
 			continue // a table function such as range(3): nothing to read
 		}
-		name := storedTable(table, dialect)
-		if namespace != "" && !strings.Contains(table, ".") {
-			name = storedTable(namespace+"."+table, dialect)
-		}
-		a := w.asset(name, dialect)
+		name, a := w.source(table, dialect, namespace)
 		if a == nil || w.onPath[a] || !isSQL(a) {
 			if w.u.ReadTable == nil {
 				missing = append(missing, table)
@@ -213,6 +213,16 @@ func (w *walk) assetColumns(ctx context.Context, a *pipeline.Asset) ([]string, e
 	}
 	w.memo[a] = r
 	return r.names, r.err
+}
+
+// source is the table name the database knows a query's table by (a one-part name in the USE namespace), and
+// the pipeline asset that builds it, if any.
+func (w *walk) source(table, dialect, namespace string) (string, *pipeline.Asset) {
+	name := storedTable(table, dialect)
+	if namespace != "" && !strings.Contains(table, ".") {
+		name = storedTable(namespace+"."+table, dialect)
+	}
+	return name, w.asset(name, dialect)
 }
 
 // asset finds the pipeline asset a table name refers to, exactly or ignoring case (as lineage's resolveUpstreamAsset).

@@ -50,6 +50,11 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 	if up.ReadTable == nil {
 		up.ReadTable = func(ctx context.Context, table string) ([]string, error) { return c.Columns(ctx, connection, table) }
 	}
+	if up.ReadSchema == nil {
+		up.ReadSchema = func(ctx context.Context, table string) ([]sqlparser.Column, error) {
+			return c.Schema(ctx, connection, table)
+		}
+	}
 	q, err := query(ctx)
 	if err != nil {
 		return nil, fail(Explain(err))
@@ -71,7 +76,14 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 		if m != nil {
 			added = m.NotInTable
 		}
-		c.setNewColumns(connection, a.Name, added)
+		var newCols []sqlparser.Column
+		if len(added) > 0 {
+			types := up.Types(ctx, a, q, dialect, added)
+			for _, n := range added {
+				newCols = append(newCols, sqlparser.Column{Name: n, Type: types[n]})
+			}
+		}
+		c.setNewColumns(connection, a.Name, newCols)
 		if !switching {
 			return nil, nil // merge and SCD2 match columns by name themselves
 		}
