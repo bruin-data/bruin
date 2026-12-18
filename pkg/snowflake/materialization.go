@@ -424,7 +424,10 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 	}
 
 	mergeColumns := ansisql.GetColumnsWithMergeLogic(asset)
-	columnNames := asset.ColumnNames()
+	columnNames, err := byname.WriteColumns(asset) // with schema evolution on, the query's columns, new ones included
+	if err != nil {
+		return "", err
+	}
 
 	on := make([]string, 0, len(primaryKeys))
 	for _, key := range primaryKeys {
@@ -605,6 +608,16 @@ func buildSCD2ByColumnQuery(asset *pipeline.Asset, query string) (string, error)
 			asset.Materialization.Strategy)
 	}
 
+	if byname.WritesQueryColumns(asset) { // schema evolution on: the query's columns, new ones included
+		written, err := byname.WriteColumns(asset, byname.SCD2Columns...)
+		if err != nil {
+			return "", err
+		}
+		insertCols, insertValues = written, make([]string, 0, len(written)+3)
+		for _, c := range written {
+			insertValues = append(insertValues, "source."+c)
+		}
+	}
 	insertCols = append(insertCols, "_valid_from", "_valid_until", "_is_current")
 
 	tbl := asset.Name
@@ -822,6 +835,16 @@ func buildSCD2ByTimeQuery(asset *pipeline.Asset, query string) (string, error) {
 	}
 	pkList := strings.Join(primaryKeys, ", ")
 	timestampType, maxValidUntil := scd2TimestampTypes(asset)
+	if byname.WritesQueryColumns(asset) { // schema evolution on: the query's columns, new ones included
+		written, err := byname.WriteColumns(asset, byname.SCD2Columns...)
+		if err != nil {
+			return "", err
+		}
+		insertCols, insertValues = written, make([]string, 0, len(written)+3)
+		for _, c := range written {
+			insertValues = append(insertValues, "source."+c)
+		}
+	}
 	insertCols = append(insertCols, "_valid_from", "_valid_until", "_is_current")
 	insertValues = append(
 		insertValues,
