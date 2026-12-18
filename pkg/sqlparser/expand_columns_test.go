@@ -212,6 +212,12 @@ func TestExpandColumnsTypes(t *testing.T) {
 			want:    col("id", "INT64", "x", "", "d", "DATE", "dx", "DATE", "c", "INT64", "cc", "", "plus", ""),
 		},
 		{
+			name:    "duckdb: an integer literal gets the smallest type that holds it, as DuckDB types it",
+			query:   "SELECT 1 AS a, 2147483647 AS b, 3000000000 AS c, -3000000000 AS d",
+			dialect: "duckdb",
+			want:    col("a", "INT", "b", "INT", "c", "BIGINT", "d", "BIGINT"),
+		},
+		{
 			name:    "bigquery: a star keeps the table's order and types",
 			query:   "SELECT * FROM raw.t",
 			dialect: "bigquery",
