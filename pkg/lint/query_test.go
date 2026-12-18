@@ -611,7 +611,7 @@ func TestQueryValidatorRule_ByNameWithoutMaterializer(t *testing.T) {
 	asset := func(flag *bool, q string) *pipeline.Asset {
 		return &pipeline.Asset{
 			Name:            "ds.t",
-			Type:            pipeline.AssetTypeSnowflakeQuery,
+			Type:            pipeline.AssetTypeMySQLQuery,
 			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
 			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: flag},
 			ExecutableFile:  pipeline.ExecutableFile{Content: q},
@@ -625,7 +625,7 @@ func TestQueryValidatorRule_ByNameWithoutMaterializer(t *testing.T) {
 		wantValidate bool
 	}{
 		{"flag off, another order: warning, the SELECT is still validated", asset(&off, "SELECT 'b' AS city, '1' AS id"), "different order than the table's", true, true},
-		{"flag on, a column the table doesn't have: error", asset(&on, "SELECT '1' AS id, 'x' AS town"), `the table has no column named "TOWN"`, false, false},
+		{"flag on, a column the table doesn't have: error", asset(&on, "SELECT '1' AS id, 'x' AS town"), `the table has no column named "town"`, false, false},
 		{"flag on, same names: no issue", asset(&on, "SELECT '1' AS id, 'b' AS city"), "", false, true},
 	}
 	for _, tt := range tests {
@@ -633,16 +633,16 @@ func TestQueryValidatorRule_ByNameWithoutMaterializer(t *testing.T) {
 			t.Run(tt.name+" ("+level+")", func(t *testing.T) {
 				t.Parallel()
 				ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
-					return []string{"ID", "CITY"}, nil
+					return []string{"id", "city"}, nil
 				}))
-				p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{tt.asset}, DefaultConnections: map[string]string{"snowflake": "sf"}}
+				p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{tt.asset}, DefaultConnections: map[string]string{"mysql": "my"}}
 
 				validator := new(mockValidator)
 				validator.On("IsValid", mock.Anything, mock.Anything).Return(true, nil)
 				connections := new(mockConnectionManager)
-				connections.On("GetConnection", "sf").Return(validator)
+				connections.On("GetConnection", "my").Return(validator)
 				rule := &QueryValidatorRule{
-					TaskType:    pipeline.AssetTypeSnowflakeQuery,
+					TaskType:    pipeline.AssetTypeMySQLQuery,
 					Connections: connections,
 					Extractor:   &query.WholeFileExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
 					WorkerCount: 1,
@@ -1091,6 +1091,7 @@ func TestQueryValidatorRule_ReportsNewColumns(t *testing.T) {
 				return []sqlparser.Column{{Name: "id", Type: "INT64"}}, nil
 			})
 			c.Validating = true
+			c.Adder = func(string) byname.ColumnAdder { return testAdder{} }
 			ctx := byname.WithCache(t.Context(), c)
 			p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{"google_cloud_platform": "gcp"}}
 			validator := new(mockValidator)
@@ -1142,6 +1143,7 @@ func TestQueryValidatorRule_NewColumnsDontLeakBetweenAssets(t *testing.T) {
 		return []sqlparser.Column{{Name: "id", Type: "INT64"}}, nil
 	})
 	c.Validating = true
+	c.Adder = func(string) byname.ColumnAdder { return testAdder{} }
 	ctx := byname.WithCache(t.Context(), c) // one cache for every pipeline, as in bruin validate
 	validate := func(a *pipeline.Asset) []*Issue {
 		t.Helper()
@@ -1171,4 +1173,11 @@ func TestQueryValidatorRule_NewColumnsDontLeakBetweenAssets(t *testing.T) {
 
 	later := validate(asset(&off, "SELECT id FROM raw.src"))
 	assert.Empty(t, later, "a later asset on the same table never gets the earlier asset's new columns")
+}
+
+// testAdder stands in for a platform client that adds columns, one ALTER each.
+type testAdder struct{}
+
+func (testAdder) AddColumnSQL(table string, col sqlparser.Column) (string, error) {
+	return "ALTER TABLE " + table + " ADD COLUMN " + col.Name + " " + col.Type, nil
 }

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1214,3 +1215,65 @@ func TestMaterializer_RenderIcebergSCD2UsesLocalTimestamps(t *testing.T) {
 }
 
 func intp(i int) *int { return &i }
+
+func TestMergeAndSCD2WriteTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
+	t.Parallel()
+	on := true
+	asset := func(strategy pipeline.MaterializationStrategy) *pipeline.Asset {
+		a := &pipeline.Asset{
+			Name:            "ds.t",
+			Type:            pipeline.AssetTypeSnowflakeQuery,
+			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: strategy, IncrementalKey: "TS"},
+			Columns: []pipeline.Column{
+				{Name: "ID", PrimaryKey: true},
+				{Name: "NAME", UpdateOnMerge: true},
+				{Name: "TS", Type: "TIMESTAMP"},
+			},
+		}
+		return a
+	}
+	query := "SELECT ID, NAME, TS, SIGNUP_DATE FROM raw.src"
+	names := []string{"ID", "NAME", "TS", "SIGNUP_DATE", "_VALID_FROM"}
+
+	merge, err := buildMergeQuery(asset(pipeline.MaterializationStrategyMerge).WithInsertColumns(names[:4]), query)
+	require.NoError(t, err)
+	assert.Contains(t, merge, "WHEN MATCHED THEN UPDATE SET target.NAME = source.NAME\n", "only update_on_merge columns are updated, as before")
+	assert.Contains(t, merge, `WHEN NOT MATCHED THEN INSERT("ID", "NAME", "TS", "SIGNUP_DATE") VALUES("ID", "NAME", "TS", "SIGNUP_DATE")`)
+	before, err := buildMergeQuery(asset(pipeline.MaterializationStrategyMerge), query)
+	require.NoError(t, err)
+	assert.Contains(t, before, "WHEN NOT MATCHED THEN INSERT(ID, NAME, TS) VALUES(ID, NAME, TS)", "without the check's names: the declared columns")
+
+	for name, build := range map[string]func(*pipeline.Asset, string) (string, error){
+		"by column": buildSCD2ByColumnQuery,
+		"by time":   buildSCD2ByTimeQuery,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			strategy := pipeline.MaterializationStrategySCD2ByColumn
+			if name == "by time" {
+				strategy = pipeline.MaterializationStrategySCD2ByTime
+			}
+			// the query's _VALID_FROM is left out: SCD2 writes its own, once
+			got, err := build(asset(strategy).WithInsertColumns(names), query)
+			require.NoError(t, err)
+			assert.Contains(t, got, `("ID", "NAME", "TS", "SIGNUP_DATE", _valid_from, _valid_until, _is_current)`)
+			assert.NotContains(t, got, "SIGNUP_DATE !=", "a new column isn't a change until it's declared")
+			before, err := build(asset(strategy), query)
+			require.NoError(t, err)
+			assert.Contains(t, before, "(ID, NAME, TS, _valid_from, _valid_until, _is_current)", "without the check's names: the declared columns")
+		})
+	}
+}
+
+func TestAddColumnSQL(t *testing.T) {
+	t.Parallel()
+	db := &DB{}
+	got, err := db.AddColumnSQL("TESTING.TARGET", sqlparser.Column{Name: "SIGNUP_DATE", Type: "DATE"})
+	require.NoError(t, err)
+	assert.Equal(t, `ALTER TABLE TESTING.TARGET ADD COLUMN IF NOT EXISTS "SIGNUP_DATE" DATE`, got)
+
+	mixed, err := db.AddColumnSQL("TESTING.TARGET", sqlparser.Column{Name: "MyId", Type: "NUMBER(38,0)"})
+	require.NoError(t, err)
+	assert.Equal(t, `ALTER TABLE TESTING.TARGET ADD COLUMN IF NOT EXISTS "MyId" NUMBER(38,0)`, mixed, "a quoted name keeps its case")
+}

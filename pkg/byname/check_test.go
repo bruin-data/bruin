@@ -75,7 +75,7 @@ func TestCheck(t *testing.T) {
 		{name: "flag on, star with an extra column: the new one is added", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT *, 1 AS one FROM raw.ext", wantNames: []string{"id", "city", "one"}},
 		{name: "flag on, a platform that can't add columns yet fails", asset: func() *pipeline.Asset {
 			a := asset(&on, pipeline.MaterializationStrategyAppend)
-			a.Type = pipeline.AssetTypePostgresQuery
+			a.Type = pipeline.AssetTypeMySQLQuery
 			return a
 		}(), query: "SELECT id, c FROM raw.src", wantErr: `cannot insert by column name: the table has no column named "c". Add the column to the table, or rename it in the query.`},
 		{name: "flag off, same names: no warning", asset: asset(&off, pipeline.MaterializationStrategyAppend), query: "SELECT id, city FROM raw.src"},
@@ -91,7 +91,7 @@ func TestCheck(t *testing.T) {
 			t.Parallel()
 			ctx := context.WithValue(context.Background(), pipeline.RunConfigFullRefresh, tt.fullRefresh)
 			if !tt.noCache {
-				ctx = WithCache(ctx, NewCache(func(_ context.Context, connection, table string) ([]string, error) {
+				ctx = WithCache(ctx, adding(NewCache(func(_ context.Context, connection, table string) ([]string, error) {
 					assert.Equal(t, "duck", connection)
 					switch {
 					case table == "ds.target" && tt.brokenDest:
@@ -100,7 +100,7 @@ func TestCheck(t *testing.T) {
 						return nil, nil
 					}
 					return database[table], nil
-				}))
+				}), tt.asset))
 			}
 			queried := false
 			var out bytes.Buffer
@@ -155,7 +155,7 @@ func TestCheckKeepsNewColumns(t *testing.T) {
 		{name: "merge without new columns: nothing kept", asset: asset(on, pipeline.MaterializationStrategyMerge), query: "SELECT city, id FROM raw.src", wantNames: []string{"city", "id"}},
 		{name: "merge on a platform that can't add columns: no names, as before", asset: func() *pipeline.Asset {
 			a := asset(on, pipeline.MaterializationStrategyMerge)
-			a.Type = pipeline.AssetTypePostgresQuery
+			a.Type = pipeline.AssetTypeMySQLQuery
 			return a
 		}(), query: "SELECT id, country FROM raw.src", wantNew: []string{"country"}},
 		{name: "append without new columns: nothing kept", asset: asset(on, pipeline.MaterializationStrategyAppend), query: "SELECT CITY FROM raw.src", wantNames: []string{"CITY"}},
@@ -167,6 +167,7 @@ func TestCheckKeepsNewColumns(t *testing.T) {
 			c := NewCache(func(_ context.Context, _, table string) ([]string, error) {
 				return map[string][]string{"ds.target": {"id", "city"}}[table], nil
 			})
+			adding(c, tt.asset)
 			c.setNewColumns("duck", "ds.target", []sqlparser.Column{{Name: "stale"}}, nil) // from an earlier check: replaced
 			up := Upstreams{Pipeline: &pipeline.Pipeline{Assets: []*pipeline.Asset{tt.asset}}}
 			var out bytes.Buffer
@@ -303,6 +304,7 @@ func TestCheckTypesNewColumns(t *testing.T) {
 			})
 			target := bq("ds.target", tt.query)
 			p := &pipeline.Pipeline{Assets: []*pipeline.Asset{seed, upstream, target}}
+			adding(c, target)
 			up := Upstreams{Pipeline: p, Render: func(_ context.Context, a *pipeline.Asset) (string, error) { return a.ExecutableFile.Content, nil }}
 			if !tt.noDescribe {
 				c.Describe = func(_ context.Context, _, q string) ([]sqlparser.Column, error) {
@@ -340,6 +342,7 @@ func TestCheckDropsEarlierNewColumns(t *testing.T) {
 		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
 		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
 	}
+	adding(c, a)
 	_, err := Check(WithCache(context.Background(), c), nil, Upstreams{}, "bq", a, func(context.Context) (string, error) { return "SELECT 1 AS id", nil })
 	require.NoError(t, err)
 	got, untyped := c.NewColumns("bq", "ds.target")

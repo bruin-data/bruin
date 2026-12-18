@@ -9,6 +9,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
 // QuoteIdentifier quotes a PostgreSQL identifier (table, column, etc.) to handle case-sensitive names.
@@ -141,7 +142,6 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 	}
 
 	mergeColumns := getColumnsWithMergeLogic(asset)
-	columnNames := asset.ColumnNames()
 
 	on := make([]string, 0, len(primaryKeys))
 	for _, key := range primaryKeys {
@@ -151,12 +151,11 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 	onQuery := strings.Join(on, " AND ")
 
 	// Quote all column names for INSERT clause
-	quotedColumnNames := make([]string, 0, len(columnNames))
-	quotedColumnValues := make([]string, 0, len(columnNames))
-	for _, col := range columnNames {
-		quotedColumnNames = append(quotedColumnNames, QuoteIdentifier(col))
-		quotedColumnValues = append(quotedColumnValues, QuoteIdentifier(col))
+	quotedColumnNames, err := writeColumns(asset)
+	if err != nil {
+		return "", err
 	}
+	quotedColumnValues := quotedColumnNames
 	allColumnNamesStr := strings.Join(quotedColumnNames, ", ")
 	allColumnValuesStr := strings.Join(quotedColumnValues, ", ")
 
@@ -203,7 +202,6 @@ func buildRedshiftMergeQuery(asset *pipeline.Asset, query string) (string, error
 	}
 
 	mergeColumns := getColumnsWithMergeLogic(asset)
-	columnNames := asset.ColumnNames()
 
 	// In Redshift MERGE, target table doesn't have an alias, so we use the table name directly
 	targetTableName := QuoteIdentifier(asset.Name)
@@ -215,11 +213,13 @@ func buildRedshiftMergeQuery(asset *pipeline.Asset, query string) (string, error
 	onQuery := strings.Join(on, " AND ")
 
 	// Quote all column names for INSERT clause
-	quotedColumnNames := make([]string, 0, len(columnNames))
-	quotedColumnValues := make([]string, 0, len(columnNames))
-	for _, col := range columnNames {
-		quotedColumnNames = append(quotedColumnNames, QuoteIdentifier(col))
-		quotedColumnValues = append(quotedColumnValues, "source."+QuoteIdentifier(col))
+	quotedColumnNames, err := writeColumns(asset)
+	if err != nil {
+		return "", err
+	}
+	quotedColumnValues := make([]string, 0, len(quotedColumnNames))
+	for _, col := range quotedColumnNames {
+		quotedColumnValues = append(quotedColumnValues, "source."+col)
 	}
 	allColumnNamesStr := strings.Join(quotedColumnNames, ", ")
 	allColumnValuesStr := strings.Join(quotedColumnValues, ", ")
@@ -801,6 +801,15 @@ func dataVaultAliasColumnNames(tableAlias string, columns []string) []string {
 	return aliased
 }
 
+// writeColumns are a merge's columns, quoted: with schema evolution on the query's, new ones included; otherwise
+// the declared ones, as before.
+func writeColumns(asset *pipeline.Asset) ([]string, error) {
+	if byname.WritesQueryColumns(asset) {
+		return byname.WriteColumns(asset)
+	}
+	return quoteNames(asset.ColumnNames()), nil
+}
+
 func quoteNames(names []string) []string {
 	quoted := make([]string, 0, len(names))
 	for _, name := range names {
@@ -1091,6 +1100,16 @@ func buildSCD2ByColumnQuery(asset *pipeline.Asset, query string) (string, error)
 			asset.Materialization.Strategy)
 	}
 
+	if byname.WritesQueryColumns(asset) { // schema evolution on: the query's columns, new ones included
+		written, err := byname.WriteColumns(asset, byname.SCD2Columns...)
+		if err != nil {
+			return "", err
+		}
+		insertCols, insertValues = written, make([]string, 0, len(written)+3)
+		for _, c := range written {
+			insertValues = append(insertValues, "source."+c)
+		}
+	}
 	insertCols = append(insertCols, "_valid_from", "_valid_until", "_is_current")
 
 	validFromExpr := "CURRENT_TIMESTAMP"
@@ -1236,6 +1255,16 @@ func buildSCD2QueryByTime(asset *pipeline.Asset, query string) (string, error) {
 	pkListUsing := strings.Join(pkListForUsing, ", ")
 
 	quotedIncrementalKey := QuoteIdentifier(asset.Materialization.IncrementalKey)
+	if byname.WritesQueryColumns(asset) { // schema evolution on: the query's columns, new ones included
+		written, err := byname.WriteColumns(asset, byname.SCD2Columns...)
+		if err != nil {
+			return "", err
+		}
+		insertCols, insertValues = written, make([]string, 0, len(written)+3)
+		for _, c := range written {
+			insertValues = append(insertValues, "source."+c)
+		}
+	}
 	insertCols = append(insertCols, "_valid_from", "_valid_until", "_is_current")
 	insertValues = append(
 		insertValues,
@@ -1335,6 +1364,16 @@ func buildRedshiftSCD2ByColumnQuery(asset *pipeline.Asset, query string) (string
 			asset.Materialization.Strategy)
 	}
 
+	if byname.WritesQueryColumns(asset) { // schema evolution on: the query's columns, new ones included
+		written, err := byname.WriteColumns(asset, byname.SCD2Columns...)
+		if err != nil {
+			return "", err
+		}
+		insertCols, insertValues = written, make([]string, 0, len(written)+3)
+		for _, c := range written {
+			insertValues = append(insertValues, "source."+c)
+		}
+	}
 	insertCols = append(insertCols, "_valid_from", "_valid_until", "_is_current")
 
 	validFromExpr := "(SELECT session_timestamp FROM _ts)"
@@ -1486,6 +1525,16 @@ func buildRedshiftSCD2QueryByTime(asset *pipeline.Asset, query string) (string, 
 		)
 	}
 	quotedIncrementalKey := QuoteIdentifier(asset.Materialization.IncrementalKey)
+	if byname.WritesQueryColumns(asset) { // schema evolution on: the query's columns, new ones included
+		written, err := byname.WriteColumns(asset, byname.SCD2Columns...)
+		if err != nil {
+			return "", err
+		}
+		insertCols, insertValues = written, make([]string, 0, len(written)+3)
+		for _, c := range written {
+			insertValues = append(insertValues, "source."+c)
+		}
+	}
 	insertCols = append(insertCols, "_valid_from", "_valid_until", "_is_current")
 	insertValues = append(
 		insertValues,
@@ -1559,4 +1608,19 @@ COMMIT;`,
 	)
 
 	return strings.TrimSpace(queryStr), nil
+}
+
+// AddColumnSQL adds one column, as ingestr's Postgres and Redshift dialects do: one ALTER per column, the table
+// quoted per part, as the insert writes it.
+func (c *Client) AddColumnSQL(table string, col sqlparser.Column) (string, error) {
+	// IF NOT EXISTS keeps a concurrent run that found the same column from failing; Redshift doesn't have it
+	dialect, add := "postgres", "ADD COLUMN IF NOT EXISTS"
+	if _, redshift := c.config.(RedShiftConfig); redshift {
+		dialect, add = "redshift", "ADD COLUMN"
+	}
+	name, err := byname.QuoteColumn(col.Name, dialect)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("ALTER TABLE %s %s %s %s", QuoteIdentifier(table), add, name, col.Type), nil
 }
