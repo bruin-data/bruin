@@ -158,7 +158,20 @@ func postgresSubstringSQL(g *Generator, expression *Expr) string {
 		pos := expression.ArgE("start").Unnest()
 		// A position before the string reduces the returned length in both engines.
 		// Leave it below 1 rather than clamping it to the first character.
-		if pos.IsInt() && pos.IsA(KNeg) && strings.Trim(pos.This().ThisS(), "0") != "" {
+		negative := pos.IsInt() && pos.IsA(KNeg) && strings.Trim(pos.This().ThisS(), "0") != ""
+		computed := !expression.This().IsA(KColumn, KLiteral) || !pos.IsInt() && !pos.IsA(KColumn)
+		if computed && (!pos.IsInt() || negative) {
+			// Bind computed arguments once before inspecting the sign or length.
+			args := this + ", " + start
+			cols, size := "s, i", ""
+			if length != "" {
+				args += ", " + length
+				cols += ", n"
+				size = " FOR n"
+			}
+			return "(SELECT SUBSTRING(s FROM CASE WHEN i < 0 THEN LENGTH(s) + 1 + i ELSE i END" + size + ") FROM (VALUES (" + args + ")) AS inputs(" + cols + "))"
+		}
+		if negative {
 			start = "LENGTH(" + this + ") + 1 - " + g.sql(pos.This())
 		} else if !pos.IsInt() {
 			start = "CASE WHEN " + start + " < 0 THEN LENGTH(" + this + ") + 1 + (" + start + ") ELSE " + start + " END"
