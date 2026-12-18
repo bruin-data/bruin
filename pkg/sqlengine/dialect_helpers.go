@@ -2035,7 +2035,7 @@ func groupconcatSQL(
 func dhRawSQL(s string) *Expr { return New(KVar, "this", s) }
 
 // D, G, MI and E can also occur in numeric pictures.
-var temporalPicture = regexp.MustCompile(`(?i)YYYY|YY|MM|DD|DY|MON|DAY|HH|SS|FF[1-9]?`)
+var temporalPicture = regexp.MustCompile(`(?i)YYYY|YY|MM|DD|DY|MON|DAY|HH|SS|IW|WW|FF[1-9]?`)
 
 func buildTimetostrOrTochar(args []*Expr, d *Dialect) *Expr {
 	if len(args) == 2 {
@@ -2045,7 +2045,7 @@ func buildTimetostrOrTochar(args []*Expr, d *Dialect) *Expr {
 		}
 
 		if f := args[1]; f.IsString() && (this.Type() == nil || dhIsType(this, DT_UNKNOWN)) {
-			temporal := false
+			temporal, fillMode := false, false
 			var format strings.Builder
 			for i, part := range strings.Split(f.ThisS(), `"`) {
 				if i%2 != 0 {
@@ -2053,11 +2053,16 @@ func buildTimetostrOrTochar(args []*Expr, d *Dialect) *Expr {
 					continue
 				}
 				temporal = temporal || temporalPicture.MatchString(part)
-				mapped, _ := formatTime(strings.ToUpper(part), d.S.TIME_MAPPING, d.timeTrie)
+				part = strings.ToUpper(part)
+				fillMode = fillMode || strings.Contains(part, "FM")
+				mapped, _ := formatTime(part, d.S.TIME_MAPPING, d.timeTrie)
 				format.WriteString(mapped)
 			}
 			if temporal {
 				e := FromArgList(KToChar, args)
+				if fillMode {
+					e.Meta()["fill_mode"] = true
+				}
 				e.Meta()["temporal_format"] = format.String()
 				return e
 			}
