@@ -183,3 +183,121 @@ func TestQueryTablesKeepsMeaningfulQuotes(t *testing.T) {
 		})
 	}
 }
+
+func TestExpandColumnsTypes(t *testing.T) {
+	t.Parallel()
+
+	bq := []TableColumns{{Name: "raw.t", Columns: []string{"id", "x", "created_at"}, Types: []string{"INT64", "", "TIMESTAMP"}}}
+	duck := []TableColumns{{Name: "raw.t", Columns: []string{"id", "x", "created_at"}, Types: []string{"BIGINT", "", "TIMESTAMP"}}}
+	col := func(pairs ...string) []Column {
+		out := make([]Column, 0, len(pairs)/2)
+		for i := 0; i < len(pairs); i += 2 {
+			out = append(out, Column{Name: pairs[i], Type: pairs[i+1]})
+		}
+		return out
+	}
+
+	tests := []struct {
+		name    string
+		query   string
+		dialect string
+		tables  []TableColumns
+		want    []Column
+	}{
+		{
+			name:    "bigquery: known types pass through, functions fix the type, unknown stays unknown",
+			query:   "SELECT id, x, DATE(created_at) AS d, DATE(x) AS dx, CAST(x AS INT64) AS c, CONCAT(x, 'a') AS cc, x + 1 AS plus FROM raw.t",
+			dialect: "bigquery",
+			tables:  bq,
+			want:    col("id", "INT64", "x", "", "d", "DATE", "dx", "DATE", "c", "INT64", "cc", "", "plus", ""),
+		},
+		{
+			name:    "bigquery: a star keeps the table's order and types",
+			query:   "SELECT * FROM raw.t",
+			dialect: "bigquery",
+			tables:  bq,
+			want:    col("id", "INT64", "x", "", "created_at", "TIMESTAMP"),
+		},
+		{
+			name:    "bigquery: a struct built from known columns expands with its types",
+			query:   "SELECT s.* FROM (SELECT STRUCT(id, created_at) AS s FROM raw.t)",
+			dialect: "bigquery",
+			tables:  bq,
+			want:    col("id", "INT64", "created_at", "TIMESTAMP"),
+		},
+		{
+			name:    "bigquery: a struct with an unknown field still expands (VARCHAR retry), every type unknown",
+			query:   "SELECT s.* FROM (SELECT STRUCT(id, x) AS s FROM raw.t)",
+			dialect: "bigquery",
+			tables:  bq,
+			want:    col("id", "", "x", ""),
+		},
+		{
+			name:    "bigquery: a struct column with an unknown field is unknown",
+			query:   "SELECT STRUCT(id, x) AS s FROM raw.t",
+			dialect: "bigquery",
+			tables:  bq,
+			want:    col("s", ""),
+		},
+		{
+			name:    "duckdb: casts and literals",
+			query:   "SELECT id, x, CAST(created_at AS DATE) AS d, CAST(x AS INTEGER) AS c, 'a' AS lit FROM raw.t",
+			dialect: "duckdb",
+			tables:  duck,
+			want:    col("id", "BIGINT", "x", "", "d", "DATE", "c", "INT", "lit", "TEXT"),
+		},
+		{
+			name:    "bigquery: union branches that agree keep the type",
+			query:   "SELECT id AS v FROM raw.t UNION ALL SELECT CAST(2 AS INT64) AS v",
+			dialect: "bigquery",
+			tables:  bq,
+			want:    col("v", "INT64"),
+		},
+		{
+			name:    "bigquery: union types are coerced by the annotator, as a query reading it sees them",
+			query:   "SELECT CAST(1 AS INT64) AS v, 'a' AS s UNION ALL SELECT CAST(1.5 AS FLOAT64) AS v, NULL AS s",
+			dialect: "bigquery",
+			tables:  bq,
+			want:    col("v", "FLOAT64", "s", "STRING"),
+		},
+		{
+			name:    "bigquery: union with an unknown branch column stays unknown",
+			query:   "SELECT x AS v FROM raw.t UNION ALL SELECT CAST(1 AS INT64) AS v",
+			dialect: "bigquery",
+			tables:  bq,
+			want:    col("v", ""),
+		},
+		{
+			name:    "bigquery: a field named like unknown is not an unknown type",
+			query:   "SELECT STRUCT(id AS unknown_count) AS s FROM raw.t",
+			dialect: "bigquery",
+			tables:  bq,
+			want:    col("s", "STRUCT<unknown_count INT64>"),
+		},
+		{
+			name:    "bigquery: the VARCHAR retry keeps known struct types, so both stars expand",
+			query:   "SELECT q.s.*, q.u.* FROM (SELECT s, STRUCT(id, x) AS u FROM raw.t) AS q",
+			dialect: "bigquery",
+			tables: []TableColumns{{
+				Name: "raw.t", Columns: []string{"s", "id", "x"},
+				Types: []string{"STRUCT<a INT64, b STRING>", "INT64", ""},
+			}},
+			want: col("a", "", "b", "", "id", "", "x", ""),
+		},
+		{
+			name:    "no types given: names only",
+			query:   "SELECT * FROM raw.t",
+			dialect: "duckdb",
+			tables:  []TableColumns{{Name: "raw.t", Columns: []string{"id", "x"}}},
+			want:    col("id", "", "x", ""),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := ExpandColumns(tt.query, tt.dialect, tt.tables)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}

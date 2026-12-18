@@ -773,6 +773,8 @@ func sortUpstreamByColumnLower(u []UpstreamColumn) {
 
 type selectedCol struct {
 	name, typ string
+	// dataType is the annotated type typ renders, nil when there is none
+	dataType *sqlengine.Expr
 }
 
 // extractColumns returns the name and type of each projection of the first SELECT in parsed.
@@ -790,7 +792,7 @@ func extractColumns(parsed *sqlengine.Expr) (cols []selectedCol, err error) {
 		if e.IsA(sqlengine.KCTE) {
 			continue
 		}
-		cols = append(cols, selectedCol{name: e.AliasOrName(), typ: typeString(e.Type())})
+		cols = append(cols, selectedCol{name: e.AliasOrName(), typ: typeString(e.Type()), dataType: e.Type()})
 	}
 	return cols, nil
 }
