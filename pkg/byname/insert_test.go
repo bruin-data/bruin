@@ -87,3 +87,36 @@ func TestWithoutTerminator(t *testing.T) {
 		})
 	}
 }
+
+func TestWriteColumns(t *testing.T) {
+	t.Parallel()
+	on, off := true, false
+	asset := func(typ pipeline.AssetType, enabled *bool, insert []string) *pipeline.Asset {
+		a := &pipeline.Asset{
+			Name:            "ds.t",
+			Type:            typ,
+			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: enabled},
+			Columns:         []pipeline.Column{{Name: "id"}, {Name: "name"}},
+		}
+		return a.WithInsertColumns(insert)
+	}
+	tests := []struct {
+		name  string
+		asset *pipeline.Asset
+		want  []string
+	}{
+		{name: "BigQuery, setting on: the query's columns, quoted", asset: asset(pipeline.AssetTypeBigqueryQuery, &on, []string{"id", "name", "select"}), want: []string{"`id`", "`name`", "`select`"}},
+		{name: "DuckDB, setting on: the query's columns, quoted", asset: asset(pipeline.AssetTypeDuckDBQuery, &on, []string{"id", "Signup Date"}), want: []string{`"id"`, `"Signup Date"`}},
+		{name: "setting off: the declared columns, as before", asset: asset(pipeline.AssetTypeBigqueryQuery, &off, []string{"id", "name", "extra"}), want: []string{"id", "name"}},
+		{name: "no names from the check: the declared columns", asset: asset(pipeline.AssetTypeBigqueryQuery, &on, nil), want: []string{"id", "name"}},
+		{name: "a platform that doesn't add columns: the declared columns", asset: asset(pipeline.AssetTypeSnowflakeQuery, &on, []string{"id", "name", "extra"}), want: []string{"id", "name"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := WriteColumns(tt.asset)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}

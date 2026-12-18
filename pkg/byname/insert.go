@@ -60,6 +60,26 @@ func ByName(a *pipeline.Asset, source string) (list, selected string, ok bool, e
 	return list, selected, ok, err
 }
 
+// WriteColumns are the columns a merge or SCD2 writes: with schema evolution on, the query's, quoted as the by-name
+// insert quotes them, so its new columns are written too; otherwise the declared columns, as before.
+func WriteColumns(a *pipeline.Asset) ([]string, error) {
+	cols := a.InsertColumns()
+	if len(cols) == 0 || !a.SchemaEvolution.IsEnabled() || !addsColumns[a.Type] {
+		return a.ColumnNames(), nil
+	}
+	dialect, err := sqlparser.AssetTypeToDialect(a.Type)
+	if err != nil {
+		return nil, err
+	}
+	quoted := make([]string, len(cols))
+	for i, c := range cols {
+		if quoted[i], err = quoteColumn(c, dialect); err != nil {
+			return nil, err
+		}
+	}
+	return quoted, nil
+}
+
 func byName(a *pipeline.Asset, source string) (list, selected string, wrapped, ok bool, err error) {
 	cols := a.InsertColumns()
 	if len(cols) == 0 || !a.SchemaEvolution.IsEnabled() || !types[a.Type] {

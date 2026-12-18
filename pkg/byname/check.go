@@ -89,6 +89,9 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 		untyped := describeUntyped(ctx, c, connection, q, dialect, newCols)
 		c.setNewColumns(connection, a.Name, newCols, untyped)
 		if !switching {
+			if addsColumns[a.Type] {
+				return names, nil // merge and SCD2 write the query's columns, new ones included (WriteColumns)
+			}
 			return nil, nil // merge and SCD2 match columns by name themselves
 		}
 		if len(added) > 0 && !addsColumns[a.Type] {

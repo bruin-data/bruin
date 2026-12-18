@@ -1521,3 +1521,22 @@ func TestColumnMetadataDDL(t *testing.T) {
 	assert.Contains(t, render, "COLLATE")
 	assert.Contains(t, render, "REFERENCES")
 }
+
+func TestMergeWritesTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
+	t.Parallel()
+	on := true
+	asset := &pipeline.Asset{
+		Name:            "ds.t",
+		Type:            pipeline.AssetTypeDuckDBQuery,
+		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyMerge},
+		Columns: []pipeline.Column{
+			{Name: "id", PrimaryKey: true},
+			{Name: "name", UpdateOnMerge: true},
+		},
+	}
+	got, err := buildMergeQuery(asset.WithInsertColumns([]string{"id", "name", "signup_date"}), "SELECT id, name, signup_date FROM raw.src")
+	require.NoError(t, err)
+	assert.Contains(t, got, `INSERT INTO ds.t ("id", "name", "signup_date") SELECT "id", "name", "signup_date" FROM`)
+	assert.Contains(t, got, "SET name = source.name", "only update_on_merge columns are updated, as before")
+}

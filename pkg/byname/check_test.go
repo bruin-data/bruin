@@ -150,9 +150,14 @@ func TestCheckKeepsNewColumns(t *testing.T) {
 		wantNew   []string
 	}{
 		{name: "append: kept, inserted by name after the ALTER", asset: asset(on, pipeline.MaterializationStrategyAppend), query: "SELECT id, city, country FROM raw.src", wantNames: []string{"id", "city", "country"}, wantNew: []string{"country"}},
-		{name: "merge: kept, the merge matches by name", asset: asset(on, pipeline.MaterializationStrategyMerge), query: "SELECT id, Country, zip FROM raw.src", wantNew: []string{"Country", "zip"}},
-		{name: "scd2: kept", asset: asset(on, pipeline.MaterializationStrategySCD2ByColumn), query: "SELECT id, country FROM raw.src", wantNew: []string{"country"}},
-		{name: "merge without new columns: nothing kept, no names", asset: asset(on, pipeline.MaterializationStrategyMerge), query: "SELECT city, id FROM raw.src"},
+		{name: "merge: kept, and the merge writes the query's columns", asset: asset(on, pipeline.MaterializationStrategyMerge), query: "SELECT id, Country, zip FROM raw.src", wantNames: []string{"id", "Country", "zip"}, wantNew: []string{"Country", "zip"}},
+		{name: "scd2: kept, and it writes the query's columns", asset: asset(on, pipeline.MaterializationStrategySCD2ByColumn), query: "SELECT id, country FROM raw.src", wantNames: []string{"id", "country"}, wantNew: []string{"country"}},
+		{name: "merge without new columns: nothing kept", asset: asset(on, pipeline.MaterializationStrategyMerge), query: "SELECT city, id FROM raw.src", wantNames: []string{"city", "id"}},
+		{name: "merge on a platform that can't add columns: no names, as before", asset: func() *pipeline.Asset {
+			a := asset(on, pipeline.MaterializationStrategyMerge)
+			a.Type = pipeline.AssetTypePostgresQuery
+			return a
+		}(), query: "SELECT id, country FROM raw.src", wantNew: []string{"country"}},
 		{name: "append without new columns: nothing kept", asset: asset(on, pipeline.MaterializationStrategyAppend), query: "SELECT CITY FROM raw.src", wantNames: []string{"CITY"}},
 		{name: "flag off: nothing kept", asset: asset(off, pipeline.MaterializationStrategyAppend), query: "SELECT id, city, country FROM raw.src"},
 	}
