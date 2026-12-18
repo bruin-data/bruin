@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/config"
 	"github.com/bruin-data/bruin/pkg/devenv"
 	"github.com/bruin-data/bruin/pkg/executor"
@@ -117,6 +118,7 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	if err != nil {
 		return err
 	}
+	plain := q.String()
 	q.Query = materialized
 
 	if t.Materialization.Strategy == pipeline.MaterializationStrategyTimeInterval {
@@ -146,7 +148,14 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	}
 
 	if checker, ok := conn.(queryLimitChecker); ok {
-		if err := checker.CheckQueryLimits(ctx, annotatedQuery); err != nil {
+		limited := annotatedQuery
+		if adds, _ := byname.AddColumns(byname.CacheFromContext(ctx), connName, t); len(adds) > 0 {
+			// the insert names columns the table gets just before it, so estimate the query it reads instead
+			if limited, err = o.plainQuery(ctx, p, t, plain); err != nil {
+				return err
+			}
+		}
+		if err := checker.CheckQueryLimits(ctx, limited); err != nil {
 			return err
 		}
 		ctx = context.WithValue(ctx, queryLimitsCheckedContextKey{}, true)
@@ -197,6 +206,18 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	}
 
 	return nil
+}
+
+// plainQuery is the asset's query as the run reads it, without the insert: dev names and the annotation comment.
+func (o BasicOperator) plainQuery(ctx context.Context, p *pipeline.Pipeline, t *pipeline.Asset, raw string) (*query.Query, error) {
+	q := &query.Query{Query: raw}
+	if o.devEnv != nil {
+		var err error
+		if q, err = o.devEnv.Modify(ctx, p, t, q); err != nil {
+			return nil, err
+		}
+	}
+	return ansisql.AddAnnotationComment(ctx, q, t.Name, "main", p.Name)
 }
 
 // WithIcebergSettings fills in the storage URI from the connection's prefix when the asset doesn't set one.

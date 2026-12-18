@@ -8,11 +8,13 @@ import (
 
 	"cloud.google.com/go/bigquery"
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/executor"
 	"github.com/bruin-data/bruin/pkg/jinja"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/query"
 	"github.com/bruin-data/bruin/pkg/scheduler"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -797,4 +799,53 @@ func TestWithIcebergSettings(t *testing.T) {
 			assert.Equal(t, original, tt.asset.BigQuery, "the original asset must not change")
 		})
 	}
+}
+
+type limitCheckingClient struct {
+	*mockQuerierWithResult
+	checked []string
+}
+
+func (c *limitCheckingClient) CheckQueryLimits(_ context.Context, q *query.Query) error {
+	c.checked = append(c.checked, q.Query)
+	return nil
+}
+
+func TestBasicOperator_RunTask_AddsNewColumnsAfterTheLimitCheck(t *testing.T) {
+	t.Parallel()
+	on := true
+	const raw = "SELECT id, DATE '2024-01-01' AS signup_date FROM raw.src"
+	client := &limitCheckingClient{mockQuerierWithResult: new(mockQuerierWithResult)}
+	var ran []string
+	client.On("CreateDataSetIfNotExist", mock.AnythingOfType("*pipeline.Asset"), mock.Anything).Return(nil)
+	client.On("UsesApplicationDefaultCredentials").Return(false)
+	client.On("RunQueryWithoutResult", mock.Anything, mock.AnythingOfType("*query.Query")).
+		Run(func(args mock.Arguments) { ran = append(ran, args.Get(1).(*query.Query).Query) }).Return(nil)
+	extractor := new(mockExtractor)
+	extractor.On("ExtractQueriesFromString", raw).Return([]*query.Query{{Query: raw}}, nil)
+	mat := new(mockMaterializer)
+	mat.On("IsFullRefresh").Return(false)
+	mat.On("Render", mock.Anything, raw).Return("INSERT INTO ds.t (`id`, `signup_date`) "+raw, nil)
+	conn := new(mockConnectionFetcher)
+	conn.On("GetConnection", "gcp-default").Return(client)
+	o := BasicOperator{connection: conn, extractor: extractor, materializer: mat}
+
+	asset := &pipeline.Asset{
+		Name:            "ds.t",
+		Type:            pipeline.AssetTypeBigqueryQuery,
+		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+		ExecutableFile:  pipeline.ExecutableFile{Path: "t.sql", Content: raw},
+	}
+	ctx := byname.WithCache(t.Context(), byname.NewTypedCache(func(context.Context, string, string) ([]sqlparser.Column, error) {
+		return []sqlparser.Column{{Name: "id", Type: "INT64"}}, nil
+	}))
+	require.NoError(t, o.RunTask(ctx, &pipeline.Pipeline{Name: "p"}, asset))
+
+	require.Len(t, client.checked, 1)
+	assert.NotContains(t, client.checked[0], "INSERT", "the insert names a column the table gets only later")
+	assert.Contains(t, client.checked[0], raw)
+	require.Len(t, ran, 2)
+	assert.Equal(t, "ALTER TABLE ds.t ADD COLUMN IF NOT EXISTS `signup_date` DATE", ran[0])
+	assert.Contains(t, ran[1], "INSERT INTO ds.t")
 }
