@@ -715,6 +715,36 @@ func TestQueryValidatorRule_ByNameOnly(t *testing.T) {
 	}
 }
 
+func TestQueryValidatorRule_ByNameOnlyChecksEvolvingMerge(t *testing.T) {
+	t.Parallel()
+	on := true
+	asset := &pipeline.Asset{
+		Name:            "ds.t",
+		Type:            pipeline.AssetTypeSnowflakeQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyMerge},
+		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
+		ExecutableFile:  pipeline.ExecutableFile{Content: "SELECT id, count(*) FROM t GROUP BY id"},
+	}
+	ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
+		return []string{"ID", "N"}, nil
+	}))
+	p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{"snowflake": "sf"}}
+	connections := new(mockConnectionManager)
+	connections.On("GetConnection", "sf").Return(struct{}{})
+	rule := &QueryValidatorRule{
+		TaskType:    pipeline.AssetTypeSnowflakeQuery,
+		Connections: connections,
+		Extractor:   &query.WholeFileExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
+		ByNameOnly:  true,
+		WorkerCount: 1,
+		Logger:      zap.NewNop().Sugar(),
+	}
+	issues, err := rule.ValidateAsset(ctx, p, asset)
+	require.NoError(t, err)
+	require.Len(t, issues, 1, "the run checks a merge with schema evolution on, so validate does too")
+	assert.Contains(t, issues[0].Description, "a column has no name")
+}
+
 func TestQueryValidatorRule_ByNameOnlyAthena(t *testing.T) {
 	t.Parallel()
 	off := false

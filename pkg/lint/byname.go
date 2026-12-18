@@ -13,7 +13,8 @@ import (
 // WarnColumnsWithoutNames warns, before the switch, about query columns an insert by column name can't match.
 func WarnColumnsWithoutNames(renderer jinja.RendererInterface) AssetValidator {
 	return func(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
-		if !byname.Switches(asset.Type) || !byname.Switching(ctx, asset) {
+		// with schema evolution on, merge and SCD2 are checked at run time too
+		if !byname.Switches(asset.Type) || !(byname.Switching(ctx, asset) || byname.Evolving(ctx, asset)) {
 			return nil, nil
 		}
 		dialect, err := sqlparser.AssetTypeToDialect(asset.Type)
