@@ -66,14 +66,31 @@ func Switching(ctx context.Context, a *pipeline.Asset) bool {
 	return AppliesTo(a) && !a.FullRefreshEnabled(fullRefresh)
 }
 
-// Prefetch starts reading, all at once, the destination table of every switching asset. It does not wait;
-// tables behind a `*` are read when their asset runs.
+// Evolving reports whether the run reads the table of an asset with schema evolution on: every strategy
+// that loads the existing table, merge and SCD2 included, as new columns are added to it.
+func Evolving(ctx context.Context, a *pipeline.Asset) bool {
+	if a == nil || !a.SchemaEvolution.IsEnabled() {
+		return false
+	}
+	fullRefresh, _ := ctx.Value(pipeline.RunConfigFullRefresh).(bool)
+	m := a.Materialization
+	// Doris truncate+insert swaps in a table built from the query, so there is nothing to alter
+	swaps := a.Type == pipeline.AssetTypeDorisQuery && m.Strategy == pipeline.MaterializationStrategyTruncateInsert
+	return m.LoadsExistingTable() && !swaps && !a.FullRefreshEnabled(fullRefresh)
+}
+
+// Prefetch starts reading, all at once, the destination table of every switching asset, or of every
+// evolving one when schema evolution is on. It does not wait; tables behind a `*` are read when their asset runs.
 func Prefetch(ctx context.Context, c *Cache, p *pipeline.Pipeline, assets []*pipeline.Asset) {
 	if c == nil || p == nil {
 		return
 	}
 	for _, a := range assets {
-		if !types[a.Type] || !Switching(ctx, a) {
+		reads := Switching(ctx, a)
+		if a.SchemaEvolution.IsEnabled() {
+			reads = Evolving(ctx, a)
+		}
+		if !types[a.Type] || !reads {
 			continue
 		}
 		conn, err := p.GetConnectionNameForAsset(a)
