@@ -44,7 +44,28 @@ func TestAddColumns(t *testing.T) {
 			wantErr:   "Define its type in the query: CAST(extra AS <type>) AS extra.",
 		},
 		{name: "no new columns: nothing to run", assetType: pipeline.AssetTypeBigqueryQuery},
-		{name: "a platform that doesn't add columns yet: nothing to run", assetType: pipeline.AssetTypeSnowflakeQuery, cols: cols},
+		{
+			name:      "Snowflake: one ADD COLUMN for the whole list",
+			assetType: pipeline.AssetTypeSnowflakeQuery,
+			cols:      []sqlparser.Column{{Name: "SIGNUP_DATE", Type: "DATE"}, {Name: "MyId", Type: "NUMBER(38,0)"}},
+			want:      []string{`ALTER TABLE ds.target ADD COLUMN IF NOT EXISTS "SIGNUP_DATE" DATE, "MyId" NUMBER(38,0)`},
+		},
+		{
+			name:      "Postgres: one statement, the table quoted per part as the insert writes it",
+			assetType: pipeline.AssetTypePostgresQuery,
+			cols:      []sqlparser.Column{{Name: "signup_date", Type: "date"}, {Name: "amount", Type: "numeric(10,2)"}},
+			want:      []string{`ALTER TABLE "ds"."target" ADD COLUMN IF NOT EXISTS "signup_date" date, ADD COLUMN IF NOT EXISTS "amount" numeric(10,2)`},
+		},
+		{
+			name:      "Redshift: one column per ALTER, no IF NOT EXISTS",
+			assetType: pipeline.AssetTypeRedshiftQuery,
+			cols:      []sqlparser.Column{{Name: "signup_date", Type: "date"}, {Name: "amount", Type: "numeric(10,2)"}},
+			want: []string{
+				`ALTER TABLE "ds"."target" ADD COLUMN "signup_date" date`,
+				`ALTER TABLE "ds"."target" ADD COLUMN "amount" numeric(10,2)`,
+			},
+		},
+		{name: "a platform that doesn't add columns yet: nothing to run", assetType: pipeline.AssetTypeMySQLQuery, cols: cols},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

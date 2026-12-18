@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -94,4 +95,16 @@ func TestTableColumnNames(t *testing.T) {
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
+}
+
+func TestTableColumns(t *testing.T) {
+	t.Parallel()
+	db, mock := newRelationTestDB(t, sqlmock.QueryMatcherEqual)
+	mock.ExpectQuery(`DESCRIBE TABLE ds.orders`).WillReturnRows(sqlmock.NewRows([]string{"name", "type", "kind", "null?"}).
+		AddRow("ID", "NUMBER(38,0)", "COLUMN", "N").
+		AddRow("MyId", "VARCHAR(16777216)", "COLUMN", "Y"))
+	got, err := db.TableColumns(t.Context(), "ds.orders")
+	require.NoError(t, err)
+	assert.Equal(t, []sqlparser.Column{{Name: "ID", Type: "NUMBER(38,0)"}, {Name: "MyId", Type: "VARCHAR(16777216)"}}, got, "types from the same DESCRIBE")
+	require.NoError(t, mock.ExpectationsWereMet())
 }

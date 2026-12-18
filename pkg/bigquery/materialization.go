@@ -1053,7 +1053,7 @@ func buildSCD2QueryByTime(asset *pipeline.Asset, query string) (string, error) {
 	}
 
 	// with schema evolution on, the query's columns, new ones included; SCD2 writes its own columns itself
-	written, err := byname.WriteColumns(asset, "_valid_from", "_valid_until", "_is_current")
+	written, err := byname.WriteColumns(asset, byname.SCD2Columns...)
 	if err != nil {
 		return "", err
 	}
@@ -1164,7 +1164,7 @@ func buildSCD2ByColumnQuery(asset *pipeline.Asset, query string) (string, error)
 	}
 
 	// with schema evolution on, the query's columns, new ones included; SCD2 writes its own columns itself
-	written, err := byname.WriteColumns(asset, "_valid_from", "_valid_until", "_is_current")
+	written, err := byname.WriteColumns(asset, byname.SCD2Columns...)
 	if err != nil {
 		return "", err
 	}

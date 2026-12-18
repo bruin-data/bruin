@@ -75,7 +75,7 @@ func TestCheck(t *testing.T) {
 		{name: "flag on, star with an extra column: the new one is added", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT *, 1 AS one FROM raw.ext", wantNames: []string{"id", "city", "one"}},
 		{name: "flag on, a platform that can't add columns yet fails", asset: func() *pipeline.Asset {
 			a := asset(&on, pipeline.MaterializationStrategyAppend)
-			a.Type = pipeline.AssetTypePostgresQuery
+			a.Type = pipeline.AssetTypeMySQLQuery
 			return a
 		}(), query: "SELECT id, c FROM raw.src", wantErr: `cannot insert by column name: the table has no column named "c". Add the column to the table, or rename it in the query.`},
 		{name: "flag off, same names: no warning", asset: asset(&off, pipeline.MaterializationStrategyAppend), query: "SELECT id, city FROM raw.src"},
@@ -155,7 +155,7 @@ func TestCheckKeepsNewColumns(t *testing.T) {
 		{name: "merge without new columns: nothing kept", asset: asset(on, pipeline.MaterializationStrategyMerge), query: "SELECT city, id FROM raw.src", wantNames: []string{"city", "id"}},
 		{name: "merge on a platform that can't add columns: no names, as before", asset: func() *pipeline.Asset {
 			a := asset(on, pipeline.MaterializationStrategyMerge)
-			a.Type = pipeline.AssetTypePostgresQuery
+			a.Type = pipeline.AssetTypeMySQLQuery
 			return a
 		}(), query: "SELECT id, country FROM raw.src", wantNew: []string{"country"}},
 		{name: "append without new columns: nothing kept", asset: asset(on, pipeline.MaterializationStrategyAppend), query: "SELECT CITY FROM raw.src", wantNames: []string{"CITY"}},
