@@ -276,15 +276,19 @@ func tsqlTableName(table *Expr) string {
 }
 
 // SQL Server rounds for zero and truncates for any other non-NULL flag.
-func tsqlRoundExpression(e *Expr) *Expr {
-	flag := e.ArgE("truncate").Unnest()
-	round := New(KRound, "this", e.This(), "decimals", e.ArgE("decimals"))
-	trunc := New(KTrunc, "this", e.This().Copy(), "decimals", e.ArgE("decimals").Copy())
-	if flag.IsInt() {
-		if flag.IsA(KNeg) {
-			flag = flag.This()
+func tsqlRoundExpression(g *Generator, e *Expr) *Expr {
+	flag := e.ArgE("truncate")
+	value := e.This()
+	if g.d.Is("postgres") && isFloatValue(value) {
+		value = CastExpr(value, DT_DECIMAL, true, nil)
+	}
+	round := New(KRound, "this", value, "decimals", e.ArgE("decimals"))
+	trunc := New(KTrunc, "this", value.Copy(), "decimals", e.ArgE("decimals").Copy())
+	if literal := flag.Unnest(); literal.IsInt() {
+		if literal.IsA(KNeg) {
+			literal = literal.This()
 		}
-		if strings.Trim(flag.ThisS(), "0") == "" {
+		if strings.Trim(literal.ThisS(), "0") == "" {
 			return round
 		}
 		return trunc
