@@ -1952,6 +1952,11 @@ func TestSCD2WritesTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
 			before, err := build(asset, "SELECT id, name, ts, signup_date FROM raw.src")
 			require.NoError(t, err)
 			assert.Contains(t, before, "INSERT (id, name, ts, _valid_from, _valid_until, _is_current)", "without the check's names: the declared columns")
+
+			// a query over another SCD2 table returns its history columns too; SCD2 writes its own, once
+			history, err := build(asset.WithInsertColumns([]string{"id", "name", "ts", "_valid_from", "_VALID_UNTIL", "_is_current"}), "SELECT * FROM raw.scd")
+			require.NoError(t, err)
+			assert.Contains(t, history, "INSERT (`id`, `name`, `ts`, _valid_from, _valid_until, _is_current)")
 		})
 	}
 }

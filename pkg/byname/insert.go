@@ -2,6 +2,7 @@ package byname
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
@@ -61,8 +62,9 @@ func ByName(a *pipeline.Asset, source string) (list, selected string, ok bool, e
 }
 
 // WriteColumns are the columns a merge or SCD2 writes: with schema evolution on, the query's, quoted as the by-name
-// insert quotes them, so its new columns are written too; otherwise the declared columns, as before.
-func WriteColumns(a *pipeline.Asset) ([]string, error) {
+// insert quotes them, so its new columns are written too; otherwise the declared columns, as before. The query's
+// columns named in except (case ignored) are left out, such as SCD2's own history columns, which it writes itself.
+func WriteColumns(a *pipeline.Asset, except ...string) ([]string, error) {
 	cols := a.InsertColumns()
 	if len(cols) == 0 || !a.SchemaEvolution.IsEnabled() || !addsColumns[a.Type] {
 		return a.ColumnNames(), nil
@@ -71,11 +73,16 @@ func WriteColumns(a *pipeline.Asset) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	quoted := make([]string, len(cols))
-	for i, c := range cols {
-		if quoted[i], err = quoteColumn(c, dialect); err != nil {
+	quoted := make([]string, 0, len(cols))
+	for _, c := range cols {
+		if slices.ContainsFunc(except, func(e string) bool { return strings.EqualFold(e, c) }) {
+			continue
+		}
+		q, err := quoteColumn(c, dialect)
+		if err != nil {
 			return nil, err
 		}
+		quoted = append(quoted, q)
 	}
 	return quoted, nil
 }
