@@ -1902,3 +1902,26 @@ func intp(i int) *int { return &i }
 func boolp(value bool) *bool { return &value }
 
 func floatp(value float64) *float64 { return &value }
+
+func TestMergeWritesTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
+	t.Parallel()
+	on := true
+	asset := &pipeline.Asset{
+		Name:            "ds.t",
+		Type:            pipeline.AssetTypeBigqueryQuery,
+		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyMerge},
+		Columns: []pipeline.Column{
+			{Name: "id", PrimaryKey: true},
+			{Name: "name", UpdateOnMerge: true},
+		},
+	}
+	got, err := mergeMaterializer(asset.WithInsertColumns([]string{"id", "name", "signup_date"}), "SELECT id, name, signup_date FROM raw.src")
+	require.NoError(t, err)
+	assert.Contains(t, got, "WHEN MATCHED THEN UPDATE SET target.name = source.name\n", "only update_on_merge columns are updated, as before")
+	assert.Contains(t, got, "WHEN NOT MATCHED THEN INSERT(`id`, `name`, `signup_date`) VALUES(`id`, `name`, `signup_date`)")
+
+	before, err := mergeMaterializer(asset, "SELECT id, name, signup_date FROM raw.src")
+	require.NoError(t, err)
+	assert.Contains(t, before, "WHEN NOT MATCHED THEN INSERT(id, name) VALUES(id, name)", "without the check's names: the declared columns")
+}

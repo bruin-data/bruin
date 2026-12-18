@@ -383,7 +383,10 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 
 	mergeColumns := ansisql.GetColumnsWithMergeLogic(asset)
 	query = strings.TrimSuffix(query, ";")
-	columnNames := asset.ColumnNames()
+	columnNames, err := byname.WriteColumns(asset)
+	if err != nil {
+		return "", err
+	}
 
 	onConditions := make([]string, 0, len(primaryKeys))
 	for _, pk := range primaryKeys {

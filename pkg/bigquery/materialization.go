@@ -165,7 +165,10 @@ func mergeMaterializer(asset *pipeline.Asset, query string) (string, error) {
 	}
 
 	mergeColumns := ansisql.GetColumnsWithMergeLogic(asset)
-	columnNames := asset.ColumnNames()
+	columnNames, err := byname.WriteColumns(asset)
+	if err != nil {
+		return "", err
+	}
 
 	on := make([]string, 0, len(primaryKeys))
 	for _, key := range primaryKeys {
