@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
 	"github.com/bruin-data/bruin/pkg/pipeline"
@@ -30,6 +31,8 @@ type DB struct {
 	config        *Config
 	schemaCreator *ansisql.SchemaCreator
 	mu            sync.Mutex
+	catalogBase   string // set by tests; else the workspace's https://<host>
+	catalogDenied atomic.Bool
 }
 
 func NewDB(c *Config) (*DB, error) {

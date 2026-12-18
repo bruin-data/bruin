@@ -2,6 +2,7 @@ package starrocks
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -78,7 +79,7 @@ func TestClient_TableColumnNames(t *testing.T) {
 		wantErr string
 	}{
 		{name: "in table order, read by the quoted name", count: 1, columns: []string{"id", "City"}, want: []string{"id", "City"}},
-		{name: "missing table: no names (first run), no SELECT", count: 0, want: []string{}},
+		{name: "missing table: the read fails, RelationExists says missing (first run)", count: 0, want: []string{}},
 		{name: "existing table whose columns can't be read: an error", count: 1, columns: []string{}, wantErr: "exists but its columns could not be read"},
 	}
 	for _, tt := range tests {
@@ -87,10 +88,15 @@ func TestClient_TableColumnNames(t *testing.T) {
 			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 			require.NoError(t, err)
 			defer db.Close()
-			mock.ExpectQuery(catalogQuery).WillReturnRows(sqlmock.NewRows([]string{"catalog"}).AddRow(defaultCatalog))
-			mock.ExpectQuery(exists).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(tt.count))
+			read := mock.ExpectQuery("SELECT * FROM `analytics`.`daily-events` WHERE 1 = 0")
 			if tt.count > 0 {
-				mock.ExpectQuery("SELECT * FROM `analytics`.`daily-events` WHERE 1 = 0").WillReturnRows(sqlmock.NewRows(tt.columns))
+				read.WillReturnRows(sqlmock.NewRows(tt.columns))
+			} else {
+				read.WillReturnError(errors.New("Unknown table 'daily-events'"))
+			}
+			if len(tt.columns) == 0 { // only a failed or empty read asks RelationExists
+				mock.ExpectQuery(catalogQuery).WillReturnRows(sqlmock.NewRows([]string{"catalog"}).AddRow(defaultCatalog))
+				mock.ExpectQuery(exists).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(tt.count))
 			}
 			got, err := (&Client{conn: sqlx.NewDb(db, "sqlmock")}).TableColumnNames(context.Background(), "analytics.daily-events")
 			if tt.wantErr != "" {

@@ -22,15 +22,15 @@ func TestClient_TableColumnNames(t *testing.T) {
 			name:  "existing table: its columns in table order, no rows read",
 			table: "ds.events",
 			expect: func(m sqlmock.Sqlmock) {
-				m.ExpectQuery("SHOW TABLES IN `ds`").WillReturnRows(sqlmock.NewRows(showTablesColumns).AddRow("ds", "events", false))
 				m.ExpectQuery("SELECT * FROM `ds`.`events` LIMIT 0").WillReturnRows(sqlmock.NewRows([]string{"id", "City"}))
 			},
 			want: []string{"id", "City"},
 		},
 		{
-			name:  "missing table: no names (first run), no SELECT",
+			name:  "missing table: the read fails, RelationExists says missing (first run)",
 			table: "ds.events",
 			expect: func(m sqlmock.Sqlmock) {
+				m.ExpectQuery("SELECT * FROM `ds`.`events` LIMIT 0").WillReturnError(errors.New("table not found: ds.events"))
 				m.ExpectQuery("SHOW TABLES IN `ds`").WillReturnRows(sqlmock.NewRows(showTablesColumns))
 			},
 			want: []string{},
@@ -48,8 +48,8 @@ func TestClient_TableColumnNames(t *testing.T) {
 			name:  "existing table whose columns can't be read: an error",
 			table: "ds.events",
 			expect: func(m sqlmock.Sqlmock) {
-				m.ExpectQuery("SHOW TABLES IN `ds`").WillReturnRows(sqlmock.NewRows(showTablesColumns).AddRow("ds", "events", false))
 				m.ExpectQuery("SELECT * FROM `ds`.`events` LIMIT 0").WillReturnError(errors.New("permission denied"))
+				m.ExpectQuery("SHOW TABLES IN `ds`").WillReturnRows(sqlmock.NewRows(showTablesColumns).AddRow("ds", "events", false))
 			},
 			wantErr: "failed to read the columns of table 'ds.events'",
 		},

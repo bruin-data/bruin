@@ -21,14 +21,14 @@ func TestDB_TableColumnNames(t *testing.T) {
 		{
 			name: "columns in table order, read by the quoted name, as Fabric's INSERT writes it",
 			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(exists).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(1))
 				mock.ExpectQuery("SELECT TOP 0 * FROM [dbo].[orders]").WillReturnRows(sqlmock.NewRows([]string{"id", "City"}))
 			},
 			want: []string{"id", "City"},
 		},
 		{
-			name: "missing table: no names (first run), no column read",
+			name: "missing table: the read fails, RelationExists says missing (first run)",
 			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery("SELECT TOP 0 * FROM [dbo].[orders]").WillReturnError(errors.New("mssql: Invalid object name 'dbo.orders'."))
 				mock.ExpectQuery(exists).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(0))
 			},
 			want: []string{},
@@ -36,8 +36,8 @@ func TestDB_TableColumnNames(t *testing.T) {
 		{
 			name: "existing table whose columns can't be read: an error, not a first run",
 			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(exists).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(1))
 				mock.ExpectQuery("SELECT TOP 0 * FROM [dbo].[orders]").WillReturnError(errors.New("permission denied"))
+				mock.ExpectQuery(exists).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(1))
 			},
 			wantErr: "failed to read the columns of table 'dbo.orders'",
 		},

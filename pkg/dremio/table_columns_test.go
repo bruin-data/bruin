@@ -22,7 +22,7 @@ func TestClient_TableColumnNames(t *testing.T) {
 		wantErr string
 	}{
 		{name: "existing table, in table order", table: "analytics.events", columns: []string{"id", "City"}, want: []string{"id", "City"}},
-		{name: "missing table: no names (first run), no SELECT", table: "analytics.events", missing: true, want: []string{}},
+		{name: "missing table: the read fails, RelationExists says missing (first run)", table: "analytics.events", missing: true, want: []string{}},
 		{name: "existing table without columns: an error, not a first run", table: "analytics.events", columns: []string{}, wantErr: "exists but its columns could not be read"},
 		{name: "a one-part name: main's RelationExists error", table: "events", wantErr: "folder.table"},
 	}
@@ -33,12 +33,18 @@ func TestClient_TableColumnNames(t *testing.T) {
 			require.NoError(t, err)
 			defer db.Close()
 			if tt.table == "analytics.events" {
-				if tt.missing {
-					mock.ExpectQuery(probe).WillReturnError(errors.New("VALIDATION ERROR: Object 'events' not found within 'analytics'"))
+				notFound := errors.New("VALIDATION ERROR: Object 'events' not found within 'analytics'")
+				read := mock.ExpectQuery(`SELECT * FROM "analytics"."events" LIMIT 0`)
+				switch {
+				case tt.missing:
+					read.WillReturnError(notFound)
+					mock.ExpectQuery(probe).WillReturnError(notFound)
 					mock.ExpectQuery(list).WillReturnRows(sqlmock.NewRows([]string{"1"}))
-				} else {
+				case len(tt.columns) == 0:
+					read.WillReturnRows(sqlmock.NewRows(tt.columns))
 					mock.ExpectQuery(probe).WillReturnRows(sqlmock.NewRows([]string{"1"}))
-					mock.ExpectQuery(`SELECT * FROM "analytics"."events" LIMIT 0`).WillReturnRows(sqlmock.NewRows(tt.columns))
+				default:
+					read.WillReturnRows(sqlmock.NewRows(tt.columns))
 				}
 			}
 			got, err := (&Client{connection: db}).TableColumnNames(t.Context(), tt.table)
