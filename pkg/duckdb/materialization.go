@@ -554,7 +554,7 @@ func buildSCD2ByColumnQuery(asset *pipeline.Asset, query string) (string, error)
 
 	var (
 		primaryKeys = make([]string, 0, 4)
-		userCols    = make([]string, 0, 12)
+		userCols    []string
 		nonPKCols   = make([]string, 0, 12)
 	)
 
@@ -574,7 +574,11 @@ func buildSCD2ByColumnQuery(asset *pipeline.Asset, query string) (string, error)
 		} else {
 			nonPKCols = append(nonPKCols, col.Name)
 		}
-		userCols = append(userCols, col.Name)
+	}
+
+	// with schema evolution on, the query's columns, new ones included; SCD2 writes its own columns itself
+	if userCols, err = byname.WriteColumns(asset, "_valid_from", "_valid_until", "_is_current"); err != nil {
+		return "", err
 	}
 
 	if len(primaryKeys) == 0 {
@@ -696,7 +700,7 @@ func buildSCD2ByTimeQuery(asset *pipeline.Asset, query string) (string, error) {
 
 	var (
 		primaryKeys = make([]string, 0, 4)
-		userCols    = make([]string, 0, 12)
+		userCols    []string
 	)
 
 	for _, col := range asset.Columns {
@@ -707,7 +711,11 @@ func buildSCD2ByTimeQuery(asset *pipeline.Asset, query string) (string, error) {
 		if col.PrimaryKey {
 			primaryKeys = append(primaryKeys, col.Name)
 		}
-		userCols = append(userCols, col.Name)
+	}
+
+	// with schema evolution on, the query's columns, new ones included; SCD2 writes its own columns itself
+	if userCols, err = byname.WriteColumns(asset, "_valid_from", "_valid_until", "_is_current"); err != nil {
+		return "", err
 	}
 
 	if len(primaryKeys) == 0 {

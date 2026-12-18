@@ -119,4 +119,11 @@ func TestWriteColumns(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+
+	got, err := WriteColumns(asset(pipeline.AssetTypeBigqueryQuery, &on, []string{"id", "_Valid_From", "name"}), "_valid_from")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"`id`", "`name`"}, got, "names in except are left out, case ignored")
+	got, err = WriteColumns(asset(pipeline.AssetTypeBigqueryQuery, &off, []string{"id", "_valid_from"}), "_valid_from")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"id", "name"}, got, "setting off: the declared columns, untouched")
 }
