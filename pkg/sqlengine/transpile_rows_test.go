@@ -39,6 +39,11 @@ func TestTranspileRows(t *testing.T) {
 		{"duckdb", "postgres", `SELECT substring('abc',-1,1), substr('café',-2), substring('abc',-4,2), substring('abc',i,2) FROM (SELECT -2 AS i) t`},
 		{"postgres", "duckdb", `SELECT 'a_c' LIKE 'a\_c', 'abc' LIKE 'a\_c'`},
 		{"clickhouse", "duckdb", `SELECT length('café'), lengthUTF8('café')`},
+		{"sqlite", "duckdb", `SELECT strftime('%Y-%m-%dT%H:%M:%f', '2024-03-03 11:22:33.456'), strftime('%s','1969-12-31 23:59:59.500')`},
+		{"sqlite", "postgres", `SELECT strftime('%Y-%m-%dT%H:%M:%f', '2024-03-03 11:22:33.456'), strftime('%s','1969-12-31 23:59:59.500')`},
+		// Current SQLite clamps .9999 to .999. Older versions carried into the next second.
+		{"sqlite", "postgres", `SELECT strftime('%s','1970-01-01 00:00:00.9999'), strftime('%s','1970-01-01 00:00:00.9994')`},
+		{"sqlite", "duckdb", `SELECT strftime('%s','1970-01-01 00:00:00.9999'), strftime('%s','1970-01-01 00:00:00.9994')`},
 		{"sqlite", "duckdb", `SELECT 7 / 2, NULL, ''`},
 		{"sqlite", "duckdb", `SELECT 'ABC' LIKE 'a%', 'É' LIKE 'é', 'É' COLLATE NOCASE = 'é', 'A' = 'a' COLLATE NOCASE, 'Ab' NOT LIKE 'a_', NULL LIKE 'x'`},
 		{"sqlite", "duckdb", `SELECT 1 COLLATE NOCASE = 1.0, a COLLATE NOCASE <> b, 'ABC' LIKE 'a%' ESCAPE '!' FROM (SELECT 1 a, 1.0 b) t`},
