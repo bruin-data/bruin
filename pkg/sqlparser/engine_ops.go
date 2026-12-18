@@ -355,34 +355,27 @@ func selectCTE(query, dialectName, cteName string) map[string]any {
 	if with == nil {
 		return map[string]any{"error": "the query defines no CTEs to assert"}
 	}
-	target := ""
-	found := false
+	var target *sqlengine.Expr
 	var available []string
 	for _, cte := range with.Expressions() {
 		name := cte.AliasOrName()
 		available = append(available, name)
 		if pyLower(name) == pyLower(cteName) {
-			target = name
-			found = true
+			target = cte.ArgE("alias").This()
 		}
 	}
-	if !found {
+	if target == nil {
 		quoted := make([]string, len(available))
 		for i, a := range available {
 			quoted[i] = sqlengine.PyRepr(a)
 		}
 		return map[string]any{"error": fmt.Sprintf("no CTE named %s in the query (available: [%s])", sqlengine.PyRepr(cteName), strings.Join(quoted, ", "))}
 	}
-	withSQL, err := d.Generate(with, rewriteOptions())
-	if err != nil {
-		return map[string]any{"error": err.Error()}
-	}
-	combined := withSQL + " SELECT * FROM " + target
-	reparsed, err := d.ParseOne(combined, nil)
-	if err != nil {
-		return map[string]any{"error": err.Error()}
-	}
-	out, err := d.GenerateOwned(reparsed, rewriteOptions())
+	// Copy just the identifier: its original parent is still in the WITH clause.
+	table := sqlengine.New(sqlengine.KTable, "this", target.Copy())
+	selection := sqlengine.New(sqlengine.KSelect, "with_", with,
+		"expressions", []*sqlengine.Expr{sqlengine.Star()}, "from_", sqlengine.New(sqlengine.KFrom, "this", table))
+	out, err := d.GenerateOwned(selection, rewriteOptions())
 	if err != nil {
 		return map[string]any{"error": err.Error()}
 	}

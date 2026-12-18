@@ -60,7 +60,7 @@ func TestCheck(t *testing.T) {
 		{name: "create+replace: nothing to check", asset: asset(&on, pipeline.MaterializationStrategyCreateReplace), query: "SELECT count(*) FROM raw.src", wantNoQuery: true},
 		{name: "platform not switching yet: nothing to check", asset: func() *pipeline.Asset {
 			a := asset(&on, pipeline.MaterializationStrategyAppend)
-			a.Type = pipeline.AssetTypePostgresQuery
+			a.Type = pipeline.AssetTypeMotherduckQuery
 			return a
 		}(), query: "SELECT count(*) FROM raw.src", wantNoQuery: true},
 		{name: "merge: nothing to check", asset: asset(&on, pipeline.MaterializationStrategyMerge), query: "SELECT count(*) FROM raw.src", wantNoQuery: true},

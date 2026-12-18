@@ -64,15 +64,16 @@ func ExpandColumnNames(query, dialectName string, tables []TableColumns) (names 
 				c = quoted
 			}
 			if _, seen := cols.Get(c); !seen {
-				// only names are known; BigQuery fails to parse an empty type
-				cols.AppendNew(c, "UNKNOWN")
+				// only names are known; BigQuery fails to parse an empty type, and an UNKNOWN field
+				// leaves a STRUCT built from it untyped, so its `.*` can't expand
+				cols.AppendNew(c, "VARCHAR")
 			}
 		}
 		schema.keys = append(schema.keys, t.Name)
 		schema.tables[t.Name] = cols
 	}
-	rules := []sqlengine.OptimizerRule{sqlengine.RuleQualify}
-	optimized, _, oerr := optimizeWithFallbacks(parsed, schema, d, rules, rules)
+	nested := schemaDictToSchemaObject(alignSchemaCasing(schema, parsed))
+	optimized, _, oerr := sqlengine.OptimizeForLineage(parsed, nested, d, nil, []sqlengine.OptimizerRule{sqlengine.RuleQualify})
 	if oerr != nil {
 		return nil, errors.Wrap(oerr, "schema error")
 	}

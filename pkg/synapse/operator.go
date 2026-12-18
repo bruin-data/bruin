@@ -67,7 +67,16 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	}
 
 	q := queries[0]
-	materializedQueries, err := o.materializer.Render(t, q.String())
+	connName, err := p.GetConnectionNameForAsset(t)
+	if err != nil {
+		return err
+	}
+	writer := ctx.Value(executor.KeyPrinter)
+	insertNames, err := query.CheckByName(ctx, writer, o.extractor, o.devEnv, p, t, connName, q.String())
+	if err != nil {
+		return err
+	}
+	materializedQueries, err := o.materializer.Render(t.WithInsertColumns(insertNames), q.String())
 	if err != nil {
 		return err
 	}
@@ -77,11 +86,6 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		if err != nil {
 			return err
 		}
-	}
-
-	connName, err := p.GetConnectionNameForAsset(t)
-	if err != nil {
-		return err
 	}
 
 	rawConn := o.connection.GetConnection(connName)
@@ -94,7 +98,6 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		return errors.Errorf("connection '%s' is not a synapse connection", connName)
 	}
 
-	writer := ctx.Value(executor.KeyPrinter)
 	var lastQuery *query.Query
 	for _, queryString := range materializedQueries {
 		queryObj := &query.Query{Query: queryString}

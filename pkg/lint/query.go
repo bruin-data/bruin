@@ -47,6 +47,8 @@ type QueryValidatorRule struct {
 	Logger       logger.Logger
 	// ExcludeWarnings drops the by-name check's warnings, as --exclude-warnings drops warning rules.
 	ExcludeWarnings bool
+	// ByNameOnly: the platform can't check a query without running it (ClickHouse), so only the by-name check runs.
+	ByNameOnly bool
 }
 
 func (q *QueryValidatorRule) Name() string {
@@ -140,7 +142,14 @@ func (q *QueryValidatorRule) ValidateAsset(ctx context.Context, p *pipeline.Pipe
 		return issues, nil //nolint:nilerr
 	}
 
+	if main, ok := query.MainQueryWithUse(queries); ok && q.ByNameOnly && len(queries) > 1 {
+		queries = []*query.Query{{Query: main}} // SET/USE kept for the session (Spark): check the main query after its USE
+	}
+
 	if len(queries) == 0 {
+		if q.ByNameOnly {
+			return issues, nil // nothing to insert by name, e.g. a ddl asset built from its columns
+		}
 		issues = append(issues, &Issue{
 			Task:        asset,
 			Description: fmt.Sprintf("No queries found in executable file '%s'", asset.ExecutableFile.Path),
@@ -187,6 +196,9 @@ func (q *QueryValidatorRule) ValidateAsset(ctx context.Context, p *pipeline.Pipe
 		if issue.warning == nil {
 			return issues, nil
 		}
+	}
+	if q.ByNameOnly {
+		return issues, nil
 	}
 
 	queryWithHooks, err := q.wrapRenderedHooks(ctx, p, asset, foundQuery.Query)
@@ -350,7 +362,15 @@ func (q *QueryValidatorRule) validateTask(ctx context.Context, p *pipeline.Pipel
 
 	q.Logger.Debugf("Found %d queries in file '%s'", len(queries), task.ExecutableFile.Path)
 
+	if main, ok := query.MainQueryWithUse(queries); ok && q.ByNameOnly && len(queries) > 1 {
+		queries = []*query.Query{{Query: main}} // SET/USE kept for the session (Spark): check the main query after its USE
+	}
+
 	if len(queries) == 0 {
+		if q.ByNameOnly {
+			done <- issues // nothing to insert by name, e.g. a ddl asset built from its columns
+			return
+		}
 		issues = append(issues, &Issue{
 			Task:        task,
 			Description: fmt.Sprintf("No queries found in executable file '%s'", task.ExecutableFile.Path),
@@ -416,6 +436,9 @@ func (q *QueryValidatorRule) validateTask(ctx context.Context, p *pipeline.Pipel
 				if issue.warning == nil {
 					return
 				}
+			}
+			if q.ByNameOnly {
+				return
 			}
 
 			queryWithHooks, err := q.wrapRenderedHooks(ctx, p, task, foundQuery.Query)

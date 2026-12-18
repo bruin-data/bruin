@@ -1482,6 +1482,52 @@ bruin cloud semantic-layers delete --semantic-layer-id 3
 
 ---
 
+### `semantic-models`
+
+Manage the semantic models synced from your repositories.
+
+#### `prune`
+
+A sync keeps a semantic model in Bruin Cloud after its file is removed from the repo. `prune` lists those removed models with what still uses each one, and deletes the ones nothing uses.
+
+A model is still used when a dashboard uses it, live or in a draft, or when a model that stays joins it. Used models are never deleted.
+
+```bash
+# Preview: list removed models and what uses them, without deleting
+bruin cloud semantic-models prune --dry-run
+
+# Delete the removed models nothing uses
+bruin cloud semantic-models prune --yes
+```
+
+| Flag | Description |
+|------|-------------|
+| `--dry-run` | List removed models and what still uses them, without deleting. Wins when passed with `--yes`. |
+| `--yes` | Delete the removed models nothing uses. |
+
+One of the two flags is required; a bare `prune` changes nothing and exits with an error. The API key needs the `semantic:list` and `semantic:delete` permissions. If a dashboard or model can't be read, nothing is deleted.
+
+---
+
+### `tasks`
+
+Manage one-time and recurring tasks in Bruin Cloud. The CLI registers these commands when `BRUIN_SCHEDULED_TASKS_ENABLED=true`. Cloud separately checks team availability and permissions. Enabling the commands locally does not grant access.
+
+Use `bruin cloud login` for personal tasks. In an enabled agent conversation, the current run's credentials scope commands to that conversation. Reading tasks requires `scheduled-agent:list`. Creating, updating and deleting require `scheduled-agent:manage`.
+
+```bash
+bruin cloud tasks list --page 1 --output json
+bruin cloud tasks get --task-id 42
+bruin cloud tasks create --data '{"title":"Daily check","instructions":"Summarize yesterday’s sales","timezone":"Europe/Istanbul","rules":[{"dtstart":"2030-01-01T09:00","rule":{"freq":"DAILY"}}]}'
+bruin cloud tasks update --task-id 42 --data '{"status":"paused"}'
+bruin cloud tasks update --task-id 42 --data '{"status":"active"}'
+bruin cloud tasks delete --task-id 42 --yes
+```
+
+Choose a future `dtstart` in the specified time zone. For a one-time task, use an empty `rule` object (`{}`). An update changes only the supplied fields. Sending `rules` replaces the entire rule list.
+
+Existing `scheduled-agents` commands remain callable by name when `tasks` appears in help. Use them for existing scheduled agents and pipeline triggers.
+
 ### `scheduled-agents`
 
 Manage scheduled agents — recurring agent tasks triggered by cron or pipeline success.

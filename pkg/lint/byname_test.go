@@ -33,7 +33,7 @@ func TestWarnColumnsWithoutNames(t *testing.T) {
 		{"jinja rendered first", asset(pipeline.AssetTypeDuckDBQuery, pipeline.MaterializationStrategyAppend, "SELECT {{ 'id' }}, sum(x) FROM t GROUP BY 1"), "a column has no name"},
 		{"all named", asset(pipeline.AssetTypeBigqueryQuery, pipeline.MaterializationStrategyAppend, "SELECT id, count(*) AS n FROM t GROUP BY id"), ""},
 		{"create+replace makes its table from the query", asset(pipeline.AssetTypeBigqueryQuery, pipeline.MaterializationStrategyCreateReplace, "SELECT count(*) FROM t"), ""},
-		{"platform not switching yet", asset(pipeline.AssetTypePostgresQuery, pipeline.MaterializationStrategyAppend, "SELECT count(*) FROM t"), ""},
+		{"platform not switching yet", asset(pipeline.AssetTypeMotherduckQuery, pipeline.MaterializationStrategyAppend, "SELECT count(*) FROM t"), ""},
 		{"full_refresh recreates the table from the query", fullRefresh, ""},
 	}
 	validate := WarnColumnsWithoutNames(jinja.NewRendererWithYesterday("your-pipeline", "some-run-id"))

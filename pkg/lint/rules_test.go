@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -4463,18 +4463,61 @@ func TestUsedTableValidatorCustomCheckTables(t *testing.T) {
 	require.Empty(t, issues)
 }
 
+func TestUsedTableValidatorIssueOrder(t *testing.T) {
+	t.Parallel()
+	parser, err := sqlparser.NewSQLParser(false)
+	require.NoError(t, err)
+	defer parser.Close()
+	rule := UsedTableValidatorRule{renderer: jinja.NewRenderer(jinja.Context{"source": "src"}), parser: parser}
+	pl := &pipeline.Pipeline{Assets: []*pipeline.Asset{{Name: "src"}}}
+	for i := range 24 {
+		query := "SELECT * FROM {{ source }}"
+		if i%3 == 0 {
+			query = "SELECT * FROM"
+		}
+		pl.Assets = append(pl.Assets, &pipeline.Asset{
+			Name: fmt.Sprintf("report_%d", i), Type: pipeline.AssetTypeDuckDBQuery,
+			ExecutableFile: pipeline.ExecutableFile{Content: query},
+		})
+	}
+	pl.Assets[4].Tags = []string{"skip"}
+	selected := pl.Assets[2:21]
+	ctx := context.WithValue(t.Context(), AssetsToValidateKey, selected)
+	ctx = context.WithValue(ctx, excludeTagKey, "skip")
+	var want []*Issue
+	for _, asset := range selected {
+		if asset != pl.Assets[4] {
+			issues, err := rule.ValidateAsset(ctx, pl, asset)
+			require.NoError(t, err)
+			want = append(want, issues...)
+		}
+	}
+	require.Len(t, want, len(selected)-1)
+	got, err := rule.Validate(ctx, pl)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+}
+
 func BenchmarkUsedTableValidatorPipeline(b *testing.B) {
 	parser, err := sqlparser.NewSQLParser(false)
 	require.NoError(b, err)
 	defer parser.Close()
 	rule := UsedTableValidatorRule{renderer: jinja.NewRendererWithYesterday("test", "test"), parser: parser}
-	for _, size := range []int{1000, 4000} {
-		b.Run(strconv.Itoa(size), func(b *testing.B) {
+	for _, tc := range []struct {
+		name  string
+		size  int
+		query string
+	}{
+		{"1000", 1000, "SELECT * FROM raw.events"},
+		{"4000", 4000, "SELECT * FROM raw.events"},
+		{"1000-wide", 1000, "SELECT " + strings.Repeat("x + 1, ", 99) + "x FROM raw.events"},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
 			pl := &pipeline.Pipeline{}
-			for i := range size {
+			for i := range tc.size {
 				pl.Assets = append(pl.Assets, &pipeline.Asset{
 					Name: fmt.Sprintf("report_%d", i), Type: pipeline.AssetTypeDuckDBQuery,
-					ExecutableFile: pipeline.ExecutableFile{Content: "SELECT * FROM raw.events"},
+					ExecutableFile: pipeline.ExecutableFile{Content: tc.query},
 				})
 			}
 			for b.Loop() {

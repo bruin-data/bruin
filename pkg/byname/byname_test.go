@@ -57,6 +57,13 @@ func TestAppliesTo(t *testing.T) {
 		{"time_interval", asset(pipeline.AssetTypeDuckDBQuery, table, pipeline.MaterializationStrategyTimeInterval), true},
 		{"merge matches by name", asset(pipeline.AssetTypeDuckDBQuery, table, pipeline.MaterializationStrategyMerge), false},
 		{"clickhouse merge inserts by position", asset(pipeline.AssetTypeClickHouse, table, pipeline.MaterializationStrategyMerge), true},
+		{"fabric merge is its delete+insert, by position", asset(pipeline.AssetTypeFabricQuery, table, pipeline.MaterializationStrategyMerge), true},
+		{"sql server merge matches by name", asset(pipeline.AssetTypeMsSQLQuery, table, pipeline.MaterializationStrategyMerge), false},
+		{"starrocks merge inserts by position", asset(pipeline.AssetTypeStarRocksQuery, table, pipeline.MaterializationStrategyMerge), true},
+		{"doris merge matches by name", asset(pipeline.AssetTypeDorisQuery, table, pipeline.MaterializationStrategyMerge), false},
+		{"doris truncate+insert swaps in a new table", asset(pipeline.AssetTypeDorisQuery, table, pipeline.MaterializationStrategyTruncateInsert), false},
+		{"doris append", asset(pipeline.AssetTypeDorisQuery, table, pipeline.MaterializationStrategyAppend), true},
+		{"starrocks truncate+insert overwrites by position", asset(pipeline.AssetTypeStarRocksQuery, table, pipeline.MaterializationStrategyTruncateInsert), true},
 		{"scd2", asset(pipeline.AssetTypeDuckDBQuery, table, pipeline.MaterializationStrategySCD2ByColumn), false},
 		{"create+replace", asset(pipeline.AssetTypeDuckDBQuery, table, pipeline.MaterializationStrategyCreateReplace), false},
 		{"view", asset(pipeline.AssetTypeDuckDBQuery, pipeline.MaterializationTypeView, ""), false},
@@ -80,14 +87,16 @@ func TestPrefetch(t *testing.T) {
 		{Name: "ds.view", Type: pipeline.AssetTypeDuckDBQuery, Connection: "duck", Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeView}},
 		{Name: "ds.bq", Type: pipeline.AssetTypeBigqueryQuery, Connection: "bq", Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend}},
 		{Name: "ds.sf", Type: pipeline.AssetTypeSnowflakeQuery, Connection: "sf", Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend}},
+		{Name: "ds.ch", Type: pipeline.AssetTypeClickHouse, Connection: "ch", Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend}},
 		{Name: "ds.pg", Type: pipeline.AssetTypePostgresQuery, Connection: "pg", Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend}},
+		{Name: "ds.md", Type: pipeline.AssetTypeMotherduckQuery, Connection: "md", Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend}},
 	}
 	p := &pipeline.Pipeline{Assets: assets}
 
 	f := newFetcher()
 	Prefetch(context.Background(), NewCache(f.fetch), p, assets)
-	assert.Equal(t, []string{"bq/ds.bq", "duck/ds.counts", "duck/ds.named", "duck/ds.star", "sf/ds.sf"}, fetchedTables(t, f, 5),
-		"only the destinations of the switching DuckDB, BigQuery and Snowflake assets; not the tables behind a *")
+	assert.Equal(t, []string{"bq/ds.bq", "ch/ds.ch", "duck/ds.counts", "duck/ds.named", "duck/ds.star", "pg/ds.pg", "sf/ds.sf"}, fetchedTables(t, f, 7),
+		"only the destinations of the switching assets (not MotherDuck yet); not the tables behind a *")
 }
 
 func TestPrefetchDevRunReadsThePrefixedTable(t *testing.T) {

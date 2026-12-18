@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,6 +22,110 @@ type fakeConnGetter struct{ conns map[string]any }
 
 func (f fakeConnGetter) GetConnectionDetails(name string) any { return f.conns[name] }
 func (f fakeConnGetter) GetConnectionType(string) string      { return "" }
+
+// recordingConnGetter records which connections were read, so a test can prove a
+// connection was never asked for.
+type recordingConnGetter struct {
+	fakeConnGetter
+	read map[string]bool
+}
+
+func (r recordingConnGetter) GetConnectionDetails(name string) any {
+	r.read[name] = true
+	return r.fakeConnGetter.GetConnectionDetails(name)
+}
+
+// lazyMaskingConnGetter stands in for the external-vault manager, which masks each
+// vault connection as it reads it.
+type lazyMaskingConnGetter struct{ recordingConnGetter }
+
+func (lazyMaskingConnGetter) MaskSecretsWith(*mask.Masker) {}
+
+// TestCollectRunSecrets_ReadsOnlySelectedAssetsConnections proves connections are
+// read only for the assets the run selected, not for every asset in the pipeline.
+func TestCollectRunSecrets_ReadsOnlySelectedAssetsConnections(t *testing.T) {
+	t.Parallel()
+	selected := &pipeline.Asset{Name: "selected", Type: pipeline.AssetTypePostgresQuery, Connection: "selected-pg"}
+	other := &pipeline.Asset{Name: "other", Type: pipeline.AssetTypePostgresQuery, Connection: "other-pg"}
+	p := &pipeline.Pipeline{Assets: []*pipeline.Asset{selected, other}}
+	connMgr := recordingConnGetter{
+		fakeConnGetter: fakeConnGetter{conns: map[string]any{
+			"selected-pg": &config.PostgresConnection{ConnectionMetadata: config.ConnectionMetadata{Name: "selected-pg"}, Password: "SELECTED_PASSWORD"},
+			"other-pg":    &config.PostgresConnection{ConnectionMetadata: config.ConnectionMetadata{Name: "other-pg"}, Password: "OTHER_PASSWORD"},
+		}},
+		read: map[string]bool{},
+	}
+
+	secrets, _ := collectRunSecrets(p, []*pipeline.Asset{selected}, nil, connMgr)
+
+	if !slices.Contains(secrets, "SELECTED_PASSWORD") {
+		t.Errorf("selected asset's connection secret not collected; got %v", secrets)
+	}
+	if connMgr.read["other-pg"] {
+		t.Errorf("connection of an unselected asset was read")
+	}
+}
+
+// vaultLinkedConfig has one connection linked to an external vault and one local one.
+func vaultLinkedConfig() (*config.Config, *pipeline.Pipeline) {
+	cfg := &config.Config{
+		SelectedEnvironment: &config.Environment{
+			Connections: &config.Connections{
+				Postgres: []config.PostgresConnection{
+					{ConnectionMetadata: config.ConnectionMetadata{Name: "vault-pg", ExternalVaultLink: config.ExternalVaultLink{ExternalVault: "op://Private/pg"}}},
+					{ConnectionMetadata: config.ConnectionMetadata{Name: "local-pg"}, Password: "LOCAL_PASSWORD"},
+				},
+			},
+		},
+	}
+	p := &pipeline.Pipeline{Assets: []*pipeline.Asset{
+		{Name: "a", Type: pipeline.AssetTypePostgresQuery, Connection: "vault-pg"},
+		{Name: "b", Type: pipeline.AssetTypePostgresQuery, Connection: "local-pg"},
+	}}
+	return cfg, p
+}
+
+// TestCollectRunSecrets_SkipsVaultConnections proves a vault-backed connection is
+// not read up front when the manager masks it itself as the run opens it.
+func TestCollectRunSecrets_SkipsVaultConnections(t *testing.T) {
+	t.Parallel()
+	cfg, p := vaultLinkedConfig()
+	connMgr := lazyMaskingConnGetter{recordingConnGetter{
+		fakeConnGetter: fakeConnGetter{conns: map[string]any{
+			"local-pg": &config.PostgresConnection{ConnectionMetadata: config.ConnectionMetadata{Name: "local-pg"}, Password: "LOCAL_PASSWORD"},
+		}},
+		read: map[string]bool{},
+	}}
+
+	collectRunSecrets(p, p.Assets, cfg, connMgr)
+
+	if connMgr.read["vault-pg"] {
+		t.Errorf("vault-backed connection was read up front")
+	}
+	if !connMgr.read["local-pg"] {
+		t.Errorf("local connection was not read")
+	}
+}
+
+// TestCollectRunSecrets_ReadsVaultLinkedConnectionsFromOtherBackends proves a
+// connection linked to a vault in .bruin.yml is still read when another secrets
+// backend (e.g. --secrets-backend aws) serves it: that manager masks nothing itself.
+func TestCollectRunSecrets_ReadsVaultLinkedConnectionsFromOtherBackends(t *testing.T) {
+	t.Parallel()
+	cfg, p := vaultLinkedConfig()
+	connMgr := recordingConnGetter{
+		fakeConnGetter: fakeConnGetter{conns: map[string]any{
+			"vault-pg": &config.PostgresConnection{ConnectionMetadata: config.ConnectionMetadata{Name: "vault-pg"}, Password: "BACKEND_PASSWORD"},
+		}},
+		read: map[string]bool{},
+	}
+
+	secrets, _ := collectRunSecrets(p, p.Assets, cfg, connMgr)
+
+	if !slices.Contains(secrets, "BACKEND_PASSWORD") {
+		t.Errorf("secret from the backend's connection not collected; got %v", secrets)
+	}
+}
 
 // TestCollectRunSecrets_ScopesFileReadsToUsedConnections proves the memory/leak
 // balance: inline secrets are collected from every configured connection, but
@@ -62,7 +167,7 @@ func TestCollectRunSecrets_ScopesFileReadsToUsedConnections(t *testing.T) {
 		"used-gcp": &config.GoogleCloudPlatformConnection{ConnectionMetadata: config.ConnectionMetadata{Name: "used-gcp"}, ServiceAccountJSON: "USED_INLINE", ServiceAccountFile: usedFile},
 	}}
 
-	secrets, unreadable := collectRunSecrets(p, cfg, connMgr)
+	secrets, unreadable := collectRunSecrets(p, p.Assets, cfg, connMgr)
 	got := map[string]bool{}
 	for _, s := range secrets {
 		got[s] = true
@@ -106,7 +211,7 @@ func TestCollectRunSecrets_ReportsUnreadableUsedFile(t *testing.T) {
 		"gcp": &config.GoogleCloudPlatformConnection{ConnectionMetadata: config.ConnectionMetadata{Name: "gcp"}, ServiceAccountFile: missing},
 	}}
 
-	secrets, unreadable := collectRunSecrets(p, nil, connMgr)
+	secrets, unreadable := collectRunSecrets(p, p.Assets, nil, connMgr)
 	if len(secrets) != 0 {
 		t.Errorf("expected no secrets for missing file, got %v", secrets)
 	}
