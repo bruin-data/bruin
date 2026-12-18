@@ -23,7 +23,7 @@ type DB struct {
 	config    *Config
 	mutex     sync.Mutex
 	wgClients map[string]*DB
-	metadata  athenaiface.AthenaAPI // set by tests; else metadataAPI builds one
+	metadata  athenaiface.AthenaAPI // set by tests; else getTableMetadata builds one
 }
 
 func NewDB(c *Config) *DB {

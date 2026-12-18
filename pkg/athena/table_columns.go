@@ -9,7 +9,6 @@ import (
 	"github.com/aws/aws-sdk-go/aws/credentials"
 	"github.com/aws/aws-sdk-go/aws/session"
 	"github.com/aws/aws-sdk-go/service/athena"
-	"github.com/aws/aws-sdk-go/service/athena/athenaiface"
 	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/tablename"
 	"github.com/pkg/errors"
@@ -40,12 +39,8 @@ func (db *DB) readColumnNames(ctx context.Context, tableName string) ([]string, 
 	if strings.Contains(tableName, `"`) || tn.Catalog != "" {
 		return nil, fmt.Errorf("cannot read the columns of table '%s': tables in another catalog are not supported", tableName)
 	}
-	api, err := db.metadataAPI()
-	if err != nil {
-		return nil, err
-	}
 	// the Glue Data Catalog stores names in lower case
-	out, err := api.GetTableMetadataWithContext(ctx, &athena.GetTableMetadataInput{
+	out, err := db.getTableMetadata(ctx, &athena.GetTableMetadataInput{
 		CatalogName:  aws.String(defaultDataCatalog),
 		DatabaseName: aws.String(strings.ToLower(tn.Schema)),
 		TableName:    aws.String(strings.ToLower(tn.Table)),
@@ -77,18 +72,18 @@ func metadataColumnNames(t *athena.TableMetadata) []string {
 	return names
 }
 
-// metadataAPI is an Athena client with the credentials the connection queries with: the custom endpoint's,
+// getTableMetadata calls GetTableMetadata with the credentials the connection queries with: the custom endpoint's,
 // the access keys, or AWS's default chain, as athenadriver does.
-func (db *DB) metadataAPI() (athenaiface.AthenaAPI, error) { //nolint:ireturn // the endpoint client and tests share this interface
+func (db *DB) getTableMetadata(ctx context.Context, in *athena.GetTableMetadataInput) (*athena.GetTableMetadataOutput, error) {
 	if db.metadata != nil {
-		return db.metadata, nil
+		return db.metadata.GetTableMetadataWithContext(ctx, in)
 	}
 	if db.config.Endpoint != "" {
 		c, err := newEndpointConnector(db.config)
 		if err != nil {
 			return nil, err
 		}
-		return c.api, nil
+		return c.api.GetTableMetadataWithContext(ctx, in)
 	}
 	cfg := &aws.Config{Region: aws.String(db.config.Region)}
 	if db.config.AccessID != "" {
@@ -98,5 +93,5 @@ func (db *DB) metadataAPI() (athenaiface.AthenaAPI, error) { //nolint:ireturn //
 	if err != nil {
 		return nil, err
 	}
-	return athena.New(sess), nil
+	return athena.New(sess).GetTableMetadataWithContext(ctx, in)
 }
