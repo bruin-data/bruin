@@ -140,6 +140,9 @@ func customizeSQLite(d *Dialect) {
 			if f.ThisS() == "%f_three" {
 				return g.fn("SUBSTR", g.fn("STRFTIME", LiteralString("%f"), e.This()), LiteralInt(4))
 			}
+			if strings.Contains(strings.NewReplacer("%%", "", "%f_three", "").Replace(f.ThisS()), "%f") {
+				g.unsupported("SQLite STRFTIME only supports milliseconds, not microseconds")
+			}
 			format := strings.NewReplacer("%%", "%%", "%S.%f_three", "%f", "%S.%f", "%f").Replace(f.ThisS())
 			return g.fn("STRFTIME", LiteralString(format), e.This())
 		}

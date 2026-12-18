@@ -32,6 +32,9 @@ func TestTranspileRows(t *testing.T) {
 		{"clickhouse", "duckdb", `SELECT length('café'), lengthUTF8('café')`},
 		{"sqlite", "duckdb", `SELECT strftime('%Y-%m-%dT%H:%M:%f', '2024-03-03 11:22:33.456'), strftime('%s','1969-12-31 23:59:59.500')`},
 		{"sqlite", "postgres", `SELECT strftime('%Y-%m-%dT%H:%M:%f', '2024-03-03 11:22:33.456'), strftime('%s','1969-12-31 23:59:59.500')`},
+		// Current SQLite clamps .9999 to .999. Older versions carried into the next second.
+		{"sqlite", "postgres", `SELECT strftime('%s','1970-01-01 00:00:00.9999'), strftime('%s','1970-01-01 00:00:00.9994')`},
+		{"sqlite", "duckdb", `SELECT strftime('%s','1970-01-01 00:00:00.9999'), strftime('%s','1970-01-01 00:00:00.9994')`},
 		{"sqlite", "duckdb", `SELECT 7 / 2, NULL, ''`},
 	} {
 		out := transpileOne(t, c.read, c.write, c.sql)
