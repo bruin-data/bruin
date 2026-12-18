@@ -26,7 +26,6 @@ func TestClient_TableColumnNames(t *testing.T) {
 		{
 			name: "columns in table order, as the database stores them",
 			mock: func(m sqlmock.Sqlmock) {
-				m.ExpectQuery(exists).WithArgs(existsArgs...).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 				m.ExpectQuery("SELECT * FROM analytics.cities WHERE 1 = 0").WillReturnRows(sqlmock.NewRows([]string{"ID", "CITY", "MyCol"}))
 			},
 			want: []string{"ID", "CITY", "MyCol"},
@@ -48,8 +47,8 @@ func TestClient_TableColumnNames(t *testing.T) {
 		{
 			name: "an existing table that can't be read: an error, not a first run",
 			mock: func(m sqlmock.Sqlmock) {
-				m.ExpectQuery(exists).WithArgs(existsArgs...).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 				m.ExpectQuery("SELECT * FROM analytics.cities WHERE 1 = 0").WillReturnError(errors.New("ORA-00942"))
+				m.ExpectQuery(exists).WithArgs(existsArgs...).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 			},
 			wantErr: "failed to read the columns of table 'analytics.cities'",
 		},

@@ -10,30 +10,29 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/databricks/databricks-sql-go/auth"
 	"github.com/databricks/databricks-sql-go/auth/oauth/m2m"
 	"github.com/databricks/databricks-sql-go/auth/pat"
 )
 
-// TableColumnNames reads a table's column names in table order for the by-name insert, from Unity Catalog's tables
-// API when it can (no SQL warehouse). Otherwise a table is missing (first run) only when RelationExists says so, and
-// GetColumns runs DESCRIBE TABLE on the name as the INSERT writes it.
+// TableColumnNames reads a table's column names in table order for the by-name insert: Unity Catalog's tables API
+// first (no SQL warehouse), else DESCRIBE TABLE. Only a failed read asks RelationExists.
 func (db *DB) TableColumnNames(ctx context.Context, tableName string) ([]string, error) {
 	if !strings.Contains(tableName, ".") && db.config.Schema != "" {
 		tableName = quoteIdentifier(db.config.Schema) + "." + tableName // a source in the connection's schema
 	}
+	return byname.ReadColumns(ctx, tableName, db.readColumnNames, db.RelationExists)
+}
+
+func (db *DB) readColumnNames(ctx context.Context, tableName string) ([]string, error) {
 	if names, ok := db.catalogColumnNames(ctx, tableName); ok {
 		return names, nil
 	}
-	exists, err := db.RelationExists(ctx, tableName)
-	if err != nil {
-		return nil, err
-	}
-	if !exists {
-		return []string{}, nil
-	}
-	// RelationExists accepted schema.table or catalog.schema.table
 	dot := strings.LastIndex(tableName, ".")
+	if dot < 0 {
+		return nil, fmt.Errorf("cannot read the columns of table '%s' without its schema", tableName)
+	}
 	columns, err := db.GetColumns(ctx, tableName[:dot], tableName[dot+1:])
 	if err != nil {
 		return nil, err
@@ -46,9 +45,6 @@ func (db *DB) TableColumnNames(ctx context.Context, tableName string) ([]string,
 			seen[c.Name] = true
 			names = append(names, c.Name)
 		}
-	}
-	if len(names) == 0 {
-		return nil, fmt.Errorf("table '%s' exists but its columns could not be read", tableName)
 	}
 	return names, nil
 }

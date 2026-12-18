@@ -67,33 +67,33 @@ func TestClient_TableColumnNames(t *testing.T) {
 			[]string{"id", "City"},
 			[]string{"id", "City"},
 			"",
-			[]string{lookup, "DESCRIBE TABLE analytics.Events"},
+			[]string{"DESCRIBE TABLE analytics.Events"},
 		},
 		{
 			"a one-part name is in the current database", "events", 1,
 			[]string{"id"},
 			[]string{"id"},
 			"",
-			[]string{"SELECT currentDatabase()", lookup, "DESCRIBE TABLE events"},
+			[]string{"DESCRIBE TABLE events"},
 		},
 		{
 			"only the columns SELECT * returns", "analytics.events", 1,
 			[]string{"id", "d:DEFAULT", "m:MATERIALIZED", "a:ALIAS", "e:EPHEMERAL"},
 			[]string{"id", "d"},
 			"",
-			[]string{lookup, "DESCRIBE TABLE analytics.events"},
+			[]string{"DESCRIBE TABLE analytics.events"},
 		},
 		{
-			"missing table: no names (first run), no DESCRIBE", "analytics.missing", 0, nil,
+			"missing table: the read finds nothing, RelationExists says missing (first run)", "analytics.missing", 0, nil,
 			[]string{},
 			"",
-			[]string{lookup},
+			[]string{"DESCRIBE TABLE analytics.missing", lookup},
 		},
 		{
 			"existing table whose columns can't be read: an error, not a first run", "analytics.events", 1, nil, nil, "exists but its columns could not be read",
-			[]string{lookup, "DESCRIBE TABLE analytics.events"},
+			[]string{"DESCRIBE TABLE analytics.events", lookup},
 		},
-		{"a backtick-quoted name: an error, not a first run", "`analytics`.`events`", 1, nil, nil, "only unquoted names", nil},
+		{"a backtick-quoted name the read can't use: RelationExists' error", "`analytics`.`events`", 1, nil, nil, "only unquoted names", []string{"DESCRIBE TABLE `analytics`.`events`"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

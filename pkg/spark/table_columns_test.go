@@ -1,6 +1,7 @@
 package spark
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -15,8 +16,8 @@ func TestClient_TableColumnNames(t *testing.T) {
 	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 	require.NoError(t, err)
 	defer db.Close()
-	mock.ExpectQuery("SHOW TABLES IN `lake`.`ds`").WillReturnRows(sqlmock.NewRows(showTables).AddRow("ds", "events", false))
 	mock.ExpectQuery("SELECT * FROM `lake`.`ds`.`events` LIMIT 0").WillReturnRows(sqlmock.NewRows([]string{"id", "City"}))
+	mock.ExpectQuery("SELECT * FROM `lake`.`ds`.`missing` LIMIT 0").WillReturnError(errors.New("TABLE_OR_VIEW_NOT_FOUND"))
 	mock.ExpectQuery("SHOW TABLES IN `lake`.`ds`").WillReturnRows(sqlmock.NewRows(showTables))
 
 	client := &Client{connection: db}
@@ -26,6 +27,6 @@ func TestClient_TableColumnNames(t *testing.T) {
 
 	got, err = client.TableColumnNames(t.Context(), "lake.ds.missing")
 	require.NoError(t, err)
-	assert.Equal(t, []string{}, got, "missing table: first run, no SELECT")
+	assert.Equal(t, []string{}, got, "missing table: the read fails, RelationExists says missing: first run")
 	require.NoError(t, mock.ExpectationsWereMet())
 }

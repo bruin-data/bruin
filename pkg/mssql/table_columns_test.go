@@ -21,13 +21,12 @@ func TestDB_TableColumnNames(t *testing.T) {
 		{
 			name: "columns in table order, case kept, read with each part bracketed",
 			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(exists).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(1))
 				mock.ExpectQuery("SELECT TOP 0 * FROM [dbo].[orders]").WillReturnRows(sqlmock.NewRows([]string{"id", "City"}))
 			},
 			want: []string{"id", "City"},
 		},
 		{
-			name: "missing table: no names (first run), no column read",
+			name: "missing table: the read fails, RelationExists says missing (first run)",
 			expect: func(mock sqlmock.Sqlmock) {
 				mock.ExpectQuery(exists).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(0))
 			},
@@ -43,8 +42,8 @@ func TestDB_TableColumnNames(t *testing.T) {
 		{
 			name: "existing table whose columns can't be read: an error, not a first run",
 			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(exists).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(1))
 				mock.ExpectQuery("SELECT TOP 0 * FROM [dbo].[orders]").WillReturnError(errors.New("permission denied"))
+				mock.ExpectQuery(exists).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(1))
 			},
 			wantErr: "failed to read the columns of table 'dbo.orders'",
 		},
@@ -70,8 +69,6 @@ func TestDB_TableColumnNames(t *testing.T) {
 func TestDB_TableColumnNamesBracketsEachPart(t *testing.T) {
 	t.Parallel()
 	db, mock := newMockDB(t, sqlmock.QueryMatcherEqual)
-	mock.ExpectQuery("SELECT CASE WHEN OBJECT_ID(N'dbo.Order Details') IS NULL AND OBJECT_ID(N'[dbo].[Order Details]') IS NULL THEN 0 ELSE 1 END").
-		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(1))
 	mock.ExpectQuery("SELECT TOP 0 * FROM [dbo].[Order Details]").WillReturnRows(sqlmock.NewRows([]string{"OrderID", "Quantity"}))
 	got, err := db.TableColumnNames(t.Context(), "dbo.Order Details")
 	require.NoError(t, err)

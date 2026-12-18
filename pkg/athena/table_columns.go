@@ -10,6 +10,7 @@ import (
 	"github.com/aws/aws-sdk-go/aws/session"
 	"github.com/aws/aws-sdk-go/service/athena"
 	"github.com/aws/aws-sdk-go/service/athena/athenaiface"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/tablename"
 	"github.com/pkg/errors"
 	drv "github.com/uber/athenadriver/go"
@@ -18,8 +19,12 @@ import (
 const defaultDataCatalog = "AwsDataCatalog" // Athena's Glue catalog
 
 // TableColumnNames reads a table's column names in table order for the by-name insert, from the Data Catalog
-// (GetTableMetadata) instead of a query. When that call fails, RelationExists decides: missing is a first run.
+// (GetTableMetadata) instead of a query. Only a failed read asks RelationExists.
 func (db *DB) TableColumnNames(ctx context.Context, tableName string) ([]string, error) {
+	return byname.ReadColumns(ctx, tableName, db.readColumnNames, db.RelationExists)
+}
+
+func (db *DB) readColumnNames(ctx context.Context, tableName string) ([]string, error) {
 	cb, ok := tablename.For("athena")
 	if !ok {
 		return nil, errors.New("athena table-name capability not found")
@@ -33,46 +38,25 @@ func (db *DB) TableColumnNames(ctx context.Context, tableName string) ([]string,
 		return nil, err
 	}
 	if strings.Contains(tableName, `"`) || tn.Catalog != "" {
-		return db.unreadable(ctx, tableName) // RelationExists' rules: quoted names fail, another catalog is unsupported
+		return nil, fmt.Errorf("cannot read the columns of table '%s': tables in another catalog are not supported", tableName)
 	}
 	api, err := db.metadataAPI()
 	if err != nil {
 		return nil, err
 	}
 	// the Glue Data Catalog stores names in lower case
-	out, apiErr := api.GetTableMetadataWithContext(ctx, &athena.GetTableMetadataInput{
+	out, err := api.GetTableMetadataWithContext(ctx, &athena.GetTableMetadataInput{
 		CatalogName:  aws.String(defaultDataCatalog),
 		DatabaseName: aws.String(strings.ToLower(tn.Schema)),
 		TableName:    aws.String(strings.ToLower(tn.Table)),
 	})
-	if apiErr == nil && out.TableMetadata != nil {
-		if names := metadataColumnNames(out.TableMetadata); len(names) > 0 {
-			return names, nil
-		}
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
 	}
-	if apiErr != nil {
-		apiErr = fmt.Errorf("failed to read the columns of table '%s': %w", tableName, apiErr)
+	if out.TableMetadata == nil {
+		return nil, nil
 	}
-	return db.missingOr(ctx, tableName, apiErr)
-}
-
-// missingOr asks RelationExists: a missing table is a first run (no names), an existing one fails with err.
-func (db *DB) missingOr(ctx context.Context, tableName string, err error) ([]string, error) {
-	exists, existsErr := db.RelationExists(ctx, tableName)
-	if existsErr != nil {
-		return nil, existsErr
-	}
-	if !exists {
-		return []string{}, nil
-	}
-	if err == nil {
-		err = fmt.Errorf("table '%s' exists but its columns could not be read", tableName)
-	}
-	return nil, err
-}
-
-func (db *DB) unreadable(ctx context.Context, tableName string) ([]string, error) {
-	return db.missingOr(ctx, tableName, fmt.Errorf("cannot read the columns of table '%s': tables in another catalog are not supported", tableName))
+	return metadataColumnNames(out.TableMetadata), nil
 }
 
 // metadataColumnNames is the table's columns then its partition columns, the order SELECT * returns them in.

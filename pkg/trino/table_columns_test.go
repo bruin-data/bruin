@@ -1,6 +1,7 @@
 package trino
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -20,7 +21,7 @@ func TestClient_TableColumnNames(t *testing.T) {
 		wantErr string
 	}{
 		{name: "existing table, in table order", table: "analytics.events", exists: 1, columns: []string{"id", "city"}, want: []string{"id", "city"}},
-		{name: "missing table: no names (first run), no SELECT", table: "analytics.events", exists: 0, want: []string{}},
+		{name: "missing table: the read fails, RelationExists says missing (first run)", table: "analytics.events", exists: 0, want: []string{}},
 		{name: "existing table without columns: an error, not a first run", table: "analytics.events", exists: 1, columns: []string{}, wantErr: "exists but its columns could not be read"},
 		{name: "a quoted name: main's RelationExists error", table: `analytics."events"`, wantErr: "quoted names are not supported"},
 	}
@@ -31,10 +32,15 @@ func TestClient_TableColumnNames(t *testing.T) {
 			require.NoError(t, err)
 			defer db.Close()
 			if tt.wantErr != "quoted names are not supported" {
-				mock.ExpectQuery(lookup).WithArgs("analytics", "analytics", "events", "events").
-					WillReturnRows(sqlmock.NewRows([]string{"_col0"}).AddRow(tt.exists))
+				read := mock.ExpectQuery(`SELECT * FROM "analytics"."events" LIMIT 0`)
 				if tt.exists > 0 {
-					mock.ExpectQuery(`SELECT * FROM "analytics"."events" LIMIT 0`).WillReturnRows(sqlmock.NewRows(tt.columns))
+					read.WillReturnRows(sqlmock.NewRows(tt.columns))
+				} else {
+					read.WillReturnError(errors.New("TABLE_NOT_FOUND"))
+				}
+				if len(tt.columns) == 0 { // only a failed or empty read asks RelationExists
+					mock.ExpectQuery(lookup).WithArgs("analytics", "analytics", "events", "events").
+						WillReturnRows(sqlmock.NewRows([]string{"_col0"}).AddRow(tt.exists))
 				}
 			}
 			got, err := (&Client{connection: db, config: Config{Catalog: "lake"}}).TableColumnNames(t.Context(), tt.table)

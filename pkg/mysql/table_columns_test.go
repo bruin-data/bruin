@@ -27,13 +27,12 @@ func TestClient_TableColumnNames(t *testing.T) {
 			name:  "existing table: its columns in table order, case kept",
 			table: "analytics.events",
 			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(exists).WithArgs("events", "analytics").WillReturnRows(count(1))
 				mock.ExpectQuery("SELECT * FROM analytics.events WHERE 1 = 0").WillReturnRows(sqlmock.NewRows([]string{"id", "City"}))
 			},
 			want: []string{"id", "City"},
 		},
 		{
-			name:  "missing table: no names (first run), no SELECT",
+			name:  "missing table: the read fails, RelationExists says missing (first run)",
 			table: "analytics.events",
 			expect: func(mock sqlmock.Sqlmock) {
 				mock.ExpectQuery(exists).WithArgs("events", "analytics").WillReturnRows(count(0))
@@ -44,8 +43,8 @@ func TestClient_TableColumnNames(t *testing.T) {
 			name:  "existing table whose columns can't be read: an error, not a first run",
 			table: "analytics.events",
 			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(exists).WithArgs("events", "analytics").WillReturnRows(count(1))
 				mock.ExpectQuery("SELECT * FROM analytics.events WHERE 1 = 0").WillReturnError(errors.New("SELECT command denied"))
+				mock.ExpectQuery(exists).WithArgs("events", "analytics").WillReturnRows(count(1))
 			},
 			wantErr: "failed to read the columns of table 'analytics.events': SELECT command denied",
 		},

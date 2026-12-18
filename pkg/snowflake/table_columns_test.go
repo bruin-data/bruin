@@ -31,7 +31,6 @@ func TestTableColumnNames(t *testing.T) {
 			name:  "one-part name in the session's schema",
 			table: "orders",
 			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(`SHOW TERSE OBJECTS LIKE 'orders' IN SCHEMA`).WillReturnRows(showObjectsRows("ORDERS"))
 				mock.ExpectQuery(`DESCRIBE TABLE orders`).WillReturnRows(describeRows("ID", "MyId"))
 			},
 			want: []string{"ID", "MyId"},
@@ -40,13 +39,12 @@ func TestTableColumnNames(t *testing.T) {
 			name:  "database.schema.table",
 			table: "other_db.analytics.orders",
 			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(`SHOW TERSE OBJECTS LIKE 'orders' IN SCHEMA other_db.analytics`).WillReturnRows(showObjectsRows("ORDERS"))
 				mock.ExpectQuery(`DESCRIBE TABLE other_db.analytics.orders`).WillReturnRows(describeRows("ID"))
 			},
 			want: []string{"ID"},
 		},
 		{
-			name:  "missing table: no names (first run), no DESCRIBE",
+			name:  "missing table: the read fails, RelationExists says missing (first run)",
 			table: "analytics.orders",
 			expect: func(mock sqlmock.Sqlmock) {
 				mock.ExpectQuery(`SHOW TERSE OBJECTS LIKE 'orders' IN SCHEMA analytics`).WillReturnRows(showObjectsRows())
@@ -68,8 +66,8 @@ func TestTableColumnNames(t *testing.T) {
 			name:  "existing table whose columns can't be read: an error, not a first run",
 			table: "analytics.orders",
 			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(`SHOW TERSE OBJECTS LIKE 'orders' IN SCHEMA analytics`).WillReturnRows(showObjectsRows("ORDERS"))
 				mock.ExpectQuery(`DESCRIBE TABLE analytics.orders`).WillReturnRows(describeRows())
+				mock.ExpectQuery(`SHOW TERSE OBJECTS LIKE 'orders' IN SCHEMA analytics`).WillReturnRows(showObjectsRows("ORDERS"))
 			},
 			wantErr: "exists but its columns could not be read",
 		},

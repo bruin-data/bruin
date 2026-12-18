@@ -32,8 +32,6 @@ func TestDB_TableColumnNames(t *testing.T) {
 			name:  "schema.table, in table order",
 			table: "sales.orders",
 			setup: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery("SHOW TABLES IN `sales` LIKE 'orders'").
-					WillReturnRows(sqlmock.NewRows(showTablesColumns).AddRow("sales", "orders", false))
 				mock.ExpectQuery("DESCRIBE TABLE sales.orders").WillReturnRows(describeRows("id", "City"))
 			},
 			want: []string{"id", "City"},
@@ -42,8 +40,6 @@ func TestDB_TableColumnNames(t *testing.T) {
 			name:  "catalog.schema.table",
 			table: "main.sales.orders",
 			setup: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery("SHOW TABLES IN `main`.`sales` LIKE 'orders'").
-					WillReturnRows(sqlmock.NewRows(showTablesColumns).AddRow("sales", "orders", false))
 				mock.ExpectQuery("DESCRIBE TABLE main.sales.orders").WillReturnRows(describeRows("id"))
 			},
 			want: []string{"id"},
@@ -52,15 +48,13 @@ func TestDB_TableColumnNames(t *testing.T) {
 			name:  "partition columns listed again after the columns are read once",
 			table: "sales.orders",
 			setup: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery("SHOW TABLES IN `sales` LIKE 'orders'").
-					WillReturnRows(sqlmock.NewRows(showTablesColumns).AddRow("sales", "orders", false))
 				mock.ExpectQuery("DESCRIBE TABLE sales.orders").
 					WillReturnRows(describeRows("id", "dt", "", "# Partition Information", "# col_name", "dt"))
 			},
 			want: []string{"id", "dt"},
 		},
 		{
-			name:  "missing table: no names (first run), no DESCRIBE",
+			name:  "missing table: the read fails, RelationExists says missing (first run)",
 			table: "sales.orders",
 			setup: func(mock sqlmock.Sqlmock) {
 				mock.ExpectQuery("SHOW TABLES IN `sales` LIKE 'orders'").WillReturnRows(sqlmock.NewRows(showTablesColumns))
@@ -71,9 +65,9 @@ func TestDB_TableColumnNames(t *testing.T) {
 			name:  "existing table whose columns can't be read: an error, not a first run",
 			table: "sales.orders",
 			setup: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery("DESCRIBE TABLE sales.orders").WillReturnRows(describeRows())
 				mock.ExpectQuery("SHOW TABLES IN `sales` LIKE 'orders'").
 					WillReturnRows(sqlmock.NewRows(showTablesColumns).AddRow("sales", "orders", false))
-				mock.ExpectQuery("DESCRIBE TABLE sales.orders").WillReturnRows(describeRows())
 			},
 			wantErr: "exists but its columns could not be read",
 		},
@@ -83,8 +77,6 @@ func TestDB_TableColumnNames(t *testing.T) {
 			table:  "orders",
 			schema: "sales",
 			setup: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery("SHOW TABLES IN `sales` LIKE 'orders'").
-					WillReturnRows(sqlmock.NewRows(showTablesColumns).AddRow("sales", "orders", false))
 				mock.ExpectQuery("DESCRIBE TABLE `sales`.orders").WillReturnRows(describeRows("id"))
 			},
 			want: []string{"id"},

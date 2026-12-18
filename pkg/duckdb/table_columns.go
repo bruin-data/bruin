@@ -5,18 +5,17 @@ package duck
 import (
 	"context"
 	"fmt"
+
+	"github.com/bruin-data/bruin/pkg/byname"
 )
 
-// TableColumnNames reads a table's column names in table order for the by-name insert. A table is missing (first
-// run) only when RelationExists says so; DESCRIBE reads the name as the INSERT does, database part included.
+// TableColumnNames reads a table's column names in table order for the by-name insert. Only a failed read asks
+// RelationExists; DESCRIBE reads the name as the INSERT does, database part included.
 func (c *Client) TableColumnNames(ctx context.Context, tableName string) ([]string, error) {
-	exists, err := c.RelationExists(ctx, tableName)
-	if err != nil {
-		return nil, err
-	}
-	if !exists {
-		return []string{}, nil
-	}
+	return byname.ReadColumns(ctx, tableName, c.readColumnNames, c.RelationExists)
+}
+
+func (c *Client) readColumnNames(ctx context.Context, tableName string) ([]string, error) {
 	rows, err := c.connection.QueryContext(ctx, "DESCRIBE "+tableName)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
@@ -46,9 +45,6 @@ func (c *Client) TableColumnNames(ctx context.Context, tableName string) ([]stri
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
-	}
-	if len(names) == 0 {
-		return nil, fmt.Errorf("table '%s' exists but its columns could not be read", tableName)
 	}
 	return names, nil
 }

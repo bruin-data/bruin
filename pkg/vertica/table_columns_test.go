@@ -3,6 +3,7 @@ package vertica
 import (
 	"context"
 	"database/sql/driver"
+	"errors"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -30,7 +31,7 @@ WHERE LOWER(table_name) = LOWER(?) AND LOWER(table_schema) = LOWER(?)`
 		read    bool
 	}{
 		{name: "existing table, in table order, case kept", count: 1, columns: []string{"id", "MyCity"}, want: []string{"id", "MyCity"}, read: true},
-		{name: "missing table: no names (first run), no read", count: 0, want: []string{}},
+		{name: "missing table: the read fails, RelationExists says missing (first run)", count: 0, want: []string{}},
 		{name: "existing table whose columns can't be read: an error, not a first run", count: 1, wantErr: "exists but its columns could not be read", read: true},
 	}
 	for _, tt := range tests {
@@ -39,10 +40,15 @@ WHERE LOWER(table_name) = LOWER(?) AND LOWER(table_schema) = LOWER(?)`
 			mockDB, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 			require.NoError(t, err)
 			defer mockDB.Close()
-			mock.ExpectQuery(exists).WithArgs([]driver.Value{"events", "analytics"}...).
-				WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(tt.count))
+			read := mock.ExpectQuery("SELECT * FROM analytics.events WHERE 1 = 0")
 			if tt.read {
-				mock.ExpectQuery("SELECT * FROM analytics.events WHERE 1 = 0").WillReturnRows(sqlmock.NewRows(tt.columns))
+				read.WillReturnRows(sqlmock.NewRows(tt.columns))
+			} else {
+				read.WillReturnError(errors.New("Relation \"analytics.events\" does not exist"))
+			}
+			if len(tt.columns) == 0 { // only a failed or empty read asks RelationExists
+				mock.ExpectQuery(exists).WithArgs([]driver.Value{"events", "analytics"}...).
+					WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(tt.count))
 			}
 			db := &DB{conn: sqlx.NewDb(mockDB, "sqlmock"), config: &Config{}}
 			got, err := db.TableColumnNames(context.Background(), "analytics.events")
