@@ -18,6 +18,13 @@ func TestTranspileCrossDialect(t *testing.T) {
 		expect string
 	}{
 		{
+			name:   "bigquery bitwise precedence to postgres",
+			read:   "bigquery",
+			write:  "postgres",
+			sql:    "SELECT 1 | 2 & 4, 3 & 4 >> 1",
+			expect: "SELECT 1 | (2 & 4), 3 & (4 >> 1)",
+		},
+		{
 			name:   "duckdb epoch_ms to bigquery",
 			read:   "duckdb",
 			write:  "bigquery",
@@ -296,6 +303,11 @@ func TestTranspileParenthesizesBitwiseOperands(t *testing.T) {
 		sql    string
 		expect string
 	}{
+		{
+			read:   "bigquery",
+			sql:    "SELECT 1 | 2 & 4",
+			expect: "SELECT 1 | (2 & 4)",
+		},
 		{
 			read: "trino",
 			sql: "SELECT bitwise_and(a, b) / 2 AS q, bitwise_not(a) / 2 AS n, bitwise_and(a, b) * 2 AS m, bitwise_or(a, b) / c AS d, " +

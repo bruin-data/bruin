@@ -2,6 +2,31 @@ package sqlengine
 
 import "testing"
 
+func TestBigQueryBitwisePrecedence(t *testing.T) {
+	t.Parallel()
+	d := MustDialect("bigquery")
+	parse := func(sql string) *Expr {
+		t.Helper()
+		e, err := d.ParseOne("SELECT "+sql, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e.Transform((*Expr).Unnest, false)
+	}
+	for _, tc := range []struct{ sql, grouped string }{
+		{"1 | 2 & 4", "1 | (2 & 4)"},
+		{"1 | 2 ^ 3", "1 | (2 ^ 3)"},
+		{"1 ^ 2 & 3", "1 ^ (2 & 3)"},
+		{"3 & 4 >> 1", "3 & (4 >> 1)"},
+		{"8 >> 2 << 1", "(8 >> 2) << 1"},
+		{"1 << 2 + 3", "1 << (2 + 3)"},
+	} {
+		if !parse(tc.sql).Equal(parse(tc.grouped)) {
+			t.Errorf("%s should group as %s", tc.sql, tc.grouped)
+		}
+	}
+}
+
 // TestMySQLBitwisePrecedence covers the precedence of MySQL's bitwise operators. From tightest
 // to loosest: ^, then * and /, then + and -, then << and >>, then &, then |. They were read as one
 // left-to-right level, which changes values: 2 & 3 << 1 is 2 & 6 = 2 in MySQL but was read as

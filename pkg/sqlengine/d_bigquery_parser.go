@@ -388,6 +388,13 @@ func customizeBigQueryParser(d *Dialect) {
 	P.STATEMENT_PARSERS[TK_EXPORT] = func(p *Parser) *Expr { return bigqueryParseExportData(p) }
 	P.STATEMENT_PARSERS[TK_DECLARE] = func(p *Parser) *Expr { return p.parseDeclare() }
 
+	// Leave shifts and concatenation in the base parser. GoogleSQL binds
+	// &, ^ and | more loosely, each at its own left-associative level.
+	P.BITWISE = nil
+	and := bigqueryBitwiseLevel(TK_AMP, KBitwiseAnd, (*Parser).baseParseBitwise)
+	xor := bigqueryBitwiseLevel(TK_CARET, KBitwiseXor, and)
+	P.h.parseBitwise = bigqueryBitwiseLevel(TK_PIPE, KBitwiseOr, xor)
+
 	P.h.parseTablePart = bigqueryParseTablePart
 	P.h.parseTableParts = bigqueryParseTableParts
 	P.h.parseColumn = bigqueryParseColumn
@@ -397,6 +404,16 @@ func customizeBigQueryParser(d *Dialect) {
 	P.h.parseBracket = bigqueryParseBracket
 	P.h.parseUnnest = bigqueryParseUnnest
 	P.h.parseColumnOps = bigqueryParseColumnOps
+}
+
+func bigqueryBitwiseLevel(token TokenType, kind Kind, operand func(*Parser) *Expr) func(*Parser) *Expr {
+	return func(p *Parser) *Expr {
+		this := operand(p)
+		for p.match(token) {
+			this = p.expression(New(kind, "this", this, "expression", operand(p)))
+		}
+		return this
+	}
 }
 
 // bigqueryParseProperty parses NOT DETERMINISTIC as a VOLATILE stability property; NOT and
