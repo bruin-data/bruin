@@ -288,7 +288,7 @@ func exactNames(d *sqlengine.Dialect) bool {
 }
 
 // caseInsensitiveColumns: dialects whose table names are case-sensitive but column names are not.
-var caseInsensitiveColumns = map[string]bool{"starrocks": true, "doris": true}
+var caseInsensitiveColumns = map[string]bool{"starrocks": true, "doris": true, "mysql": true}
 
 func exactNamesFor(dialect string) bool {
 	d, err := sqlengine.GetDialect(dialect)

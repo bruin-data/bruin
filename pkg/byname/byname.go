@@ -42,6 +42,7 @@ var types = map[pipeline.AssetType]bool{
 	pipeline.AssetTypeSailQuery:       true,
 	pipeline.AssetTypeStarRocksQuery:  true,
 	pipeline.AssetTypeDorisQuery:      true,
+	pipeline.AssetTypeMySQLQuery:      true,
 }
 
 // Switches reports whether assets of this type insert by column name when the flag is on.
