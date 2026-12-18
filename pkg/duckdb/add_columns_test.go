@@ -15,5 +15,5 @@ func TestAddColumnSQL(t *testing.T) {
 	c := &Client{}
 	got, err := c.AddColumnSQL("ds.target", sqlparser.Column{Name: "Total", Type: "DECIMAL(38, 2)"})
 	require.NoError(t, err)
-	assert.Equal(t, `ALTER TABLE "ds"."target" ADD COLUMN "Total" DECIMAL(38, 2)`, got, "one change per ALTER, the table quoted per part")
+	assert.Equal(t, `ALTER TABLE "ds"."target" ADD COLUMN IF NOT EXISTS "Total" DECIMAL(38, 2)`, got, "one change per ALTER, the table quoted per part")
 }
