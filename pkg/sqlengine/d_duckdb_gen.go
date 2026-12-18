@@ -1672,7 +1672,7 @@ func duckdbLengthSQL(g *Generator, e *Expr) string {
 			return g.fn("LENGTH", arg)
 		case arg.IsA(KMD5Digest) || genDIsType(arg, DT_BINARY, DT_VARBINARY):
 			return g.fn("OCTET_LENGTH", arg)
-		default:
+		case duckdbIsType(arg, DataType_TEXT_TYPES.Items()...):
 			return g.fn("STRLEN", arg)
 		}
 	}
@@ -1687,7 +1687,11 @@ func duckdbLengthSQL(g *Generator, e *Expr) string {
 
 	c := CaseExpr(New(KAnonymous, "this", "TYPEOF", "expressions", []*Expr{arg}), true)
 	c = duckdbWhen(c, LiteralString("BLOB"), New(KByteLength, "this", blob), true)
-	c = duckdbElse(c, New(KAnonymous, "this", "LENGTH", "expressions", []*Expr{varchar}), true)
+	length := "LENGTH"
+	if bytes {
+		length = "STRLEN"
+	}
+	c = duckdbElse(c, New(KAnonymous, "this", length, "expressions", []*Expr{varchar}), true)
 	return g.sql(c)
 }
 
