@@ -1091,6 +1091,7 @@ func TestQueryValidatorRule_ReportsNewColumns(t *testing.T) {
 				return []sqlparser.Column{{Name: "id", Type: "INT64"}}, nil
 			})
 			c.Validating = true
+			c.Adder = func(string) byname.ColumnAdder { return testAdder{} }
 			ctx := byname.WithCache(t.Context(), c)
 			p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{"google_cloud_platform": "gcp"}}
 			validator := new(mockValidator)
@@ -1142,6 +1143,7 @@ func TestQueryValidatorRule_NewColumnsDontLeakBetweenAssets(t *testing.T) {
 		return []sqlparser.Column{{Name: "id", Type: "INT64"}}, nil
 	})
 	c.Validating = true
+	c.Adder = func(string) byname.ColumnAdder { return testAdder{} }
 	ctx := byname.WithCache(t.Context(), c) // one cache for every pipeline, as in bruin validate
 	validate := func(a *pipeline.Asset) []*Issue {
 		t.Helper()
@@ -1171,4 +1173,11 @@ func TestQueryValidatorRule_NewColumnsDontLeakBetweenAssets(t *testing.T) {
 
 	later := validate(asset(&off, "SELECT id FROM raw.src"))
 	assert.Empty(t, later, "a later asset on the same table never gets the earlier asset's new columns")
+}
+
+// testAdder stands in for a platform client that adds columns, one ALTER each.
+type testAdder struct{}
+
+func (testAdder) AddColumnSQL(table string, col sqlparser.Column) (string, error) {
+	return "ALTER TABLE " + table + " ADD COLUMN " + col.Name + " " + col.Type, nil
 }

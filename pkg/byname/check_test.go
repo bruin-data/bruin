@@ -91,7 +91,7 @@ func TestCheck(t *testing.T) {
 			t.Parallel()
 			ctx := context.WithValue(context.Background(), pipeline.RunConfigFullRefresh, tt.fullRefresh)
 			if !tt.noCache {
-				ctx = WithCache(ctx, NewCache(func(_ context.Context, connection, table string) ([]string, error) {
+				ctx = WithCache(ctx, adding(NewCache(func(_ context.Context, connection, table string) ([]string, error) {
 					assert.Equal(t, "duck", connection)
 					switch {
 					case table == "ds.target" && tt.brokenDest:
@@ -100,7 +100,7 @@ func TestCheck(t *testing.T) {
 						return nil, nil
 					}
 					return database[table], nil
-				}))
+				}), tt.asset))
 			}
 			queried := false
 			var out bytes.Buffer
@@ -167,6 +167,7 @@ func TestCheckKeepsNewColumns(t *testing.T) {
 			c := NewCache(func(_ context.Context, _, table string) ([]string, error) {
 				return map[string][]string{"ds.target": {"id", "city"}}[table], nil
 			})
+			adding(c, tt.asset)
 			c.setNewColumns("duck", "ds.target", []sqlparser.Column{{Name: "stale"}}, nil) // from an earlier check: replaced
 			up := Upstreams{Pipeline: &pipeline.Pipeline{Assets: []*pipeline.Asset{tt.asset}}}
 			var out bytes.Buffer
@@ -303,6 +304,7 @@ func TestCheckTypesNewColumns(t *testing.T) {
 			})
 			target := bq("ds.target", tt.query)
 			p := &pipeline.Pipeline{Assets: []*pipeline.Asset{seed, upstream, target}}
+			adding(c, target)
 			up := Upstreams{Pipeline: p, Render: func(_ context.Context, a *pipeline.Asset) (string, error) { return a.ExecutableFile.Content, nil }}
 			if !tt.noDescribe {
 				c.Describe = func(_ context.Context, _, q string) ([]sqlparser.Column, error) {
@@ -340,6 +342,7 @@ func TestCheckDropsEarlierNewColumns(t *testing.T) {
 		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
 		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
 	}
+	adding(c, a)
 	_, err := Check(WithCache(context.Background(), c), nil, Upstreams{}, "bq", a, func(context.Context) (string, error) { return "SELECT 1 AS id", nil })
 	require.NoError(t, err)
 	got, untyped := c.NewColumns("bq", "ds.target")

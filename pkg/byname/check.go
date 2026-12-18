@@ -89,12 +89,12 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 		untyped := describeUntyped(ctx, c, connection, q, dialect, newCols)
 		c.setNewColumns(connection, a.Name, newCols, untyped)
 		if !switching {
-			if AddsColumns(a.Type) {
+			if c.AddsColumns(connection) {
 				return names, nil // merge and SCD2 write the query's columns, new ones included (WriteColumns)
 			}
 			return nil, nil // merge and SCD2 match columns by name themselves
 		}
-		if len(added) > 0 && !AddsColumns(a.Type) {
+		if len(added) > 0 && !c.AddsColumns(connection) {
 			// by name, the order doesn't matter and missing columns get NULL; new columns need ALTER, not here yet
 			return nil, fail(&ProblemError{What: "the table has no column named " + quoteList(added), Todo: "Add the column to the table, or rename it in the query."})
 		}

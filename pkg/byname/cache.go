@@ -35,6 +35,8 @@ type Cache struct {
 	// Describe returns a query's output columns with their types from the database, without running it; for the
 	// new columns the SQL can't type (schema evolution on). Nil, or an error, when the platform can't.
 	Describe func(ctx context.Context, connection, query string) ([]sqlparser.Column, error)
+	// Adder finds the connection's ColumnAdder; nil, or a nil result, when its platform can't add columns.
+	Adder func(connection string) ColumnAdder
 	// added holds, per destination, the query's columns the table doesn't have yet, with their types ("" when
 	// the SQL and the sources can't tell) (schema evolution on).
 	added map[cacheKey][]sqlparser.Column

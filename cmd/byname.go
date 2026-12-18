@@ -59,3 +59,11 @@ func queryColumnsDescriber(conns config.ConnectionGetter) func(ctx context.Conte
 		return reader.QueryColumns(ctx, query)
 	}
 }
+
+// columnAdder finds the connection's byname.ColumnAdder: the platforms whose client writes ADD COLUMN.
+func columnAdder(conns config.ConnectionGetter) func(connection string) byname.ColumnAdder {
+	return func(connection string) byname.ColumnAdder {
+		adder, _ := conns.GetConnection(connection).(byname.ColumnAdder)
+		return adder
+	}
+}

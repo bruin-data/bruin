@@ -62,9 +62,9 @@ func ByName(a *pipeline.Asset, source string) (list, selected string, ok bool, e
 }
 
 // WritesQueryColumns reports whether a merge or SCD2 writes the query's columns (schema evolution on) rather than
-// the declared ones.
+// the declared ones: the check names them only when the platform adds columns.
 func WritesQueryColumns(a *pipeline.Asset) bool {
-	return len(a.InsertColumns()) > 0 && a.SchemaEvolution.IsEnabled() && AddsColumns(a.Type)
+	return len(a.InsertColumns()) > 0 && a.SchemaEvolution.IsEnabled()
 }
 
 // SCD2Columns are the history columns SCD2 writes itself, left out of the query's columns.
