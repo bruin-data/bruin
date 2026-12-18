@@ -1046,12 +1046,19 @@ func buildSCD2QueryByTime(asset *pipeline.Asset, query string) (string, error) {
 				return "", errors.New("incremental_key must be TIMESTAMP or DATE in SCD2_by_time strategy")
 			}
 		}
-		insertCols = append(insertCols, col.Name)
-		insertValues = append(insertValues, "source."+col.Name)
 
 		if col.PrimaryKey {
 			primaryKeys = append(primaryKeys, col.Name)
 		}
+	}
+
+	written, err := byname.WriteColumns(asset) // with schema evolution on, the query's columns, new ones included
+	if err != nil {
+		return "", err
+	}
+	for _, c := range written {
+		insertCols = append(insertCols, c)
+		insertValues = append(insertValues, "source."+c)
 	}
 
 	if len(primaryKeys) == 0 {
@@ -1147,14 +1154,21 @@ func buildSCD2ByColumnQuery(asset *pipeline.Asset, query string) (string, error)
 		case "_is_current", "_valid_from", "_valid_until":
 			return "", fmt.Errorf("column name %s is reserved for SCD-2 and cannot be used", col.Name)
 		}
-		insertCols = append(insertCols, col.Name)
-		insertValues = append(insertValues, "source."+col.Name)
 		if !col.PrimaryKey {
 			compareConds = append(compareConds,
 				fmt.Sprintf("target.%[1]s != source.%[1]s", col.Name))
 			compareCondsS1T1 = append(compareCondsS1T1,
 				fmt.Sprintf("t1.%[1]s != s1.%[1]s", col.Name))
 		}
+	}
+
+	written, err := byname.WriteColumns(asset) // with schema evolution on, the query's columns, new ones included
+	if err != nil {
+		return "", err
+	}
+	for _, c := range written {
+		insertCols = append(insertCols, c)
+		insertValues = append(insertValues, "source."+c)
 	}
 
 	if len(primaryKeys) == 0 {

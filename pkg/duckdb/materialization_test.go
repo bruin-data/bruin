@@ -1540,3 +1540,28 @@ func TestMergeWritesTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
 	assert.Contains(t, got, `INSERT INTO ds.t ("id", "name", "signup_date") SELECT "id", "name", "signup_date" FROM`)
 	assert.Contains(t, got, "SET name = source.name", "only update_on_merge columns are updated, as before")
 }
+
+func TestSCD2WritesTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
+	t.Parallel()
+	on := true
+	for _, strategy := range []pipeline.MaterializationStrategy{pipeline.MaterializationStrategySCD2ByColumn, pipeline.MaterializationStrategySCD2ByTime} {
+		t.Run(string(strategy), func(t *testing.T) {
+			t.Parallel()
+			asset := &pipeline.Asset{
+				Name:            "ds.t",
+				Type:            pipeline.AssetTypeDuckDBQuery,
+				SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
+				Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: strategy, IncrementalKey: "ts"},
+				Columns:         []pipeline.Column{{Name: "id", PrimaryKey: true}, {Name: "name"}, {Name: "ts", Type: "timestamp"}},
+			}
+			build := buildSCD2ByColumnQuery
+			if strategy == pipeline.MaterializationStrategySCD2ByTime {
+				build = buildSCD2ByTimeQuery
+			}
+			got, err := build(asset.WithInsertColumns([]string{"id", "name", "ts", "signup_date"}), "SELECT id, name, ts, signup_date FROM raw.src")
+			require.NoError(t, err)
+			assert.Contains(t, got, `SELECT "id", "name", "ts", "signup_date", _valid_from, _valid_until, _is_current FROM to_insert;`)
+			assert.NotContains(t, got, `"signup_date" != `, "a new column isn't a change until it's declared")
+		})
+	}
+}
