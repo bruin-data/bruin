@@ -182,14 +182,16 @@ func (q *QueryValidatorRule) ValidateAsset(ctx context.Context, p *pipeline.Pipe
 				return issues, nil
 			}
 		}
-		materialized, err := q.Materializer.Render(renderAsset, foundQuery.Query)
-		if err != nil {
-			issues = append(issues, &Issue{
-				Task:        asset,
-				Description: fmt.Sprintf("Failed to materialize query: %s", err),
-			})
+		if renderAsset != nil { // nil: the run adds columns first, so the dry run checks the query alone
+			materialized, err := q.Materializer.Render(renderAsset, foundQuery.Query)
+			if err != nil {
+				issues = append(issues, &Issue{
+					Task:        asset,
+					Description: fmt.Sprintf("Failed to materialize query: %s", err),
+				})
+			}
+			foundQuery.Query = materialized
 		}
-		foundQuery.Query = materialized
 	} else if _, issue := q.byName(ctx, p, asset, asset, foundQuery.Query); issue != nil {
 		// no materializer (DuckDB, Snowflake): the dry run checks the plain query, the run's by-name check still applies
 		issues = append(issues, issue)
@@ -302,7 +304,39 @@ func (q *QueryValidatorRule) byName(ctx context.Context, p *pipeline.Pipeline, a
 		text := oneLine(strings.TrimPrefix(strings.TrimSpace(warning.String()), "warning: "))
 		return renderAsset, &Issue{Task: asset, Description: text, warning: insertByNameWarning}
 	}
+	if report, issue := newColumns(ctx, asset, connName); report || issue != nil {
+		// the table doesn't have them until the run adds them, so the dry run checks the query alone
+		if issue != nil && issue.warning != nil && q.ExcludeWarnings {
+			return nil, nil
+		}
+		return nil, issue
+	}
 	return renderAsset.WithInsertColumns(names), nil
+}
+
+// newColumnsReport lists the columns a run adds to the table (schema evolution on); validate never adds them.
+var newColumnsReport = &SimpleRule{Identifier: "schema-evolution-new-columns", Severity: ValidatorSeverityWarning}
+
+// newColumns reports the query's columns the run would add to the asset's table, or why it can't (no type).
+func newColumns(ctx context.Context, asset *pipeline.Asset, connName string) (bool, *Issue) {
+	c := byname.CacheFromContext(ctx)
+	stmts, err := byname.AddColumns(c, connName, asset)
+	if err != nil {
+		return true, &Issue{Task: asset, Description: err.Error()}
+	}
+	if len(stmts) == 0 {
+		return false, nil
+	}
+	cols, _ := c.NewColumns(connName, asset.Name)
+	list := make([]string, len(cols))
+	for i, col := range cols {
+		list[i] = fmt.Sprintf("%q %s", col.Name, col.Type)
+	}
+	return true, &Issue{
+		Task:        asset,
+		Description: "The run will add the query's new columns to the table (schema evolution): " + strings.Join(list, ", ") + ".",
+		warning:     newColumnsReport,
+	}
 }
 
 // oneLine fits a run warning in one validate line; its "  - " list becomes a comma-separated one.
@@ -421,14 +455,16 @@ func (q *QueryValidatorRule) validateTask(ctx context.Context, p *pipeline.Pipel
 						return
 					}
 				}
-				materialized, err := q.Materializer.Render(renderAsset, foundQuery.Query)
-				if err != nil {
-					issues = append(issues, &Issue{
-						Task:        task,
-						Description: fmt.Sprintf("Failed to materialize query: %s", err),
-					})
+				if renderAsset != nil { // nil: the run adds columns first, so the dry run checks the query alone
+					materialized, err := q.Materializer.Render(renderAsset, foundQuery.Query)
+					if err != nil {
+						issues = append(issues, &Issue{
+							Task:        task,
+							Description: fmt.Sprintf("Failed to materialize query: %s", err),
+						})
+					}
+					foundQuery.Query = materialized
 				}
-				foundQuery.Query = materialized
 			} else if _, issue := q.byName(ctx, p, task, task, foundQuery.Query); issue != nil {
 				mu.Lock()
 				issues = append(issues, issue)

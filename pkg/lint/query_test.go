@@ -12,6 +12,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/jinja"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/query"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -1029,6 +1030,85 @@ func TestQueryValidatorRule_ByNameOnlyTSQL(t *testing.T) {
 			}
 			require.Len(t, issues, 1, "only the by-name warning")
 			assert.Contains(t, issues[0].Description, tt.want)
+		})
+	}
+}
+
+func TestQueryValidatorRule_ReportsNewColumns(t *testing.T) {
+	t.Parallel()
+	on := true
+	newAsset := func(content string) *pipeline.Asset {
+		return &pipeline.Asset{
+			Name:            "ds.t",
+			Type:            pipeline.AssetTypeBigqueryQuery,
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
+			ExecutableFile:  pipeline.ExecutableFile{Content: content},
+		}
+	}
+	tests := []struct {
+		name        string
+		query       string
+		describe    bool
+		exclude     bool
+		wantIssue   string
+		wantWarning bool
+		wantDryRun  bool
+	}{
+		{
+			name:        "new columns: reported with their types, and the dry run checks the query alone",
+			query:       "SELECT id, DATE '2024-01-01' AS signup_date FROM raw.src",
+			wantIssue:   `The run will add the query's new columns to the table (schema evolution): "signup_date" DATE.`,
+			wantWarning: true,
+			wantDryRun:  true,
+		},
+		{
+			name:       "warnings excluded: no report, the dry run still checks the query alone",
+			query:      "SELECT id, DATE '2024-01-01' AS signup_date FROM raw.src",
+			exclude:    true,
+			wantDryRun: true,
+		},
+		{
+			name:      "a new column without a type: the run would fail, so it's an error",
+			query:     "SELECT id, extra FROM raw.src",
+			wantIssue: "Define its type in the query: CAST(extra AS <type>) AS extra.",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			asset := newAsset(tt.query)
+			c := byname.NewTypedCache(func(context.Context, string, string) ([]sqlparser.Column, error) {
+				return []sqlparser.Column{{Name: "id", Type: "INT64"}}, nil
+			})
+			c.Validating = true
+			ctx := byname.WithCache(t.Context(), c)
+			p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{"google_cloud_platform": "gcp"}}
+			validator := new(mockValidator)
+			if tt.wantDryRun {
+				validator.On("IsValid", mock.Anything, mock.MatchedBy(func(q *query.Query) bool { return q.Query == tt.query })).Return(true, nil)
+			}
+			connections := new(mockConnectionManager)
+			connections.On("GetConnection", "gcp").Return(validator)
+			rule := &QueryValidatorRule{
+				TaskType:        pipeline.AssetTypeBigqueryQuery,
+				Connections:     connections,
+				Extractor:       &query.WholeFileExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
+				Materializer:    new(mockMaterializer), // no expectations: rendering the by-name INSERT would fail the test
+				ExcludeWarnings: tt.exclude,
+				WorkerCount:     1,
+				Logger:          zap.NewNop().Sugar(),
+			}
+			issues, err := rule.ValidateAsset(ctx, p, asset)
+			require.NoError(t, err)
+			if tt.wantIssue == "" {
+				assert.Empty(t, issues)
+			} else {
+				require.Len(t, issues, 1)
+				assert.Contains(t, issues[0].Description, tt.wantIssue)
+				assert.Equal(t, tt.wantWarning, issues[0].warning != nil)
+			}
+			validator.AssertExpectations(t)
 		})
 	}
 }
