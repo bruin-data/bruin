@@ -5,6 +5,20 @@ import (
 	"testing"
 )
 
+func TestTSQLRoundFlag(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ write, sql, want string }{
+		{"duckdb", "SELECT ROUND(1.99,1,1), ROUND(-1.99,1,-2), ROUND(1.99,1,0)", "SELECT TRUNC(1.99, 1), TRUNC(-1.99, 1), ROUND(1.99, 1)"},
+		{"postgres", "SELECT ROUND(x,2,f)", "SELECT CASE WHEN f IS NULL THEN NULL WHEN f = 0 THEN ROUND(x, 2) ELSE TRUNC(x, 2) END"},
+		{"postgres", "SELECT ROUND(CAST(1.99 AS DOUBLE PRECISION),1,(SELECT 1))", "SELECT CASE WHEN (SELECT 1) IS NULL THEN NULL WHEN (SELECT 1) = 0 THEN ROUND(CAST(CAST(1.99 AS DOUBLE PRECISION) AS DECIMAL), 1) ELSE TRUNC(CAST(CAST(1.99 AS DOUBLE PRECISION) AS DECIMAL), 1) END"},
+		{"tsql", "SELECT ROUND(x, 2, 1)", "SELECT ROUND(x, 2, 1)"},
+	} {
+		if got := transpileOne(t, "tsql", c.write, c.sql); got != c.want {
+			t.Errorf("got %s, want %s", got, c.want)
+		}
+	}
+}
+
 // TestRoundHalfEven checks rounding halves to even across dialects: Postgres's ROUND of a
 // double, DuckDB's ROUND_EVEN, Spark's BROUND, ClickHouse's roundBankers, and the mode argument
 // of Snowflake and BigQuery. Other ROUNDs round halves away from zero.
