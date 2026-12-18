@@ -753,15 +753,29 @@ func sqliteExtremumSQL(g *Generator, e *Expr) string {
 	if e.IsA(KGreatest) {
 		name = "MAX"
 	}
-	// SQLite's aggregate skips NULLs; its multi-argument scalar does not.
-	if e.ArgB("ignore_nulls") {
-		values := []string{g.sql(e.This()) + " AS v"}
-		for _, arg := range e.Expressions() {
-			values = append(values, g.sql(arg))
-		}
-		return "(SELECT " + name + "(v) FROM (SELECT " + strings.Join(values, " UNION ALL SELECT ") + "))"
+	if !e.ArgB("ignore_nulls") {
+		return renameFunc(name)(g, e)
 	}
-	return renameFunc(name)(g, e)
+	// Keep aggregates, windows and volatile calls in their original query. Replace
+	// NULL with an existing operand, which cannot change the minimum or maximum.
+	args := append([]*Expr{e.This()}, e.Expressions()...)
+	values := make([]string, len(args))
+	fallback := ""
+	for i, arg := range args {
+		values[i] = g.sql(arg)
+		if arg.IsA(KLiteral) {
+			fallback = values[i]
+		}
+	}
+	if fallback == "" {
+		fallback = strings.Join(values, ", ")
+	}
+	for i, arg := range args {
+		if !arg.IsA(KLiteral) {
+			values[i] = "COALESCE(" + values[i] + ", " + fallback + ")"
+		}
+	}
+	return name + "(" + strings.Join(values, ", ") + ")"
 }
 
 func sqliteTransactionSQL(g *Generator, expression *Expr) string {
