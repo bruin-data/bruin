@@ -10,14 +10,35 @@ import (
 type TableColumns struct {
 	Name    string
 	Columns []string
+	// Types are the columns' types, in the same order; a missing or empty one is unknown.
+	Types []string
+}
+
+// Column is an output column of a query; Type is "" when it can't be told from the SQL.
+type Column struct {
+	Name string
+	Type string
 }
 
 // ExpandColumnNames returns the query's output names with each * expanded from tables, in table order.
-// Only the lineage steps names need: parse, schema, qualify (expands *), read the final SELECT; order is kept.
-func ExpandColumnNames(query, dialectName string, tables []TableColumns) (names []string, err error) {
+func ExpandColumnNames(query, dialectName string, tables []TableColumns) ([]string, error) {
+	cols, err := ExpandColumns(query, dialectName, tables)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, len(cols))
+	for i, c := range cols {
+		names[i] = c.Name
+	}
+	return names, nil
+}
+
+// ExpandColumns returns the query's output columns with each * expanded from tables, in table order, and their
+// types where the SQL and the tables' known types tell them. Types never cause an error: any doubt leaves "".
+func ExpandColumns(query, dialectName string, tables []TableColumns) (cols []Column, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			names, err = nil, errors.Errorf("expanding columns: %v", r)
+			cols, err = nil, errors.Errorf("expanding columns: %v", r)
 		}
 	}()
 
@@ -32,11 +53,6 @@ func ExpandColumnNames(query, dialectName string, tables []TableColumns) (names 
 	if !parsed.IsA(sqlengine.KQuery) {
 		return nil, errors.New("the query is not a SELECT")
 	}
-
-	// Where unquoted names fold to one case (Snowflake, Postgres), the names are already in their stored form:
-	// quoted, so qualify keeps them as they are ("MyId" stays MyId).
-	folds := d.NormalizationStrategy == sqlengine.NormUppercase || d.NormalizationStrategy == sqlengine.NormLowercase
-	schema := &rawSchema{tables: make(map[string]*sqlengine.SchemaMap, len(tables)), nested: map[string]any{}}
 	padded, depth := sameDepth(tables)
 	if depth == 3 {
 		// the query's dataset.table gets the same placeholder project, or it matches every project's table
@@ -46,7 +62,32 @@ func ExpandColumnNames(query, dialectName string, tables []TableColumns) (names 
 			}
 		}
 	}
-	for _, t := range padded {
+
+	// Unknown types first, so nothing made up flows into the types. A STRUCT built from an UNKNOWN column
+	// stays untyped and its `.*` can't expand: then the names come from VARCHAR placeholders, without types.
+	cols, nested, err := expandWith(parsed, d, padded, "UNKNOWN")
+	if err != nil || hasStar(cols) {
+		cols, _, err = expandWith(parsed, d, padded, "VARCHAR")
+		if err != nil {
+			return nil, err
+		}
+		if hasStar(cols) {
+			return nil, errors.New("a * could not be expanded")
+		}
+		return cols, nil
+	}
+	annotateTypes(cols, nested, d)
+	return cols, nil
+}
+
+// expandWith qualifies the query with the tables' columns, giving unknown types the placeholder, and returns
+// the output names (no types yet) and the qualified tree.
+func expandWith(parsed *sqlengine.Expr, d *sqlengine.Dialect, tables []TableColumns, placeholder string) ([]Column, *qualified, error) {
+	// Where unquoted names fold to one case (Snowflake, Postgres), the names are already in their stored form:
+	// quoted, so qualify keeps them as they are ("MyId" stays MyId).
+	folds := d.NormalizationStrategy == sqlengine.NormUppercase || d.NormalizationStrategy == sqlengine.NormLowercase
+	schema := &rawSchema{tables: make(map[string]*sqlengine.SchemaMap, len(tables)), nested: map[string]any{}}
+	for _, t := range tables {
 		if t.Name == "" || len(t.Columns) == 0 {
 			continue
 		}
@@ -54,19 +95,21 @@ func ExpandColumnNames(query, dialectName string, tables []TableColumns) (names 
 			continue
 		}
 		cols := sqlengine.NewSchemaMapSize(len(t.Columns))
-		for _, c := range t.Columns {
+		for i, c := range t.Columns {
 			if folds {
 				q := true
 				quoted, err := sqlengine.ToIdentifier(c, &q).SQL(d.Name, nil)
 				if err != nil {
-					return nil, errors.Wrap(err, "quoting a column name")
+					return nil, nil, errors.Wrap(err, "quoting a column name")
 				}
 				c = quoted
 			}
 			if _, seen := cols.Get(c); !seen {
-				// only names are known; BigQuery fails to parse an empty type, and an UNKNOWN field
-				// leaves a STRUCT built from it untyped, so its `.*` can't expand
-				cols.AppendNew(c, "VARCHAR")
+				typ := placeholder
+				if i < len(t.Types) && t.Types[i] != "" && placeholder == "UNKNOWN" {
+					typ = t.Types[i]
+				}
+				cols.AppendNew(c, typ)
 			}
 		}
 		schema.keys = append(schema.keys, t.Name)
@@ -75,7 +118,7 @@ func ExpandColumnNames(query, dialectName string, tables []TableColumns) (names 
 	nested := schemaDictToSchemaObject(alignSchemaCasing(schema, parsed))
 	optimized, _, oerr := sqlengine.OptimizeForLineage(parsed, nested, d, nil, []sqlengine.OptimizerRule{sqlengine.RuleQualify})
 	if oerr != nil {
-		return nil, errors.Wrap(oerr, "schema error")
+		return nil, nil, errors.Wrap(oerr, "schema error")
 	}
 
 	// The leftmost branch names a set operation's columns; extractColumns alone may find another branch first.
@@ -83,21 +126,71 @@ func ExpandColumnNames(query, dialectName string, tables []TableColumns) (names 
 	for leftmost.IsA(sqlengine.KSetOperation) {
 		leftmost = leftmost.This().Unnest()
 	}
-	cols, err := extractColumns(leftmost)
+	selected, err := extractColumns(leftmost)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if len(cols) == 0 {
-		return nil, errors.New("the query has no output columns")
+	if len(selected) == 0 {
+		return nil, nil, errors.New("the query has no output columns")
 	}
-	names = make([]string, 0, len(cols))
-	for _, c := range cols {
-		if c.name == "" || c.name == "*" || strings.HasSuffix(c.name, ".*") {
-			return nil, errors.New("a * could not be expanded")
+	cols := make([]Column, len(selected))
+	for i, c := range selected {
+		if c.name == "" {
+			return nil, nil, errors.New("a * could not be expanded")
 		}
-		names = append(names, c.name)
+		cols[i] = Column{Name: c.name}
 	}
-	return names, nil
+	return cols, &qualified{tree: optimized, schema: nested}, nil
+}
+
+type qualified struct {
+	tree   *sqlengine.Expr
+	schema *sqlengine.SchemaMap
+}
+
+func hasStar(cols []Column) bool {
+	for _, c := range cols {
+		if c.Name == "*" || strings.HasSuffix(c.Name, ".*") {
+			return true
+		}
+	}
+	return false
+}
+
+// annotateTypes fills each column's type from the qualified query, in the dialect's own type names. A failure
+// or panic leaves every type unknown; a type with an UNKNOWN part (STRUCT<a UNKNOWN>) is unknown.
+func annotateTypes(cols []Column, q *qualified, d *sqlengine.Dialect) {
+	defer func() {
+		if recover() != nil {
+			for i := range cols {
+				cols[i].Type = ""
+			}
+		}
+	}()
+	ctx := &sqlengine.OptimizeContext{Dialect: d, Schema: sqlengine.NewMappingSchema(q.schema, nil, d, true, nil)}
+	annotated := sqlengine.RuleAnnotateTypes(q.tree.Copy(), ctx).Unnest()
+	for annotated.IsA(sqlengine.KSetOperation) {
+		annotated = annotated.This().Unnest()
+	}
+	found := annotated.Find(sqlengine.KSelect)
+	if found == nil {
+		return
+	}
+	i := 0
+	for _, e := range found.Expressions() {
+		if e.IsA(sqlengine.KCTE) {
+			continue
+		}
+		if i >= len(cols) {
+			break
+		}
+		if t := e.Type(); t != nil {
+			if sql, err := t.SQL(d.Name, nil); err == nil && !strings.Contains(strings.ToUpper(sql), "UNKNOWN") {
+				cols[i].Type = sql
+			}
+		}
+		i++
+	}
 }
 
 // sameDepth gives shorter names (BigQuery's dataset.table next to project.dataset.table) a placeholder
