@@ -1049,17 +1049,17 @@ func TestQueryValidatorRule_ReportsNewColumns(t *testing.T) {
 	tests := []struct {
 		name        string
 		query       string
-		describe    bool
 		exclude     bool
-		wantIssue   string
-		wantWarning bool
+		renderErr   error
+		wantIssues  []string
+		wantWarning []bool
 		wantDryRun  bool
 	}{
 		{
-			name:        "new columns: reported with their types, and the dry run checks the query alone",
+			name:        "new columns: reported with their types, rendered, and the dry run checks the query alone",
 			query:       "SELECT id, DATE '2024-01-01' AS signup_date FROM raw.src",
-			wantIssue:   `The run will add the query's new columns to the table (schema evolution): "signup_date" DATE.`,
-			wantWarning: true,
+			wantIssues:  []string{`The run will add the query's new columns to the table (schema evolution): "signup_date" DATE.`},
+			wantWarning: []bool{true},
 			wantDryRun:  true,
 		},
 		{
@@ -1069,9 +1069,18 @@ func TestQueryValidatorRule_ReportsNewColumns(t *testing.T) {
 			wantDryRun: true,
 		},
 		{
-			name:      "a new column without a type: the run would fail, so it's an error",
-			query:     "SELECT id, extra FROM raw.src",
-			wantIssue: "Define its type in the query: CAST(extra AS <type>) AS extra.",
+			name:        "a materialization error is still reported, as the run would fail on it",
+			query:       "SELECT id, DATE '2024-01-01' AS signup_date FROM raw.src",
+			renderErr:   errors.New("incremental_key must be a date or timestamp"),
+			wantIssues:  []string{`"signup_date" DATE`, "Failed to materialize query: incremental_key must be a date or timestamp"},
+			wantWarning: []bool{true, false},
+			wantDryRun:  true,
+		},
+		{
+			name:        "a new column without a type: the run would fail, so it's an error",
+			query:       "SELECT id, extra FROM raw.src",
+			wantIssues:  []string{"Define its type in the query: CAST(extra AS <type>) AS extra."},
+			wantWarning: []bool{false},
 		},
 	}
 	for _, tt := range tests {
@@ -1090,25 +1099,29 @@ func TestQueryValidatorRule_ReportsNewColumns(t *testing.T) {
 			}
 			connections := new(mockConnectionManager)
 			connections.On("GetConnection", "gcp").Return(validator)
+			mat := new(mockMaterializer)
+			byNameColumns := mock.MatchedBy(func(a *pipeline.Asset) bool { return len(a.InsertColumns()) == 2 })
+			mat.On("Render", byNameColumns, tt.query).Return("INSERT INTO ds.t (`id`, `signup_date`) "+tt.query, tt.renderErr).Maybe()
 			rule := &QueryValidatorRule{
 				TaskType:        pipeline.AssetTypeBigqueryQuery,
 				Connections:     connections,
 				Extractor:       &query.WholeFileExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
-				Materializer:    new(mockMaterializer), // no expectations: rendering the by-name INSERT would fail the test
+				Materializer:    mat,
 				ExcludeWarnings: tt.exclude,
 				WorkerCount:     1,
 				Logger:          zap.NewNop().Sugar(),
 			}
 			issues, err := rule.ValidateAsset(ctx, p, asset)
 			require.NoError(t, err)
-			if tt.wantIssue == "" {
-				assert.Empty(t, issues)
-			} else {
-				require.Len(t, issues, 1)
-				assert.Contains(t, issues[0].Description, tt.wantIssue)
-				assert.Equal(t, tt.wantWarning, issues[0].warning != nil)
+			require.Len(t, issues, len(tt.wantIssues))
+			for i, want := range tt.wantIssues {
+				assert.Contains(t, issues[i].Description, want)
+				assert.Equal(t, tt.wantWarning[i], issues[i].warning != nil)
 			}
 			validator.AssertExpectations(t)
+			if tt.wantDryRun {
+				mat.AssertNumberOfCalls(t, "Render", 1)
+			}
 		})
 	}
 }

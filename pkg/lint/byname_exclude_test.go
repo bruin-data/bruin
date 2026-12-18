@@ -22,11 +22,11 @@ func TestByNameWarningAndExcludeWarnings(t *testing.T) {
 	ctx := byname.WithCache(t.Context(), byname.NewCache(fetch))
 	const q = "SELECT country, city FROM raw.users"
 
-	_, issue := (&QueryValidatorRule{}).byName(ctx, p, asset, asset, q)
+	_, issue, _ := (&QueryValidatorRule{}).byName(ctx, p, asset, asset, q)
 	require.NotNil(t, issue)
 	assert.Contains(t, issue.Description, `"country" is written into "city"`)
 
-	got, issue := (&QueryValidatorRule{ExcludeWarnings: true}).byName(ctx, p, asset, asset, q)
+	got, issue, _ := (&QueryValidatorRule{ExcludeWarnings: true}).byName(ctx, p, asset, asset, q)
 	assert.Nil(t, issue)
 	assert.Same(t, asset, got)
 }
