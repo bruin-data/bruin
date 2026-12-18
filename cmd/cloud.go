@@ -58,7 +58,6 @@ func Cloud(isDebug *bool) *cli.Command {
 			CloudDataApps(),
 			CloudSemanticLayers(),
 			CloudSemanticModels(),
-			CloudScheduledAgents(),
 			CloudNotificationRules(),
 			CloudSkills(),
 			CloudAuditLogs(),
@@ -66,6 +65,7 @@ func Cloud(isDebug *bool) *cli.Command {
 			CloudConfig(),
 		},
 	}
+	cmd.Commands = append(cmd.Commands, cloudSchedulingCommands()...)
 	addSharedFlags(cmd)
 	return cmd
 }
