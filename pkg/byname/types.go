@@ -1,0 +1,118 @@
+package byname
+
+import (
+	"context"
+
+	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
+)
+
+// Types returns the types of the query's columns named in want, in the order Columns finds names: the query's own
+// SQL first, and only for the ones still unknown, its sources (an upstream asset's SQL, else the database).
+// "" means unknown; types never fail the check.
+func (u Upstreams) Types(ctx context.Context, self *pipeline.Asset, query, dialect string, want []string) map[string]string {
+	w := &walk{u: u, memo: map[*pipeline.Asset]result{}, onPath: map[*pipeline.Asset]bool{}, typed: map[*pipeline.Asset][]sqlparser.Column{}}
+	if self != nil {
+		w.onPath[self] = true
+	}
+	cols := w.typedColumns(ctx, query, dialect, u.Namespace, want)
+	out := make(map[string]string, len(want))
+	for _, n := range want {
+		out[n] = typeOf(cols, n, exactNamesFor(dialect))
+	}
+	return out
+}
+
+// typeOf is the type of the column named n, matched as the dialect matches names ("" when not found).
+func typeOf(cols []sqlparser.Column, n string, exact bool) string {
+	for _, c := range cols {
+		if sameName(c.Name, n, exact) {
+			return c.Type
+		}
+	}
+	return ""
+}
+
+// typedColumns types the query from its own SQL; when a wanted column (any, for want == nil) is still unknown, it
+// adds its sources' types and types it again.
+func (w *walk) typedColumns(ctx context.Context, query, dialect, namespace string, want []string) []sqlparser.Column {
+	own, err := sqlparser.ExpandColumns(query, dialect, nil)
+	if err == nil && typed(own, want, exactNamesFor(dialect)) {
+		return own
+	}
+	tables, _ := sqlparser.QueryTables(query, dialect)
+	var sources []sqlparser.TableColumns
+	for _, table := range tables {
+		if table == "" {
+			continue
+		}
+		name, a := w.source(table, dialect, namespace)
+		var cols []sqlparser.Column
+		if a != nil && !w.onPath[a] && isSQL(a) {
+			cols = w.assetTypes(ctx, a)
+		} else if w.u.ReadSchema != nil {
+			cols, _ = w.u.ReadSchema(ctx, name)
+		}
+		if len(cols) == 0 {
+			continue
+		}
+		t := sqlparser.TableColumns{Name: table}
+		for _, c := range cols {
+			t.Columns = append(t.Columns, c.Name)
+			t.Types = append(t.Types, c.Type)
+		}
+		sources = append(sources, t)
+	}
+	withSources, err := sqlparser.ExpandColumns(query, dialect, sources)
+	if err != nil {
+		return own
+	}
+	return withSources
+}
+
+// assetTypes is typedColumns on an upstream asset's own query, once per asset. Columns a ddl or Data Vault asset
+// declares, and the ones SCD2 adds, have no type here: declared types are never read.
+func (w *walk) assetTypes(ctx context.Context, a *pipeline.Asset) []sqlparser.Column {
+	if cols, ok := w.typed[a]; ok {
+		return cols
+	}
+	w.onPath[a] = true
+	defer delete(w.onPath, a)
+	var cols []sqlparser.Column
+	dialect, _ := sqlparser.AssetTypeToDialect(a.Type)
+	if s := a.Materialization.Strategy; s == pipeline.MaterializationStrategyDDL || s.IsDataVault() {
+		names, _ := w.assetColumns(ctx, a)
+		for _, n := range names {
+			cols = append(cols, sqlparser.Column{Name: n})
+		}
+	} else if w.u.Render != nil {
+		if query, err := w.u.Render(ctx, a); err == nil {
+			cols = w.typedColumns(ctx, query, dialect, "", nil)
+			if a.Materialization.IsSCD2() {
+				for _, n := range storedNames(scd2Columns(a), dialect) {
+					cols = append(cols, sqlparser.Column{Name: n})
+				}
+			}
+		}
+	}
+	w.typed[a] = cols
+	return cols
+}
+
+// typed reports whether every column in want (every column, for want == nil) has a type.
+func typed(cols []sqlparser.Column, want []string, exact bool) bool {
+	if want == nil {
+		for _, c := range cols {
+			if c.Type == "" {
+				return false
+			}
+		}
+		return len(cols) > 0
+	}
+	for _, n := range want {
+		if typeOf(cols, n, exact) == "" {
+			return false
+		}
+	}
+	return true
+}

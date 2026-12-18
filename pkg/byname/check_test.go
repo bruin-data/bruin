@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"sort"
+	"sync"
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -154,7 +157,7 @@ func TestCheckKeepsNewColumns(t *testing.T) {
 			c := NewCache(func(_ context.Context, _, table string) ([]string, error) {
 				return map[string][]string{"ds.target": {"id", "city"}}[table], nil
 			})
-			c.setNewColumns("duck", "ds.target", []string{"stale"}) // from an earlier check: replaced
+			c.setNewColumns("duck", "ds.target", []sqlparser.Column{{Name: "stale"}}) // from an earlier check: replaced
 			up := Upstreams{Pipeline: &pipeline.Pipeline{Assets: []*pipeline.Asset{tt.asset}}}
 			var out bytes.Buffer
 			names, err := Check(WithCache(context.Background(), c), &out, up, "duck", tt.asset, func(context.Context) (string, error) { return tt.query, nil })
@@ -168,7 +171,94 @@ func TestCheckKeepsNewColumns(t *testing.T) {
 			if !tt.asset.SchemaEvolution.IsEnabled() {
 				want = []string{"stale"} // the setting-off path doesn't touch it
 			}
-			assert.Equal(t, want, c.NewColumns("duck", "ds.target"))
+			var got []string
+			for _, col := range c.NewColumns("duck", "ds.target") {
+				got = append(got, col.Name)
+			}
+			assert.Equal(t, want, got)
+		})
+	}
+}
+
+func TestCheckTypesNewColumns(t *testing.T) {
+	t.Parallel()
+	on := true
+	bq := func(name, query string) *pipeline.Asset {
+		return &pipeline.Asset{
+			Name:            name,
+			Type:            pipeline.AssetTypeBigqueryQuery,
+			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyMerge},
+			ExecutableFile:  pipeline.ExecutableFile{Content: query},
+		}
+	}
+	seed := &pipeline.Asset{Name: "raw.customers", Type: pipeline.AssetTypeBigquerySeed}
+	upstream := bq("ds.l1", "SELECT customer_id AS id, DATE(created_at) AS signup_date, country_code AS country FROM raw.customers")
+	database := map[string][]sqlparser.Column{
+		"ds.target": {{Name: "id", Type: "INT64"}},
+		"raw.customers": {
+			{Name: "customer_id", Type: "INT64"},
+			{Name: "first_name", Type: "STRING"},
+			{Name: "last_name", Type: "STRING"},
+			{Name: "country_code", Type: "STRING"},
+			{Name: "created_at", Type: "TIMESTAMP"},
+		},
+	}
+	tests := []struct {
+		name      string
+		query     string
+		want      []sqlparser.Column
+		wantReads []string
+	}{
+		{
+			name:      "the query's own SQL types the new column: its source is not read",
+			query:     "SELECT customer_id AS id, DATE(created_at) AS signup_date FROM raw.customers",
+			want:      []sqlparser.Column{{Name: "signup_date", Type: "DATE"}},
+			wantReads: []string{"ds.target"},
+		},
+		{
+			name:      "a passed-through column needs its source: a seed has no SQL, so the database",
+			query:     "SELECT customer_id AS id, CONCAT(first_name, ' ', last_name) AS name, DATE(created_at) AS signup_date FROM raw.customers",
+			want:      []sqlparser.Column{{Name: "name", Type: "STRING"}, {Name: "signup_date", Type: "DATE"}},
+			wantReads: []string{"ds.target", "raw.customers"},
+		},
+		{
+			name:      "a star over an upstream SQL asset: types from its SQL, and its source from the database",
+			query:     "SELECT * FROM ds.l1",
+			want:      []sqlparser.Column{{Name: "signup_date", Type: "DATE"}, {Name: "country", Type: "STRING"}},
+			wantReads: []string{"ds.target", "raw.customers"},
+		},
+		{
+			name:      "a source the database can't type stays unknown",
+			query:     "SELECT id, extra FROM raw.unknown",
+			want:      []sqlparser.Column{{Name: "extra"}},
+			wantReads: []string{"ds.target", "raw.unknown"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			var reads []string
+			c := NewTypedCache(func(_ context.Context, _, table string) ([]sqlparser.Column, error) {
+				mu.Lock()
+				reads = append(reads, table)
+				mu.Unlock()
+				if table == "raw.unknown" {
+					return []sqlparser.Column{{Name: "id"}, {Name: "extra"}}, nil
+				}
+				return database[table], nil
+			})
+			target := bq("ds.target", tt.query)
+			p := &pipeline.Pipeline{Assets: []*pipeline.Asset{seed, upstream, target}}
+			up := Upstreams{Pipeline: p, Render: func(_ context.Context, a *pipeline.Asset) (string, error) { return a.ExecutableFile.Content, nil }}
+			_, err := Check(WithCache(context.Background(), c), nil, up, "bq", target, func(context.Context) (string, error) { return tt.query, nil })
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, c.NewColumns("bq", "ds.target"))
+			mu.Lock()
+			defer mu.Unlock()
+			sort.Strings(reads)
+			assert.Equal(t, tt.wantReads, reads)
 		})
 	}
 }
