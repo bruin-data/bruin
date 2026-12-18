@@ -1,6 +1,7 @@
 package sqlparser
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/sqlengine"
@@ -83,7 +84,7 @@ func ExpandColumns(query, dialectName string, tables []TableColumns) (cols []Col
 		nested = nil
 		if body, err := parsed.SQL(d.Name, nil); err == nil {
 			if wrapped, err := d.ParseOne("SELECT * FROM ("+body+") AS __bruin_q", nil); err == nil {
-				if wcols, q, err := expandWith(wrapped, d, padded, "UNKNOWN"); err == nil && sameNames(wcols, cols) {
+				if wcols, q, err := expandWith(wrapped, d, padded, "UNKNOWN"); err == nil && slices.Equal(wcols, cols) {
 					nested = q
 				}
 			}
@@ -94,18 +95,6 @@ func ExpandColumns(query, dialectName string, tables []TableColumns) (cols []Col
 	}
 	readTypes(cols, nested, d)
 	return cols, nil
-}
-
-func sameNames(a, b []Column) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i].Name != b[i].Name {
-			return false
-		}
-	}
-	return true
 }
 
 // expandWith qualifies the query with the tables' columns, giving unknown types the placeholder, and returns
@@ -186,7 +175,7 @@ func hasStar(cols []Column) bool {
 }
 
 // readTypes fills each column's type from main's annotator (sqlengine.RuleAnnotateTypes) on the qualified
-// query, in the dialect's own type names. A failure or panic leaves every type unknown.
+// query, read with lineage's extractColumns, in the dialect's own type names. A failure leaves them unknown.
 func readTypes(cols []Column, q *qualified, d *sqlengine.Dialect) {
 	defer func() {
 		if recover() != nil {
@@ -196,20 +185,12 @@ func readTypes(cols []Column, q *qualified, d *sqlengine.Dialect) {
 		}
 	}()
 	ctx := &sqlengine.OptimizeContext{Dialect: d, Schema: sqlengine.NewMappingSchema(q.schema, nil, d, true, nil)}
-	sel := sqlengine.RuleAnnotateTypes(q.tree.Copy(), ctx).Unnest().Find(sqlengine.KSelect)
-	if sel == nil {
+	selected, err := extractColumns(sqlengine.RuleAnnotateTypes(q.tree.Copy(), ctx).Unnest())
+	if err != nil {
 		return
 	}
-	i := 0
-	for _, e := range sel.Expressions() {
-		if e.IsA(sqlengine.KCTE) {
-			continue
-		}
-		if i >= len(cols) {
-			break
-		}
-		cols[i].Type = typeSQL(e.Type(), d)
-		i++
+	for i := 0; i < len(cols) && i < len(selected); i++ {
+		cols[i].Type = typeSQL(selected[i].dataType, d)
 	}
 }
 
