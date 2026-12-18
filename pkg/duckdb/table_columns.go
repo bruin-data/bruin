@@ -7,15 +7,29 @@ import (
 	"fmt"
 
 	"github.com/bruin-data/bruin/pkg/byname"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
 // TableColumnNames reads a table's column names in table order for the by-name insert. Only a failed read asks
 // RelationExists; DESCRIBE reads the name as the INSERT does, database part included.
 func (c *Client) TableColumnNames(ctx context.Context, tableName string) ([]string, error) {
-	return byname.ReadColumns(ctx, tableName, c.readColumnNames, c.RelationExists)
+	cols, err := c.TableColumns(ctx, tableName)
+	if err != nil || cols == nil {
+		return nil, err
+	}
+	names := make([]string, len(cols))
+	for i, col := range cols {
+		names[i] = col.Name
+	}
+	return names, nil
 }
 
-func (c *Client) readColumnNames(ctx context.Context, tableName string) ([]string, error) {
+// TableColumns is TableColumnNames with each column's type, from the same DESCRIBE.
+func (c *Client) TableColumns(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
+	return byname.ReadColumns(ctx, tableName, c.readColumns, c.RelationExists)
+}
+
+func (c *Client) readColumns(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
 	rows, err := c.connection.QueryContext(ctx, "DESCRIBE "+tableName)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
@@ -26,9 +40,9 @@ func (c *Client) readColumnNames(ctx context.Context, tableName string) ([]strin
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
 	}
-	names := []string{}
+	names := []sqlparser.Column{}
 	for rows.Next() {
-		// the first DESCRIBE column is column_name
+		// the first DESCRIBE columns are column_name and column_type
 		dest := make([]any, len(cols))
 		values := make([]any, len(cols))
 		for i := range dest {
@@ -41,7 +55,11 @@ func (c *Client) readColumnNames(ctx context.Context, tableName string) ([]strin
 		if !ok {
 			return nil, fmt.Errorf("failed to read the columns of table '%s': unexpected column name %v", tableName, values[0])
 		}
-		names = append(names, name)
+		typ := ""
+		if len(values) > 1 {
+			typ, _ = values[1].(string)
+		}
+		names = append(names, sqlparser.Column{Name: name, Type: typ})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)

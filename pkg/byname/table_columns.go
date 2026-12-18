@@ -5,14 +5,15 @@ import (
 	"fmt"
 )
 
-// ReadColumns reads a table's column names with read alone when the table is there. Only when that read fails or
-// finds none does exists decide: a missing table is a first run (no names), an existing one returns the read's error.
-func ReadColumns(
+// ReadColumns reads a table's columns (names, or names with types) with read alone when the table is there. Only when
+// that read fails or finds none does exists decide: a missing table is a first run (none), an existing one returns
+// the read's error.
+func ReadColumns[T any](
 	ctx context.Context,
 	tableName string,
-	read func(context.Context, string) ([]string, error),
+	read func(context.Context, string) ([]T, error),
 	exists func(context.Context, string) (bool, error),
-) ([]string, error) {
+) ([]T, error) {
 	names, readErr := read(ctx, tableName)
 	if readErr == nil && len(names) > 0 {
 		return names, nil
@@ -22,7 +23,7 @@ func ReadColumns(
 		return nil, err
 	}
 	if !found {
-		return []string{}, nil
+		return []T{}, nil
 	}
 	if readErr != nil {
 		return nil, readErr

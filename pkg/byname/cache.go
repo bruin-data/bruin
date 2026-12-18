@@ -7,11 +7,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"golang.org/x/sync/singleflight"
 )
 
 // Fetcher reads a table's columns in table order; empty means the table does not exist.
 type Fetcher func(ctx context.Context, connection, table string) ([]string, error)
+
+// TypedFetcher reads a table's columns in table order with their types ("" when the client gives none).
+type TypedFetcher func(ctx context.Context, connection, table string) ([]sqlparser.Column, error)
 
 // requestTimeout bounds one read, including the database client's own retries.
 const requestTimeout = 30 * time.Second
@@ -19,10 +23,10 @@ const requestTimeout = 30 * time.Second
 // Cache holds the table columns read during one run: each table is read once, and concurrent
 // callers wait for that read (as pkg/inference's result cache). Failed reads are not kept.
 type Cache struct {
-	fetch    Fetcher
+	fetch    TypedFetcher
 	timeout  time.Duration
 	mu       sync.Mutex
-	entries  map[cacheKey][]string
+	entries  map[cacheKey][]sqlparser.Column
 	inflight singleflight.Group
 	// versions counts the Forgets per table name: a read started before one is neither joined nor stored.
 	versions map[string]int
@@ -35,7 +39,22 @@ type Cache struct {
 type cacheKey struct{ connection, table string }
 
 func NewCache(fetch Fetcher) *Cache {
-	return &Cache{fetch: fetch, timeout: requestTimeout, entries: map[cacheKey][]string{}, versions: map[string]int{}}
+	return NewTypedCache(func(ctx context.Context, connection, table string) ([]sqlparser.Column, error) {
+		names, err := fetch(ctx, connection, table)
+		if err != nil {
+			return nil, err
+		}
+		cols := make([]sqlparser.Column, len(names))
+		for i, n := range names {
+			cols[i] = sqlparser.Column{Name: n}
+		}
+		return cols, nil
+	})
+}
+
+// NewTypedCache is NewCache for a client that also reads the columns' types, from the same request.
+func NewTypedCache(fetch TypedFetcher) *Cache {
+	return &Cache{fetch: fetch, timeout: requestTimeout, entries: map[cacheKey][]sqlparser.Column{}, versions: map[string]int{}}
 }
 
 // Prefetch starts reading all the tables at once and returns without waiting.
@@ -47,8 +66,21 @@ func (c *Cache) Prefetch(ctx context.Context, connection string, tables []string
 	}
 }
 
-// Columns returns the table's columns, waiting for a read in flight or reading it now.
+// Columns returns the table's column names, waiting for a read in flight or reading it now.
 func (c *Cache) Columns(ctx context.Context, connection, table string) ([]string, error) {
+	cols, err := c.Schema(ctx, connection, table)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, len(cols))
+	for i, col := range cols {
+		names[i] = col.Name
+	}
+	return names, nil
+}
+
+// Schema is Columns with each column's type ("" when the client gives none).
+func (c *Cache) Schema(ctx context.Context, connection, table string) ([]sqlparser.Column, error) {
 	k := cacheKey{connection, table}
 	c.mu.Lock()
 	cols, ok := c.entries[k]
@@ -58,7 +90,7 @@ func (c *Cache) Columns(ctx context.Context, connection, table string) ([]string
 	}
 	select {
 	case r := <-c.read(ctx, connection, table):
-		cols, _ := r.Val.([]string)
+		cols, _ := r.Val.([]sqlparser.Column)
 		return cols, r.Err
 	case <-ctx.Done():
 		return nil, ctx.Err()

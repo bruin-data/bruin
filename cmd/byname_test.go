@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -31,11 +32,27 @@ func TestTableColumnsFetcher(t *testing.T) {
 
 	got, err := fetch(ctx, "duck", "db.analytics.cities")
 	require.NoError(t, err)
-	assert.Equal(t, []string{"id", "city"}, got)
+	assert.Equal(t, []sqlparser.Column{{Name: "id"}, {Name: "city"}}, got, "names only: no types")
 	_, err = fetch(ctx, "duck", "analytics.broken")
 	require.Error(t, err)
 	_, err = fetch(ctx, "other", "analytics.cities")
 	require.Error(t, err, "a connection without TableColumnNames can't be read: an error, not a first run")
 
 	assert.Equal(t, []string{"db.analytics.cities", "analytics.broken"}, namer.asked, "the name is passed as written, database part included")
+}
+
+type fakeReader struct{ fakeNamer }
+
+func (f *fakeReader) TableColumns(_ context.Context, table string) ([]sqlparser.Column, error) {
+	f.asked = append(f.asked, "typed:"+table)
+	return []sqlparser.Column{{Name: "id", Type: "INT64"}, {Name: "city", Type: "STRING"}}, nil
+}
+
+func TestTableColumnsFetcherReadsTypesWhenTheClientCan(t *testing.T) {
+	t.Parallel()
+	reader := &fakeReader{}
+	got, err := tableColumnsFetcher(fakeConnections{"bq": reader})(context.Background(), "bq", "ds.cities")
+	require.NoError(t, err)
+	assert.Equal(t, []sqlparser.Column{{Name: "id", Type: "INT64"}, {Name: "city", Type: "STRING"}}, got)
+	assert.Equal(t, []string{"typed:ds.cities"}, reader.asked, "one read, with types")
 }
