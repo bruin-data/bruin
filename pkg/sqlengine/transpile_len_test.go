@@ -5,7 +5,7 @@ import "testing"
 func TestMySQLByteLength(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ dialect, want string }{
-		{"duckdb", "SELECT STRLEN('café'), LENGTH('café'), STRLEN(s)"},
+		{"duckdb", "SELECT STRLEN('café'), LENGTH('café'), CASE TYPEOF(s) WHEN 'BLOB' THEN OCTET_LENGTH(CAST(s AS BLOB)) ELSE STRLEN(CAST(s AS TEXT)) END"},
 		{"postgres", "SELECT OCTET_LENGTH('café'), LENGTH('café'), OCTET_LENGTH(s)"},
 		{"mysql", "SELECT LENGTH('café'), CHAR_LENGTH('café'), LENGTH(s)"},
 	} {
@@ -18,7 +18,7 @@ func TestMySQLByteLength(t *testing.T) {
 func TestClickHouseLengthToDuckDB(t *testing.T) {
 	t.Parallel()
 	sql := "SELECT length('café'), lengthUTF8('café'), length(s), length([1, 2])"
-	want := "SELECT STRLEN('café'), LENGTH('café'), STRLEN(s), LENGTH([1, 2])"
+	want := "SELECT STRLEN('café'), LENGTH('café'), CASE TYPEOF(s) WHEN 'BLOB' THEN OCTET_LENGTH(CAST(s AS BLOB)) ELSE STRLEN(CAST(s AS TEXT)) END, LENGTH([1, 2])"
 	if got := transpileOne(t, "clickhouse", "duckdb", sql); got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
