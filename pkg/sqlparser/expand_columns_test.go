@@ -247,6 +247,37 @@ func TestExpandColumnsTypes(t *testing.T) {
 			want:    col("id", "BIGINT", "x", "", "d", "DATE", "c", "INT", "lit", "TEXT"),
 		},
 		{
+			name:    "bigquery: union branches that agree keep the type",
+			query:   "SELECT id AS v FROM raw.t UNION ALL SELECT CAST(2 AS INT64) AS v",
+			dialect: "bigquery",
+			tables:  bq,
+			want:    col("v", "INT64"),
+		},
+		{
+			name:    "bigquery: union branches that disagree leave the type unknown",
+			query:   "SELECT CAST(1 AS INT64) AS v UNION ALL SELECT CAST(1.5 AS FLOAT64) AS v",
+			dialect: "bigquery",
+			tables:  bq,
+			want:    col("v", ""),
+		},
+		{
+			name:    "bigquery: a field named like unknown is not an unknown type",
+			query:   "SELECT STRUCT(id AS unknown_count) AS s FROM raw.t",
+			dialect: "bigquery",
+			tables:  bq,
+			want:    col("s", "STRUCT<unknown_count INT64>"),
+		},
+		{
+			name:    "bigquery: the VARCHAR retry keeps known struct types, so both stars expand",
+			query:   "SELECT q.s.*, q.u.* FROM (SELECT s, STRUCT(id, x) AS u FROM raw.t) AS q",
+			dialect: "bigquery",
+			tables: []TableColumns{{
+				Name: "raw.t", Columns: []string{"s", "id", "x"},
+				Types: []string{"STRUCT<a INT64, b STRING>", "INT64", ""},
+			}},
+			want: col("a", "", "b", "", "id", "", "x", ""),
+		},
+		{
 			name:    "no types given: names only",
 			query:   "SELECT * FROM raw.t",
 			dialect: "duckdb",
