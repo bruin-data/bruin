@@ -70,9 +70,14 @@ func TestCheck(t *testing.T) {
 		{name: "flag on, same names: no warning", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT ID, City FROM raw.src", wantNames: []string{"ID", "City"}},
 		{name: "flag on, same names in another order", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT city, id FROM raw.src", wantNames: []string{"city", "id"}},
 		{name: "flag on, fewer columns: the rest get NULL", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT city FROM raw.src", wantNames: []string{"city"}},
-		{name: "flag on, renamed column fails", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT id, c FROM raw.src", wantErr: `cannot insert by column name: the table has no column named "c". Add the column to the table, or rename it in the query.`},
-		{name: "flag on, more columns than the table fails", asset: asset(&on, pipeline.MaterializationStrategyDeleteInsert), query: "SELECT id, city, country FROM raw.src", wantErr: `the table has no column named "country"`},
-		{name: "flag on, star with an extra column fails", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT *, 1 AS one FROM raw.ext", wantErr: `the table has no column named "one"`},
+		{name: "flag on, renamed column: added as a new column, the old one gets NULL", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT id, c FROM raw.src", wantNames: []string{"id", "c"}},
+		{name: "flag on, more columns than the table: the new one is added", asset: asset(&on, pipeline.MaterializationStrategyDeleteInsert), query: "SELECT id, city, country FROM raw.src", wantNames: []string{"id", "city", "country"}},
+		{name: "flag on, star with an extra column: the new one is added", asset: asset(&on, pipeline.MaterializationStrategyAppend), query: "SELECT *, 1 AS one FROM raw.ext", wantNames: []string{"id", "city", "one"}},
+		{name: "flag on, a platform that can't add columns yet fails", asset: func() *pipeline.Asset {
+			a := asset(&on, pipeline.MaterializationStrategyAppend)
+			a.Type = pipeline.AssetTypePostgresQuery
+			return a
+		}(), query: "SELECT id, c FROM raw.src", wantErr: `cannot insert by column name: the table has no column named "c". Add the column to the table, or rename it in the query.`},
 		{name: "flag off, same names: no warning", asset: asset(&off, pipeline.MaterializationStrategyAppend), query: "SELECT id, city FROM raw.src"},
 		{name: "flag off, fewer columns with the same names: no warning", asset: asset(&off, pipeline.MaterializationStrategyAppend), query: "SELECT id FROM raw.src"},
 		{name: "flag off, another order: warning", asset: asset(&off, pipeline.MaterializationStrategyAppend), query: "SELECT city, id FROM raw.src", wantWarning: "warning: the query's columns are in a different order than the table's, so today values go to the wrong columns:\n  - \"city\" is written into \"id\"\n  - \"id\" is written into \"city\"\nReorder the SELECT to match the table (id, city) to fix this now, and check the rows already in the table.\nMore info: https://getbruin.com/changelog/insert-by-column-name/\n"},
@@ -144,7 +149,7 @@ func TestCheckKeepsNewColumns(t *testing.T) {
 		wantNames []string
 		wantNew   []string
 	}{
-		{name: "append: kept, still fails until ALTER", asset: asset(on, pipeline.MaterializationStrategyAppend), query: "SELECT id, city, country FROM raw.src", wantErr: `the table has no column named "country"`, wantNew: []string{"country"}},
+		{name: "append: kept, inserted by name after the ALTER", asset: asset(on, pipeline.MaterializationStrategyAppend), query: "SELECT id, city, country FROM raw.src", wantNames: []string{"id", "city", "country"}, wantNew: []string{"country"}},
 		{name: "merge: kept, the merge matches by name", asset: asset(on, pipeline.MaterializationStrategyMerge), query: "SELECT id, Country, zip FROM raw.src", wantNew: []string{"Country", "zip"}},
 		{name: "scd2: kept", asset: asset(on, pipeline.MaterializationStrategySCD2ByColumn), query: "SELECT id, country FROM raw.src", wantNew: []string{"country"}},
 		{name: "merge without new columns: nothing kept, no names", asset: asset(on, pipeline.MaterializationStrategyMerge), query: "SELECT city, id FROM raw.src"},

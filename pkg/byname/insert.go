@@ -70,11 +70,9 @@ func byName(a *pipeline.Asset, source string) (list, selected string, wrapped, o
 		return "", "", false, false, err
 	}
 	quoted := make([]string, len(cols))
-	quote := true
 	for i, c := range cols {
-		// one identifier each, never split on dots: "event.name" stays one column
-		if quoted[i], err = sqlengine.ToIdentifier(c, &quote).SQL(dialect, nil); err != nil {
-			return "", "", false, false, fmt.Errorf("quoting the column %q: %w", c, err)
+		if quoted[i], err = quoteColumn(c, dialect); err != nil {
+			return "", "", false, false, err
 		}
 	}
 	joined := strings.Join(quoted, ", ")

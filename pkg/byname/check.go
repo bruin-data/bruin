@@ -88,11 +88,11 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 		if !switching {
 			return nil, nil // merge and SCD2 match columns by name themselves
 		}
-		if len(added) > 0 {
-			// by name, the order doesn't matter and missing columns get NULL; new columns need ALTER, not supported yet
+		if len(added) > 0 && !addsColumns[a.Type] {
+			// by name, the order doesn't matter and missing columns get NULL; new columns need ALTER, not here yet
 			return nil, fail(&ProblemError{What: "the table has no column named " + quoteList(added), Todo: "Add the column to the table, or rename it in the query."})
 		}
-		return names, nil
+		return names, nil // new columns are added (AddColumns) before the insert
 	}
 	// a different number of columns already fails the positional insert with the database's own error
 	if m != nil && w != nil && len(names) == len(dest) {
