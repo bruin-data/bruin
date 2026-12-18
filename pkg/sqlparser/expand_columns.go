@@ -77,8 +77,35 @@ func ExpandColumns(query, dialectName string, tables []TableColumns) (cols []Col
 		}
 		return cols, nil
 	}
-	annotateTypes(cols, nested, d)
+	if parsed.Unnest().IsA(sqlengine.KSetOperation) {
+		// the annotator coerces a set operation's column types (INT64 + FLOAT64 → FLOAT64) only for a query
+		// that reads it, so the types are read through SELECT * FROM (<query>)
+		nested = nil
+		if body, err := parsed.SQL(d.Name, nil); err == nil {
+			if wrapped, err := d.ParseOne("SELECT * FROM ("+body+") AS __bruin_q", nil); err == nil {
+				if wcols, q, err := expandWith(wrapped, d, padded, "UNKNOWN"); err == nil && sameNames(wcols, cols) {
+					nested = q
+				}
+			}
+		}
+		if nested == nil {
+			return cols, nil
+		}
+	}
+	readTypes(cols, nested, d)
 	return cols, nil
+}
+
+func sameNames(a, b []Column) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Name != b[i].Name {
+			return false
+		}
+	}
+	return true
 }
 
 // expandWith qualifies the query with the tables' columns, giving unknown types the placeholder, and returns
@@ -158,10 +185,9 @@ func hasStar(cols []Column) bool {
 	return false
 }
 
-// annotateTypes fills each column's type from the qualified query, in the dialect's own type names. A failure
-// or panic leaves every type unknown; so does a type with an UNKNOWN part (STRUCT<a UNKNOWN>), and a set
-// operation whose branches disagree on a column's type.
-func annotateTypes(cols []Column, q *qualified, d *sqlengine.Dialect) {
+// readTypes fills each column's type from main's annotator (sqlengine.RuleAnnotateTypes) on the qualified
+// query, in the dialect's own type names. A failure or panic leaves every type unknown.
+func readTypes(cols []Column, q *qualified, d *sqlengine.Dialect) {
 	defer func() {
 		if recover() != nil {
 			for i := range cols {
@@ -170,44 +196,21 @@ func annotateTypes(cols []Column, q *qualified, d *sqlengine.Dialect) {
 		}
 	}()
 	ctx := &sqlengine.OptimizeContext{Dialect: d, Schema: sqlengine.NewMappingSchema(q.schema, nil, d, true, nil)}
-	branches := branchSelects(sqlengine.RuleAnnotateTypes(q.tree.Copy(), ctx))
-	if len(branches) == 0 {
+	sel := sqlengine.RuleAnnotateTypes(q.tree.Copy(), ctx).Unnest().Find(sqlengine.KSelect)
+	if sel == nil {
 		return
 	}
-	types := make([][]string, len(branches))
-	for b, sel := range branches {
-		for _, e := range sel.Expressions() {
-			if !e.IsA(sqlengine.KCTE) {
-				types[b] = append(types[b], typeSQL(e.Type(), d))
-			}
+	i := 0
+	for _, e := range sel.Expressions() {
+		if e.IsA(sqlengine.KCTE) {
+			continue
 		}
-	}
-	for i := range cols {
-		t := ""
-		for b := range types {
-			if i >= len(types[b]) || (b > 0 && types[b][i] != t) {
-				t = ""
-				break
-			}
-			t = types[b][i]
+		if i >= len(cols) {
+			break
 		}
-		cols[i].Type = t
+		cols[i].Type = typeSQL(e.Type(), d)
+		i++
 	}
-}
-
-// branchSelects returns the SELECT of each branch of a set operation, left to right, or the query's SELECT.
-func branchSelects(e *sqlengine.Expr) []*sqlengine.Expr {
-	if e == nil {
-		return nil
-	}
-	e = e.Unnest()
-	if e.IsA(sqlengine.KSetOperation) {
-		return append(branchSelects(e.This()), branchSelects(e.Expression())...)
-	}
-	if sel := e.Find(sqlengine.KSelect); sel != nil {
-		return []*sqlengine.Expr{sel}
-	}
-	return nil
 }
 
 // typeSQL renders an annotated type in the dialect, or "" when it is missing or has an UNKNOWN part.

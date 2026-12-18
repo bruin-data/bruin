@@ -254,8 +254,15 @@ func TestExpandColumnsTypes(t *testing.T) {
 			want:    col("v", "INT64"),
 		},
 		{
-			name:    "bigquery: union branches that disagree leave the type unknown",
-			query:   "SELECT CAST(1 AS INT64) AS v UNION ALL SELECT CAST(1.5 AS FLOAT64) AS v",
+			name:    "bigquery: union types are coerced by the annotator, as a query reading it sees them",
+			query:   "SELECT CAST(1 AS INT64) AS v, 'a' AS s UNION ALL SELECT CAST(1.5 AS FLOAT64) AS v, NULL AS s",
+			dialect: "bigquery",
+			tables:  bq,
+			want:    col("v", "FLOAT64", "s", "STRING"),
+		},
+		{
+			name:    "bigquery: union with an unknown branch column stays unknown",
+			query:   "SELECT x AS v FROM raw.t UNION ALL SELECT CAST(1 AS INT64) AS v",
 			dialect: "bigquery",
 			tables:  bq,
 			want:    col("v", ""),
