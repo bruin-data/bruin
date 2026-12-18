@@ -163,8 +163,8 @@ func customizeSQLite(d *Dialect) {
 	G.methods[KGenerateSeries] = sqliteGenerateseriesSQL
 	G.methods[KDateDiff] = sqliteDatediffSQL
 	G.methods[KGroupConcat] = sqliteGroupconcatSQL
-	G.methods[KLeast] = sqliteLeastSQL
-	G.methods[KGreatest] = sqliteGreatestSQL
+	G.methods[KLeast] = sqliteExtremumSQL
+	G.methods[KGreatest] = sqliteExtremumSQL
 	G.methods[KIsAscii] = sqliteIsasciiSQL
 	G.methods[KCurrentSchema] = sqliteCurrentschemaSQL
 }
@@ -745,22 +745,37 @@ func sqliteGroupconcatSQL(g *Generator, expression *Expr) string {
 	return groupconcatSQL(g, expression, "GROUP_CONCAT", "", false, false)
 }
 
-// sqliteLeastSQL renders LEAST as the multi-argument MIN(...), or as its only argument.
-func sqliteLeastSQL(g *Generator, expression *Expr) string {
-	if len(expression.Expressions()) > 0 {
-		return renameFunc("MIN")(g, expression)
+func sqliteExtremumSQL(g *Generator, e *Expr) string {
+	if len(e.Expressions()) == 0 {
+		return g.sqlKey(e, "this")
 	}
-
-	return g.sqlKey(expression, "this")
-}
-
-// sqliteGreatestSQL renders GREATEST as the multi-argument MAX(...), or as its only argument.
-func sqliteGreatestSQL(g *Generator, expression *Expr) string {
-	if len(expression.Expressions()) > 0 {
-		return renameFunc("MAX")(g, expression)
+	name := "MIN"
+	if e.IsA(KGreatest) {
+		name = "MAX"
 	}
-
-	return g.sqlKey(expression, "this")
+	if !e.ArgB("ignore_nulls") {
+		return renameFunc(name)(g, e)
+	}
+	// Keep aggregates, windows and volatile calls in their original query. Replace
+	// NULL with an existing operand, which cannot change the minimum or maximum.
+	args := append([]*Expr{e.This()}, e.Expressions()...)
+	values := make([]string, len(args))
+	fallback := ""
+	for i, arg := range args {
+		values[i] = g.sql(arg)
+		if arg.IsA(KLiteral) {
+			fallback = values[i]
+		}
+	}
+	if fallback == "" {
+		fallback = strings.Join(values, ", ")
+	}
+	for i, arg := range args {
+		if !arg.IsA(KLiteral) {
+			values[i] = "COALESCE(" + values[i] + ", " + fallback + ")"
+		}
+	}
+	return name + "(" + strings.Join(values, ", ") + ")"
 }
 
 func sqliteTransactionSQL(g *Generator, expression *Expr) string {
