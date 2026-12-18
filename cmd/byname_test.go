@@ -56,3 +56,19 @@ func TestTableColumnsFetcherReadsTypesWhenTheClientCan(t *testing.T) {
 	assert.Equal(t, []sqlparser.Column{{Name: "id", Type: "INT64"}, {Name: "city", Type: "STRING"}}, got)
 	assert.Equal(t, []string{"typed:ds.cities"}, reader.asked, "one read, with types")
 }
+
+type fakeDescriber struct{}
+
+func (fakeDescriber) QueryColumns(_ context.Context, q string) ([]sqlparser.Column, error) {
+	return []sqlparser.Column{{Name: "n", Type: "INT64"}}, nil
+}
+
+func TestQueryColumnsDescriber(t *testing.T) {
+	t.Parallel()
+	describe := queryColumnsDescriber(fakeConnections{"bq": fakeDescriber{}, "pg": struct{}{}})
+	got, err := describe(context.Background(), "bq", "SELECT 1 AS n")
+	require.NoError(t, err)
+	assert.Equal(t, []sqlparser.Column{{Name: "n", Type: "INT64"}}, got)
+	_, err = describe(context.Background(), "pg", "SELECT 1 AS n")
+	require.ErrorContains(t, err, "can't ask connection 'pg' for a query's column types yet")
+}

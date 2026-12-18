@@ -32,9 +32,14 @@ type Cache struct {
 	versions map[string]int
 	// Validating is set by bruin validate: a table another pipeline asset builds may not exist yet.
 	Validating bool
+	// Describe returns a query's output columns with their types from the database, without running it; for the
+	// new columns the SQL can't type (schema evolution on). Nil, or an error, when the platform can't.
+	Describe func(ctx context.Context, connection, query string) ([]sqlparser.Column, error)
 	// added holds, per destination, the query's columns the table doesn't have yet, with their types ("" when
 	// the SQL and the sources can't tell) (schema evolution on).
 	added map[cacheKey][]sqlparser.Column
+	// untyped is, per destination, why some of its new columns have no type (nil when all have one).
+	untyped map[cacheKey]error
 }
 
 type cacheKey struct{ connection, table string }
@@ -130,24 +135,31 @@ func (c *Cache) read(ctx context.Context, connection, table string) <-chan singl
 	})
 }
 
-func (c *Cache) setNewColumns(connection, table string, cols []sqlparser.Column) {
+func (c *Cache) setNewColumns(connection, table string, cols []sqlparser.Column, untyped *ProblemError) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.added == nil {
-		c.added = map[cacheKey][]sqlparser.Column{}
+		c.added, c.untyped = map[cacheKey][]sqlparser.Column{}, map[cacheKey]error{}
+	}
+	k := cacheKey{connection, table}
+	delete(c.untyped, k)
+	if untyped != nil {
+		c.untyped[k] = untyped
 	}
 	if len(cols) == 0 {
-		delete(c.added, cacheKey{connection, table})
+		delete(c.added, k)
 		return
 	}
-	c.added[cacheKey{connection, table}] = cols
+	c.added[k] = cols
 }
 
-// NewColumns returns the query's columns the asset's table doesn't have, as the last check found them.
-func (c *Cache) NewColumns(connection, table string) []sqlparser.Column {
+// NewColumns returns the query's columns the asset's table doesn't have, with their types, as the last check found
+// them, and why some have no type (nil when all have one).
+func (c *Cache) NewColumns(connection, table string) ([]sqlparser.Column, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.added[cacheKey{connection, table}]
+	k := cacheKey{connection, table}
+	return c.added[k], c.untyped[k]
 }
 
 // Forget drops a table after an asset wrote it, under every spelling (t, main.t, db.main.t) and

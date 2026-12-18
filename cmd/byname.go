@@ -43,3 +43,19 @@ func tableColumnsFetcher(conns config.ConnectionGetter) byname.TypedFetcher {
 		return cols, nil
 	}
 }
+
+// queryColumnReader describes a query's output columns without running it (BigQuery dry run, DuckDB DESCRIBE).
+type queryColumnReader interface {
+	QueryColumns(ctx context.Context, query string) ([]sqlparser.Column, error)
+}
+
+// queryColumnsDescriber describes a query through the run's own client for the connection.
+func queryColumnsDescriber(conns config.ConnectionGetter) func(ctx context.Context, connection, query string) ([]sqlparser.Column, error) {
+	return func(ctx context.Context, connection, query string) ([]sqlparser.Column, error) {
+		reader, ok := conns.GetConnection(connection).(queryColumnReader)
+		if !ok {
+			return nil, errors.Errorf("Bruin can't ask connection '%s' for a query's column types yet", connection)
+		}
+		return reader.QueryColumns(ctx, query)
+	}
+}
