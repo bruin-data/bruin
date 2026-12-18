@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1569,4 +1570,12 @@ func TestSCD2WritesTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
 			assert.Contains(t, history, `SELECT "id", "name", "ts", _valid_from, _valid_until, _is_current FROM to_insert;`)
 		})
 	}
+}
+
+func TestAddColumnSQL(t *testing.T) {
+	t.Parallel()
+	c := &Client{}
+	got, err := c.AddColumnSQL("ds.target", sqlparser.Column{Name: "Total", Type: "DECIMAL(38, 2)"})
+	require.NoError(t, err)
+	assert.Equal(t, `ALTER TABLE "ds"."target" ADD COLUMN IF NOT EXISTS "Total" DECIMAL(38, 2)`, got, "one change per ALTER, the table quoted per part")
 }
