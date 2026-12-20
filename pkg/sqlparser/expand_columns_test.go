@@ -135,6 +135,20 @@ func TestExpandColumnNames(t *testing.T) {
 			want:    []string{"phone", "x", "y"},
 		},
 		{
+			name:    "trino: a comma-joined table's star keeps a column the later USING join doesn't use",
+			query:   "SELECT a.*, b.* FROM raw.a a, raw.b b JOIN raw.c c USING (k)",
+			dialect: "trino",
+			tables:  []TableColumns{{Name: "raw.a", Columns: []string{"k", "x"}}, {Name: "raw.b", Columns: []string{"k", "y"}}, {Name: "raw.c", Columns: []string{"k", "z"}}},
+			want:    []string{"k", "x", "y"},
+		},
+		{
+			name:    "trino: every table in a USING chain leaves the column out of its star",
+			query:   "SELECT a.*, b.*, c.* FROM raw.a a JOIN raw.b b USING (k) JOIN raw.c c USING (k)",
+			dialect: "trino",
+			tables:  []TableColumns{{Name: "raw.a", Columns: []string{"k", "x"}}, {Name: "raw.b", Columns: []string{"k", "y"}}, {Name: "raw.c", Columns: []string{"k", "z"}}},
+			want:    []string{"x", "y", "z"},
+		},
+		{
 			name:    "postgres: a table's star keeps the JOIN USING column",
 			query:   "SELECT b.* FROM raw.bus b JOIN raw.flight f USING (phone)",
 			dialect: "postgres",

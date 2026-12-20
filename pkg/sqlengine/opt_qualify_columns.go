@@ -52,7 +52,7 @@ func QualifyColumns(expression *Expr, schema *MappingSchema, expandAliasRefs, ex
 		resolver := NewResolver(scope, schema, infer)
 		qcPopTableColumnAliases(scope.CTEs())
 		qcPopTableColumnAliases(scope.DerivedTables())
-		usingColumnTables, usingColumns := qcExpandUsing(scope, resolver)
+		usingColumnTables, usingColumns, usingJoinSides := qcExpandUsing(scope, resolver)
 
 		if (schema.Empty() || dialect.S.FORCE_EARLY_ALIAS_REF_EXPANSION) && expandAliasRefs {
 			qcExpandAliasRefs(scope, resolver, dialect, dialect.S.EXPAND_ONLY_GROUP_ALIAS_REF)
@@ -70,7 +70,7 @@ func QualifyColumns(expression *Expr, schema *MappingSchema, expandAliasRefs, ex
 
 		if isSelect {
 			if expandStars {
-				qcExpandStars(scope, resolver, usingColumnTables, usingColumns, pseudocolumns, getAnnotator)
+				qcExpandStars(scope, resolver, usingColumnTables, usingColumns, usingJoinSides, pseudocolumns, getAnnotator)
 			}
 			QualifyOutputsScope(scope, dialect)
 		}
@@ -221,8 +221,9 @@ type usingColumnTables = omap[*omap[struct{}]]
 // qcExpandUsing rewrites USING and NATURAL joins as ON joins and replaces unqualified references
 // to their columns with COALESCE over the joined sources. It returns the sources of each such
 // column and the USING columns that star expansion lists first (each join's columns preceding
-// those of earlier joins; empty when they keep their position).
-func qcExpandUsing(scope *Scope, resolver *Resolver) (*usingColumnTables, []string) {
+// those of earlier joins; empty when they keep their position), and the tables each USING join
+// really joins on each column (the joined table and the left tables since the last comma).
+func qcExpandUsing(scope *Scope, resolver *Resolver) (*usingColumnTables, []string, *usingColumnTables) {
 	columns := newOMap[string]()
 	// Visible left sources whose columns are unknown; a USING column no known source has must be in one of them
 	var unknownSources []string
@@ -248,7 +249,7 @@ func qcExpandUsing(scope *Scope, resolver *Resolver) (*usingColumnTables, []stri
 		}
 	}
 	if len(joins) == 0 {
-		return newOMap[*omap[struct{}]](), nil
+		return newOMap[*omap[struct{}]](), nil, newOMap[*omap[struct{}]]()
 	}
 
 	names := newStrSet()
@@ -275,6 +276,7 @@ func qcExpandUsing(scope *Scope, resolver *Resolver) (*usingColumnTables, []stri
 	}
 
 	columnTables := newOMap[*omap[struct{}]]()
+	joinSides := newOMap[*omap[struct{}]]()
 
 	anyUsing := false
 	for _, join := range joins {
@@ -285,7 +287,7 @@ func qcExpandUsing(scope *Scope, resolver *Resolver) (*usingColumnTables, []stri
 	}
 	var usingColumns []string
 	if !anyUsing {
-		return columnTables, usingColumns
+		return columnTables, usingColumns, joinSides
 	}
 
 	for _, sourceName := range ordered {
@@ -295,6 +297,7 @@ func qcExpandUsing(scope *Scope, resolver *Resolver) (*usingColumnTables, []stri
 	columnOrder := resolver.dialect.S.USING_COLUMN_ORDER
 	moveUsingColumns := columnOrder != "IN_PLACE"
 
+	group := append([]string{}, ordered...)
 	for i, join := range joins {
 		sourceTable := ordered[len(ordered)-1]
 		if sourceTable != "" {
@@ -308,7 +311,8 @@ func qcExpandUsing(scope *Scope, resolver *Resolver) (*usingColumnTables, []stri
 
 		usingArg := join.Arg("using")
 		using := join.ArgL("using")
-		if !(len(using) > 0 || join.ArgB("on") || join.MethodText() != "" || join.SideText() != "" || join.KindText() != "") {
+		isComma := !(len(using) > 0 || join.ArgB("on") || join.MethodText() != "" || join.SideText() != "" || join.KindText() != "")
+		if isComma {
 			// `,` binds looser than JOIN, so in `a, b JOIN c USING (k)` k only moves ahead of b's
 			// columns, not a's. That isn't modeled, so after a comma join the USING columns stay
 			// in place
@@ -339,8 +343,29 @@ func qcExpandUsing(scope *Scope, resolver *Resolver) (*usingColumnTables, []stri
 				}
 			}
 		}
+		if isComma {
+			group = nil
+		}
+		leftSide := group
+		group = append(append([]string{}, group...), joinTable)
 		if len(using) == 0 {
 			continue
+		}
+		if !join.IsSemiOrAntiJoin() {
+			for _, identifierExpr := range using {
+				id := identifierExpr.Name()
+				sides, ok := joinSides.Get(id)
+				if !ok {
+					sides = newOMap[struct{}]()
+					joinSides.Set(id, sides)
+				}
+				for _, t := range leftSide {
+					if cols := resolver.GetSourceColumns(t, false); len(cols) == 0 || containsStr(cols, id) {
+						sides.Set(t, struct{}{})
+					}
+				}
+				sides.Set(joinTable, struct{}{})
+			}
 		}
 
 		var conditions []*Expr
@@ -462,7 +487,7 @@ func qcExpandUsing(scope *Scope, resolver *Resolver) (*usingColumnTables, []stri
 		}
 	}
 
-	return columnTables, usingColumns
+	return columnTables, usingColumns, joinSides
 }
 
 func qcCoalesce(args []*Expr) *Expr {
@@ -1427,7 +1452,7 @@ func qcExpandStructStarsWithParens(expression *Expr) []*Expr {
 	return newSelections
 }
 
-func qcExpandStars(scope *Scope, resolver *Resolver, usingColumnTables *usingColumnTables, usingColumns []string, pseudocolumns StrSet, annotator func() *TypeAnnotator) {
+func qcExpandStars(scope *Scope, resolver *Resolver, usingColumnTables *usingColumnTables, usingColumns []string, usingJoinSides *usingColumnTables, pseudocolumns StrSet, annotator func() *TypeAnnotator) {
 	var newSelections []*Expr
 	dialect := resolver.dialect
 
@@ -1647,7 +1672,7 @@ func qcExpandStars(scope *Scope, resolver *Resolver, usingColumnTables *usingCol
 					continue
 				}
 				// Trino: after JOIN ... USING the column belongs to no table, so t.* leaves it out
-				if usingTables, isUsing := usingColumnTables.Get(name); !isUnqualifiedStar && isUsing && usingTables.Has(table) && dialect.S.QUALIFIED_STAR_EXCLUDES_USING_COLUMNS {
+				if sides, isUsing := usingJoinSides.Get(name); !isUnqualifiedStar && isUsing && sides.Has(table) && dialect.S.QUALIFIED_STAR_EXCLUDES_USING_COLUMNS {
 					continue
 				}
 				if ilikePattern != "" {
