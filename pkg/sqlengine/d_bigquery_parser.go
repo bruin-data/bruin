@@ -376,6 +376,9 @@ func customizeBigQueryParser(d *Dialect) {
 	P.FUNCTION_PARSERS["FORECAST"] = func(p *Parser) *Expr { return bigqueryParseForecast(p) }
 
 	P.PROPERTY_PARSERS["OPTIONS"] = noKwargs(func(p *Parser) any { return p.parseWithProperty() })
+	// Overriding WITH rather than parseProperty also covers a table with no column list, where the
+	// clause follows the table name.
+	P.PROPERTY_PARSERS["WITH"] = noKwargs(bigqueryParseWithProperty)
 
 	P.CONSTRAINT_PARSERS["OPTIONS"] = func(p *Parser) *Expr {
 		return New(KProperties, "expressions", p.parseWithProperty())
@@ -414,6 +417,20 @@ func bigqueryBitwiseLevel(token TokenType, kind Kind, operand func(*Parser) *Exp
 		}
 		return this
 	}
+}
+
+// bigqueryParseWithProperty parses WITH PARTITION COLUMNS [(name type, ...)] of an external table.
+func bigqueryParseWithProperty(p *Parser) any {
+	if !p.matchTextSeq("PARTITION", "COLUMNS") {
+		return p.parseWithProperty()
+	}
+
+	// Without a list the partition columns are inferred from the files: an empty schema.
+	columns := p.parseSchema(nil)
+	if columns == nil {
+		columns = p.expression(New(KSchema))
+	}
+	return p.expression(New(KPartitionedByProperty, "this", columns))
 }
 
 // bigqueryParseProperty parses NOT DETERMINISTIC as a VOLATILE stability property; NOT and
