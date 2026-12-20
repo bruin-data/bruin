@@ -2,6 +2,7 @@ package sqlengine
 
 import (
 	"fmt"
+	"slices"
 )
 
 var bigqueryDquotesEscapingJSONFunctions = []string{"JSON_QUERY", "JSON_VALUE", "JSON_QUERY_ARRAY"}
@@ -416,7 +417,10 @@ func customizeBigQueryGenerator(d *Dialect) {
 		return g.fn(name, e.Arg("this"), e.Arg("form"))
 	}
 	T[KPartitionedByProperty] = func(g *Generator, e *Expr) string {
-		if columns := e.This(); columns.IsA(KSchema) {
+		// A parenthesised PARTITION BY (d) is a schema too; only column definitions, or none at all,
+		// come from WITH PARTITION COLUMNS.
+		notColumnDef := func(column *Expr) bool { return !column.IsA(KColumnDef) }
+		if columns := e.This(); columns.IsA(KSchema) && !slices.ContainsFunc(columns.Expressions(), notColumnDef) {
 			if len(columns.Expressions()) == 0 {
 				return "WITH PARTITION COLUMNS"
 			}

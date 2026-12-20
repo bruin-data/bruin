@@ -82,6 +82,21 @@ func TestBigQueryExternalPartitionColumns(t *testing.T) {
 		}
 	}
 
+	// A parenthesised PARTITION BY also yields a schema, but it declares no columns.
+	for _, sql := range []string{
+		"CREATE TABLE ds.t PARTITION BY (d) AS SELECT 1 AS d",
+		"CREATE TABLE ds.t PARTITION BY (DATE(ts)) AS SELECT 1 AS ts",
+	} {
+		stmt, err := d.ParseOne(sql, nil)
+		if err != nil {
+			t.Errorf("%s: %v", sql, err)
+			continue
+		}
+		if got, err := d.Generate(stmt, nil); err != nil || got != sql {
+			t.Errorf("round trip:\n got %q (%v)\nwant %q", got, err, sql)
+		}
+	}
+
 	stmts, err := d.Parse("BEGIN CREATE EXTERNAL TABLE ds.t WITH PARTITION COLUMNS (year INT64)"+options+"; END", nil)
 	if err != nil {
 		t.Fatal(err)
