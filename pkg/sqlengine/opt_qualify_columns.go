@@ -1646,6 +1646,10 @@ func qcExpandStars(scope *Scope, resolver *Resolver, usingColumnTables *usingCol
 				if columnsToExclude.Has(name) || coalescedColumns.Has(name) {
 					continue
 				}
+				// Trino: after JOIN ... USING the column belongs to no table, so t.* leaves it out
+				if usingTables, isUsing := usingColumnTables.Get(name); !isUnqualifiedStar && isUsing && usingTables.Has(table) && dialect.S.QUALIFIED_STAR_EXCLUDES_USING_COLUMNS {
+					continue
+				}
 				if ilikePattern != "" {
 					if ilikeRe == nil {
 						ilikeRe = regexp.MustCompile("(?i)^(?:" + ilikePattern + ")$")
