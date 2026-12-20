@@ -106,6 +106,55 @@ func TestExpandColumnNames(t *testing.T) {
 			dialect: "duckdb",
 			wantErr: "not a SELECT",
 		},
+		{
+			name:    "athena: a table's star leaves out the JOIN USING column",
+			query:   "SELECT phone, b.*, f.* FROM raw.bus b FULL OUTER JOIN raw.flight f USING (phone)",
+			dialect: "athena",
+			tables:  []TableColumns{{Name: "raw.bus", Columns: []string{"phone", "x"}}, {Name: "raw.flight", Columns: []string{"phone", "y"}}},
+			want:    []string{"phone", "x", "y"},
+		},
+		{
+			name:    "trino: a table's star leaves out the JOIN USING column",
+			query:   "SELECT b.* FROM raw.bus b JOIN raw.flight f USING (phone)",
+			dialect: "trino",
+			tables:  []TableColumns{{Name: "raw.bus", Columns: []string{"phone", "x"}}, {Name: "raw.flight", Columns: []string{"phone", "y"}}},
+			want:    []string{"x"},
+		},
+		{
+			name:    "trino: a table's star keeps the column with JOIN ON",
+			query:   "SELECT b.* FROM raw.bus b JOIN raw.flight f ON b.phone = f.phone",
+			dialect: "trino",
+			tables:  []TableColumns{{Name: "raw.bus", Columns: []string{"phone", "x"}}, {Name: "raw.flight", Columns: []string{"phone", "y"}}},
+			want:    []string{"phone", "x"},
+		},
+		{
+			name:    "trino: an unqualified star lists the JOIN USING column once",
+			query:   "SELECT * FROM raw.bus b JOIN raw.flight f USING (phone)",
+			dialect: "trino",
+			tables:  []TableColumns{{Name: "raw.bus", Columns: []string{"phone", "x"}}, {Name: "raw.flight", Columns: []string{"phone", "y"}}},
+			want:    []string{"phone", "x", "y"},
+		},
+		{
+			name:    "trino: a comma-joined table's star keeps a column the later USING join doesn't use",
+			query:   "SELECT a.*, b.* FROM raw.a a, raw.b b JOIN raw.c c USING (k)",
+			dialect: "trino",
+			tables:  []TableColumns{{Name: "raw.a", Columns: []string{"k", "x"}}, {Name: "raw.b", Columns: []string{"k", "y"}}, {Name: "raw.c", Columns: []string{"k", "z"}}},
+			want:    []string{"k", "x", "y"},
+		},
+		{
+			name:    "trino: every table in a USING chain leaves the column out of its star",
+			query:   "SELECT a.*, b.*, c.* FROM raw.a a JOIN raw.b b USING (k) JOIN raw.c c USING (k)",
+			dialect: "trino",
+			tables:  []TableColumns{{Name: "raw.a", Columns: []string{"k", "x"}}, {Name: "raw.b", Columns: []string{"k", "y"}}, {Name: "raw.c", Columns: []string{"k", "z"}}},
+			want:    []string{"x", "y", "z"},
+		},
+		{
+			name:    "postgres: a table's star keeps the JOIN USING column",
+			query:   "SELECT b.* FROM raw.bus b JOIN raw.flight f USING (phone)",
+			dialect: "postgres",
+			tables:  []TableColumns{{Name: "raw.bus", Columns: []string{"phone", "x"}}, {Name: "raw.flight", Columns: []string{"phone", "y"}}},
+			want:    []string{"phone", "x"},
+		},
 	}
 
 	for _, tt := range tests {
