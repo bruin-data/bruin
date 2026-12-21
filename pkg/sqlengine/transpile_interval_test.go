@@ -10,7 +10,8 @@ import (
 func TestIntervalOfExpressionTranspile(t *testing.T) {
 	t.Parallel()
 	cases := []struct{ read, write, sql, want string }{
-		{"duckdb", "postgres", "SELECT d + INTERVAL (n % 7) DAY FROM t", "SELECT d + (INTERVAL '1 DAY' * (n % 7)) FROM t"},
+		{"duckdb", "postgres", "SELECT d + INTERVAL (n % 7) DAY FROM t", "SELECT d + (INTERVAL '1 DAY' * TRUNC(n % 7)) FROM t"},
+		{"duckdb", "postgres", "SELECT d + INTERVAL (-1.9) DAY", "SELECT d + (INTERVAL '1 DAY' * TRUNC(-1.9))"},
 		{"duckdb", "postgres", "SELECT d + INTERVAL n DAY FROM t", "SELECT d + (INTERVAL '1 DAY' * n) FROM t"},
 		{"duckdb", "postgres", "SELECT d + INTERVAL (-n) HOUR FROM t", "SELECT d + (INTERVAL '1 HOUR' * (-n)) FROM t"},
 		{"duckdb", "postgres", "SELECT d - INTERVAL (-5) DAY FROM t", "SELECT d - (INTERVAL '1 DAY' * (-5)) FROM t"},

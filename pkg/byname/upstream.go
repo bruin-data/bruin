@@ -66,6 +66,10 @@ type Upstreams struct {
 	Render func(ctx context.Context, a *pipeline.Asset) (string, error)
 	// ReadTable returns a table's columns from the database in table order (4c); empty means it does not exist.
 	ReadTable func(ctx context.Context, table string) ([]string, error)
+	// ReadSchema is ReadTable with the columns' types, for Types.
+	ReadSchema func(ctx context.Context, table string) ([]sqlparser.Column, error)
+	// Namespace is the asset's USE before its query: its one-part table names are read in it.
+	Namespace string
 }
 
 // Columns returns the names of the query the asset runs: its final SELECT's names, with a `*` expanded from SQL,
@@ -75,7 +79,7 @@ func (u Upstreams) Columns(ctx context.Context, self *pipeline.Asset, query, dia
 	if self != nil {
 		w.onPath[self] = true
 	}
-	return w.columns(ctx, query, dialect)
+	return w.columns(ctx, query, dialect, u.Namespace)
 }
 
 type result struct {
@@ -83,14 +87,16 @@ type result struct {
 	err   error
 }
 
-// walk remembers each upstream asset's names for one asset's check and guards against loops.
+// walk remembers each upstream asset's names (and, for Types, typed columns) for one asset's check and guards
+// against loops.
 type walk struct {
 	u      Upstreams
 	memo   map[*pipeline.Asset]result
 	onPath map[*pipeline.Asset]bool
+	typed  map[typedKey][]sqlparser.Column
 }
 
-func (w *walk) columns(ctx context.Context, query, dialect string) ([]string, error) {
+func (w *walk) columns(ctx context.Context, query, dialect, namespace string) ([]string, error) {
 	names, err := QueryColumns(query, dialect)
 	var nn *NoNamesError
 	if err == nil || !errors.As(err, &nn) || !nn.Star {
@@ -105,8 +111,7 @@ func (w *walk) columns(ctx context.Context, query, dialect string) ([]string, er
 		if table == "" {
 			continue // a table function such as range(3): nothing to read
 		}
-		name := storedTable(table, dialect)
-		a := w.asset(name, dialect)
+		name, a := w.source(table, dialect, namespace)
 		if a == nil || w.onPath[a] || !isSQL(a) {
 			if w.u.ReadTable == nil {
 				missing = append(missing, table)
@@ -201,13 +206,23 @@ func (w *walk) assetColumns(ctx context.Context, a *pipeline.Asset) ([]string, e
 	} else if query, err := w.u.Render(ctx, a); err != nil {
 		r.err = fmt.Errorf("render: %w", err)
 	} else {
-		r.names, r.err = w.columns(ctx, query, dialect)
+		r.names, r.err = w.columns(ctx, query, dialect, "")
 		if r.err == nil && a.Materialization.IsSCD2() {
 			r.names = append(r.names, storedNames(scd2Columns(a), dialect)...)
 		}
 	}
 	w.memo[a] = r
 	return r.names, r.err
+}
+
+// source is the table name the database knows a query's table by (a one-part name in the USE namespace), and
+// the pipeline asset that builds it, if any.
+func (w *walk) source(table, dialect, namespace string) (string, *pipeline.Asset) {
+	name := storedTable(table, dialect)
+	if namespace != "" && !strings.Contains(table, ".") {
+		name = storedTable(namespace+"."+table, dialect)
+	}
+	return name, w.asset(name, dialect)
 }
 
 // asset finds the pipeline asset a table name refers to, exactly or ignoring case (as lineage's resolveUpstreamAsset).
@@ -219,7 +234,7 @@ func (w *walk) asset(table, dialect string) *pipeline.Asset {
 		return a
 	}
 	// on a case-sensitive dialect (ClickHouse), or with Postgres' stored names, raw.Cities and raw.cities are different tables
-	if d, err := sqlengine.GetDialect(dialect); err != nil || d.NormalizationStrategy == sqlengine.NormCaseSensitive || d.NormalizationStrategy == sqlengine.NormLowercase {
+	if d, err := sqlengine.GetDialect(dialect); err != nil || nameCase(d) == sqlengine.NormCaseSensitive || nameCase(d) == sqlengine.NormLowercase {
 		return nil
 	}
 	return w.u.Pipeline.GetAssetByNameCaseInsensitive(table)
@@ -248,7 +263,7 @@ func scd2Columns(a *pipeline.Asset) []string {
 // as stored, so Raw.Events is raw.events and raw."Events" is raw.Events. Other dialects keep the query's text.
 func storedTable(table, dialect string) string {
 	d, err := sqlengine.GetDialect(dialect)
-	if err != nil || d.NormalizationStrategy != sqlengine.NormLowercase {
+	if err != nil || nameCase(d) != sqlengine.NormLowercase {
 		return table
 	}
 	t, err := d.ParseOneInto(sqlengine.KTable, table, nil)

@@ -87,7 +87,13 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, asset 
 	if err != nil {
 		return err
 	}
-	materialized, err := o.renderQueries(asset, queries)
+	writer := ctx.Value(executor.KeyPrinter)
+	checked, _ := query.MainQueryWithUse(queries)
+	insertNames, err := query.CheckByName(ctx, writer, o.extractor, o.devEnv, p, asset, connectionName, checked)
+	if err != nil {
+		return err
+	}
+	materialized, err := o.renderQueries(asset.WithInsertColumns(insertNames), queries)
 	if err != nil {
 		return err
 	}
@@ -96,7 +102,6 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, asset 
 			return err
 		}
 	}
-	writer := ctx.Value(executor.KeyPrinter)
 	if err := o.materializer.LogIfFullRefreshAndDDL(writer, asset); err != nil {
 		return err
 	}

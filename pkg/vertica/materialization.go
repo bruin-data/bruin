@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 )
@@ -62,7 +63,7 @@ func buildCreateReplaceQuery(task *pipeline.Asset, query string) (string, error)
 }
 
 func buildAppendQuery(asset *pipeline.Asset, query string) (string, error) {
-	return fmt.Sprintf("INSERT INTO %s %s", asset.Name, query), nil
+	return byname.InsertInto(asset, query)
 }
 
 func buildIncrementalQuery(task *pipeline.Asset, query string) (string, error) {
@@ -78,6 +79,10 @@ func buildIncrementalQuery(task *pipeline.Asset, query string) (string, error) {
 	}
 
 	tempTableName := "__bruin_tmp_" + helpers.PrefixGenerator()
+	insert, err := byname.InsertInto(task, "SELECT * FROM "+tempTableName)
+	if err != nil {
+		return "", err
+	}
 
 	// CTAS for temp table must be outside transaction (DDL auto-commits in Vertica).
 	// The DELETE+INSERT is wrapped in a transaction for atomicity.
@@ -85,7 +90,7 @@ func buildIncrementalQuery(task *pipeline.Asset, query string) (string, error) {
 		fmt.Sprintf("CREATE LOCAL TEMPORARY TABLE %s ON COMMIT PRESERVE ROWS AS (%s)", tempTableName, query),
 		"BEGIN TRANSACTION",
 		fmt.Sprintf("DELETE FROM %s WHERE %s IN (SELECT DISTINCT %s FROM %s)", task.Name, mat.IncrementalKey, mat.IncrementalKey, tempTableName),
-		fmt.Sprintf("INSERT INTO %s SELECT * FROM %s", task.Name, tempTableName),
+		insert,
 		"COMMIT",
 		"DROP TABLE IF EXISTS " + tempTableName,
 	}
@@ -167,6 +172,10 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 		endVar = "{{end_date}}"
 	}
 
+	insert, err := byname.InsertInto(asset, strings.TrimSuffix(query, ";"))
+	if err != nil {
+		return "", err
+	}
 	queries := []string{
 		"BEGIN TRANSACTION",
 		fmt.Sprintf(`DELETE FROM %s WHERE %s BETWEEN '%s' AND '%s'`,
@@ -174,9 +183,7 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 			asset.Materialization.IncrementalKey,
 			startVar,
 			endVar),
-		fmt.Sprintf(`INSERT INTO %s %s`,
-			asset.Name,
-			strings.TrimSuffix(query, ";")),
+		insert,
 		"COMMIT",
 	}
 

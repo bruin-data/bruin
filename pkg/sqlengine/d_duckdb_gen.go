@@ -7,6 +7,8 @@ import (
 	"strings"
 )
 
+var duckdbNameField = regexp.MustCompile(`%%|%[AB]`)
+
 func duckdbCustomizeGenerator(d *Dialect) {
 	G := d.G
 
@@ -276,6 +278,35 @@ func duckdbCustomizeGenerator(d *Dialect) {
 		return g.fn("EPOCH", CastExpr(e.This(), DT_TIMESTAMP, true, nil))
 	}
 	T[KTimeToStr] = func(g *Generator, e *Expr) string {
+		if f := e.ArgE("format"); f != nil {
+			if pads, _ := f.MetaGet("pg_padding").([]bool); len(pads) > 0 {
+				var parts []string
+				format, _ := formatTime(f.ThisS(), g.d.S.INVERSE_TIME_MAPPING, g.d.inverseTimeTrie)
+				start := 0
+				for _, pos := range duckdbNameField.FindAllStringIndex(format, -1) {
+					field := format[pos[0]:pos[1]]
+					if field == "%%" || len(pads) == 0 {
+						continue
+					}
+					pad := pads[0]
+					pads = pads[1:]
+					if !pad {
+						continue
+					}
+					if pos[0] > start {
+						parts = append(parts, g.fn("STRFTIME", e.This(), LiteralString(format[start:pos[0]])))
+					}
+					parts = append(parts, g.fn("RPAD", g.fn("STRFTIME", e.This(), LiteralString(field)), LiteralInt(9), LiteralString(" ")))
+					start = pos[1]
+				}
+				if start > 0 {
+					if start < len(format) {
+						parts = append(parts, g.fn("STRFTIME", e.This(), LiteralString(format[start:])))
+					}
+					return "(" + strings.Join(parts, " || ") + ")"
+				}
+			}
+		}
 		if zone := e.ArgE("zone"); zone != nil && e.MetaGet("clickhouse_timezone") == true {
 			format := strings.ReplaceAll(e.Text("format"), "%%", "")
 			if strings.Contains(format, "%z") || strings.Contains(format, "%Z") {
@@ -291,6 +322,10 @@ func duckdbCustomizeGenerator(d *Dialect) {
 				instant = g.fn("TIMEZONE", LiteralString("UTC"), CastExpr(e.This(), DT_TIMESTAMP, true, nil))
 			}
 			return g.fn("STRFTIME", g.fn("TIMEZONE", zone, instant), duckdbOptStr(g.formatTime(e, nil, nil)))
+		}
+		if f := e.ArgE("format"); f.IsString() && f.MetaGet("sqlite_format") == "%s" {
+			seconds := New(KFloor, "this", New(KTimeToUnix, "this", e.This()))
+			return g.sql(CastExpr(CastExpr(seconds, DT_BIGINT, true, nil), DT_TEXT, true, nil))
 		}
 		return g.fn("STRFTIME", e.Arg("this"), duckdbOptStr(g.formatTime(e, nil, nil)))
 	}
@@ -439,6 +474,13 @@ func duckdbCustomizeGenerator(d *Dialect) {
 	M[KTimestampTzFromParts] = duckdbTimestamptzfrompartsSQL
 	M[KCountIf] = duckdbCountifSQL
 	M[KLike] = func(g *Generator, e *Expr) string {
+		if e.MetaGet("sqlite_ascii") == true {
+			if escape := e.Parent(); escape.IsA(KEscape) && (!escape.Expression().IsString() || strings.ToLower(escape.Expression().ThisS()) != strings.ToUpper(escape.Expression().ThisS())) {
+				g.unsupported("SQLite ASCII folding with an explicit LIKE escape may differ in DuckDB")
+			} else {
+				e = duckdbFoldASCII(e)
+			}
+		}
 		if e.MetaGet("implicit_backslash_escape") == true {
 			like := e.Copy()
 			delete(like.Meta(), "implicit_backslash_escape")
@@ -545,6 +587,8 @@ func duckdbCustomizeGenerator(d *Dialect) {
 	H.withingroupSQL = duckdbWithingroupSQL
 	H.chrSQL = duckdbChrSQL
 	H.collateSQL = duckdbCollateSQL
+	H.eqSQL = duckdbSQLiteComparison
+	H.neqSQL = duckdbSQLiteComparison
 	H.padSQL = duckdbPadSQL
 	H.randSQL = duckdbRandSQL
 	H.hexSQL = duckdbHexSQL
@@ -1628,7 +1672,7 @@ func duckdbLengthSQL(g *Generator, e *Expr) string {
 			return g.fn("LENGTH", arg)
 		case arg.IsA(KMD5Digest) || genDIsType(arg, DT_BINARY, DT_VARBINARY):
 			return g.fn("OCTET_LENGTH", arg)
-		default:
+		case duckdbIsType(arg, DataType_TEXT_TYPES.Items()...):
 			return g.fn("STRLEN", arg)
 		}
 	}
@@ -1643,7 +1687,11 @@ func duckdbLengthSQL(g *Generator, e *Expr) string {
 
 	c := CaseExpr(New(KAnonymous, "this", "TYPEOF", "expressions", []*Expr{arg}), true)
 	c = duckdbWhen(c, LiteralString("BLOB"), New(KByteLength, "this", blob), true)
-	c = duckdbElse(c, New(KAnonymous, "this", "LENGTH", "expressions", []*Expr{varchar}), true)
+	length := "LENGTH"
+	if bytes {
+		length = "STRLEN"
+	}
+	c = duckdbElse(c, New(KAnonymous, "this", length, "expressions", []*Expr{varchar}), true)
 	return g.sql(c)
 }
 
@@ -1665,9 +1713,50 @@ func duckdbChrSQL(g *Generator, e *Expr, _ string) string {
 	return g.fn("CHR", arg)
 }
 
+func duckdbSQLiteComparison(g *Generator, e *Expr) string {
+	op := "="
+	if e.IsA(KNEQ) {
+		op = "<>"
+	}
+	l, r := e.This(), e.Expression()
+	nocase := func(x *Expr) bool { return x.IsA(KCollate) && x.MetaGet("sqlite_ascii") == true }
+	if !nocase(l) && !nocase(r) {
+		return g.binary(e, op)
+	}
+	if nocase(l) {
+		l = l.This()
+	}
+	if nocase(r) {
+		r = r.This()
+	}
+	plain := dhBinop(e.Kind(), l.Copy(), r.Copy())
+	if l.IsNumber() || r.IsNumber() {
+		return g.binary(plain, op)
+	}
+	folded := g.binary(duckdbFoldASCII(plain), op)
+	if l.IsString() && r.IsString() {
+		return folded
+	}
+	return "CASE WHEN " + g.fn("TYPEOF", l) + " = 'VARCHAR' AND " + g.fn("TYPEOF", r) + " = 'VARCHAR' THEN " + folded + " ELSE " + g.binary(plain, op) + " END"
+}
+
+// SQLite folds only A-Z. DuckDB's NOCASE and ILIKE also fold non-ASCII letters.
+func duckdbFoldASCII(e *Expr) *Expr {
+	fold := func(x *Expr) *Expr {
+		if x.IsA(KCollate) && x.MetaGet("sqlite_ascii") == true {
+			x = x.This()
+		}
+		return duckdbFunc("TRANSLATE", CastExpr(x.Copy(), DT_TEXT, true, nil), LiteralString("ABCDEFGHIJKLMNOPQRSTUVWXYZ"), LiteralString("abcdefghijklmnopqrstuvwxyz"))
+	}
+	return New(e.Kind(), "this", fold(e.This()), "expression", fold(e.Expression()), "negate", e.Arg("negate"))
+}
+
 // duckdbCollateSQL translates Snowflake collation specifiers: defaults are dropped, the rest are
 // joined with dots, and ones with no DuckDB equivalent are reported as unsupported.
 func duckdbCollateSQL(g *Generator, e *Expr) string {
+	if e.MetaGet("sqlite_ascii") == true {
+		g.unsupported("DuckDB NOCASE folds non-ASCII letters unlike SQLite")
+	}
 	if !e.Expression().IsString() {
 		return g.baseCollateSQL(e)
 	}

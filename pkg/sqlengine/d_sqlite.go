@@ -9,6 +9,18 @@ func init() { registerCustomizer("sqlite", customizeSQLite) }
 
 func customizeSQLite(d *Dialect) {
 	P := d.P
+	like := P.RANGE_PARSERS[TK_LIKE]
+	P.RANGE_PARSERS[TK_LIKE] = func(p *Parser, this *Expr) *Expr {
+		e := like(p, this)
+		predicate := e
+		if e.IsA(KEscape) {
+			predicate = e.This()
+		}
+		if predicate.IsA(KLike) {
+			predicate.Meta()["sqlite_ascii"] = true
+		}
+		return e
+	}
 
 	P.FUNCTION_PARSERS["GROUP_CONCAT"] = func(p *Parser) *Expr { return p.parseStringAgg() }
 
@@ -132,6 +144,20 @@ func customizeSQLite(d *Dialect) {
 	T[KTableSample] = noTablesampleSQL
 	T[KTimeStrToTime] = func(g *Generator, e *Expr) string { return g.sqlKey(e, "this") }
 	T[KTimeToStr] = func(g *Generator, e *Expr) string {
+		if f := e.ArgE("format"); f.IsString() {
+			if original, ok := f.MetaGet("sqlite_format").(string); ok {
+				return g.fn("STRFTIME", LiteralString(original), e.This())
+			}
+			// SQLite %f includes the seconds, not just the fractional digits.
+			if f.ThisS() == "%f_three" {
+				return g.fn("SUBSTR", g.fn("STRFTIME", LiteralString("%f"), e.This()), LiteralInt(4))
+			}
+			if strings.Contains(strings.NewReplacer("%%", "", "%f_three", "").Replace(f.ThisS()), "%f") {
+				g.unsupported("SQLite STRFTIME only supports milliseconds, not microseconds")
+			}
+			format := strings.NewReplacer("%%", "%%", "%S.%f_three", "%f", "%S.%f", "%f").Replace(f.ThisS())
+			return g.fn("STRFTIME", LiteralString(format), e.This())
+		}
 		return g.fn("STRFTIME", e.Arg("format"), e.Arg("this"))
 	}
 	T[KTryCast] = noTrycastSQL
@@ -163,8 +189,8 @@ func customizeSQLite(d *Dialect) {
 	G.methods[KGenerateSeries] = sqliteGenerateseriesSQL
 	G.methods[KDateDiff] = sqliteDatediffSQL
 	G.methods[KGroupConcat] = sqliteGroupconcatSQL
-	G.methods[KLeast] = sqliteLeastSQL
-	G.methods[KGreatest] = sqliteGreatestSQL
+	G.methods[KLeast] = sqliteExtremumSQL
+	G.methods[KGreatest] = sqliteExtremumSQL
 	G.methods[KIsAscii] = sqliteIsasciiSQL
 	G.methods[KCurrentSchema] = sqliteCurrentschemaSQL
 }
@@ -172,6 +198,13 @@ func customizeSQLite(d *Dialect) {
 // sqliteBuildStrftime builds STRFTIME(format[, value]) as TimeToStr, defaulting the value to the
 // current timestamp (arity is then validated against the extended argument list).
 func sqliteBuildStrftime(args []*Expr, _ *Dialect) *Expr {
+	if len(args) > 0 && len(args) <= 2 && args[0].IsString() {
+		original := args[0].ThisS()
+		format := strings.NewReplacer("%%", "%%", "%f", "%S.%f_three", "%F", "%Y-%m-%d", "%R", "%H:%M", "%T", "%H:%M:%S", "%e", "%-d", "%k", "%-H", "%l", "%-I").Replace(original)
+		args[0] = LiteralString(format)
+		args[0].Meta()["strftime"] = true
+		args[0].Meta()["sqlite_format"] = original
+	}
 	if len(args) == 1 {
 		args = append(append(make([]*Expr, 0, 2), args...), New(KCurrentTimestamp))
 		return WithValidateArgs(New(KTimeToStr, "this", New(KTsOrDsToTimestamp, "this", args[1]), "format", args[0]), args)
@@ -331,6 +364,9 @@ func sqliteParseConcatOperand(p *Parser) *Expr {
 	for p.match(TK_COLLATE) {
 		collate := p.expression(New(KCollate, "this", this, "expression", p.parseUnary()))
 		normalizeCollate(collate)
+		if strings.EqualFold(collate.Expression().Name(), "nocase") {
+			collate.Meta()["sqlite_ascii"] = true
+		}
 		this = collate
 	}
 	return this
@@ -745,22 +781,37 @@ func sqliteGroupconcatSQL(g *Generator, expression *Expr) string {
 	return groupconcatSQL(g, expression, "GROUP_CONCAT", "", false, false)
 }
 
-// sqliteLeastSQL renders LEAST as the multi-argument MIN(...), or as its only argument.
-func sqliteLeastSQL(g *Generator, expression *Expr) string {
-	if len(expression.Expressions()) > 0 {
-		return renameFunc("MIN")(g, expression)
+func sqliteExtremumSQL(g *Generator, e *Expr) string {
+	if len(e.Expressions()) == 0 {
+		return g.sqlKey(e, "this")
 	}
-
-	return g.sqlKey(expression, "this")
-}
-
-// sqliteGreatestSQL renders GREATEST as the multi-argument MAX(...), or as its only argument.
-func sqliteGreatestSQL(g *Generator, expression *Expr) string {
-	if len(expression.Expressions()) > 0 {
-		return renameFunc("MAX")(g, expression)
+	name := "MIN"
+	if e.IsA(KGreatest) {
+		name = "MAX"
 	}
-
-	return g.sqlKey(expression, "this")
+	if !e.ArgB("ignore_nulls") {
+		return renameFunc(name)(g, e)
+	}
+	// Keep aggregates, windows and volatile calls in their original query. Replace
+	// NULL with an existing operand, which cannot change the minimum or maximum.
+	args := append([]*Expr{e.This()}, e.Expressions()...)
+	values := make([]string, len(args))
+	fallback := ""
+	for i, arg := range args {
+		values[i] = g.sql(arg)
+		if arg.IsA(KLiteral) {
+			fallback = values[i]
+		}
+	}
+	if fallback == "" {
+		fallback = strings.Join(values, ", ")
+	}
+	for i, arg := range args {
+		if !arg.IsA(KLiteral) {
+			values[i] = "COALESCE(" + values[i] + ", " + fallback + ")"
+		}
+	}
+	return name + "(" + strings.Join(values, ", ") + ")"
 }
 
 func sqliteTransactionSQL(g *Generator, expression *Expr) string {

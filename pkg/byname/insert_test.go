@@ -44,6 +44,16 @@ func TestInsertInto(t *testing.T) {
 	assert.Equal(t,
 		"INSERT INTO ds.cities (\"ID\") SELECT \"ID\" FROM (\nSELECT * FROM t\n) q",
 		insertInto(t, asset(ora, true).WithInsertColumns([]string{"ID"}), "SELECT * FROM t"), "Oracle: a * stays wrapped")
+	ms := pipeline.AssetTypeMsSQLQuery
+	assert.Equal(t,
+		"INSERT INTO ds.cities ([id], [city])\nSELECT id, city FROM raw.cities ORDER BY id",
+		insertInto(t, asset(ms, true).WithInsertColumns([]string{"id", "city"}), "SELECT id, city FROM raw.cities ORDER BY id"), "T-SQL: ORDER BY stays at the top level")
+	assert.Equal(t,
+		"INSERT INTO ds.cities ([id]) SELECT [id] FROM (\nSELECT * FROM t\n) AS q",
+		insertInto(t, asset(ms, true).WithInsertColumns([]string{"id"}), "SELECT * FROM t"), "T-SQL: a * stays wrapped")
+	assert.Equal(t,
+		"INSERT INTO ds.cities ([id])\nSELECT id FROM dbo.source OPTION (RECOMPILE)",
+		insertInto(t, asset(ms, true).WithInsertColumns([]string{"id"}), "SELECT id FROM dbo.source OPTION (RECOMPILE)"), "T-SQL: a query hint stays on the outer statement")
 	assert.Equal(t,
 		"INSERT INTO ds.cities (\"id\") SELECT \"id\" FROM (\nSELECT 1 AS id\n) AS q",
 		insertInto(t, asset(duck, true).WithInsertColumns([]string{"id"}), "SELECT 1 AS id"), "other platforms always wrap")
@@ -76,4 +86,44 @@ func TestWithoutTerminator(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+func TestWriteColumns(t *testing.T) {
+	t.Parallel()
+	on, off := true, false
+	asset := func(typ pipeline.AssetType, enabled *bool, insert []string) *pipeline.Asset {
+		a := &pipeline.Asset{
+			Name:            "ds.t",
+			Type:            typ,
+			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: enabled},
+			Columns:         []pipeline.Column{{Name: "id"}, {Name: "name"}},
+		}
+		return a.WithInsertColumns(insert)
+	}
+	tests := []struct {
+		name  string
+		asset *pipeline.Asset
+		want  []string
+	}{
+		{name: "BigQuery, setting on: the query's columns, quoted", asset: asset(pipeline.AssetTypeBigqueryQuery, &on, []string{"id", "name", "select"}), want: []string{"`id`", "`name`", "`select`"}},
+		{name: "DuckDB, setting on: the query's columns, quoted", asset: asset(pipeline.AssetTypeDuckDBQuery, &on, []string{"id", "Signup Date"}), want: []string{`"id"`, `"Signup Date"`}},
+		{name: "setting off: the declared columns, as before", asset: asset(pipeline.AssetTypeBigqueryQuery, &off, []string{"id", "name", "extra"}), want: []string{"id", "name"}},
+		{name: "no names from the check: the declared columns", asset: asset(pipeline.AssetTypeBigqueryQuery, &on, nil), want: []string{"id", "name"}},
+		{name: "a platform that doesn't add columns: the declared columns", asset: asset(pipeline.AssetTypeSnowflakeQuery, &on, []string{"id", "name", "extra"}), want: []string{"id", "name"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := WriteColumns(tt.asset)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+
+	got, err := WriteColumns(asset(pipeline.AssetTypeBigqueryQuery, &on, []string{"id", "_Valid_From", "name"}), "_valid_from")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"`id`", "`name`"}, got, "names in except are left out, case ignored")
+	got, err = WriteColumns(asset(pipeline.AssetTypeBigqueryQuery, &off, []string{"id", "_valid_from"}), "_valid_from")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"id", "name"}, got, "setting off: the declared columns, untouched")
 }

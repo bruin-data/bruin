@@ -331,6 +331,18 @@ func duckdbCustomizeParser(d *Dialect) {
 	}
 
 	P.h.parseFunctionProperties = duckdbParseFunctionProperties
+	F["SUBSTR"] = func(args []*Expr, _ *Dialect) *Expr {
+		e := FromArgList(KSubstring, args)
+		e.Meta()["end_relative_start"] = true
+		return e
+	}
+	P.h.parseSubstring = func(p *Parser) *Expr {
+		e := p.baseParseSubstring()
+		if e != nil {
+			e.Meta()["end_relative_start"] = true
+		}
+		return e
+	}
 	P.h.parseLambda = duckdbParseLambda
 	P.h.parseExpression = duckdbParseExpression
 	P.h.parseTable = duckdbParseTable

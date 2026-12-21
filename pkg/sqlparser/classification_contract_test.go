@@ -84,8 +84,8 @@ func TestClassificationContractParserEdges(t *testing.T) {
 		{"versioned executable comment", "mysql", "/*!50000 DROP TABLE t */", false, false, "", ""},
 		{"executable comment", "mysql", "/*! SELECT * FROM src */", true, true, "", ""},
 		{"user variable assignment", "mysql", "SET @x := 1", false, false, "", ""},
-		{"outfile rejected", "mysql", "SELECT * FROM t INTO OUTFILE \"/tmp/x\"", false, false, "Invalid expression / Unexpected token. Line 1, Col: 20.\n  SELECT * FROM t \x1b[4mINTO\x1b[0m OUTFILE \"/tmp/x\"", "cannot determine whether query is read-only: Invalid expression / Unexpected token. Line 1, Col: 20.\n  SELECT * FROM t \x1b[4mINTO\x1b[0m OUTFILE \"/tmp/x\""},
-		{"client delimiter rejected", "mysql", "DELIMITER //", false, false, "Required keyword: 'expression' missing for Div. Line 1, Col: 12.\n  DELIMITER /\x1b[4m/\x1b[0m", "cannot determine whether query is read-only: Required keyword: 'expression' missing for Div. Line 1, Col: 12.\n  DELIMITER /\x1b[4m/\x1b[0m"},
+		{"outfile rejected", "mysql", "SELECT * FROM t INTO OUTFILE \"/tmp/x\"", false, false, "Invalid expression / Unexpected token. Line 1, Col: 20.\n  SELECT * FROM t INTO OUTFILE \"/tmp/x\"", "cannot determine whether query is read-only: Invalid expression / Unexpected token. Line 1, Col: 20.\n  SELECT * FROM t INTO OUTFILE \"/tmp/x\""},
+		{"client delimiter rejected", "mysql", "DELIMITER //", false, false, "Required keyword: 'expression' missing for Div. Line 1, Col: 12.\n  DELIMITER //", "cannot determine whether query is read-only: Required keyword: 'expression' missing for Div. Line 1, Col: 12.\n  DELIMITER //"},
 		{"plain nextval column", "postgres", "SELECT nextval FROM t", true, false, "", ""},
 		{"nextval function", "postgres", "SELECT nextval('s')", true, false, "", ""},
 		// A data-modifying CTE leaves the statement a single SELECT, but not a read-only one.

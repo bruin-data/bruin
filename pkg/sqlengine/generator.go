@@ -49,6 +49,14 @@ func (s *GeneratorSettings) buildDispatch() {
 	for _, k := range []Kind{KDayOfWeek, KDayOfWeekIso} {
 		s.dispatch[k] = keepExtractSQL(s.dispatch[k])
 	}
+	if round := s.dispatch[KRound]; round != nil {
+		s.dispatch[KRound] = func(g *Generator, e *Expr) string {
+			if !g.d.Is("tsql") && e.MetaGet("tsql_round_flag") == true {
+				return g.sql(tsqlRoundExpression(g, e))
+			}
+			return round(g, e)
+		}
+	}
 }
 
 // keepExtractSQL writes a function parsed from EXTRACT back as EXTRACT when the dialect reads that
@@ -56,6 +64,12 @@ func (s *GeneratorSettings) buildDispatch() {
 // changes.
 func keepExtractSQL(f GenFunc) GenFunc {
 	return func(g *Generator, e *Expr) string {
+		if g.d.Is("tsql") && e.MetaGet("datefirst") != true {
+			return f(g, e)
+		}
+		if !g.d.Is("tsql") && e.MetaGet("datefirst") == true {
+			g.unsupported("T-SQL DATEPART(weekday) depends on @@DATEFIRST; assuming 7 (Sunday)")
+		}
 		if part, ok := e.MetaGet("extract_part").(*Expr); ok && part != nil && g.d != nil && g.d.P != nil {
 			// Only a part the dialect names itself: its looser aliases may not be valid in its EXTRACT.
 			if build := g.d.P.EXTRACT_FUNCTIONS[pyUpper(part.Name())]; build != nil {

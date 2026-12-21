@@ -267,16 +267,28 @@ func selectColumns(parsed *sqlengine.Expr, d *sqlengine.Dialect) (names []string
 	return names, nil
 }
 
+// nameCase is how the platform treats name case. Vertica shares Postgres' parser rule (lower case), but it keeps
+// the case a name was created with and compares names ignoring case, quoted ones too.
+func nameCase(d *sqlengine.Dialect) string {
+	if d.Name == "vertica" {
+		return sqlengine.NormCaseInsensitive
+	}
+	return d.NormalizationStrategy
+}
+
 // foldsCase: the platform stores unquoted names in one case and quoted ones exactly (Snowflake, Postgres),
 // so names are kept in that stored form and compared exactly.
 func foldsCase(d *sqlengine.Dialect) bool {
-	return d != nil && (d.NormalizationStrategy == sqlengine.NormUppercase || d.NormalizationStrategy == sqlengine.NormLowercase)
+	return d != nil && (nameCase(d) == sqlengine.NormUppercase || nameCase(d) == sqlengine.NormLowercase)
 }
 
 // exactNames: names where case matters, folded (Snowflake, Postgres) or case-sensitive (ClickHouse).
 func exactNames(d *sqlengine.Dialect) bool {
-	return foldsCase(d) || (d != nil && d.NormalizationStrategy == sqlengine.NormCaseSensitive)
+	return foldsCase(d) || (d != nil && nameCase(d) == sqlengine.NormCaseSensitive && !caseInsensitiveColumns[d.Name])
 }
+
+// caseInsensitiveColumns: dialects whose table names are case-sensitive but column names are not.
+var caseInsensitiveColumns = map[string]bool{"starrocks": true, "doris": true, "mysql": true}
 
 func exactNamesFor(dialect string) bool {
 	d, err := sqlengine.GetDialect(dialect)

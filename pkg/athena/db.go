@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/aws/aws-sdk-go/service/athena/athenaiface"
 	"github.com/bruin-data/bruin/pkg/ansisql"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/query"
@@ -22,6 +23,7 @@ type DB struct {
 	config    *Config
 	mutex     sync.Mutex
 	wgClients map[string]*DB
+	metadata  athenaiface.AthenaAPI // set by tests; else getTableMetadata builds one
 }
 
 func NewDB(c *Config) *DB {

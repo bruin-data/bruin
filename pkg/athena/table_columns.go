@@ -5,21 +5,25 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/aws/aws-sdk-go/aws"
+	"github.com/aws/aws-sdk-go/aws/credentials"
+	"github.com/aws/aws-sdk-go/aws/session"
+	"github.com/aws/aws-sdk-go/service/athena"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/tablename"
 	"github.com/pkg/errors"
 	drv "github.com/uber/athenadriver/go"
 )
 
-// TableColumnNames reads a table's column names in table order for the by-name insert. A table is missing (first
-// run) only when RelationExists says so; the columns come from GetColumns.
+const defaultDataCatalog = "AwsDataCatalog" // Athena's Glue catalog
+
+// TableColumnNames reads a table's column names in table order for the by-name insert, from the Data Catalog
+// (GetTableMetadata) instead of a query. Only a failed read asks RelationExists.
 func (db *DB) TableColumnNames(ctx context.Context, tableName string) ([]string, error) {
-	exists, err := db.RelationExists(ctx, tableName)
-	if err != nil {
-		return nil, err
-	}
-	if !exists {
-		return []string{}, nil
-	}
+	return byname.ReadColumns(ctx, tableName, db.readColumnNames, db.RelationExists)
+}
+
+func (db *DB) readColumnNames(ctx context.Context, tableName string) ([]string, error) {
 	cb, ok := tablename.For("athena")
 	if !ok {
 		return nil, errors.New("athena table-name capability not found")
@@ -32,20 +36,62 @@ func (db *DB) TableColumnNames(ctx context.Context, tableName string) ([]string,
 	if err != nil {
 		return nil, err
 	}
-	if tn.Catalog != "" {
+	if strings.Contains(tableName, `"`) || tn.Catalog != "" {
 		return nil, fmt.Errorf("cannot read the columns of table '%s': tables in another catalog are not supported", tableName)
 	}
 	// the Glue Data Catalog stores names in lower case
-	columns, err := db.GetColumns(ctx, strings.ToLower(tn.Schema), strings.ToLower(tn.Table))
+	out, err := db.getTableMetadata(ctx, &athena.GetTableMetadataInput{
+		CatalogName:  aws.String(defaultDataCatalog),
+		DatabaseName: aws.String(strings.ToLower(tn.Schema)),
+		TableName:    aws.String(strings.ToLower(tn.Table)),
+	})
+	if err != nil {
+		// e.g. a role without athena:GetTableMetadata: read with SQL, as before
+		columns, sqlErr := db.GetColumns(ctx, strings.ToLower(tn.Schema), strings.ToLower(tn.Table))
+		if sqlErr != nil {
+			return nil, fmt.Errorf("failed to read the columns of table '%s': %w; %w", tableName, err, sqlErr)
+		}
+		names := make([]string, len(columns))
+		for i, c := range columns {
+			names[i] = c.Name
+		}
+		return names, nil
+	}
+	if out.TableMetadata == nil {
+		return nil, nil
+	}
+	return metadataColumnNames(out.TableMetadata), nil
+}
+
+// metadataColumnNames is the table's columns then its partition columns, the order SELECT * returns them in.
+func metadataColumnNames(t *athena.TableMetadata) []string {
+	names := make([]string, 0, len(t.Columns)+len(t.PartitionKeys))
+	for _, c := range append(append([]*athena.Column{}, t.Columns...), t.PartitionKeys...) {
+		names = append(names, aws.StringValue(c.Name))
+	}
+	return names
+}
+
+// getTableMetadata calls GetTableMetadata with the credentials the connection queries with: the custom endpoint's,
+// the access keys, or AWS's default chain, as athenadriver does.
+func (db *DB) getTableMetadata(ctx context.Context, in *athena.GetTableMetadataInput) (*athena.GetTableMetadataOutput, error) {
+	if db.metadata != nil {
+		return db.metadata.GetTableMetadataWithContext(ctx, in)
+	}
+	if db.config.Endpoint != "" {
+		c, err := newDirectConnector(db.config)
+		if err != nil {
+			return nil, err
+		}
+		return c.api.GetTableMetadataWithContext(ctx, in)
+	}
+	cfg := &aws.Config{Region: aws.String(db.config.Region)}
+	if db.config.AccessID != "" {
+		cfg.Credentials = credentials.NewStaticCredentials(db.config.AccessID, db.config.SecretAccessKey, db.config.SessionToken)
+	}
+	sess, err := session.NewSession(cfg)
 	if err != nil {
 		return nil, err
 	}
-	if len(columns) == 0 {
-		return nil, fmt.Errorf("table '%s' exists but its columns could not be read", tableName)
-	}
-	names := make([]string, len(columns))
-	for i, c := range columns {
-		names[i] = c.Name
-	}
-	return names, nil
+	return athena.New(sess).GetTableMetadataWithContext(ctx, in)
 }

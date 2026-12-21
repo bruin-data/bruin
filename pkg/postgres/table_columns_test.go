@@ -25,14 +25,14 @@ func TestClient_TableColumnNames(t *testing.T) {
 		{
 			name: "columns in table order, read by the quoted name the materializer writes", config: Config{Database: "bruin"}, table: "demo.MyTable",
 			expect: func(mock pgxmock.PgxPoolIface) {
-				mock.ExpectQuery(regclassQuery).WithArgs(`"demo"."MyTable"`).WillReturnRows(boolRow(true))
 				mock.ExpectQuery(`SELECT * FROM "demo"."MyTable" WHERE 1 = 0`).WillReturnRows(columnRows("id", "MyId"))
 			},
 			want: []string{"id", "MyId"},
 		},
 		{
-			name: "missing table: no names (first run), no read", config: Config{Database: "bruin"}, table: "demo.items",
+			name: "missing table: the read fails, RelationExists says missing (first run)", config: Config{Database: "bruin"}, table: "demo.items",
 			expect: func(mock pgxmock.PgxPoolIface) {
+				mock.ExpectQuery(`SELECT * FROM "demo"."items" WHERE 1 = 0`).WillReturnError(errors.New(`ERROR: relation "demo.items" does not exist (SQLSTATE 42P01)`))
 				mock.ExpectQuery(regclassQuery).WithArgs(`"demo"."items"`).WillReturnRows(boolRow(false))
 			},
 			want: []string{},
@@ -40,15 +40,14 @@ func TestClient_TableColumnNames(t *testing.T) {
 		{
 			name: "a failed read is an error, not a first run", config: Config{Database: "bruin"}, table: "demo.items",
 			expect: func(mock pgxmock.PgxPoolIface) {
-				mock.ExpectQuery(regclassQuery).WithArgs(`"demo"."items"`).WillReturnRows(boolRow(true))
 				mock.ExpectQuery(`SELECT * FROM "demo"."items" WHERE 1 = 0`).WillReturnError(errors.New("permission denied"))
+				mock.ExpectQuery(regclassQuery).WithArgs(`"demo"."items"`).WillReturnRows(boolRow(true))
 			},
 			wantErr: "permission denied",
 		},
 		{
 			name: "Redshift", config: RedShiftConfig{Database: "dev"}, table: "demo.items",
 			expect: func(mock pgxmock.PgxPoolIface) {
-				mock.ExpectQuery(redshiftSchemaQuery).WithArgs("items", "demo").WillReturnRows(countRow(1))
 				mock.ExpectQuery(`SELECT * FROM "demo"."items" WHERE 1 = 0`).WillReturnRows(columnRows("id"))
 			},
 			want: []string{"id"},

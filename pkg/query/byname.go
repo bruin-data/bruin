@@ -2,6 +2,7 @@ package query
 
 import (
 	"context"
+	"fmt"
 	"io"
 
 	"github.com/bruin-data/bruin/pkg/byname"
@@ -36,4 +37,27 @@ func CheckByName(ctx context.Context, writer any, extractor AssetCloner, dev Mod
 	}}
 	w, _ := writer.(io.Writer)
 	return byname.Check(ctx, w, up, connName, t, func(ctx context.Context) (string, error) { return devNames(ctx, t, rawQuery) })
+}
+
+// AddNewColumns runs the ALTER that adds the columns the by-name check found missing from the asset's table
+// (schema evolution on), each through the dev rewrite, before the insert; a new column without a type fails here.
+func AddNewColumns(ctx context.Context, dev Modifier, p *pipeline.Pipeline, t *pipeline.Asset, connName string, run func(context.Context, *Query) error) error {
+	c := byname.CacheFromContext(ctx)
+	stmts, err := byname.AddColumns(c, connName, t)
+	if err != nil || len(stmts) == 0 {
+		return err
+	}
+	for _, s := range stmts {
+		q := &Query{Query: s}
+		if dev != nil {
+			if q, err = dev.Modify(ctx, p, t, q); err != nil {
+				return err
+			}
+		}
+		if err := run(ctx, q); err != nil {
+			return fmt.Errorf("adding the query's new columns to the table: %w", err)
+		}
+	}
+	c.Forget(t.Name) // later reads see the new columns
+	return nil
 }

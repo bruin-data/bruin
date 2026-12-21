@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 )
@@ -67,7 +68,11 @@ func buildCreateReplaceQuery(task *pipeline.Asset, query string) ([]string, erro
 }
 
 func buildAppendQuery(asset *pipeline.Asset, query string) ([]string, error) {
-	return []string{fmt.Sprintf("INSERT INTO %s %s", asset.Name, query)}, nil
+	insert, err := byname.InsertInto(asset, query)
+	if err != nil {
+		return nil, err
+	}
+	return []string{insert}, nil
 }
 
 func buildIncrementalQuery(task *pipeline.Asset, query string) ([]string, error) {
@@ -84,10 +89,14 @@ func buildIncrementalQuery(task *pipeline.Asset, query string) ([]string, error)
 
 	tempTableName := "__bruin_tmp_" + helpers.PrefixGenerator()
 
+	insert, err := byname.InsertInto(task, "SELECT * FROM "+tempTableName)
+	if err != nil {
+		return nil, err
+	}
 	queries := []string{
 		fmt.Sprintf("SELECT alias.* INTO %s FROM (%s) AS alias;", tempTableName, query),
 		fmt.Sprintf("DELETE FROM %s WHERE %s in (SELECT DISTINCT %s FROM %s);", task.Name, mat.IncrementalKey, mat.IncrementalKey, tempTableName),
-		fmt.Sprintf("INSERT INTO %s SELECT * FROM %s;", task.Name, tempTableName),
+		insert + ";",
 		fmt.Sprintf("DROP TABLE %s;", tempTableName),
 	}
 
@@ -177,14 +186,17 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) ([]string, erro
 		endVar = "{{end_date}}"
 	}
 
+	insert, err := byname.InsertInto(asset, query)
+	if err != nil {
+		return nil, err
+	}
 	queries := []string{
 		fmt.Sprintf(`DELETE FROM %s WHERE %s BETWEEN '%s' AND '%s'`,
 			asset.Name,
 			asset.Materialization.IncrementalKey,
 			startVar,
 			endVar),
-		fmt.Sprintf(`INSERT INTO %s %s`,
-			asset.Name, query),
+		insert,
 	}
 
 	return queries, nil

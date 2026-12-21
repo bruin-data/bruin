@@ -6,6 +6,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -42,4 +43,35 @@ func TestClient_TableColumnNames(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+func TestClient_TableColumnsHaveTypes(t *testing.T) {
+	t.Parallel()
+	client := newTestClient(t, "typed.duckdb")
+	execAll(t, client, "CREATE TABLE events (id BIGINT, created_at TIMESTAMP, amount DECIMAL(18, 2), tags VARCHAR[], geo STRUCT(lat DOUBLE, lon DOUBLE))")
+	got, err := client.TableColumns(context.Background(), "events")
+	require.NoError(t, err)
+	assert.Equal(t, []sqlparser.Column{
+		{Name: "id", Type: "BIGINT"},
+		{Name: "created_at", Type: "TIMESTAMP"},
+		{Name: "amount", Type: "DECIMAL(18,2)"},
+		{Name: "tags", Type: "VARCHAR[]"},
+		{Name: "geo", Type: "STRUCT(lat DOUBLE, lon DOUBLE)"},
+	}, got)
+
+	missing, err := client.TableColumns(context.Background(), "nope")
+	require.NoError(t, err)
+	assert.Empty(t, missing, "first run")
+}
+
+func TestClient_QueryColumnsDescribesAQuery(t *testing.T) {
+	t.Parallel()
+	client := newTestClient(t, "describe.duckdb")
+	execAll(t, client, "CREATE TABLE amounts (id BIGINT, amount DECIMAL(18, 2))")
+	got, err := client.QueryColumns(context.Background(), "SELECT id, SUM(amount) AS total, CAST(id AS VARCHAR) AS label FROM amounts GROUP BY id")
+	require.NoError(t, err)
+	assert.Equal(t, []sqlparser.Column{{Name: "id", Type: "BIGINT"}, {Name: "total", Type: "DECIMAL(38,2)"}, {Name: "label", Type: "VARCHAR"}}, got)
+
+	_, err = client.QueryColumns(context.Background(), "SELECT nope FROM amounts")
+	require.ErrorContains(t, err, "failed to read the columns of the query")
 }

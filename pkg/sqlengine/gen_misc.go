@@ -180,6 +180,17 @@ func (g *Generator) mergeSQL(expression *Expr) string {
 }
 
 func (g *Generator) tocharSQL(expression *Expr) string {
+	if format, ok := expression.MetaGet("temporal_format").(string); ok {
+		if expression.MetaGet("fill_mode") == true {
+			if g.d.Is("postgres") {
+				return g.functionFallbackSQL(expression)
+			}
+			g.unsupported("TO_CHAR fill mode cannot be preserved")
+		}
+		f := LiteralString(format)
+		f.Meta()["strftime"] = true
+		return g.sql(New(KTimeToStr, "this", expression.This(), "format", f))
+	}
 	g.genDUnsupportedArgs(expression, "format")
 	return g.sql(genDCast(expression.This(), DT_TEXT, nil))
 }

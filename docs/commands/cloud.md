@@ -643,6 +643,16 @@ Get details for a specific asset:
 bruin cloud assets get --project-id <project-id> --pipeline <pipeline-name> --asset <asset-name>
 ```
 
+#### `skip-external-dependencies`
+
+Start an asset in a running run without waiting for its external dependencies (upstream assets from other pipelines). This applies only to that run. The asset's upstreams in the same pipeline must have succeeded, and the asset must not have started yet. Requires `--yes`:
+
+```bash
+bruin cloud assets skip-external-dependencies \
+  --project-id <project-id> --pipeline <pipeline-name> \
+  --run-id <run-id> --asset <asset-name> --yes
+```
+
 ---
 
 ### `instances`
@@ -1508,6 +1518,25 @@ bruin cloud semantic-models prune --yes
 One of the two flags is required; a bare `prune` changes nothing and exits with an error. The API key needs the `semantic:list` and `semantic:delete` permissions. If a dashboard or model can't be read, nothing is deleted.
 
 ---
+
+### `tasks`
+
+Manage one-time and recurring tasks in Bruin Cloud. The CLI registers these commands when `BRUIN_SCHEDULED_TASKS_ENABLED=true`. Cloud separately checks team availability and permissions. Enabling the commands locally does not grant access.
+
+Use `bruin cloud login` for personal tasks. In an enabled agent conversation, the current run's credentials scope commands to that conversation. Reading tasks requires `scheduled-agent:list`. Creating, updating and deleting require `scheduled-agent:manage`.
+
+```bash
+bruin cloud tasks list --page 1 --output json
+bruin cloud tasks get --task-id 42
+bruin cloud tasks create --data '{"title":"Daily check","instructions":"Summarize yesterday’s sales","timezone":"Europe/Istanbul","rules":[{"dtstart":"2030-01-01T09:00","rule":{"freq":"DAILY"}}]}'
+bruin cloud tasks update --task-id 42 --data '{"status":"paused"}'
+bruin cloud tasks update --task-id 42 --data '{"status":"active"}'
+bruin cloud tasks delete --task-id 42 --yes
+```
+
+Choose a future `dtstart` in the specified time zone. For a one-time task, use an empty `rule` object (`{}`). An update changes only the supplied fields. Sending `rules` replaces the entire rule list.
+
+Existing `scheduled-agents` commands remain callable by name when `tasks` appears in help. Use them for existing scheduled agents and pipeline triggers.
 
 ### `scheduled-agents`
 

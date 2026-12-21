@@ -196,7 +196,11 @@ func customizeMySQL(d *Dialect) {
 	P.FUNCTIONS["FROM_UNIXTIME"] = buildFormattedTime(KUnixToTime, "", nil)
 	P.FUNCTIONS["ISNULL"] = isnullToIsNull
 	P.FUNCTIONS["LENGTH"] = func(args []*Expr, d *Dialect) *Expr {
-		return New(KLength, "this", seqGet(args, 0), "binary", true)
+		e := New(KLength, "this", seqGet(args, 0), "binary", true)
+		if d.Name == "mysql" {
+			e.Meta()["counts_string_bytes"] = true
+		}
+		return e
 	}
 	P.FUNCTIONS["MAKETIME"] = fromArgList(KTimeFromParts)
 	P.FUNCTIONS["MONTH"] = func(args []*Expr, d *Dialect) *Expr { return New(KMonth, "this", tsOrDsToDate0(args)) }

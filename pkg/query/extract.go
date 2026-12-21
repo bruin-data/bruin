@@ -379,7 +379,7 @@ func splitQueries(fileContent string, preserveSessionStatements bool) []*Query {
 
 		cleanQuery := strings.TrimSpace(strings.Join(cleanQueryRows, "\n"))
 		lowerCaseVersion := strings.ToLower(cleanQuery)
-		if strings.HasPrefix(lowerCaseVersion, "set") || strings.HasPrefix(lowerCaseVersion, "declare") {
+		if isVariableStatement(lowerCaseVersion) {
 			if preserveSessionStatements {
 				queries = append(queries, &Query{Query: cleanQuery})
 				continue
@@ -388,7 +388,7 @@ func splitQueries(fileContent string, preserveSessionStatements bool) []*Query {
 			continue
 		}
 
-		if strings.HasPrefix(lowerCaseVersion, "use") {
+		if isUseStatement(lowerCaseVersion) {
 			if preserveSessionStatements {
 				queries = append(queries, &Query{Query: cleanQuery})
 			}
@@ -402,6 +402,47 @@ func splitQueries(fileContent string, preserveSessionStatements bool) []*Query {
 	}
 
 	return queries
+}
+
+func isVariableStatement(lower string) bool {
+	return strings.HasPrefix(lower, "set") || strings.HasPrefix(lower, "declare")
+}
+
+func isUseStatement(lower string) bool { return strings.HasPrefix(lower, "use") }
+
+// MainQuery is the one query that isn't a session statement (SET, DECLARE, USE, RESET); ok is false when
+// there is none or more than one (a script).
+func MainQuery(queries []*Query) (main *Query, ok bool) {
+	for _, q := range queries {
+		lower := strings.ToLower(strings.TrimSpace(q.Query))
+		if isVariableStatement(lower) || isUseStatement(lower) || strings.HasPrefix(lower, "reset") {
+			continue
+		}
+		if main != nil {
+			return nil, false
+		}
+		main = q
+	}
+	return main, main != nil
+}
+
+// MainQueryWithUse is MainQuery after the USE statements that run before it, for the by-name check to read the
+// query's tables where the session reads them.
+func MainQueryWithUse(queries []*Query) (string, bool) {
+	main, ok := MainQuery(queries)
+	if !ok {
+		return "", false
+	}
+	var statements []string
+	for _, q := range queries {
+		if q == main {
+			break
+		}
+		if isUseStatement(strings.ToLower(strings.TrimSpace(q.Query))) {
+			statements = append(statements, strings.TrimSuffix(strings.TrimSpace(q.Query), ";"))
+		}
+	}
+	return strings.Join(append(statements, main.String()), ";\n"), true
 }
 
 // SplitQueriesPreservingSessionStatements splits an already-rendered SQL
@@ -846,9 +887,13 @@ func AssetRenderer(extractor AssetCloner, p *pipeline.Pipeline) func(ctx context
 		if err != nil {
 			return "", err
 		}
-		if len(queries) != 1 {
+		if len(queries) == 1 {
+			return queries[0].Query, nil
+		}
+		q, ok := MainQuery(queries)
+		if !ok {
 			return "", errors.Errorf("asset '%s' has %d queries", a.Name, len(queries))
 		}
-		return queries[0].Query, nil
+		return q.Query, nil
 	}
 }

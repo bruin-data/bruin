@@ -1699,6 +1699,10 @@ func (c *APIClient) RerunAsset(ctx context.Context, input map[string]any) (json.
 	return c.operationJSON(ctx, http.MethodPost, "/rerun-asset", input)
 }
 
+func (c *APIClient) SkipExternalDependencies(ctx context.Context, input map[string]any) (json.RawMessage, error) {
+	return c.operationJSON(ctx, http.MethodPost, "/skip-external-dependencies", input)
+}
+
 func (c *APIClient) DeleteRun(ctx context.Context, input map[string]any) (json.RawMessage, error) {
 	return c.operationJSON(ctx, http.MethodDelete, "/pipeline-run", input)
 }

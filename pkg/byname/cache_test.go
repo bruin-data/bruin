@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -261,4 +262,32 @@ func TestCache_Context(t *testing.T) {
 	c := NewCache(newFetcher().fetch)
 	assert.Same(t, c, CacheFromContext(WithCache(context.Background(), c)))
 	Forget(context.Background(), "ds.t")
+}
+
+func TestCache_KeepsTypes(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	c := NewTypedCache(func(_ context.Context, _, table string) ([]sqlparser.Column, error) {
+		calls.Add(1)
+		return []sqlparser.Column{{Name: "id", Type: "INT64"}, {Name: "geo", Type: "STRUCT<`lat` FLOAT64>"}}, nil
+	})
+	want := []sqlparser.Column{{Name: "id", Type: "INT64"}, {Name: "geo", Type: "STRUCT<`lat` FLOAT64>"}}
+	ctx := context.Background()
+
+	first, err := c.Schema(ctx, "bq", "ds.t")
+	require.NoError(t, err)
+	assert.Equal(t, want, first, "first read")
+	again, err := c.Schema(ctx, "bq", "ds.t")
+	require.NoError(t, err)
+	assert.Equal(t, want, again, "cache hit")
+	names, err := c.Columns(ctx, "bq", "ds.t")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"id", "geo"}, names, "Columns still gives the names")
+	assert.Equal(t, int32(1), calls.Load(), "one read for all three")
+
+	c.Prefetch(ctx, "bq", []string{"ds.p"})
+	prefetched, err := c.Schema(ctx, "bq", "ds.p")
+	require.NoError(t, err)
+	assert.Equal(t, want, prefetched, "a prefetched table keeps its types")
+	assert.Equal(t, int32(2), calls.Load())
 }

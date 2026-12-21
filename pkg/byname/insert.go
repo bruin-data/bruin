@@ -2,6 +2,7 @@ package byname
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
@@ -21,57 +22,118 @@ func InsertIntoTable(a *pipeline.Asset, table, source string) (string, error) {
 
 // InsertIntoWithSettings is InsertInto with a ClickHouse SETTINGS clause, which goes after the column list.
 func InsertIntoWithSettings(a *pipeline.Asset, settings, source string) (string, error) {
+	if settings != "" {
+		settings = "SETTINGS " + settings
+	}
 	return buildInsert(a, a.Name, settings, source)
 }
 
-func buildInsert(a *pipeline.Asset, target, settings, source string) (string, error) {
-	cols := a.InsertColumns()
-	if len(cols) == 0 || !a.SchemaEvolution.IsEnabled() || !types[a.Type] {
-		if settings != "" {
-			target += " SETTINGS " + settings
+// InsertIntoWithClause is InsertInto with a clause that goes after the column list, such as Databricks' REPLACE WHERE.
+func InsertIntoWithClause(a *pipeline.Asset, clause, source string) (string, error) {
+	return buildInsert(a, a.Name, clause, source)
+}
+
+func buildInsert(a *pipeline.Asset, target, clause, source string) (string, error) {
+	list, selected, wrapped, ok, err := byName(a, source)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		if clause != "" {
+			target += " " + clause
 		}
 		return fmt.Sprintf("INSERT INTO %s %s", target, source), nil
 	}
+	target += " " + list
+	if clause != "" {
+		target += " " + clause
+	}
+	if !wrapped {
+		return fmt.Sprintf("INSERT INTO %s\n%s", target, selected), nil
+	}
+	return fmt.Sprintf("INSERT INTO %s %s", target, selected), nil
+}
+
+// ByName returns the insert's column list "(a, b)" and its source by name, for builders that write their own INSERT;
+// ok is false when the asset inserts by position.
+func ByName(a *pipeline.Asset, source string) (list, selected string, ok bool, err error) {
+	list, selected, _, ok, err = byName(a, source)
+	return list, selected, ok, err
+}
+
+// WriteColumns are the columns a merge or SCD2 writes: with schema evolution on, the query's, quoted as the by-name
+// insert quotes them, so its new columns are written too; otherwise the declared columns, as before. The query's
+// columns named in except (case ignored) are left out, such as SCD2's own history columns, which it writes itself.
+func WriteColumns(a *pipeline.Asset, except ...string) ([]string, error) {
+	cols := a.InsertColumns()
+	if len(cols) == 0 || !a.SchemaEvolution.IsEnabled() || !addsColumns[a.Type] {
+		return a.ColumnNames(), nil
+	}
 	dialect, err := sqlparser.AssetToDialect(a)
 	if err != nil {
-		return "", err
+		return nil, err
+	}
+	quoted := make([]string, 0, len(cols))
+	for _, c := range cols {
+		if slices.ContainsFunc(except, func(e string) bool { return strings.EqualFold(e, c) }) {
+			continue
+		}
+		q, err := quoteColumn(c, dialect)
+		if err != nil {
+			return nil, err
+		}
+		quoted = append(quoted, q)
+	}
+	return quoted, nil
+}
+
+func byName(a *pipeline.Asset, source string) (list, selected string, wrapped, ok bool, err error) {
+	cols := a.InsertColumns()
+	if len(cols) == 0 || !a.SchemaEvolution.IsEnabled() || !types[a.Type] {
+		return "", "", false, false, nil
+	}
+	dialect, err := sqlparser.AssetToDialect(a)
+	if err != nil {
+		return "", "", false, false, err
 	}
 	quoted := make([]string, len(cols))
-	quote := true
 	for i, c := range cols {
-		// one identifier each, never split on dots: "event.name" stays one column
-		if quoted[i], err = sqlengine.ToIdentifier(c, &quote).SQL(dialect, nil); err != nil {
-			return "", fmt.Errorf("quoting the column %q: %w", c, err)
+		if quoted[i], err = quoteColumn(c, dialect); err != nil {
+			return "", "", false, false, err
 		}
 	}
-	list := strings.Join(quoted, ", ")
-	// The ")" goes on its own line so a trailing "--" comment in the query can't hide it.
-	target += " (" + list + ")"
-	if settings != "" {
-		target += " SETTINGS " + settings
-	}
+	joined := strings.Join(quoted, ", ")
 	body, err := withoutTerminator(source, dialect)
 	if err != nil {
-		return "", err
+		return "", "", false, false, err
 	}
 	// Known gap: a query with both a sequence and a * stays wrapped, so Oracle rejects it (ORA-02287).
 	if unwrapped[a.Type] && namesInOrder(body, dialect, cols) {
-		return fmt.Sprintf("INSERT INTO %s\n%s", target, body), nil
+		return "(" + joined + ")", body, false, true, nil
 	}
-	alias := "AS q"
+	// The ")" goes on its own line so a trailing "--" comment in the query can't hide it.
+	return "(" + joined + ")", fmt.Sprintf("SELECT %s FROM (\n%s\n%s", joined, body, wrapEnd(a)), true, true, nil
+}
+
+// wrapEnd closes the by-name subquery; Oracle rejects AS before a table alias.
+func wrapEnd(a *pipeline.Asset) string {
 	if a.Type == pipeline.AssetTypeOracleQuery {
-		alias = "q" // Oracle rejects AS before a table alias
+		return ") q"
 	}
-	return fmt.Sprintf("INSERT INTO %s SELECT %s FROM (\n%s\n) %s", target, list, body, alias), nil
+	return ") AS q"
 }
 
 // unwrapped are the platforms whose subqueries reject valid queries (Oracle: a sequence's NEXTVAL; Postgres: a
-// string literal typed as text instead of the column's type), so a query whose own SELECT list gives the names in
-// order is inserted as it is, after the column list.
+// string literal typed as text instead of the column's type; T-SQL: ORDER BY without TOP), so a query whose own
+// SELECT list gives the names in order is inserted as it is, after the column list.
 var unwrapped = map[pipeline.AssetType]bool{
-	pipeline.AssetTypeOracleQuery:   true,
-	pipeline.AssetTypePostgresQuery: true,
-	pipeline.AssetTypeRedshiftQuery: true,
+	pipeline.AssetTypeOracleQuery:       true,
+	pipeline.AssetTypePostgresQuery:     true,
+	pipeline.AssetTypeRedshiftQuery:     true,
+	pipeline.AssetTypeMsSQLQuery:        true,
+	pipeline.AssetTypeSynapseQuery:      true,
+	pipeline.AssetTypeFabricQuery:       true,
+	pipeline.AssetTypeFabricQueryLegacy: true,
 }
 
 // namesInOrder reports whether the query names its columns itself (no *), exactly cols in that order.

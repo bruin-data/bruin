@@ -751,7 +751,7 @@ func TestCloudAssetsCommand_Help(t *testing.T) {
 	cmd := CloudAssets()
 	require.NotNil(t, cmd)
 	assert.Equal(t, "assets", cmd.Name)
-	require.Len(t, cmd.Commands, 9)
+	require.Len(t, cmd.Commands, 10)
 }
 
 func TestCloudInstancesCommand_Help(t *testing.T) {
@@ -2303,6 +2303,7 @@ func TestCloudOperationalCommands(t *testing.T) {
 		{"metrics", append([]string{"instances", "metrics", "--run-id", "r", "--step-id", "step"}, scope...), "GET", "/asset-instance-metrics", map[string]string{"try_number": "1"}, nil},
 		{"health", append([]string{"assets", "health-create", "--asset", "orders", "--start", "2026-01-01", "--end", "2026-01-02", "--status", "failed", "--yes"}, scope...), "POST", "/asset-health/manual-entries", nil, map[string]any{"confirm": true, "status": "failed", "asset": "orders"}},
 		{"rerun", append([]string{"assets", "rerun", "--asset", "orders", "--run-id", "r", "--step-id", "query", "--downstream=false", "--yes"}, scope...), "POST", "/rerun-asset", nil, map[string]any{"confirm": true, "downstream": false, "step_ids": []any{"query"}}},
+		{"skip external dependencies", append([]string{"assets", "skip-external-dependencies", "--asset", "orders", "--run-id", "r", "--yes"}, scope...), "POST", "/skip-external-dependencies", nil, map[string]any{"confirm": true, "asset": "orders", "run_id": "r"}},
 		{"delete run", append([]string{"runs", "delete", "--run-id", "r", "--reason", "test", "--yes"}, scope...), "DELETE", "/pipeline-run", nil, map[string]any{"confirm": true, "run_id": "r", "reason": "test"}},
 		{"edit note", append([]string{"runs", "set-note", "--run-id", "r", "--note", "", "--yes"}, scope...), "PATCH", "/pipeline-run", nil, map[string]any{"note": ""}},
 		{"delete backfill", []string{"backfills", "delete", "--id", "group", "--yes"}, "DELETE", "/backfills/group", nil, map[string]any{"confirm": true}},

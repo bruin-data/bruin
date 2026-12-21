@@ -154,6 +154,29 @@ func postgresSubstringSQL(g *Generator, expression *Expr) string {
 	this := g.sqlKey(expression, "this")
 	start := g.sqlKey(expression, "start")
 	length := g.sqlKey(expression, "length")
+	if start != "" && expression.MetaGet("end_relative_start") == true {
+		pos := expression.ArgE("start").Unnest()
+		// A position before the string reduces the returned length in both engines.
+		// Leave it below 1 rather than clamping it to the first character.
+		negative := pos.IsInt() && pos.IsA(KNeg) && strings.Trim(pos.This().ThisS(), "0") != ""
+		computed := !expression.This().IsA(KColumn, KLiteral) || !pos.IsInt() && !pos.IsA(KColumn)
+		if computed && (!pos.IsInt() || negative) {
+			// Bind computed arguments once before inspecting the sign or length.
+			args := this + ", " + start
+			cols, size := "s, i", ""
+			if length != "" {
+				args += ", " + length
+				cols += ", n"
+				size = " FOR n"
+			}
+			return "(SELECT SUBSTRING(s FROM CASE WHEN i < 0 THEN LENGTH(s) + 1 + i ELSE i END" + size + ") FROM (VALUES (" + args + ")) AS inputs(" + cols + "))"
+		}
+		if negative {
+			start = "LENGTH(" + this + ") + 1 - " + g.sql(pos.This())
+		} else if !pos.IsInt() {
+			start = "CASE WHEN " + start + " < 0 THEN LENGTH(" + this + ") + 1 + (" + start + ") ELSE " + start + " END"
+		}
+	}
 
 	fromPart := ""
 	if start != "" {
@@ -411,6 +434,12 @@ func customizePostgresGenerator(d *Dialect) {
 		return groupconcatSQL(g, e, "STRING_AGG", ",", false, false)
 	}
 	T[KIntDiv] = renameFunc("DIV")
+	T[KLength] = func(g *Generator, e *Expr) string {
+		if e.MetaGet("counts_string_bytes") == true && !e.This().IsA(KArray, KArrayConcat) {
+			return g.fn("OCTET_LENGTH", e.This())
+		}
+		return g.functionFallbackSQL(e)
+	}
 	T[KJSONArrayAgg] = func(g *Generator, e *Expr) string {
 		return g.funcFull("JSON_AGG", "(", g.sqlKey(e, "order")+")", true, g.sqlKey(e, "this"))
 	}
@@ -502,6 +531,9 @@ func customizePostgresGenerator(d *Dialect) {
 	T[KTimeStrToTime] = func(g *Generator, e *Expr) string { return timestrtotimeSQL(g, e, false) }
 	T[KTimeToStr] = func(g *Generator, e *Expr) string {
 		if f := e.ArgE("format"); f.IsString() {
+			if f.MetaGet("sqlite_format") == "%s" {
+				return g.sql(CastExpr(New(KFloor, "this", New(KTimeToUnix, "this", e.This())), DT_TEXT, true, nil))
+			}
 			if original, ok := f.MetaGet("to_char_template").(string); ok {
 				return g.fn("TO_CHAR", e.This(), LiteralString(original))
 			}
@@ -524,7 +556,7 @@ func customizePostgresGenerator(d *Dialect) {
 		return g.fn("TO_CHAR", e.Arg("this"), postgresOptStr(g.formatTime(e, nil, nil)))
 	}
 	T[KToChar] = func(g *Generator, e *Expr) string {
-		if e.ArgB("format") {
+		if e.ArgB("format") && e.MetaGet("temporal_format") == nil {
 			return g.functionFallbackSQL(e)
 		}
 		return g.tocharSQL(e)
@@ -804,6 +836,13 @@ func postgresIntervalSQL(g *Generator, expression *Expr) string {
 	unit := pyLower(expression.Text("unit"))
 
 	this := expression.This()
+	if g.d.Name == "postgres" && (unit == "day" || unit == "days") && expression.MetaGet("duckdb_unit_constructor") == true {
+		// DuckDB truncates the quantity before constructing a whole-day interval.
+		if this.IsString() {
+			this = CastExpr(this, DT_DECIMAL, true, nil)
+		}
+		expression.Set("this", New(KTrunc, "this", this.Unnest()))
+	}
 	if strings.HasPrefix(unit, "quarter") && this.IsA(KLiteral) {
 		n := postgresPyInt(this)
 		n = new(big.Int).Mul(n, postgresBigInt3)

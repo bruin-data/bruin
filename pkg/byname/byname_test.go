@@ -57,6 +57,13 @@ func TestAppliesTo(t *testing.T) {
 		{"time_interval", asset(pipeline.AssetTypeDuckDBQuery, table, pipeline.MaterializationStrategyTimeInterval), true},
 		{"merge matches by name", asset(pipeline.AssetTypeDuckDBQuery, table, pipeline.MaterializationStrategyMerge), false},
 		{"clickhouse merge inserts by position", asset(pipeline.AssetTypeClickHouse, table, pipeline.MaterializationStrategyMerge), true},
+		{"fabric merge is its delete+insert, by position", asset(pipeline.AssetTypeFabricQuery, table, pipeline.MaterializationStrategyMerge), true},
+		{"sql server merge matches by name", asset(pipeline.AssetTypeMsSQLQuery, table, pipeline.MaterializationStrategyMerge), false},
+		{"starrocks merge inserts by position", asset(pipeline.AssetTypeStarRocksQuery, table, pipeline.MaterializationStrategyMerge), true},
+		{"doris merge matches by name", asset(pipeline.AssetTypeDorisQuery, table, pipeline.MaterializationStrategyMerge), false},
+		{"doris truncate+insert swaps in a new table", asset(pipeline.AssetTypeDorisQuery, table, pipeline.MaterializationStrategyTruncateInsert), false},
+		{"doris append", asset(pipeline.AssetTypeDorisQuery, table, pipeline.MaterializationStrategyAppend), true},
+		{"starrocks truncate+insert overwrites by position", asset(pipeline.AssetTypeStarRocksQuery, table, pipeline.MaterializationStrategyTruncateInsert), true},
 		{"scd2", asset(pipeline.AssetTypeDuckDBQuery, table, pipeline.MaterializationStrategySCD2ByColumn), false},
 		{"create+replace", asset(pipeline.AssetTypeDuckDBQuery, table, pipeline.MaterializationStrategyCreateReplace), false},
 		{"view", asset(pipeline.AssetTypeDuckDBQuery, pipeline.MaterializationTypeView, ""), false},
@@ -115,4 +122,44 @@ func TestPrefetchSkipsFullRefresh(t *testing.T) {
 	defer f.mu.Unlock()
 	assert.Empty(t, f.calls)
 	Prefetch(ctx, nil, &pipeline.Pipeline{Assets: assets}, assets)
+}
+
+func TestPrefetchSchemaEvolutionReadsEveryTableStrategy(t *testing.T) {
+	t.Parallel()
+	on := func(a *pipeline.Asset) *pipeline.Asset {
+		enabled := true
+		a.SchemaEvolution = &pipeline.SchemaEvolution{Enabled: &enabled}
+		return a
+	}
+	bq := func(name string, strategy pipeline.MaterializationStrategy) *pipeline.Asset {
+		return &pipeline.Asset{Name: name, Type: pipeline.AssetTypeBigqueryQuery, Connection: "bq", Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: strategy}}
+	}
+	assets := []*pipeline.Asset{
+		on(bq("ds.merge", pipeline.MaterializationStrategyMerge)),
+		on(bq("ds.scd2", pipeline.MaterializationStrategySCD2ByColumn)),
+		on(bq("ds.append", pipeline.MaterializationStrategyAppend)),
+		on(bq("ds.replaced", pipeline.MaterializationStrategyCreateReplace)),
+		on(&pipeline.Asset{Name: "ds.view", Type: pipeline.AssetTypeBigqueryQuery, Connection: "bq", Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeView}}),
+		on(&pipeline.Asset{Name: "ds.swapped", Type: pipeline.AssetTypeDorisQuery, Connection: "doris", Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyTruncateInsert}}),
+		bq("ds.merge_off", pipeline.MaterializationStrategyMerge),
+		bq("ds.scd2_off", pipeline.MaterializationStrategySCD2ByTime),
+	}
+	f := newFetcher()
+	Prefetch(context.Background(), NewCache(f.fetch), &pipeline.Pipeline{Assets: assets}, assets)
+	assert.Equal(t, []string{"bq/ds.append", "bq/ds.merge", "bq/ds.scd2"}, fetchedTables(t, f, 3),
+		"with schema evolution on, merge and SCD2 too; off stays as today")
+}
+
+func TestEvolving(t *testing.T) {
+	t.Parallel()
+	enabled, disabled := true, false
+	merge := func(se *pipeline.SchemaEvolution) *pipeline.Asset {
+		return &pipeline.Asset{Type: pipeline.AssetTypeBigqueryQuery, SchemaEvolution: se, Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyMerge}}
+	}
+	ctx := context.Background()
+	assert.True(t, Evolving(ctx, merge(&pipeline.SchemaEvolution{Enabled: &enabled})))
+	assert.False(t, Evolving(ctx, merge(&pipeline.SchemaEvolution{Enabled: &disabled})))
+	assert.False(t, Evolving(ctx, merge(nil)))
+	assert.False(t, Evolving(ctx, nil))
+	assert.False(t, Evolving(context.WithValue(ctx, pipeline.RunConfigFullRefresh, true), merge(&pipeline.SchemaEvolution{Enabled: &enabled})), "a full refresh recreates the table")
 }

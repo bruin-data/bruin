@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 )
@@ -56,7 +57,7 @@ func viewMaterializer(asset *pipeline.Asset, query string) (string, error) {
 }
 
 func buildAppendQuery(asset *pipeline.Asset, query string) (string, error) {
-	return fmt.Sprintf("INSERT INTO %s %s", asset.Name, query), nil
+	return byname.InsertInto(asset, query)
 }
 
 func buildIncrementalQuery(asset *pipeline.Asset, query string) (string, error) {
@@ -80,12 +81,16 @@ func buildIncrementalQuery(asset *pipeline.Asset, query string) (string, error) 
 		deleteQuery = fmt.Sprintf("DELETE target FROM %s AS target WHERE %s", asset.Name, strings.Join(conditions, " AND "))
 	}
 
+	insert, err := byname.InsertInto(asset, "SELECT * FROM "+tempTableName)
+	if err != nil {
+		return "", err
+	}
 	queries := []string{
 		"START TRANSACTION",
 		"DROP TEMPORARY TABLE IF EXISTS " + tempTableName,
 		fmt.Sprintf("CREATE TEMPORARY TABLE %s AS %s", tempTableName, strings.TrimSuffix(query, ";")),
 		deleteQuery,
-		fmt.Sprintf("INSERT INTO %s SELECT * FROM %s", asset.Name, tempTableName),
+		insert,
 		"DROP TEMPORARY TABLE IF EXISTS " + tempTableName,
 		"COMMIT",
 	}
@@ -94,10 +99,14 @@ func buildIncrementalQuery(asset *pipeline.Asset, query string) (string, error) 
 }
 
 func buildTruncateInsertQuery(asset *pipeline.Asset, query string) (string, error) {
+	insert, err := byname.InsertInto(asset, strings.TrimSuffix(query, ";"))
+	if err != nil {
+		return "", err
+	}
 	queries := []string{
 		"START TRANSACTION",
 		"TRUNCATE TABLE " + asset.Name,
-		fmt.Sprintf("INSERT INTO %s %s", asset.Name, strings.TrimSuffix(query, ";")),
+		insert,
 		"COMMIT",
 	}
 
@@ -145,6 +154,10 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 		endVar = "{{end_date}}"
 	}
 
+	insert, err := byname.InsertInto(asset, strings.TrimSuffix(query, ";"))
+	if err != nil {
+		return "", err
+	}
 	queries := []string{
 		"START TRANSACTION",
 		fmt.Sprintf("DELETE FROM %s WHERE %s BETWEEN '%s' AND '%s'",
@@ -152,9 +165,7 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 			asset.Materialization.IncrementalKey,
 			startVar,
 			endVar),
-		fmt.Sprintf("INSERT INTO %s %s",
-			asset.Name,
-			strings.TrimSuffix(query, ";")),
+		insert,
 		"COMMIT",
 	}
 

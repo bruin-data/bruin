@@ -58,7 +58,6 @@ func Cloud(isDebug *bool) *cli.Command {
 			CloudDataApps(),
 			CloudSemanticLayers(),
 			CloudSemanticModels(),
-			CloudScheduledAgents(),
 			CloudNotificationRules(),
 			CloudSkills(),
 			CloudAuditLogs(),
@@ -66,6 +65,7 @@ func Cloud(isDebug *bool) *cli.Command {
 			CloudConfig(),
 		},
 	}
+	cmd.Commands = append(cmd.Commands, cloudSchedulingCommands()...)
 	addSharedFlags(cmd)
 	return cmd
 }
@@ -2092,6 +2092,7 @@ func CloudAssets() *cli.Command {
 			cloudAssetHealthCreate(),
 			cloudAssetHealthDelete(),
 			cloudAssetRerun(),
+			cloudAssetSkipExternalDependencies(),
 		},
 	}
 }
@@ -8458,6 +8459,11 @@ func cloudAssetRerun() *cli.Command {
 	flags = append(flags, &cli.StringSliceFlag{Name: "step-id", Usage: "select steps; repeat for multiple"}, &cli.BoolFlag{Name: "downstream", Value: true, Usage: "rerun downstream assets (default true)"}, &cli.BoolFlag{Name: "upstream", Usage: "include upstream assets"})
 	fields["step_ids"], fields["downstream"], fields["upstream"] = "step-id", "downstream", "upstream"
 	return cloudOperation("rerun", "Rerun one asset or selected steps", flags, fields, true, (*bruincloud.APIClient).RerunAsset)
+}
+
+func cloudAssetSkipExternalDependencies() *cli.Command {
+	flags, fields := operationScope(true, true)
+	return cloudOperation("skip-external-dependencies", "Start an asset in a run without waiting for its external dependencies", flags, fields, true, (*bruincloud.APIClient).SkipExternalDependencies)
 }
 
 func cloudRunDelete() *cli.Command {
