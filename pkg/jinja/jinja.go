@@ -193,6 +193,7 @@ func defaultContext(startDate, endDate, executionDate *time.Time, pipelineName, 
 		"full_refresh":          fullRefresh,
 		"commit_hash":           "",
 		"schema_prefix":         "",
+		"table_prefix":          "",
 		"bruin":                 BuiltinFunctions(),
 	}
 }
@@ -392,6 +393,7 @@ func (r *Renderer) CloneForAsset(ctx context.Context, pipe *pipeline.Pipeline, a
 	jinjaContext["commit_hash"] = pipe.Commit
 	if env, ok := ctx.Value(config.EnvironmentContextKey).(*config.Environment); ok && env != nil {
 		jinjaContext["schema_prefix"] = env.SchemaPrefix
+		jinjaContext["table_prefix"] = env.TablePrefix
 	}
 
 	// Override built-in functions with platform-specific variants for this asset.

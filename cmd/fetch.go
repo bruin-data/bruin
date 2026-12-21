@@ -221,13 +221,13 @@ func Query() *cli.Command {
 			// of which resolve to a *cloudQuerier here.
 			_, cloudMode := conn.(*cloudQuerier)
 
-			schemaPrefix := ""
-			if pipelineInfo != nil && pipelineInfo.Config.SelectedEnvironment != nil {
-				schemaPrefix = pipelineInfo.Config.SelectedEnvironment.SchemaPrefix
+			var namePrefix pipeline.NamePrefix
+			if pipelineInfo != nil {
+				namePrefix = pipelineInfo.Config.SelectedEnvironment.NamePrefix()
 			}
 
 			var parser *sqlparser.SQLParser
-			needsParser := !cloudMode && (c.IsSet("limit") || schemaPrefix != "")
+			needsParser := !cloudMode && (c.IsSet("limit") || !namePrefix.IsZero())
 
 			if needsParser {
 				parser, err = sqlparser.NewSQLParser(false)
@@ -242,10 +242,10 @@ func Query() *cli.Command {
 				}
 			}
 
-			if schemaPrefix != "" && parser != nil {
-				queryStr, err = applySchemaPrefix(ctx, queryStr, dialect, schemaPrefix, c.String("semantic-model") != "", parser, connName, conn)
+			if !namePrefix.IsZero() && parser != nil {
+				queryStr, err = applyNamePrefix(ctx, queryStr, dialect, namePrefix, c.String("semantic-model") != "", parser, connName, conn)
 				if err != nil {
-					return handleError(c.String("output"), errors.Wrap(err, "failed to apply schema prefix"))
+					return handleError(c.String("output"), errors.Wrap(err, "failed to apply the environment prefixes"))
 				}
 			}
 
@@ -652,6 +652,7 @@ func prepareQueryExecution(ctx context.Context, c *cli.Command, fs afero.Fs, var
 		}
 		if cm.SelectedEnvironment != nil {
 			renderer.SetContextValue("schema_prefix", cm.SelectedEnvironment.SchemaPrefix)
+			renderer.SetContextValue("table_prefix", cm.SelectedEnvironment.TablePrefix)
 		}
 		queryStr, err = extractQuery(queryStr, extractor)
 		if err != nil {
@@ -1191,7 +1192,7 @@ func extractQuery(content string, extractor query.QueryExtractor) (string, error
 
 // selectQueryEnvironment switches to the --environment given to the query
 // command. It has to run before the query is rendered, since the environment
-// sets the schema_prefix Jinja variable.
+// sets the schema_prefix and table_prefix Jinja variables.
 func selectQueryEnvironment(pipelineInfo *ppInfo, env string) error {
 	if env == "" {
 		return nil
@@ -1623,31 +1624,32 @@ func formatQueryRowForCSV(row []interface{}) []string {
 	return rowStrings
 }
 
-// applySchemaPrefix points the query at the selected environment's
-// schema_prefix. SQL queries follow `bruin run`: a schema.table reference is
-// rewritten only when the prefixed table exists on the connection. Semantic
-// queries prefix every reference, matching `bruin semantic check`.
-func applySchemaPrefix(ctx context.Context, queryStr, dialect, schemaPrefix string, semanticQuery bool, parser *sqlparser.SQLParser, connName string, conn interface{}) (string, error) {
+// applyNamePrefix points the query at the selected environment's
+// schema_prefix and table_prefix. SQL queries follow `bruin run`: a
+// schema.table reference is rewritten only when the prefixed table exists on
+// the connection. Semantic queries prefix every reference, matching
+// `bruin semantic check`.
+func applyNamePrefix(ctx context.Context, queryStr, dialect string, prefix pipeline.NamePrefix, semanticQuery bool, parser *sqlparser.SQLParser, connName string, conn interface{}) (string, error) {
 	if dialect == "" {
 		// If no dialect, we can't rewrite the query
 		return queryStr, nil
 	}
 
 	if semanticQuery {
-		return prefixTableSchemas(queryStr, dialect, schemaPrefix, parser)
+		return prefixTableNames(queryStr, dialect, prefix, parser)
 	}
 
 	modifier := &devenv.DevEnvQueryModifier{Dialect: dialect, Parser: parser}
-	q, err := modifier.ModifyForConnection(ctx, schemaPrefix, connName, conn, &query.Query{Query: queryStr})
+	q, err := modifier.ModifyForConnection(ctx, prefix, connName, conn, &query.Query{Query: queryStr})
 	if err != nil {
 		return "", err
 	}
 	return q.Query, nil
 }
 
-// prefixTableSchemas rewrites every schema.table reference in the query to
-// <schemaPrefix>schema.table.
-func prefixTableSchemas(queryStr, dialect, schemaPrefix string, parser *sqlparser.SQLParser) (string, error) {
+// prefixTableNames rewrites every schema.table reference in the query to
+// <schema_prefix>schema.<table_prefix>table.
+func prefixTableNames(queryStr, dialect string, prefix pipeline.NamePrefix, parser *sqlparser.SQLParser) (string, error) {
 	// Get used tables
 	usedTables, err := parser.UsedTables(queryStr, dialect)
 	if err != nil {
@@ -1661,20 +1663,12 @@ func prefixTableSchemas(queryStr, dialect, schemaPrefix string, parser *sqlparse
 
 	renameMapping := map[string]string{}
 
-	// Build rename mapping for tables that should use prefixed schema
+	// Rename every schema.table reference without checking that the prefixed table exists.
 	for _, tableReference := range usedTables {
-		parts := strings.Split(tableReference, ".")
-		if len(parts) != 2 {
+		if strings.Count(tableReference, ".") != 1 {
 			continue
 		}
-		schema := parts[0]
-		table := parts[1]
-		devSchema := schemaPrefix + schema
-		devTable := fmt.Sprintf("%s.%s", devSchema, table)
-
-		// For now, we'll rename all schema.table references to prefix_schema.table
-		// In a production implementation, you might want to check if the prefixed table exists
-		renameMapping[tableReference] = devTable
+		renameMapping[tableReference] = prefix.Apply(tableReference)
 	}
 
 	if len(renameMapping) == 0 {
@@ -1684,7 +1678,7 @@ func prefixTableSchemas(queryStr, dialect, schemaPrefix string, parser *sqlparse
 	// Rewrite the query with the new table names
 	rewrittenQuery, err := parser.RenameTables(queryStr, dialect, renameMapping)
 	if err != nil {
-		return "", errors.Wrap(err, "failed to rewrite query with schema prefix")
+		return "", errors.Wrap(err, "failed to rewrite query with the environment prefixes")
 	}
 
 	return rewrittenQuery, nil

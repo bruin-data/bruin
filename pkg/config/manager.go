@@ -399,7 +399,17 @@ func (c *Connections) buildConnectionKeyMap() {
 type Environment struct {
 	Connections  *Connections       `yaml:"connections" json:"connections" mapstructure:"connections"`
 	SchemaPrefix string             `yaml:"schema_prefix,omitempty" json:"schema_prefix" mapstructure:"schema_prefix"`
+	TablePrefix  string             `yaml:"table_prefix,omitempty" json:"table_prefix,omitempty" mapstructure:"table_prefix"`
 	Config       *EnvironmentConfig `yaml:"config,omitempty" json:"config,omitempty" mapstructure:"config"`
+}
+
+// NamePrefix returns the schema and table prefixes of the environment, which
+// may be nil.
+func (e *Environment) NamePrefix() pipeline.NamePrefix {
+	if e == nil {
+		return pipeline.NamePrefix{}
+	}
+	return pipeline.NamePrefix{Schema: e.SchemaPrefix, Table: e.TablePrefix}
 }
 
 type EnvironmentConfig struct {
@@ -546,6 +556,9 @@ func (c *Config) SelectEnvironment(name string) error {
 	c.SelectedEnvironment.Connections.buildConnectionKeyMap()
 	if c.SelectedEnvironment.SchemaPrefix != "" && !strings.HasSuffix(c.SelectedEnvironment.SchemaPrefix, "_") {
 		c.SelectedEnvironment.SchemaPrefix += "_"
+	}
+	if c.SelectedEnvironment.TablePrefix != "" && !strings.HasSuffix(c.SelectedEnvironment.TablePrefix, "_") {
+		c.SelectedEnvironment.TablePrefix += "_"
 	}
 	return nil
 }
@@ -3196,6 +3209,7 @@ func (c *Config) CloneEnvironment(sourceName, targetName, schemaPrefix string) e
 	targetEnv := Environment{
 		Connections:  &Connections{},
 		SchemaPrefix: sourceEnv.SchemaPrefix,
+		TablePrefix:  sourceEnv.TablePrefix,
 	}
 
 	// Override schema prefix if provided

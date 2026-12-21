@@ -2066,39 +2066,66 @@ func (a *Asset) AddUpstream(asset *Asset) {
 	})
 }
 
-// prefixSchemaComponent applies the dev-environment schema prefix to the schema
-// component of a (possibly multi-part) table name. The schema is always the
-// component immediately before the table, so for `schema.table` it prefixes the
-// first component and for `catalog.schema.table` it prefixes the middle one,
-// leaving the catalog/database untouched. This matches the dev-environment query
-// rewriter (see pkg/devenv). Single-component names have no schema to prefix and
-// are returned unchanged.
-func prefixSchemaComponent(name, prefix string) string {
+// NamePrefix is a developer environment's schema_prefix and table_prefix. It
+// applies to schema.table and catalog.schema.table names: the schema is always
+// the component immediately before the table, and the catalog is left
+// untouched. Single-component names are left unchanged, matching the
+// dev-environment query rewriter (see pkg/devenv).
+type NamePrefix struct {
+	Schema string
+	Table  string
+}
+
+func (p NamePrefix) IsZero() bool {
+	return p.Schema == "" && p.Table == ""
+}
+
+// Apply returns the prefixed name, e.g. "dev_mart.dev_events" for "mart.events".
+func (p NamePrefix) Apply(name string) string {
 	nameParts := strings.Split(name, ".")
-	if len(nameParts) < 2 {
+	if p.IsZero() || len(nameParts) < 2 {
 		return name
 	}
-	schemaIdx := len(nameParts) - 2
-	nameParts[schemaIdx] = prefix + nameParts[schemaIdx]
+	nameParts[len(nameParts)-2] = p.Schema + nameParts[len(nameParts)-2]
+	nameParts[len(nameParts)-1] = p.Table + nameParts[len(nameParts)-1]
 	return strings.Join(nameParts, ".")
 }
 
-func (a *Asset) PrefixSchema(prefix string) {
-	if prefix == "" {
+// Strip returns the name before Apply, e.g. "mart.events" for
+// "dev_mart.dev_events". It reports false when the name is not a schema.table
+// or catalog.schema.table name that carries the prefixes.
+func (p NamePrefix) Strip(name string) (string, bool) {
+	parts := strings.Split(name, ".")
+	if p.IsZero() || (len(parts) != 2 && len(parts) != 3) {
+		return "", false
+	}
+
+	schemaIndex, tableIndex := len(parts)-2, len(parts)-1
+	if !strings.HasPrefix(parts[schemaIndex], p.Schema) || !strings.HasPrefix(parts[tableIndex], p.Table) {
+		return "", false
+	}
+	parts[schemaIndex] = strings.TrimPrefix(parts[schemaIndex], p.Schema)
+	parts[tableIndex] = strings.TrimPrefix(parts[tableIndex], p.Table)
+	return strings.Join(parts, "."), true
+}
+
+// PrefixName points the asset and its foreign keys at the prefixed tables.
+func (a *Asset) PrefixName(prefix NamePrefix) {
+	if prefix.IsZero() {
 		return
 	}
 
-	a.Name = prefixSchemaComponent(a.Name, prefix)
+	a.Name = prefix.Apply(a.Name)
 	for i := range a.Columns {
 		if a.Columns[i].ForeignKey == nil {
 			continue
 		}
-		a.Columns[i].ForeignKey.Table = prefixSchemaComponent(a.Columns[i].ForeignKey.Table, prefix)
+		a.Columns[i].ForeignKey.Table = prefix.Apply(a.Columns[i].ForeignKey.Table)
 	}
 }
 
-func (a *Asset) PrefixUpstreams(prefix string) {
-	if prefix == "" {
+func (a *Asset) PrefixUpstreams(prefix NamePrefix) {
+	if prefix.IsZero() {
 		return
 	}
 
@@ -2107,7 +2134,7 @@ func (a *Asset) PrefixUpstreams(prefix string) {
 			continue
 		}
 
-		a.Upstreams[i].Value = prefixSchemaComponent(u.Value, prefix)
+		a.Upstreams[i].Value = prefix.Apply(u.Value)
 	}
 }
 

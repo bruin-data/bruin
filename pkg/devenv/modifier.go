@@ -38,7 +38,7 @@ func (d *DevEnvQueryModifier) Modify(ctx context.Context, p *pipeline.Pipeline, 
 		return q, nil
 	}
 
-	if env.SchemaPrefix == "" {
+	if env.NamePrefix().IsZero() {
 		return q, nil
 	}
 
@@ -57,7 +57,7 @@ func (d *DevEnvQueryModifier) Modify(ctx context.Context, p *pipeline.Pipeline, 
 		return nil, config.NewConnectionNotFoundError(ctx, "", connName)
 	}
 
-	return d.modifyWithConnection(ctx, env.SchemaPrefix, connName, conn, a, q)
+	return d.modifyWithConnection(ctx, env.NamePrefix(), connName, conn, a, q)
 }
 
 // ModifyWithConnection is Modify for operators that run the asset on a client other than the one
@@ -65,7 +65,7 @@ func (d *DevEnvQueryModifier) Modify(ctx context.Context, p *pipeline.Pipeline, 
 // lookups go through conn, while the schema cache stays keyed by the connection name.
 func (d *DevEnvQueryModifier) ModifyWithConnection(ctx context.Context, p *pipeline.Pipeline, a *pipeline.Asset, conn any, q *query.Query) (*query.Query, error) {
 	env, ok := ctx.Value(config.EnvironmentContextKey).(*config.Environment)
-	if !ok || env == nil || env.SchemaPrefix == "" {
+	if !ok || env == nil || env.NamePrefix().IsZero() {
 		return q, nil
 	}
 
@@ -79,23 +79,23 @@ func (d *DevEnvQueryModifier) ModifyWithConnection(ctx context.Context, p *pipel
 		return nil, err
 	}
 
-	return d.modifyWithConnection(ctx, env.SchemaPrefix, connName, conn, a, q)
+	return d.modifyWithConnection(ctx, env.NamePrefix(), connName, conn, a, q)
 }
 
-func (d *DevEnvQueryModifier) modifyWithConnection(ctx context.Context, schemaPrefix, connName string, conn any, a *pipeline.Asset, q *query.Query) (*query.Query, error) {
+func (d *DevEnvQueryModifier) modifyWithConnection(ctx context.Context, prefix pipeline.NamePrefix, connName string, conn any, a *pipeline.Asset, q *query.Query) (*query.Query, error) {
 	dbFetcherConn, ok := conn.(databaseSummaryFetcher)
 	if !ok {
 		return nil, fmt.Errorf("the asset type '%s' does not support developer environments, please create an issue if you'd like that", a.Type)
 	}
 
-	return d.rewrite(ctx, schemaPrefix, connName, dbFetcherConn, a.Name, q)
+	return d.rewrite(ctx, prefix, connName, dbFetcherConn, a.Name, q)
 }
 
 // ModifyForConnection rewrites a query that does not belong to an asset, such as
 // an ad-hoc `bruin query`, the same way Modify does: each schema.table reference
-// is pointed at the prefixed schema when that table exists there.
-func (d *DevEnvQueryModifier) ModifyForConnection(ctx context.Context, schemaPrefix, connName string, conn any, q *query.Query) (*query.Query, error) {
-	if schemaPrefix == "" {
+// is pointed at the prefixed table when that table exists.
+func (d *DevEnvQueryModifier) ModifyForConnection(ctx context.Context, prefix pipeline.NamePrefix, connName string, conn any, q *query.Query) (*query.Query, error) {
+	if prefix.IsZero() {
 		return q, nil
 	}
 
@@ -104,7 +104,7 @@ func (d *DevEnvQueryModifier) ModifyForConnection(ctx context.Context, schemaPre
 		return nil, fmt.Errorf("the connection '%s' does not support developer environments, please create an issue if you'd like that", connName)
 	}
 
-	return d.rewrite(ctx, schemaPrefix, connName, dbFetcherConn, "", q)
+	return d.rewrite(ctx, prefix, connName, dbFetcherConn, "", q)
 }
 
 type databaseSummaryFetcher interface {
@@ -114,7 +114,7 @@ type databaseSummaryFetcher interface {
 // rewrite renames the tables used by q to their prefixed copies. assetName is
 // the already-prefixed name of the asset that owns the query, or empty when
 // there is none.
-func (d *DevEnvQueryModifier) rewrite(ctx context.Context, schemaPrefix, connName string, dbFetcherConn databaseSummaryFetcher, assetName string, q *query.Query) (*query.Query, error) {
+func (d *DevEnvQueryModifier) rewrite(ctx context.Context, prefix pipeline.NamePrefix, connName string, dbFetcherConn databaseSummaryFetcher, assetName string, q *query.Query) (*query.Query, error) {
 	var err error
 	var wg sync.WaitGroup
 	var usedTables []string
@@ -168,11 +168,11 @@ func (d *DevEnvQueryModifier) rewrite(ctx context.Context, schemaPrefix, connNam
 		if len(parts) != 3 || strings.EqualFold(parts[0], dbSummary.Name) {
 			continue
 		}
-		devSchema := schemaPrefix + parts[1]
-		if d.databaseSummaryTableExists(dbSummary, parts[0], devSchema, parts[2]) {
+		devSchema, devTableName := prefix.Schema+parts[1], prefix.Table+parts[2]
+		if d.databaseSummaryTableExists(dbSummary, parts[0], devSchema, devTableName) {
 			continue
 		}
-		devTable := fmt.Sprintf("%s.%s.%s", parts[0], devSchema, parts[2])
+		devTable := fmt.Sprintf("%s.%s.%s", parts[0], devSchema, devTableName)
 		if !seenCrossCatalogTables[devTable] {
 			crossCatalogTables = append(crossCatalogTables, devTable)
 			seenCrossCatalogTables[devTable] = true
@@ -195,32 +195,29 @@ func (d *DevEnvQueryModifier) rewrite(ctx context.Context, schemaPrefix, connNam
 	// we modify the asset names globally outside of this function.
 	// this means if for some case the asset query queries itself, it would be cool if we handle that as well.
 	// this conditional tries to do that.
-	maps.Copy(renameMapping, selfReferenceMapping(assetName, schemaPrefix))
+	maps.Copy(renameMapping, selfReferenceMapping(assetName, prefix))
 
 	for _, tableReference := range usedTables {
 		parts := strings.Split(tableReference, ".")
 
 		switch len(parts) {
 		case 2:
-			// schema.table -> dev_schema.table
-			schema := parts[0]
-			table := parts[1]
-			devSchema := schemaPrefix + schema
-			devTable := fmt.Sprintf("%s.%s", devSchema, table)
+			// schema.table -> dev_schema.dev_table
+			devSchema := prefix.Schema + parts[0]
+			devTableName := prefix.Table + parts[1]
+			devTable := fmt.Sprintf("%s.%s", devSchema, devTableName)
 
-			if d.databaseSummaryTableExists(dbSummary, dbSummary.Name, devSchema, table) {
+			if d.databaseSummaryTableExists(dbSummary, dbSummary.Name, devSchema, devTableName) {
 				renameMapping[tableReference] = devTable
 			}
 		case 3:
-			// database.schema.table -> database.dev_schema.table
+			// database.schema.table -> database.dev_schema.dev_table
 			database := parts[0]
-			schema := parts[1]
-			table := parts[2]
+			devSchema := prefix.Schema + parts[1]
+			devTableName := prefix.Table + parts[2]
+			devTable := fmt.Sprintf("%s.%s.%s", database, devSchema, devTableName)
 
-			devSchema := schemaPrefix + schema
-			devTable := fmt.Sprintf("%s.%s.%s", database, devSchema, table)
-
-			tableExists := d.databaseSummaryTableExists(dbSummary, database, devSchema, table)
+			tableExists := d.databaseSummaryTableExists(dbSummary, database, devSchema, devTableName)
 			if !strings.EqualFold(database, dbSummary.Name) {
 				if batchSupported {
 					if batchResult, checked := crossCatalogTableExists[devTable]; checked {
@@ -252,13 +249,13 @@ func (d *DevEnvQueryModifier) rewrite(ctx context.Context, schemaPrefix, connNam
 
 // RenameSelfReference points references to an asset's own table at its
 // prefixed name, without connecting to the database. assetName is the already
-// prefixed name, e.g. "dev_mart.events". Only references written exactly as the
+// prefixed name, e.g. "dev_mart.dev_events". Only references written exactly as the
 // unprefixed name are renamed, the same rule Modify uses: whether MART.events
 // and mart.events are the same table depends on the dialect and on quoting,
 // which UsedTables does not report. Other tables are left as written, since
 // whether their prefixed copies exist can only be checked on the database.
-func RenameSelfReference(renamer TableRenamer, dialect, assetName, schemaPrefix, sql string) (string, error) {
-	mapping := selfReferenceMapping(assetName, schemaPrefix)
+func RenameSelfReference(renamer TableRenamer, dialect, assetName string, prefix pipeline.NamePrefix, sql string) (string, error) {
+	mapping := selfReferenceMapping(assetName, prefix)
 	if len(mapping) == 0 {
 		return sql, nil
 	}
@@ -276,30 +273,13 @@ func RenameSelfReference(renamer TableRenamer, dialect, assetName, schemaPrefix,
 }
 
 // selfReferenceMapping maps the unprefixed name of an asset to its prefixed
-// name, or returns nil when the name has no prefixed schema.
-func selfReferenceMapping(assetName, schemaPrefix string) map[string]string {
-	original, ok := UnprefixedName(assetName, schemaPrefix)
+// name, or returns nil when the name carries no prefixes.
+func selfReferenceMapping(assetName string, prefix pipeline.NamePrefix) map[string]string {
+	original, ok := prefix.Strip(assetName)
 	if !ok {
 		return nil
 	}
 	return map[string]string{original: assetName}
-}
-
-// UnprefixedName returns the name an asset had before its schema was prefixed,
-// e.g. "mart.table1" for "dev_mart.table1". It reports false when the name is not
-// a schema.table or catalog.schema.table name with a prefixed schema.
-func UnprefixedName(assetName, schemaPrefix string) (string, bool) {
-	parts := strings.Split(assetName, ".")
-	if schemaPrefix == "" || (len(parts) != 2 && len(parts) != 3) {
-		return "", false
-	}
-
-	schemaIndex := len(parts) - 2
-	if !strings.HasPrefix(parts[schemaIndex], schemaPrefix) {
-		return "", false
-	}
-	parts[schemaIndex] = strings.TrimPrefix(parts[schemaIndex], schemaPrefix)
-	return strings.Join(parts, "."), true
 }
 
 func (d *DevEnvQueryModifier) databaseSummaryTableExists(

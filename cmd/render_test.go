@@ -370,20 +370,20 @@ func TestRenderCommandRenamesSelfReferencesForSchemaPrefix(t *testing.T) {
 	const selfReferencing = "SELECT * FROM raw.events WHERE id > (SELECT max(id) FROM mart.events)"
 
 	tests := []struct {
-		name         string
-		assetName    string
-		assetType    pipeline.AssetType
-		schemaPrefix string
-		query        string
-		setup        func(r *mockTableRenamer)
-		want         string
+		name       string
+		assetName  string
+		assetType  pipeline.AssetType
+		namePrefix pipeline.NamePrefix
+		query      string
+		setup      func(r *mockTableRenamer)
+		want       string
 	}{
 		{
-			name:         "self reference is pointed at the prefixed table",
-			assetName:    "dev_mart.events",
-			assetType:    pipeline.AssetTypeBigqueryQuery,
-			schemaPrefix: "dev_",
-			query:        selfReferencing,
+			name:       "self reference is pointed at the prefixed table",
+			assetName:  "dev_mart.events",
+			assetType:  pipeline.AssetTypeBigqueryQuery,
+			namePrefix: pipeline.NamePrefix{Schema: "dev_"},
+			query:      selfReferencing,
 			setup: func(r *mockTableRenamer) {
 				r.On("UsedTables", selfReferencing, "bigquery").Return([]string{"raw.events", "mart.events"}, nil)
 				r.On("RenameTables", selfReferencing, "bigquery", map[string]string{"mart.events": "dev_mart.events"}).
@@ -392,22 +392,22 @@ func TestRenderCommandRenamesSelfReferencesForSchemaPrefix(t *testing.T) {
 			want: "SELECT * FROM raw.events WHERE id > (SELECT MAX(id) FROM dev_mart.events)",
 		},
 		{
-			name:         "query without a self reference is left untouched",
-			assetName:    "dev_mart.events",
-			assetType:    pipeline.AssetTypeBigqueryQuery,
-			schemaPrefix: "dev_",
-			query:        "SELECT * FROM raw.events",
+			name:       "query without a self reference is left untouched",
+			assetName:  "dev_mart.events",
+			assetType:  pipeline.AssetTypeBigqueryQuery,
+			namePrefix: pipeline.NamePrefix{Schema: "dev_"},
+			query:      "SELECT * FROM raw.events",
 			setup: func(r *mockTableRenamer) {
 				r.On("UsedTables", "SELECT * FROM raw.events", "bigquery").Return([]string{"raw.events"}, nil)
 			},
 			want: "SELECT * FROM raw.events",
 		},
 		{
-			name:         "differently cased self reference is left as is, like bruin run",
-			assetName:    "dev_mart.events",
-			assetType:    pipeline.AssetTypeBigqueryQuery,
-			schemaPrefix: "dev_",
-			query:        "SELECT * FROM MART.events",
+			name:       "differently cased self reference is left as is, like bruin run",
+			assetName:  "dev_mart.events",
+			assetType:  pipeline.AssetTypeBigqueryQuery,
+			namePrefix: pipeline.NamePrefix{Schema: "dev_"},
+			query:      "SELECT * FROM MART.events",
 			setup: func(r *mockTableRenamer) {
 				r.On("UsedTables", "SELECT * FROM MART.events", "bigquery").Return([]string{"MART.events"}, nil)
 			},
@@ -421,12 +421,12 @@ func TestRenderCommandRenamesSelfReferencesForSchemaPrefix(t *testing.T) {
 			want:      selfReferencing,
 		},
 		{
-			name:         "query sensors are left untouched",
-			assetName:    "dev_mart.events",
-			assetType:    pipeline.AssetTypeBigqueryQuerySensor,
-			schemaPrefix: "dev_",
-			query:        selfReferencing,
-			want:         selfReferencing,
+			name:       "query sensors are left untouched",
+			assetName:  "dev_mart.events",
+			assetType:  pipeline.AssetTypeBigqueryQuerySensor,
+			namePrefix: pipeline.NamePrefix{Schema: "dev_"},
+			query:      selfReferencing,
+			want:       selfReferencing,
 		},
 	}
 
@@ -450,7 +450,7 @@ func TestRenderCommandRenamesSelfReferencesForSchemaPrefix(t *testing.T) {
 			render := &RenderCommand{
 				extractor:    extractor,
 				tableRenamer: renamer,
-				schemaPrefix: tt.schemaPrefix,
+				namePrefix:   tt.namePrefix,
 				writer:       writer,
 				output:       "json",
 			}

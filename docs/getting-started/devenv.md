@@ -268,9 +268,25 @@ flowchart LR
 > [!IMPORTANT]
 > Bruin rewrote the references to both `raw.table1` and `raw.table2` to `dev1_raw.table1` and `dev1_raw.table2`, respectively. In this scenario, the tables from the original `raw` schema are not used at all.
 
+### Table prefixes
+
+When you cannot create schemas, for example because each developer only has access to a shared schema, use `table_prefix` instead. It works the same way as `schema_prefix`, but prefixes the table name:
+
+```yaml
+environments:
+  staging:
+    table_prefix: jane_
+```
+
+With this setting, `mart.table1` is built as `mart.jane_table1`, and a reference to `raw.table1` is rewritten to `raw.jane_table1` when that table exists. Like `schema_prefix`, Bruin adds a trailing `_` when the prefix does not end with one.
+
+You can set both prefixes together. With `schema_prefix: dev1` and `table_prefix: jane`, `mart.table1` is built as `dev1_mart.jane_table1`, and a source is only rewritten when its copy with both prefixes exists.
+
+The prefix is available as the `{{ table_prefix }}` Jinja variable and the `BRUIN_TABLE_PREFIX` environment variable.
+
 ### Previewing and querying
 
-[`bruin render`](/commands/render#schema-prefixes) and [`bruin query`](/commands/query#schema-prefixes) take the same `--environment` flag and apply its schema prefix:
+[`bruin render`](/commands/render#schema-prefixes) and [`bruin query`](/commands/query#schema-prefixes) take the same `--environment` flag and apply its schema and table prefixes:
 
 - `bruin render --environment dev` shows the prefixed destination table. It does not connect to the database, so it leaves source tables as they are.
 - `bruin query --environment dev` rewrites the query against the database the same way `bruin run` does, so you can check what a query reads in your developer environment.
