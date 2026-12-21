@@ -64,7 +64,7 @@ func fitHourly(past []float64) (level, sd float64, weights [4]float64, ok bool) 
 	return level, sd, weights, explained > 0.8*total
 }
 
-func (f forecast) hourlyCycle() {
+func (f *forecast) hourlyCycle() {
 	for start := 72; start < len(f.model); start += 24 {
 		past := f.model[max(0, start-168):start]
 		mu, sd, weights, ok := fitHourly(past)

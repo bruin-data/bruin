@@ -112,7 +112,7 @@ func TestWikipediaSamplingAndInjection(t *testing.T) {
 	assert.Equal(t, s, sample(1))
 	assert.NotEqual(t, s.Windows, sample(201).Windows)
 	require.Len(t, s.Windows, 6)
-	assert.Equal(t, 100.0, s.Values[0])
+	assert.InDelta(t, 100.0, s.Values[0], 1e-9)
 	for _, w := range s.Windows {
 		assert.GreaterOrEqual(t, w.Start, s.ScoreFrom)
 		assert.Less(t, w.End, len(s.Values))

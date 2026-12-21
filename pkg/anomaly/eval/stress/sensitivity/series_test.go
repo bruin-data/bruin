@@ -11,6 +11,7 @@ import (
 )
 
 func TestPairedSeries(t *testing.T) {
+	t.Parallel()
 	for _, e := range experiments() {
 		s := generate(e, 1)
 		h := len(s.clean) - follow
@@ -42,6 +43,7 @@ func TestPairedSeries(t *testing.T) {
 }
 
 func TestEventWindow(t *testing.T) {
+	t.Parallel()
 	e := experiment{"up", 24 * time.Hour, 6, 84}
 	s := generate(e, 1)
 	s.injected = slices.Clone(s.clean)

@@ -48,7 +48,7 @@ type tally struct {
 	groups             [8]sample
 }
 
-type sample struct{ n, sum, squares float64 }
+type sample struct{ n, sum, squares float64 } //nolint:recvcheck // add needs a pointer; interval runs on copies
 
 func (a *sample) add(x float64) {
 	a.n++

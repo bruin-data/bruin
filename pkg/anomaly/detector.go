@@ -201,7 +201,7 @@ type forecast struct {
 	linear                    []bool // points forecast directly in the metric's units
 }
 
-func (f forecast) ready(i int) bool {
+func (f *forecast) ready(i int) bool {
 	return !math.IsNaN(f.expected[i]) && !math.IsNaN(f.down[i])
 }
 

@@ -36,7 +36,7 @@ var (
 
 // Reuse the same noise and phases across units and lengths.
 func signal(c cycle, n, seed int) []float64 {
-	r := rand.New(rand.NewPCG(uint64(seed), 8101))
+	r := rand.New(rand.NewPCG(uint64(seed), 8101)) //nolint:gosec // reproducible test data
 	phase, second := 2*math.Pi*r.Float64(), 2*math.Pi*r.Float64()
 	x := make([]float64, n)
 	for i := range x {
@@ -56,7 +56,7 @@ func signal(c cycle, n, seed int) []float64 {
 func sample(c cycle, n, seed int, kind string) (clean, planted eval.Series) {
 	x := signal(c, n, seed)
 	if kind == "sparse" {
-		r := rand.New(rand.NewPCG(uint64(seed), 8102))
+		r := rand.New(rand.NewPCG(uint64(seed), 8102)) //nolint:gosec // reproducible test data
 		for i := range x {
 			x[i] = 0
 			if r.Float64() < 0.1 {
@@ -163,7 +163,7 @@ func interval(x []float64) string {
 	for _, v := range x {
 		sum += v
 	}
-	r := rand.New(rand.NewPCG(8103, 0))
+	r := rand.New(rand.NewPCG(8103, 0)) //nolint:gosec // reproducible test data
 	var b [2000]float64
 	for i := range b {
 		for range x {
@@ -177,7 +177,8 @@ func interval(x []float64) string {
 
 func report(label string, rows []observation, paired bool) {
 	periods := map[int]int{}
-	var fa, recall, f1, changed, flips, deltaF1, deltaFA []float64
+	column := func() []float64 { return make([]float64, 0, len(rows)) }
+	fa, recall, f1, changed, flips, deltaF1, deltaFA := column(), column(), column(), column(), column(), column(), column()
 	for _, o := range rows {
 		periods[o.period]++
 		fa, recall, f1 = append(fa, o.falseRate), append(recall, o.recall), append(f1, o.f1)
@@ -233,7 +234,7 @@ func history() {
 		var hits, scores []float64
 		for seed := 1; seed <= 256; seed++ {
 			x := signal(daily, n, seed)
-			r := rand.New(rand.NewPCG(uint64(seed), 8104))
+			r := rand.New(rand.NewPCG(uint64(seed), 8104)) //nolint:gosec // reproducible test data
 			for i := 0; i < n-spacing; i += spacing {
 				x[i+r.IntN(spacing)] += 6 * float64(2*r.IntN(2)-1)
 			}

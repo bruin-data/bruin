@@ -13,7 +13,7 @@ const mergeGap = 3
 // windows with none, and FP alerts (runs of nearby flags) that touch no
 // labeled window. An alert that starts inside a window and runs past it, as
 // after a level shift, is not a false positive.
-type Counts struct {
+type Counts struct { //nolint:recvcheck // Add needs a pointer; the read-only methods run on map values
 	TP     int `json:"tp"`
 	FN     int `json:"fn"`
 	FP     int `json:"fp"`

@@ -1,6 +1,7 @@
 package anomaly
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -29,11 +30,11 @@ func TestTailWintersDoesNotMaskADropAfterOneSpike(t *testing.T) {
 
 	// Future fractional or negative values cannot change the transform,
 	// the scores, or the prediction intervals in the original count units.
-	longer, err := Detect(MethodTailWinters, append(values, -0.5), opts)
+	longer, err := Detect(MethodTailWinters, slices.Concat(values, []float64{-0.5}), opts)
 	require.NoError(t, err)
 	assert.Equal(t, result.Points, longer.Points[:len(values)])
 	scores, err := Scores(MethodTailWinters, values, opts.Period)
 	require.NoError(t, err)
-	assert.Equal(t, spike.Score, scores[23])
-	assert.Equal(t, drop.Score, scores[29])
+	assert.InDelta(t, spike.Score, scores[23], 1e-12)
+	assert.InDelta(t, drop.Score, scores[29], 1e-12)
 }

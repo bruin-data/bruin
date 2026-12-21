@@ -1,3 +1,5 @@
+//go:build realdata
+
 package realdata
 
 import (
@@ -38,12 +40,13 @@ type source struct {
 func (s source) pool(r *rand.Rand) counts {
 	var c counts
 	for i := range s.rows {
-		if r == nil {
+		switch {
+		case r == nil:
 			c.add(s.rows[i])
-		} else if s.alternatives != nil {
+		case s.alternatives != nil:
 			page := s.alternatives[r.IntN(len(s.alternatives))]
 			c.add(page[r.IntN(len(page))])
-		} else {
+		default:
 			c.add(s.rows[r.IntN(len(s.rows))])
 		}
 	}

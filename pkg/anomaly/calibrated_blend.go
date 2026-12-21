@@ -93,7 +93,7 @@ func (f *forecast) smallCounts(values []float64, step float64) {
 // A one-step forecast follows a ramp. Pull it back toward the preceding
 // four weeks only when at least six days agree on the direction and there
 // was no isolated shock that could explain the change in weekly means.
-func (f forecast) checkDrift(period int) {
+func (f *forecast) checkDrift(period int) {
 	for i := 56; i < len(f.model); i++ {
 		// In a persistent series the latest level is itself a good
 		// predictor, unless it was an isolated shock.

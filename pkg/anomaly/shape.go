@@ -5,10 +5,9 @@ import (
 	"slices"
 )
 
-const (
-	MethodShape Method = "shape"
-	shapeWidth         = 14
-)
+const MethodShape Method = "shape"
+
+const shapeWidth = 14
 
 // runShape aligns earlier copies of a repeating pattern to the last 14
 // observations. Each copy votes for the next value. Neither alignment nor

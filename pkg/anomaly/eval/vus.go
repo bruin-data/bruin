@@ -30,7 +30,7 @@ func SlidingWindow(values []float64) int {
 	}
 	best := 0
 	for lag := 4; lag < last; lag++ {
-		if acf[lag] > acf[lag-1] && acf[lag] > acf[lag+1] && (best == 0 || acf[lag] >= acf[best]) {
+		if acf[lag] > acf[lag-1] && acf[lag] > acf[lag+1] && (best == 0 || acf[lag] >= acf[best]) { //nolint:gosec // lag < last <= 400, and acf has 401 entries
 			best = lag
 		}
 	}
@@ -110,7 +110,8 @@ func VUSPR(events []Window, scores []float64, window int) float64 {
 			if i+1 < len(events) && events[i+1].Start-radius <= hi {
 				continue
 			}
-			first := ranks
+			// The loop covers at least e itself, so first ends at a real rank.
+			first := ranks - 1
 			for j := start; j <= hi; j++ {
 				first = min(first, bins[j])
 				mass[bins[j]] += min(1, weights[j])

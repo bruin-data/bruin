@@ -60,7 +60,7 @@ func generate(e experiment, seed uint64) series {
 	if e.step == time.Hour {
 		cycle, day, prefix = 24, 24, 672
 	}
-	r := rand.New(rand.NewPCG(seed, uint64(e.step)))
+	r := rand.New(rand.NewPCG(seed, uint64(e.step))) //nolint:gosec // reproducible test data
 	s := series{count: r.IntN(2) == 0, seasonal: r.IntN(2) == 0, noisy: r.IntN(2) == 0, trending: r.IntN(2) == 0}
 	sigma := 5 + 35*r.Float64()
 	level := 40 + 25*r.Float64()

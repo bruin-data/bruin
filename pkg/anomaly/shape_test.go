@@ -20,7 +20,7 @@ func TestShapeScoresTheLatestDayOfAMonth(t *testing.T) {
 	require.False(t, result.Points[28].Anomaly)
 	latest := result.Points[29]
 	require.False(t, latest.Warmup)
-	require.Equal(t, 115.0, latest.Expected)
+	require.InDelta(t, 115.0, latest.Expected, 1e-9)
 	require.True(t, latest.Anomaly)
 	require.Negative(t, latest.Score)
 }
@@ -42,7 +42,8 @@ func TestShapeLearnsRecurrencesFromHistoryOnly(t *testing.T) {
 	for _, i := range []int{64, 128, 256, 512} {
 		prefix, err := Detect(MethodShape, values[:i+1], Options{})
 		require.NoError(t, err)
-		require.Equal(t, pattern[i%len(pattern)], prefix.Points[i].Expected)
+		got := prefix.Points[i].Expected
+		require.InDelta(t, pattern[i%len(pattern)], got, 1e-9)
 		require.Equal(t, prefix.Points[i], full.Points[i])
 	}
 }

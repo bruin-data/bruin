@@ -258,7 +258,7 @@ func FamilyNames() []string {
 // Synthetic generates one series per family for each seed. The same seed
 // always produces the same series.
 func Synthetic(set string, seeds []uint64) []Series {
-	var out []Series
+	out := make([]Series, 0, len(families)*len(seeds))
 	for _, seed := range seeds {
 		for fi, f := range families {
 			r := rand.New(rand.NewPCG(seed, uint64(fi)+1)) //nolint:gosec // reproducible benchmark data

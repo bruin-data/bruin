@@ -153,13 +153,14 @@ func printSources(results []eval.MethodResult, tuneOnly bool) {
 
 func printFamilies(title string, results []eval.MethodResult, get func(eval.MethodResult) map[string]eval.Counts) {
 	fmt.Printf("\n%s\n", title)
-	var names []string
+	names := make([]string, 0, len(get(results[0])))
 	for name := range get(results[0]) {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	header := []string{"family"}
+	header := make([]string, 0, 1+len(results))
+	header = append(header, "family")
 	for _, r := range results {
 		header = append(header, string(r.Method))
 	}

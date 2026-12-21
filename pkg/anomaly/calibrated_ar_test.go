@@ -104,7 +104,7 @@ func TestRecurringBurstsOnQuantizedMetric(t *testing.T) {
 			x[i] = 80 + float64(i%11)
 		}
 	}
-	r, err := Detect(DefaultMethod, append(x, 700), Options{Period: 1})
+	r, err := Detect(DefaultMethod, slices.Concat(x, []float64{700}), Options{Period: 1})
 	require.NoError(t, err)
 	for _, p := range r.Points[512:len(x)] {
 		require.False(t, p.Anomaly, "%+v", p)
@@ -160,7 +160,7 @@ func TestQuietBaselinesAndLargeOffsets(t *testing.T) {
 		require.Greater(t, p.Value, p.Upper)
 		scores, err := Scores(DefaultMethod, x, 1)
 		require.NoError(t, err)
-		require.Equal(t, p.Score, scores[14])
+		require.InDelta(t, p.Score, scores[14], 1e-12)
 		// The inverse of the compressed tail also applies to custom bands.
 		wide, err := Detect(DefaultMethod, x, Options{Period: 1, Threshold: p.Score + 1})
 		require.NoError(t, err)
@@ -207,7 +207,7 @@ func TestSpikesInSmallSalesSegment(t *testing.T) {
 		if extra == 0 {
 			upper = p.Upper
 		}
-		require.Equal(t, upper, p.Upper)
+		require.InDelta(t, upper, p.Upper, 1e-12)
 		require.Equal(t, extra > 0, p.Anomaly, "%+v", p)
 		require.Greater(t, p.Score, score)
 		score = p.Score

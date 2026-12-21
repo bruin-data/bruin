@@ -60,13 +60,11 @@ func TestRegularizeToleratesDaylightSavingDays(t *testing.T) {
 
 func TestRegularizeRejectsIrregularAndDuplicateBuckets(t *testing.T) {
 	t.Parallel()
-	day := Step{Duration: 24 * time.Hour}
-	_, _, _, err := Regularize([]time.Time{date(2026, 1, 1), date(2026, 1, 2).Add(12 * time.Hour)}, []float64{1, 2}, day)
-	require.ErrorContains(t, err, "not a whole number")
-
-	_, _, _, err = Regularize([]time.Time{date(2026, 1, 1), date(2026, 1, 1)}, []float64{1, 2}, day)
-	require.ErrorContains(t, err, "appears more than once")
-
-	_, _, _, err = Regularize([]time.Time{date(1700, 1, 1), date(2026, 1, 1)}, []float64{1, 2}, day)
-	require.ErrorContains(t, err, "more than the limit")
+	regularize := func(a, b time.Time) error {
+		_, _, _, err := Regularize([]time.Time{a, b}, []float64{1, 2}, Step{Duration: 24 * time.Hour}) //nolint:dogsled // only the error matters here
+		return err
+	}
+	require.ErrorContains(t, regularize(date(2026, 1, 1), date(2026, 1, 2).Add(12*time.Hour)), "not a whole number")
+	require.ErrorContains(t, regularize(date(2026, 1, 1), date(2026, 1, 1)), "appears more than once")
+	require.ErrorContains(t, regularize(date(1700, 1, 1), date(2026, 1, 1)), "more than the limit")
 }

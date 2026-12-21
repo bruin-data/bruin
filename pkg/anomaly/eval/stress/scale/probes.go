@@ -78,7 +78,7 @@ func probes() {
 		var a audit
 		var peaks []float64
 		for seed := 1; seed <= 256; seed++ {
-			r := rand.New(rand.NewPCG(uint64(seed), 8105))
+			r := rand.New(rand.NewPCG(uint64(seed), 8105)) //nolint:gosec // reproducible test data
 			x := make([]float64, 1100)
 			for i := range x {
 				switch {
