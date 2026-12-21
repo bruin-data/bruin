@@ -33,7 +33,7 @@ If a model sets `domain` and the repository has a `glossary.yml` that doesn't de
 
 | Flag            | Alias         | Description                                                                 |
 |-----------------|---------------|-----------------------------------------------------------------------------|
-| `--environment` | `-e`, `--env` | Environment to use. Its `schema_prefix` is applied to the model tables.     |
+| `--environment` | `-e`, `--env` | Environment to use. Its `schema_prefix` and `table_prefix` apply to the model tables. |
 | `--config-file` |               | Path to the `.bruin.yml` file. Defaults to the one at the repository root.  |
 | `--connection`  | `-c`          | Connection to use for every model. Overrides `source.connection`.           |
 | `--model`       | `-m`          | Only validate this model. Can be repeated.                                  |
@@ -72,7 +72,7 @@ The command exits with code 1 if any check fails or errors, if a model's checks 
 
 | Flag            | Alias         | Description                                                                 |
 |-----------------|---------------|-----------------------------------------------------------------------------|
-| `--environment` | `-e`, `--env` | Environment to use. Its `schema_prefix` is applied to the model tables.     |
+| `--environment` | `-e`, `--env` | Environment to use. Its `schema_prefix` and `table_prefix` apply to the model tables. |
 | `--config-file` |               | Path to the `.bruin.yml` file. Defaults to the one at the repository root.  |
 | `--connection`  | `-c`          | Connection to use for every model. Overrides `source.connection`.           |
 | `--model`       | `-m`          | Only run this model's checks. Can be repeated.                              |

@@ -103,10 +103,12 @@ func (d *DevEnvQueryModifier) modifyWithConnection(ctx context.Context, prefix p
 	return d.rewrite(ctx, prefix, connName, dbFetcherConn, a.Name, q)
 }
 
-// ModifyForConnection rewrites a query that does not belong to an asset, such as
-// an ad-hoc `bruin query`, the same way Modify does: each schema.table reference
-// is pointed at the prefixed table when that table exists.
-func (d *DevEnvQueryModifier) ModifyForConnection(ctx context.Context, prefix pipeline.NamePrefix, connName string, conn any, q *query.Query) (*query.Query, error) {
+// ModifyForConnection rewrites a query run outside `bruin run`, such as
+// `bruin query`, the same way Modify does: each schema.table reference is
+// pointed at the prefixed table when that table exists. assetName is the
+// prefixed name of the asset the query belongs to, or empty for an ad-hoc
+// query; references to that asset's own table are renamed like in Modify.
+func (d *DevEnvQueryModifier) ModifyForConnection(ctx context.Context, prefix pipeline.NamePrefix, connName string, conn any, assetName string, q *query.Query) (*query.Query, error) {
 	if prefix.IsZero() {
 		return q, nil
 	}
@@ -116,7 +118,7 @@ func (d *DevEnvQueryModifier) ModifyForConnection(ctx context.Context, prefix pi
 		return nil, fmt.Errorf("the connection '%s' does not support developer environments, please create an issue if you'd like that", connName)
 	}
 
-	return d.rewrite(ctx, prefix, connName, dbFetcherConn, "", q)
+	return d.rewrite(ctx, prefix, connName, dbFetcherConn, assetName, q)
 }
 
 type databaseSummaryFetcher interface {
@@ -207,7 +209,7 @@ func (d *DevEnvQueryModifier) rewrite(ctx context.Context, prefix pipeline.NameP
 	// we modify the asset names globally outside of this function.
 	// this means if for some case the asset query queries itself, it would be cool if we handle that as well.
 	// this conditional tries to do that.
-	maps.Copy(renameMapping, selfReferenceMapping(assetName, prefix))
+	maps.Copy(renameMapping, selfReferenceMapping(assetName, prefix, usedTables))
 
 	for _, tableReference := range usedTables {
 		parts := strings.Split(tableReference, ".")
@@ -267,8 +269,7 @@ func (d *DevEnvQueryModifier) rewrite(ctx context.Context, prefix pipeline.NameP
 // which UsedTables does not report. Other tables are left as written, since
 // whether their prefixed copies exist can only be checked on the database.
 func RenameSelfReference(renamer TableRenamer, dialect, assetName string, prefix pipeline.NamePrefix, sql string) (string, error) {
-	mapping := selfReferenceMapping(assetName, prefix)
-	if len(mapping) == 0 {
+	if _, ok := prefix.Strip(assetName); !ok {
 		return sql, nil
 	}
 
@@ -276,6 +277,7 @@ func RenameSelfReference(renamer TableRenamer, dialect, assetName string, prefix
 	if err != nil {
 		return "", err
 	}
+	mapping := selfReferenceMapping(assetName, prefix, usedTables)
 	// Renaming regenerates the SQL, so skip it when there is nothing to rename.
 	if !slices.ContainsFunc(usedTables, func(table string) bool { _, ok := mapping[table]; return ok }) {
 		return sql, nil
@@ -285,10 +287,18 @@ func RenameSelfReference(renamer TableRenamer, dialect, assetName string, prefix
 }
 
 // selfReferenceMapping maps the unprefixed name of an asset to its prefixed
-// name, or returns nil when the name carries no prefixes.
-func selfReferenceMapping(assetName string, prefix pipeline.NamePrefix) map[string]string {
+// name, or returns nil when the name carries no prefixes. RenameTables matches
+// a single-component key against the table part of qualified references too,
+// so a bare name is left out when the query also reads a qualified table with
+// that name: `products` would otherwise turn `raw.products` into it as well.
+func selfReferenceMapping(assetName string, prefix pipeline.NamePrefix, usedTables []string) map[string]string {
 	original, ok := prefix.Strip(assetName)
 	if !ok {
+		return nil
+	}
+	if !strings.Contains(original, ".") && slices.ContainsFunc(usedTables, func(table string) bool {
+		return strings.HasSuffix(table, "."+original)
+	}) {
 		return nil
 	}
 	return map[string]string{original: assetName}

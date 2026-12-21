@@ -116,7 +116,7 @@ Scalar values are kept as literal strings (matching how pipeline variables work 
 If the selected environment has a [`schema_prefix`](/getting-started/devenv#schema-based-environments) or [`table_prefix`](/getting-started/devenv#table-prefixes), `bruin query` reads from the developer tables the same way `bruin run` does. This applies in direct, asset and auto-detect modes:
 
 - `{{ schema_prefix }}` and `{{ table_prefix }}` render to the prefixes of the environment given with `--environment`.
-- Each `schema.table` reference points at `<schema_prefix>schema.<table_prefix>table` if that table exists on the connection. Tables without a prefixed copy are read as they are.
+- Each `schema.table` reference points at `<schema_prefix>schema.<table_prefix>table` if that table exists on the connection. Tables without a prefixed copy are read as they are. With `--asset`, references to the asset's own table point at its prefixed name, as in `bruin run`.
 
 ```bash
 # .bruin.yml: environment "dev" has schema_prefix: jane_

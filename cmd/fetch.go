@@ -243,7 +243,7 @@ func Query() *cli.Command {
 			}
 
 			if !namePrefix.IsZero() && parser != nil {
-				queryStr, err = applyNamePrefix(ctx, queryStr, dialect, namePrefix, c.String("semantic-model") != "", parser, connName, conn)
+				queryStr, err = applyNamePrefix(ctx, queryStr, dialect, namePrefix, c.String("semantic-model") != "", parser, connName, conn, queryAssetName(pipelineInfo, namePrefix))
 				if err != nil {
 					return handleError(c.String("output"), errors.Wrap(err, "failed to apply the environment prefixes"))
 				}
@@ -1629,7 +1629,7 @@ func formatQueryRowForCSV(row []interface{}) []string {
 // schema.table reference is rewritten only when the prefixed table exists on
 // the connection. Semantic queries prefix every reference, matching
 // `bruin semantic check`.
-func applyNamePrefix(ctx context.Context, queryStr, dialect string, prefix pipeline.NamePrefix, semanticQuery bool, parser *sqlparser.SQLParser, connName string, conn interface{}) (string, error) {
+func applyNamePrefix(ctx context.Context, queryStr, dialect string, prefix pipeline.NamePrefix, semanticQuery bool, parser *sqlparser.SQLParser, connName string, conn interface{}, assetName string) (string, error) {
 	if dialect == "" {
 		// If no dialect, we can't rewrite the query
 		return queryStr, nil
@@ -1640,11 +1640,20 @@ func applyNamePrefix(ctx context.Context, queryStr, dialect string, prefix pipel
 	}
 
 	modifier := &devenv.DevEnvQueryModifier{Dialect: dialect, Parser: parser}
-	q, err := modifier.ModifyForConnection(ctx, prefix, connName, conn, &query.Query{Query: queryStr})
+	q, err := modifier.ModifyForConnection(ctx, prefix, connName, conn, assetName, &query.Query{Query: queryStr})
 	if err != nil {
 		return "", err
 	}
 	return q.Query, nil
+}
+
+// queryAssetName returns the name `bruin run` builds the queried asset under,
+// or empty when the query does not belong to an asset.
+func queryAssetName(pipelineInfo *ppInfo, prefix pipeline.NamePrefix) string {
+	if pipelineInfo == nil || pipelineInfo.Asset == nil {
+		return ""
+	}
+	return prefix.Apply(pipelineInfo.Asset.Name)
 }
 
 // prefixTableNames rewrites every schema.table reference in the query to

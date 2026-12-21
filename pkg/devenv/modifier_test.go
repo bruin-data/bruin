@@ -1003,7 +1003,7 @@ func TestDevEnvQueryModifier_ModifyForConnection(t *testing.T) {
 		t.Parallel()
 
 		d := &DevEnvQueryModifier{Dialect: "postgres", Parser: new(mockSQLParser)}
-		got, err := d.ModifyForConnection(context.Background(), pipeline.NamePrefix{}, "postgres-default", new(mockConnectionWithoutDatabaseSummary), &query.Query{Query: inputQuery})
+		got, err := d.ModifyForConnection(context.Background(), pipeline.NamePrefix{}, "postgres-default", new(mockConnectionWithoutDatabaseSummary), "", &query.Query{Query: inputQuery})
 		require.NoError(t, err)
 		assert.Equal(t, inputQuery, got.Query)
 	})
@@ -1012,7 +1012,7 @@ func TestDevEnvQueryModifier_ModifyForConnection(t *testing.T) {
 		t.Parallel()
 
 		d := &DevEnvQueryModifier{Dialect: "postgres", Parser: new(mockSQLParser)}
-		_, err := d.ModifyForConnection(context.Background(), pipeline.NamePrefix{Schema: "dev_"}, "postgres-default", new(mockConnectionWithoutDatabaseSummary), &query.Query{Query: inputQuery})
+		_, err := d.ModifyForConnection(context.Background(), pipeline.NamePrefix{Schema: "dev_"}, "postgres-default", new(mockConnectionWithoutDatabaseSummary), "", &query.Query{Query: inputQuery})
 		require.EqualError(t, err, "the connection 'postgres-default' does not support developer environments, please create an issue if you'd like that")
 	})
 
@@ -1036,7 +1036,7 @@ func TestDevEnvQueryModifier_ModifyForConnection(t *testing.T) {
 			Return("select * from dev_schema1.table1 t1 join schema2.table1 t2 using (someid)", nil)
 
 		d := &DevEnvQueryModifier{Dialect: "postgres", Parser: parser}
-		got, err := d.ModifyForConnection(context.Background(), pipeline.NamePrefix{Schema: "dev_"}, "postgres-default", conn, &query.Query{Query: inputQuery})
+		got, err := d.ModifyForConnection(context.Background(), pipeline.NamePrefix{Schema: "dev_"}, "postgres-default", conn, "", &query.Query{Query: inputQuery})
 		require.NoError(t, err)
 		assert.Equal(t, "select * from dev_schema1.table1 t1 join schema2.table1 t2 using (someid)", got.Query)
 		parser.AssertExpectations(t)
@@ -1063,11 +1063,29 @@ func TestDevEnvQueryModifier_ModifyForConnection(t *testing.T) {
 			Return("select * from schema1.dev_table1 t1 join schema2.table1 t2 using (someid)", nil)
 
 		d := &DevEnvQueryModifier{Dialect: "postgres", Parser: parser}
-		got, err := d.ModifyForConnection(context.Background(), pipeline.NamePrefix{Table: "dev_"}, "postgres-default", conn, &query.Query{Query: inputQuery})
+		got, err := d.ModifyForConnection(context.Background(), pipeline.NamePrefix{Table: "dev_"}, "postgres-default", conn, "", &query.Query{Query: inputQuery})
 		require.NoError(t, err)
 		assert.Equal(t, "select * from schema1.dev_table1 t1 join schema2.table1 t2 using (someid)", got.Query)
 		parser.AssertExpectations(t)
 		conn.AssertExpectations(t)
+	})
+
+	t.Run("the queried asset's own table is renamed", func(t *testing.T) {
+		t.Parallel()
+
+		const assetQuery = "select * from products"
+		conn := new(mockConnectionInstance)
+		conn.On("GetDatabaseSummary", mock.Anything).Return(&ansisql.DBDatabase{Name: "db1"}, nil)
+		parser := new(mockSQLParser)
+		parser.On("UsedTables", assetQuery, "postgres").Return([]string{"products"}, nil)
+		parser.On("RenameTables", assetQuery, "postgres", map[string]string{"products": "dev_products"}).
+			Return("select * from dev_products", nil)
+
+		d := &DevEnvQueryModifier{Dialect: "postgres", Parser: parser}
+		got, err := d.ModifyForConnection(context.Background(), pipeline.NamePrefix{Table: "dev_"}, "postgres-default", conn, "dev_products", &query.Query{Query: assetQuery})
+		require.NoError(t, err)
+		assert.Equal(t, "select * from dev_products", got.Query)
+		parser.AssertExpectations(t)
 	})
 }
 
@@ -1132,6 +1150,16 @@ func TestRenameSelfReference(t *testing.T) {
 					Return("SELECT * FROM tp_events", nil)
 			},
 			want: "SELECT * FROM tp_events",
+		},
+		{
+			name:      "bare self reference is left out when a qualified table has the same name",
+			assetName: "tp_products",
+			prefix:    pipeline.NamePrefix{Table: "tp_"},
+			sql:       "SELECT * FROM products p JOIN raw.products r ON p.id = r.id",
+			setup: func(p *mockSQLParser) {
+				p.On("UsedTables", "SELECT * FROM products p JOIN raw.products r ON p.id = r.id", "bigquery").Return([]string{"products", "raw.products"}, nil)
+			},
+			want: "SELECT * FROM products p JOIN raw.products r ON p.id = r.id",
 		},
 		{
 			name:      "no self reference, SQL is not regenerated",
