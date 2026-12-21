@@ -2060,7 +2060,7 @@ func (a *Asset) AddUpstream(asset *Asset) {
 	a.upstream = append(a.upstream, asset)
 
 	for _, u := range a.Upstreams {
-		if (u.Type == "" || u.Type == selectorAssetDependencyType) && strings.EqualFold(u.Value, asset.Name) {
+		if strings.EqualFold(u.Value, asset.Name) {
 			return
 		}
 	}
@@ -3515,8 +3515,8 @@ func WithOnlyPipeline() CreatePipelineOption {
 	}
 }
 
-// WithoutSQLDependencyInference loads configured edges only. Callers can
-// infer after applying connection overrides or write missing dependencies.
+// WithoutSQLDependencyInference loads configured edges only. Callers can infer
+// after applying connection overrides, or compare the SQL with what is declared.
 func WithoutSQLDependencyInference() CreatePipelineOption {
 	return func(o *createPipelineConfig) { o.skipSQLInference = true }
 }

@@ -842,7 +842,6 @@ func Run(isDebug *bool) *cli.Command {
 				Downstream:             c.Bool("downstream"),
 				StartDate:              c.String("start-date"),
 				EndDate:                c.String("end-date"),
-				ExecutionDate:          defaultExecutionDate,
 				Workers:                c.Int("workers"),
 				Environment:            c.String("environment"),
 				Force:                  c.Bool("force"),
@@ -859,7 +858,6 @@ func Run(isDebug *bool) *cli.Command {
 				SensorMode:             c.String("sensor-mode"),
 				ApplyIntervalModifiers: applyIntervalModifiers,
 				Annotations:            c.String("query-annotations"),
-				VariableOverrides:      c.StringSlice("var"),
 			}
 
 			var startDate, endDate time.Time
@@ -896,23 +894,22 @@ func Run(isDebug *bool) *cli.Command {
 			if err != nil {
 				return err
 			}
-			addEnvironmentRefreshRestriction(DefaultPipelineBuilder, cm.SelectedEnvironment)
-			if prefix := cm.SelectedEnvironment.SchemaPrefix; prefix != "" {
-				// Quality checks and upstream references must use the physical names during a run.
-				DefaultPipelineBuilder.AddAssetMutator(func(_ context.Context, asset *pipeline.Asset, _ *pipeline.Pipeline) (*pipeline.Asset, error) {
-					asset.PrefixSchema(prefix)
-					asset.PrefixUpstreams(prefix)
+			if cm.SelectedEnvironment.SchemaPrefix != "" {
+				// schema prefix implies a developer environment being configured where different assets within this
+				// execution will be built under prefixed schemas. This requires not just modifying the queries,
+				// but also modifying the asset names so that quality checks actually run against the tables in the new schema.
+				// Since we change the asset names, we need to also prefix the upstream since their names would be changed as well.
+				DefaultPipelineBuilder.AddAssetMutator(func(ctx context.Context, asset *pipeline.Asset, foundPipeline *pipeline.Pipeline) (*pipeline.Asset, error) {
+					asset.PrefixSchema(cm.SelectedEnvironment.SchemaPrefix)
+					asset.PrefixUpstreams(cm.SelectedEnvironment.SchemaPrefix)
 					return asset, nil
 				})
 			}
 
 			variantName := c.String("variant")
-			if len(runConfig.VariableOverrides) > 0 || c.Bool("continue") {
-				// The preview uses the invocation's variables. On --continue,
-				// the full load below uses the saved run configuration.
-				DefaultPipelineBuilder.AddPipelineMutator(func(ctx context.Context, p *pipeline.Pipeline) (*pipeline.Pipeline, error) {
-					return variableOverridesMutator(runConfig.VariableOverrides)(ctx, p)
-				})
+			vars := c.StringSlice("var")
+			if len(vars) > 0 {
+				DefaultPipelineBuilder.AddPipelineMutator(variableOverridesMutator(vars))
 			}
 			if pythonImage := c.String("python-image"); pythonImage != "" {
 				mutator, err := pythonImageMutator(pythonImage)
@@ -947,7 +944,7 @@ func Run(isDebug *bool) *cli.Command {
 			runCtx = context.WithValue(runCtx, pipeline.RunConfigRefreshID, c.String("refresh-id"))
 			runCtx = context.WithValue(runCtx, pipeline.RunConfigStartDate, startDate)
 			runCtx = context.WithValue(runCtx, pipeline.RunConfigEndDate, endDate)
-			runCtx = context.WithValue(runCtx, pipeline.RunConfigExecutionDate, runConfig.ExecutionDate)
+			runCtx = context.WithValue(runCtx, pipeline.RunConfigExecutionDate, defaultExecutionDate)
 			runCtx = context.WithValue(runCtx, pipeline.RunConfigApplyIntervalModifiers, applyIntervalModifiers)
 			runCtx = context.WithValue(runCtx, executor.KeyIsDebug, isDebug)
 			runCtx = context.WithValue(runCtx, executor.KeyVerbose, c.Bool("verbose"))
@@ -957,6 +954,7 @@ func Run(isDebug *bool) *cli.Command {
 			runCtx = context.WithValue(runCtx, config.EnvironmentNameContextKey, cm.SelectedEnvironmentName)
 			runCtx = context.WithValue(runCtx, config.ConfigFilePathContextKey, configFilePath)
 			runCtx = context.WithValue(runCtx, pipeline.RunConfigRunID, runID)
+			runCtx = context.WithValue(runCtx, pipeline.RunConfigFullRefresh, runConfig.FullRefresh)
 			runCtx = context.WithValue(runCtx, pipeline.RunConfigQueryAnnotations, runConfig.Annotations)
 
 			// Preview load uses WithOnlyPipeline so we can introspect the
@@ -1075,15 +1073,6 @@ func Run(isDebug *bool) *cli.Command {
 
 				runConfig = &pipelineState.Parameters
 				runConfig.Output = c.String("output")
-				if runConfig.ExecutionDate.IsZero() {
-					// State saved before execution timestamps were recorded.
-					runConfig.ExecutionDate = defaultExecutionDate
-				}
-				runCtx = context.WithValue(runCtx, pipeline.RunConfigExecutionDate, runConfig.ExecutionDate)
-				if runConfig.VariableOverrides == nil {
-					// Older state files omit variable overrides.
-					runConfig.VariableOverrides = c.StringSlice("var")
-				}
 
 				parsedStartDate, parsedEndDate, err := ParseDate(runConfig.StartDate, runConfig.EndDate, logger)
 				if err != nil {
@@ -1091,13 +1080,6 @@ func Run(isDebug *bool) *cli.Command {
 				}
 				startDate = parsedStartDate
 				endDate = parsedEndDate
-				if childLocation != nil {
-					startDate, endDate = startDate.In(childLocation), endDate.In(childLocation)
-				}
-				runCtx = context.WithValue(runCtx, pipeline.RunConfigStartDate, startDate)
-				runCtx = context.WithValue(runCtx, pipeline.RunConfigEndDate, endDate)
-				runCtx = context.WithValue(runCtx, pipeline.RunConfigFullRefresh, runConfig.FullRefresh)
-				runCtx = context.WithValue(runCtx, pipeline.RunConfigApplyIntervalModifiers, runConfig.ApplyIntervalModifiers)
 			}
 
 			// Load macros from the pipeline's macros directory
@@ -1107,7 +1089,7 @@ func Run(isDebug *bool) *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			renderer := jinja.NewRendererWithStartEndDatesAndMacros(&startDate, &endDate, &runConfig.ExecutionDate, preview.Pipeline.Name, runID, nil, macroContent)
+			renderer := jinja.NewRendererWithStartEndDatesAndMacros(&startDate, &endDate, &defaultExecutionDate, preview.Pipeline.Name, runID, nil, macroContent)
 			DefaultPipelineBuilder.AddAssetMutator(renderAssetParamsMutator(renderer))
 
 			connectionOverride, err := continuedConnectionOverride(c.String("connection-override"), c.Bool("continue"), runConfig.ConnectionOverride)
@@ -1116,16 +1098,20 @@ func Run(isDebug *bool) *cli.Command {
 				return cli.Exit("", 1)
 			}
 			runConfig.ConnectionOverride = connectionOverride
-			if connectionOverride != "" {
-				// Only single-asset runs allow overrides. Infer the graph once
-				// the selected asset has its effective destination connection.
-				variantOpts = append(variantOpts, pipeline.WithoutSQLDependencyInference())
-			}
-			pipelineInfo, err := GetPipeline(runCtx, inputPath, runConfig, logger, variantOpts...)
+			// SQL dependencies depend on the refresh restrictions and the connection override, so
+			// infer them once those are applied.
+			pipelineInfo, err := GetPipeline(runCtx, inputPath, runConfig, logger, append(variantOpts, pipeline.WithoutSQLDependencyInference())...)
 			if err != nil {
 				return err
 			}
 			applyEnvironmentRefreshRestriction(cm.SelectedEnvironment, pipelineInfo.Pipeline)
+			// --continue restores these after runCtx is built.
+			inferenceCtx := context.WithValue(runCtx, pipeline.RunConfigFullRefresh, runConfig.FullRefresh)
+			inferenceCtx = context.WithValue(inferenceCtx, pipeline.RunConfigStartDate, startDate)
+			inferenceCtx = context.WithValue(inferenceCtx, pipeline.RunConfigEndDate, endDate)
+			if connectionOverride == "" {
+				DefaultPipelineBuilder.InferSQLDependencies(inferenceCtx, pipelineInfo.Pipeline)
+			}
 			if pipelineInfo.StandalonePythonScript {
 				task = firstPipelineAsset(pipelineInfo.Pipeline)
 				if task == nil {
@@ -1273,13 +1259,18 @@ func Run(isDebug *bool) *cli.Command {
 			}
 
 			// Update renderer with the finalized start/end dates
-			renderer = jinja.NewRendererWithStartEndDatesAndMacros(&startDate, &endDate, &runConfig.ExecutionDate, pipelineInfo.Pipeline.Name, runID, nil, macroContent)
+			renderer = jinja.NewRendererWithStartEndDatesAndMacros(&startDate, &endDate, &defaultExecutionDate, pipelineInfo.Pipeline.Name, runID, nil, macroContent)
 			DefaultPipelineBuilder.AddAssetMutator(renderAssetParamsMutator(renderer))
 
 			// Update context with the finalized dates
 			runCtx = context.WithValue(runCtx, pipeline.RunConfigStartDate, startDate)
 			runCtx = context.WithValue(runCtx, pipeline.RunConfigEndDate, endDate)
-			runCtx = context.WithValue(runCtx, pipeline.RunConfigExecutionDate, runConfig.ExecutionDate)
+			runCtx = context.WithValue(runCtx, pipeline.RunConfigExecutionDate, defaultExecutionDate)
+
+			if err := renderPipelineHooks(runCtx, pipelineInfo.Pipeline, renderer); err != nil {
+				errorPrinter.Printf("Failed to render hooks: %v\n", err)
+				return cli.Exit("", 1)
+			}
 
 			// handle log files
 			executionStartLog := "Starting execution..."
@@ -1330,11 +1321,7 @@ func Run(isDebug *bool) *cli.Command {
 					printError(err, c.String("output"), "Invalid --connection-override")
 					return cli.Exit("", 1)
 				}
-				DefaultPipelineBuilder.InferSQLDependencies(runCtx, foundPipeline)
-			}
-			if err := renderPipelineHooks(runCtx, foundPipeline, renderer); err != nil {
-				errorPrinter.Printf("Failed to render hooks: %v\n", err)
-				return cli.Exit("", 1)
+				DefaultPipelineBuilder.InferSQLDependencies(inferenceCtx, foundPipeline)
 			}
 			// The pipeline was built before the connections were available, so infer the ingestr
 			// destinations before anything reads them, credential masking included. Validation
@@ -1521,12 +1508,6 @@ func Run(isDebug *bool) *cli.Command {
 			if err := Validate(shouldValidate, s, checkLint, validationCtx, pipelineInfo.Pipeline, inputPath, logger); err != nil {
 				return err
 			}
-			if !shouldValidate || pipelineInfo.ValidateOnlyAssetLevel {
-				if err := s.CheckPendingCycles(); err != nil {
-					errorPrinter.Printf("Cannot schedule tasks: %v\n", err)
-					return err
-				}
-			}
 
 			sendTelemetry(s, c)
 			if !minimalLogs && !useTUI {
@@ -1553,7 +1534,7 @@ func Run(isDebug *bool) *cli.Command {
 				printError(parserErr, c.String("output"), "Could not initialize sql parser")
 			}
 
-			mainExecutors, err := SetupExecutors(s, connectionManager, startDate, endDate, runConfig.ExecutionDate, foundPipeline.Name, runID, runConfig.FullRefresh, runConfig.SensorMode, renderer, parser, hoister, foundPipeline.Commit, cm.SelectedEnvironmentName)
+			mainExecutors, err := SetupExecutors(s, connectionManager, startDate, endDate, defaultExecutionDate, foundPipeline.Name, runID, runConfig.FullRefresh, runConfig.SensorMode, renderer, parser, hoister, foundPipeline.Commit, cm.SelectedEnvironmentName)
 			if err != nil {
 				errorPrinter.Println(err.Error())
 				return cli.Exit("", 1)
@@ -3533,17 +3514,6 @@ func ensurePythonCacheGitignore(fs afero.Fs, repoRoot string) error {
 		}
 	}
 	return nil
-}
-
-// Apply refresh restrictions before the pipeline builder infers dependencies.
-func addEnvironmentRefreshRestriction(builder *pipeline.Builder, env *config.Environment) {
-	if env == nil || env.Config == nil || !env.Config.RefreshRestricted {
-		return
-	}
-	builder.AddAssetMutator(func(_ context.Context, asset *pipeline.Asset, _ *pipeline.Pipeline) (*pipeline.Asset, error) {
-		applyEnvironmentRefreshRestrictionToAsset(env, asset)
-		return asset, nil
-	})
 }
 
 func applyEnvironmentRefreshRestriction(env *config.Environment, p *pipeline.Pipeline) {

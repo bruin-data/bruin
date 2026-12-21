@@ -2,37 +2,14 @@ package pipeline
 
 import (
 	"context"
+	"math/rand/v2"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
-
-func TestMissingSQLDependenciesHonoursOptOut(t *testing.T) {
-	t.Parallel()
-	gate := Upstream{Type: "uri", Value: "upstream-pipeline/gate", Implicit: true}
-	tests := []struct {
-		name  string
-		asset *Asset
-		want  []string
-	}{
-		{"inferred", &Asset{Name: "report"}, []string{"raw.orders"}},
-		{"opted out", &Asset{Name: "report", explicitEmptyDepends: true}, []string{}},
-		{"opted out with default depends", &Asset{Name: "report", explicitEmptyDepends: true, Upstreams: []Upstream{gate}}, []string{}},
-		{"opted out then declared", &Asset{Name: "report", explicitEmptyDepends: true, Upstreams: []Upstream{{Type: "asset", Value: "other"}}}, []string{"raw.orders"}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			tt.asset.Type = AssetTypeDuckDBQuery
-			p := &Pipeline{Assets: []*Asset{{Name: "raw.orders"}, {Name: "other"}, tt.asset}}
-			got, err := p.MissingSQLDependencies(tt.asset, "SELECT * FROM raw.orders")
-			require.NoError(t, err)
-			require.Equal(t, tt.want, got)
-		})
-	}
-}
 
 func TestFormatKeepsDeclarationForImplicitUpstream(t *testing.T) {
 	t.Parallel()
@@ -120,6 +97,24 @@ func TestInferSQLDependenciesHandlesPreExistingDeclaredCycles(t *testing.T) {
 	require.Len(t, view.Upstreams, 1)
 	require.Equal(t, "raw", view.Upstreams[0].Value)
 	require.True(t, view.Upstreams[0].Implicit)
+}
+
+func TestInferSQLDependenciesIncludesCustomCheckTables(t *testing.T) {
+	t.Parallel()
+	report := &Asset{
+		Name:           "mart.report",
+		Type:           AssetTypeDuckDBQuery,
+		ExecutableFile: ExecutableFile{Path: "report.sql", Content: "SELECT * FROM raw.events"},
+		CustomChecks: []CustomCheck{
+			{Name: "orders_match", Query: "SELECT count(*) FROM mart.report r LEFT JOIN raw.orders o ON r.id = o.id WHERE o.id IS NULL"},
+			{Name: "templated", Query: "SELECT count(*) FROM {{ missing_macro() }}"},
+			{Name: "broken", Query: "SELECT 'unterminated"},
+		},
+	}
+	p := &Pipeline{Assets: []*Asset{report, {Name: "raw.events"}, {Name: "raw.orders"}}}
+	(&Builder{}).InferSQLDependencies(context.Background(), p)
+	require.Equal(t, []string{"raw.events", "raw.orders"}, []string{report.Upstreams[0].Value, report.Upstreams[1].Value})
+	require.Len(t, report.Upstreams, 2)
 }
 
 func TestApplyJSONPatchWithPipelineContext(t *testing.T) {
@@ -218,5 +213,40 @@ func TestApplyJSONPatchWithPipelineContext(t *testing.T) {
 			require.NoError(t, err)
 			require.YAMLEq(t, tc.want, string(data))
 		})
+	}
+}
+
+func TestStronglyConnectedComponents(t *testing.T) {
+	t.Parallel()
+	rng := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // Reproducible test input.
+	for range 300 {
+		nodes := 1 + rng.IntN(9)
+		graph := map[string][]string{}
+		reach := make([][]bool, nodes)
+		for i := range reach {
+			reach[i] = make([]bool, nodes)
+			reach[i][i] = true
+		}
+		for range rng.IntN(2 * nodes) {
+			from, to := rng.IntN(nodes), rng.IntN(nodes)
+			graph[strconv.Itoa(from)] = append(graph[strconv.Itoa(from)], strconv.Itoa(to))
+			reach[from][to] = true
+		}
+		for k := range nodes {
+			for i := range nodes {
+				for j := range nodes {
+					reach[i][j] = reach[i][j] || reach[i][k] && reach[k][j]
+				}
+			}
+		}
+		component := stronglyConnectedComponents(graph)
+		for i := range nodes {
+			for j := range nodes {
+				a, b := component[strconv.Itoa(i)], component[strconv.Itoa(j)]
+				if a != 0 && b != 0 {
+					require.Equal(t, reach[i][j] && reach[j][i], a == b, "%v: %d %d", graph, i, j)
+				}
+			}
+		}
 	}
 }

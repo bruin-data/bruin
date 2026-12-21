@@ -18,6 +18,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/ansisql"
 	"github.com/bruin-data/bruin/pkg/bigquery"
 	"github.com/bruin-data/bruin/pkg/ingestruri"
+	"github.com/bruin-data/bruin/pkg/jinja"
 	"github.com/bruin-data/bruin/pkg/logger"
 	"github.com/bruin-data/bruin/pkg/mongo"
 	mongoatlas "github.com/bruin-data/bruin/pkg/mongo_atlas"
@@ -27,7 +28,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/postgres"
 	"github.com/bruin-data/bruin/pkg/query"
-	"github.com/bruin-data/bruin/pkg/sqldeps"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/bruin-data/bruin/pkg/tableau"
 	"github.com/bruin-data/bruin/pkg/telemetry"
 	"github.com/charmbracelet/bubbles/list"
@@ -250,8 +251,8 @@ func ImportSnowflakeTasks() *cli.Command {
 		Description: `Import Snowflake tasks as individual Bruin SQL assets.
 
 This command connects to Snowflake, lists the tasks in the configured or specified database,
-and writes each task definition as a .sql asset. Tasks with predecessors record both their predecessors
-and matching SQL sources as explicit dependencies. Tasks without predecessors use SQL dependency inference.`,
+and writes each task definition as a .sql asset. After importing, it updates the imported
+assets' dependencies using the same logic as "bruin patch fill-asset-dependencies".`,
 		ArgsUsage: "[pipeline path]",
 		Before:    telemetry.BeforeCommand,
 		Flags: []cli.Flag{
@@ -2465,9 +2466,9 @@ func importSelectedSnowflakeTasks(ctx context.Context, pipelinePath string, task
 	}
 
 	assetsPath := filepath.Join(pipelinePath, "assets")
-	type importedTask struct{ definition, effective *pipeline.Asset }
-	var imports []importedTask
+	importedCount := 0
 	skippedWithoutDefinition := 0
+	importedAssetPaths := make([]string, 0, len(tasks))
 
 	for _, task := range tasks {
 		asset := createAssetFromSnowflakeTask(task, assetsPath)
@@ -2492,38 +2493,6 @@ func importSelectedSnowflakeTasks(ctx context.Context, pipelinePath string, task
 			continue
 		}
 
-		// Readers and sources both inherit pipeline defaults. Keep a separate
-		// copy so the generated files don't pin inherited connections or modes.
-		effective := *asset
-		resolved, err := DefaultPipelineBuilder.SetupDefaultsFromPipeline(ctx, &effective, pipelineFound)
-		if err != nil {
-			return err
-		}
-		existingAssets[existingKey] = resolved
-		imports = append(imports, importedTask{definition: asset, effective: resolved})
-		pipelineFound.Assets = append(pipelineFound.Assets, resolved)
-	}
-
-	for _, task := range imports {
-		asset := task.definition
-		// A predecessor list disables normal SQL inference. Keep its SQL sources
-		// explicitly as well, including tasks discovered later in the same import.
-		if len(asset.Upstreams) > 0 {
-			deps, err := pipelineFound.MissingSQLDependenciesForAsset(ctx, task.effective, sqldeps.Render, true)
-			if err != nil {
-				// Keep just the predecessors so one unparsable task does not abort the batch.
-				warningPrinter.Printf("Warning: could not detect SQL dependencies for '%s', keeping only its predecessors: %v\n", asset.Name, err)
-				continue
-			}
-			for _, dep := range deps {
-				edge := pipeline.Upstream{Type: "asset", Value: dep, Mode: pipeline.UpstreamModeFull}
-				asset.Upstreams = append(asset.Upstreams, edge)
-				task.effective.Upstreams = append(task.effective.Upstreams, edge)
-			}
-		}
-	}
-	for _, task := range imports {
-		asset := task.definition
 		assetDir := filepath.Dir(asset.ExecutableFile.Path)
 		if err := fs.MkdirAll(assetDir, 0o755); err != nil {
 			return errors2.Wrapf(err, "failed to create directory %s", assetDir)
@@ -2533,12 +2502,54 @@ func importSelectedSnowflakeTasks(ctx context.Context, pipelinePath string, task
 			return errors2.Wrapf(err, "failed to save asset '%s'", asset.Name)
 		}
 
-		fmt.Printf("Imported Snowflake task as asset '%s'\n", asset.Name)
+		existingAssets[existingKey] = asset
+		importedAssetPaths = append(importedAssetPaths, asset.ExecutableFile.Path)
+		importedCount++
+		fmt.Printf("Imported Snowflake task '%s' as asset '%s'\n", task.FullyQualifiedName(), asset.Name)
 	}
 
-	fmt.Printf("\nSuccessfully imported %d Snowflake tasks into pipeline '%s'\n", len(imports), pipelinePath)
+	if err := fillDependenciesForImportedAssets(ctx, pipelinePath, importedAssetPaths); err != nil {
+		return errors2.Wrap(err, "failed to update dependencies for imported Snowflake task assets")
+	}
+
+	fmt.Printf("\nSuccessfully imported %d Snowflake tasks into pipeline '%s'\n", importedCount, pipelinePath)
 	if skippedWithoutDefinition > 0 {
 		fmt.Printf("Skipped %d Snowflake tasks without definitions.\n", skippedWithoutDefinition)
+	}
+	if importedCount > 0 {
+		fmt.Println("Updated dependencies for imported Snowflake task assets.")
+	}
+
+	return nil
+}
+
+func fillDependenciesForImportedAssets(ctx context.Context, pipelinePath string, importedAssetPaths []string) error {
+	if len(importedAssetPaths) == 0 {
+		return nil
+	}
+
+	foundPipeline, err := DefaultPipelineBuilder.CreatePipelineFromPath(ctx, pipelinePath, pipeline.WithMutate(), pipeline.WithoutSQLDependencyInference())
+	if err != nil {
+		return errors2.Wrapf(err, "failed to build pipeline at '%s'", pipelinePath)
+	}
+
+	sqlParserInstance, err := sqlparser.NewSQLParser(false)
+	if err != nil {
+		return errors2.Wrap(err, "failed to create sql parser")
+	}
+	defer sqlParserInstance.Close()
+
+	jinjaRenderer := jinja.NewRendererWithYesterday("test-pipeline", "test-run-id")
+
+	for _, assetPath := range importedAssetPaths {
+		asset := foundPipeline.GetAssetByPath(assetPath)
+		if asset == nil {
+			return fmt.Errorf("failed to find imported asset at '%s' in pipeline '%s'", assetPath, pipelinePath)
+		}
+
+		if err := updateAssetDependencies(ctx, asset, foundPipeline, sqlParserInstance, jinjaRenderer); err != nil {
+			return err
+		}
 	}
 
 	return nil

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -713,20 +714,15 @@ func (r *ParseCommand) Run(ctx context.Context, assetPath string, lineage bool, 
 		return cli.Exit("", 1)
 	}
 
-	// Load siblings only when the result needs the dependency graph.
-	if lineage || asset.NeedsSQLDependencyInference(rawPipe.DefaultValues) {
+	// column-level lineage requires the whole pipeline to be parsed by nature, therefore we need to use the default pipeline builder.
+	// however, since the primary usecase of this command requires speed, we'll use a faster alternative if there's no lineage requested.
+	if lineage {
 		loadOpts := []pipeline.CreatePipelineOption{pipeline.WithMutate()}
 		if variantName != "" {
 			loadOpts = append(loadOpts, pipeline.WithVariant(variantName))
 		}
 		foundPipeline, err = DefaultPipelineBuilder.CreatePipelineFromPath(ctx, pipelineDefinitionPath, loadOpts...)
-		if err != nil && lineage {
-			printErrorJSON(err)
-			return cli.Exit("", 1)
-		}
-	}
-	if foundPipeline == nil {
-		// The editor can still inspect this asset while a sibling is invalid.
+	} else {
 		foundPipeline = rawPipe
 		if variantName != "" {
 			if err := foundPipeline.ApplyVariantVariables(variantName); err != nil {
@@ -742,21 +738,38 @@ func (r *ParseCommand) Run(ctx context.Context, assetPath string, lineage bool, 
 		return cli.Exit("", 1)
 	}
 
-	if graphAsset := foundPipeline.GetAssetByPath(absoluteAssetPath); graphAsset != nil {
-		asset = graphAsset
-	} else {
-		asset, err = DefaultPipelineBuilder.MutateAsset(ctx, asset, foundPipeline)
-		if err != nil {
+	asset, err = DefaultPipelineBuilder.MutateAsset(ctx, asset, foundPipeline)
+	if err != nil {
+		printErrorJSON(err)
+		return cli.Exit("", 1)
+	}
+
+	// Render the standalone asset's templated fields against the variant's
+	// variables. The pipeline-level rendering already happened inside
+	// CreatePipelineFromPath for the lineage path; here we ensure the loose
+	// asset (CreateAssetFromFile) also reflects the variant.
+	if variantName != "" {
+		render := jinja.VariantRendererFactory(foundPipeline.Variables.Value(), variantName)
+		if err := pipeline.RenderAssetTemplatedFields(asset, render); err != nil {
 			printErrorJSON(err)
 			return cli.Exit("", 1)
 		}
-		if variantName != "" {
-			render := jinja.VariantRendererFactory(foundPipeline.Variables.Value(), variantName)
-			if err := pipeline.RenderAssetTemplatedFields(asset, render); err != nil {
-				printErrorJSON(err)
-				return cli.Exit("", 1)
+	}
+
+	var inferredUpstreams *[]string
+	if asset.NeedsSQLDependencyInference(nil) {
+		// Matching the query's tables to assets requires the siblings too.
+		graph := foundPipeline
+		if !lineage {
+			loadOpts := []pipeline.CreatePipelineOption{pipeline.WithMutate()}
+			if variantName != "" {
+				loadOpts = append(loadOpts, pipeline.WithVariant(variantName))
 			}
+			// The editor can still inspect this asset while a sibling is invalid.
+			graph, _ = DefaultPipelineBuilder.CreatePipelineFromPath(ctx, pipelineDefinitionPath, loadOpts...)
 		}
+		names := addInferredUpstreams(asset, graph, absoluteAssetPath)
+		inferredUpstreams = &names
 	}
 
 	lineageIssues := make([]*lineageIssueSummary, 0)
@@ -794,16 +807,7 @@ func (r *ParseCommand) Run(ctx context.Context, assetPath string, lineage bool, 
 		*pipeline.Asset
 		InferredUpstreams *[]string `json:"inferred_upstreams,omitempty"`
 	}
-	response := editorAsset{Asset: asset}
-	if asset.NeedsSQLDependencyInference(foundPipeline.DefaultValues) {
-		names := []string{}
-		for _, dep := range asset.Upstreams {
-			if dep.Type == "asset" && dep.Mode == pipeline.UpstreamModeFull {
-				names = append(names, dep.Value)
-			}
-		}
-		response.InferredUpstreams = &names
-	}
+	response := editorAsset{Asset: asset, InferredUpstreams: inferredUpstreams}
 	js, err := json.Marshal(struct {
 		Asset         editorAsset            `json:"asset"`
 		Pipeline      pipelineSummary        `json:"pipeline"`
@@ -896,6 +900,30 @@ func PatchAsset() *cli.Command {
 			return nil
 		},
 	}
+}
+
+// addInferredUpstreams copies the edges inferred for the asset in the loaded
+// pipeline, and returns the names an editor has to echo to keep them inferred.
+func addInferredUpstreams(asset *pipeline.Asset, graph *pipeline.Pipeline, assetPath string) []string {
+	if graph != nil {
+		if inGraph := graph.GetAssetByPath(assetPath); inGraph != nil {
+			for _, dep := range inGraph.Upstreams {
+				known := slices.ContainsFunc(asset.Upstreams, func(u pipeline.Upstream) bool {
+					return u.Type == dep.Type && u.Value == dep.Value
+				})
+				if dep.Implicit && !known {
+					asset.Upstreams = append(asset.Upstreams, dep)
+				}
+			}
+		}
+	}
+	names := []string{}
+	for _, dep := range asset.Upstreams {
+		if dep.Type == "asset" && dep.Mode == pipeline.UpstreamModeFull {
+			names = append(names, dep.Value)
+		}
+	}
+	return names
 }
 
 func findRawPipelineForAsset(assetPath string) (string, string, *pipeline.Pipeline, bool) {
@@ -1014,6 +1042,9 @@ func applyAssetPatch(ctx context.Context, assetPath string, asset *pipeline.Asse
 		}
 		pl, err := DefaultPipelineBuilder.CreatePipelineFromPath(ctx, pipelineDefinitionPath, opts...)
 		if err != nil {
+			if !needsInference {
+				return asset.ApplyJSONPatch(body, fallback)
+			}
 			return fmt.Errorf("failed to resolve variant %q for asset %q: %w", variant, asset.Name, err)
 		}
 		current := fallback
@@ -1035,6 +1066,10 @@ func applyAssetPatch(ctx context.Context, assetPath string, asset *pipeline.Asse
 		if !pipeline.UpstreamsMatchSet(resolved.DefaultUpstreams, current.DefaultUpstreams) ||
 			resolved.HasInferredSet != current.HasInferredSet ||
 			!pipeline.UpstreamsMatchSet(resolved.InferredUpstreams, current.InferredUpstreams) {
+			if !needsInference {
+				// Declared dependencies don't depend on what a variant infers.
+				return asset.ApplyJSONPatch(body, fallback)
+			}
 			return fmt.Errorf("pipeline %q has variant-specific dependencies for asset %q; pass --variant to patch upstreams", rawPipe.Name, asset.Name)
 		}
 	}

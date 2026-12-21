@@ -228,7 +228,7 @@ func TestSQLParser_HoistDeclaresList(t *testing.T) {
 
 func TestSQLParser_HooksAcrossAssetTypes(t *testing.T) {
 	t.Parallel()
-	for assetType := range pipeline.SQLAssetDialects {
+	for assetType := range assetTypeDialectMap {
 		t.Run(string(assetType), func(t *testing.T) {
 			t.Parallel()
 			hooks := pipeline.Hooks{

@@ -4,7 +4,6 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/stretchr/testify/require"
 )
 
@@ -39,7 +38,7 @@ func TestSQLParserContractDialectCoverage(t *testing.T) {
 	t.Parallel()
 
 	registered := map[string]bool{}
-	for _, dialect := range pipeline.SQLAssetDialects {
+	for _, dialect := range assetTypeDialectMap {
 		registered[dialect] = true
 	}
 	for _, dialect := range connectionTypeDialectMap {
