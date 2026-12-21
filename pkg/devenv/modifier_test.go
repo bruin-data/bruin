@@ -342,7 +342,6 @@ func TestDevEnvQueryModifier_Modify_ThreePartNames(t *testing.T) {
 					"tsql",
 					map[string]string{
 						"mydb.myschema.mytable": "mydb.dev_myschema.mytable",
-						"myschema.mytable":      "dev_myschema.mytable",
 					},
 				).Return("select * from mydb.dev_myschema.mytable", nil)
 			},
@@ -375,9 +374,7 @@ func TestDevEnvQueryModifier_Modify_ThreePartNames(t *testing.T) {
 					"RenameTables",
 					"select * from mydb.myschema.mytable",
 					"tsql",
-					map[string]string{
-						"myschema.mytable": "dev_myschema.mytable",
-					},
+					map[string]string{},
 				).Return("select * from mydb.myschema.mytable", nil)
 			},
 		},
@@ -406,7 +403,6 @@ func TestDevEnvQueryModifier_Modify_ThreePartNames(t *testing.T) {
 					"select * from upstreamdb.myschema.mytable",
 					"tsql",
 					map[string]string{
-						"myschema.mytable":            "dev_myschema.mytable",
 						"upstreamdb.myschema.mytable": "upstreamdb.dev_myschema.mytable",
 					},
 				).Return("select * from upstreamdb.dev_myschema.mytable", nil)
@@ -443,9 +439,7 @@ func TestDevEnvQueryModifier_Modify_ThreePartNames(t *testing.T) {
 					"RenameTables",
 					"select * from upstreamdb.myschema.mytable",
 					"tsql",
-					map[string]string{
-						"myschema.mytable": "dev_myschema.mytable",
-					},
+					map[string]string{},
 				).Return("select * from upstreamdb.myschema.mytable", nil)
 			},
 		},
@@ -498,7 +492,6 @@ func TestDevEnvQueryModifier_Modify_ThreePartNames(t *testing.T) {
 					"select * from mydb.myschema.mytable t1 join otherschema.othertable t2 on t1.id = t2.id",
 					"tsql",
 					map[string]string{
-						"myschema.mytable":       "dev_myschema.mytable",
 						"mydb.myschema.mytable":  "mydb.dev_myschema.mytable",
 						"otherschema.othertable": "dev_otherschema.othertable",
 					},
@@ -548,7 +541,6 @@ func TestDevEnvQueryModifier_Modify_ThreePartNames(t *testing.T) {
 					"select * from db1.schema1.table1 t1 join db2.schema2.table2 t2 on t1.id = t2.id",
 					"tsql",
 					map[string]string{
-						"myschema.mytable":   "dev_myschema.mytable",
 						"db1.schema1.table1": "db1.dev_schema1.table1",
 					},
 				).Return("select * from db1.dev_schema1.table1 t1 join db2.schema2.table2 t2 on t1.id = t2.id", nil)
@@ -619,7 +611,6 @@ func TestDevEnvQueryModifier_Modify_ThreePartAssetWithCatalogQualifiedSummary(t 
 	sqlParser.On("UsedTables", inputQuery, "spark").
 		Return([]string{"source.events", "local.source.events"}, nil)
 	expectedMapping := map[string]string{
-		"local.target.output": "local.dev_target.output",
 		"source.events":       "dev_source.events",
 		"local.source.events": "local.dev_source.events",
 	}
@@ -673,7 +664,6 @@ func TestDevEnvQueryModifier_Modify_ThreePartAssetOnNonSparkDialect(t *testing.T
 	sqlParser.On("UsedTables", inputQuery, "bigquery").
 		Return([]string{"analytics.events", "myproject.analytics.events"}, nil)
 	expectedMapping := map[string]string{
-		"myproject.analytics.orders": "myproject.dev_analytics.orders",
 		"analytics.events":           "dev_analytics.events",
 		"myproject.analytics.events": "myproject.dev_analytics.events",
 	}
@@ -858,9 +848,7 @@ func TestDevEnvQueryModifier_Modify_FetchesSummaryOnSecondConnection(t *testing.
 
 	queryB := "SELECT * FROM otherdb.schema1.table1"
 	sqlParser.On("UsedTables", queryB, "postgres").Return([]string{"otherdb.schema1.table1"}, nil)
-	sqlParser.On("RenameTables", queryB, "postgres", map[string]string{
-		"schema1.table1": "dev_schema1.table1",
-	}).Return("SELECT * FROM otherdb.schema1.table1", nil)
+	sqlParser.On("RenameTables", queryB, "postgres", map[string]string{}).Return("SELECT * FROM otherdb.schema1.table1", nil)
 
 	modifier := &DevEnvQueryModifier{
 		Dialect: "postgres",
@@ -917,9 +905,7 @@ func TestDevEnvQueryModifier_Modify_DoesNotCacheFailedSummary(t *testing.T) {
 
 	queryB := "SELECT * FROM otherdb.schema.table"
 	sqlParser.On("UsedTables", queryB, "postgres").Return([]string{"otherdb.schema.table"}, nil)
-	sqlParser.On("RenameTables", queryB, "postgres", map[string]string{
-		"schema1.table1": "dev_schema1.table1",
-	}).Return("SELECT * FROM otherdb.schema.table", nil)
+	sqlParser.On("RenameTables", queryB, "postgres", map[string]string{}).Return("SELECT * FROM otherdb.schema.table", nil)
 
 	modifier := &DevEnvQueryModifier{
 		Dialect: "postgres",
@@ -970,7 +956,6 @@ func TestDevEnvQueryModifierBatchesCrossCatalogTableChecks(t *testing.T) {
 		nil,
 	)
 	expectedMapping := map[string]string{
-		"target.output":       "dev_target.output",
 		"other.source.events": "other.dev_source.events",
 	}
 	outputQuery := "SELECT * FROM other.dev_source.events UNION ALL SELECT * FROM other.source.users"
@@ -1160,6 +1145,16 @@ func TestRenameSelfReference(t *testing.T) {
 				p.On("UsedTables", "SELECT * FROM products p JOIN raw.products r ON p.id = r.id", "bigquery").Return([]string{"products", "raw.products"}, nil)
 			},
 			want: "SELECT * FROM products p JOIN raw.products r ON p.id = r.id",
+		},
+		{
+			name:      "CTE with the asset's name is not renamed",
+			assetName: "tp_products",
+			prefix:    pipeline.NamePrefix{Table: "tp_"},
+			sql:       "WITH products AS (SELECT 1 AS id) SELECT * FROM products",
+			setup: func(p *mockSQLParser) {
+				p.On("UsedTables", "WITH products AS (SELECT 1 AS id) SELECT * FROM products", "bigquery").Return([]string{}, nil)
+			},
+			want: "WITH products AS (SELECT 1 AS id) SELECT * FROM products",
 		},
 		{
 			name:      "no self reference, SQL is not regenerated",

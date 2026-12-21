@@ -287,13 +287,18 @@ func RenameSelfReference(renamer TableRenamer, dialect, assetName string, prefix
 }
 
 // selfReferenceMapping maps the unprefixed name of an asset to its prefixed
-// name, or returns nil when the name carries no prefixes. RenameTables matches
+// name, or returns nil when the name carries no prefixes or the query does not
+// read the asset's table, e.g. when the name only refers to a CTE. RenameTables matches
 // a single-component key against the table part of qualified references too,
 // so a bare name is left out when the query also reads a qualified table with
 // that name: `products` would otherwise turn `raw.products` into it as well.
 func selfReferenceMapping(assetName string, prefix pipeline.NamePrefix, usedTables []string) map[string]string {
 	original, ok := prefix.Strip(assetName)
 	if !ok {
+		return nil
+	}
+	// UsedTables leaves out CTE names, which RenameTables would rename too.
+	if !slices.Contains(usedTables, original) {
 		return nil
 	}
 	if !strings.Contains(original, ".") && slices.ContainsFunc(usedTables, func(table string) bool {
