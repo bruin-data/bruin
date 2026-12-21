@@ -447,14 +447,15 @@ func runSemanticAnomalies(ctx context.Context, catalog *semanticCommandCatalog, 
 	report.Step = step.String()
 	req.opts.PeriodCandidates = anomaly.PeriodCandidates(step.Approx())
 	now := time.Now()
-	if partial := dropPartialBuckets(total, step, req.endBefore, now); len(partial) > 0 {
+	total, partial := dropPartialBuckets(total, step, req.endBefore, now)
+	if len(partial) > 0 {
 		times := make([]string, len(partial))
 		for i, t := range partial {
 			times[i] = formatAnomalyTime(t)
 		}
 		report.Warnings = append(report.Warnings, fmt.Sprintf("left out %s, which had not ended by --end-date or by now: %s", pluralize(len(partial), "incomplete bucket", "incomplete buckets"), strings.Join(times, ", ")))
 	}
-	if slices.IndexFunc(total, func(s fetchedSeries) bool { return len(s.times) > 0 }) < 0 {
+	if len(total) == 0 {
 		return nil, errors.New("the semantic query returned no complete time buckets")
 	}
 	end := anomalyGridEnd(total, step, req.endBefore, now)
@@ -477,7 +478,7 @@ func runSemanticAnomalies(ctx context.Context, catalog *semanticCommandCatalog, 
 		if err != nil {
 			return nil, err
 		}
-		dropPartialBuckets(segments, step, req.endBefore, now)
+		segments, _ = dropPartialBuckets(segments, step, req.endBefore, now)
 		segments, drivers = splitAnomalyWeights(total, segments, weights)
 		segments, report.SkippedSeries = largestSeries(segments, req.metrics[0], req.maxSeries)
 		if report.SkippedSeries > 0 {
@@ -701,12 +702,13 @@ func bucketComplete(step anomaly.Step, t, endBefore, now time.Time) bool {
 	return !end.After(now) && (endBefore.IsZero() || !end.After(endBefore))
 }
 
-// dropPartialBuckets removes the buckets that have not ended, and returns
-// the ones it removed.
-func dropPartialBuckets(series []fetchedSeries, step anomaly.Step, endBefore, now time.Time) []time.Time {
+// dropPartialBuckets removes the buckets that have not ended, and the
+// series left without any, such as a segment whose first rows are today.
+// It also returns the buckets it removed.
+func dropPartialBuckets(series []fetchedSeries, step anomaly.Step, endBefore, now time.Time) ([]fetchedSeries, []time.Time) {
 	var dropped []time.Time
-	for i := range series {
-		s := &series[i]
+	kept := series[:0]
+	for _, s := range series {
 		times, values := s.times[:0], s.values[:0]
 		for j, t := range s.times {
 			if bucketComplete(step, t, endBefore, now) {
@@ -715,10 +717,13 @@ func dropPartialBuckets(series []fetchedSeries, step anomaly.Step, endBefore, no
 				dropped = append(dropped, t)
 			}
 		}
-		s.times, s.values = times, values
+		if len(times) > 0 {
+			s.times, s.values = times, values
+			kept = append(kept, s)
+		}
 	}
 	slices.SortFunc(dropped, time.Time.Compare)
-	return dropped
+	return kept, dropped
 }
 
 // anomalyGridEnd returns the last bucket every series is checked up to: the

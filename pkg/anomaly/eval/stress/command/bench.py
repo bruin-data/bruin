@@ -281,7 +281,7 @@ def monitor(cli, seed):
     full, _ = cli.run()
     for day in [*range(65, 121), gap, gap + 1]:
         date = stamp(day)
-        flags = ("--last", "1", "--end-date", date + " 23:59:59", "--fail-on-anomaly")
+        flags = ("--last", "1", "--end-date", date, "--fail-on-anomaly")
         report, stats = cli.run(flags=flags)
         current = {(a["time"], a["metric"], key(a)) for a in report["anomalies"]}
         replay = {(a["time"], a["metric"], key(a)) for a in full["anomalies"] if a["time"] == date}

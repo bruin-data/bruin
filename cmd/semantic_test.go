@@ -740,6 +740,24 @@ func TestSemanticAnomalies_DuckDB(t *testing.T) { //nolint:paralleltest // runSe
 		}
 	})
 
+	t.Run("skips a segment whose only rows are in a cut-off week", func(t *testing.T) { //nolint:paralleltest // runSemanticCommandCapturingStdout swaps the global os.Stdout
+		// FR has rows only from Monday to Wednesday of the week of 2026-04-13.
+		model := strings.NewReplacer(
+			"name: orders", "name: orders_fr",
+			"(VALUES ('US'), ('DE'))", "(VALUES ('US'), ('DE'), ('FR'))",
+			"WHERE i <> 110", "WHERE i <> 110 AND (country <> 'FR' OR i BETWEEN 102 AND 104)",
+		).Replace(semanticAnomalyOrdersModel)
+		require.NoError(t, os.WriteFile(filepath.Join(root, "semantic", "orders_fr.yml"), []byte(model), 0o600))
+		out, code := runSemanticCommandCapturingStdout(t, "anomalies", "--config-file", filepath.Join(root, ".bruin.yml"), "--model", "orders_fr", "--metric", "revenue", "--time", "order_date:week", "--dimension", "country", "--end-date", "2026-04-15", "--output", "json")
+		require.Equal(t, 0, code, out)
+		var report semanticAnomalyReport
+		require.NoError(t, json.Unmarshal([]byte(out), &report))
+		require.Len(t, report.Series, 3, "the total, DE, and US")
+		for _, s := range report.Series {
+			assert.NotEqual(t, "FR", s.Dimensions["country"])
+		}
+	})
+
 	t.Run("rejects an unknown method", func(t *testing.T) { //nolint:paralleltest // runSemanticCommandCapturingStdout swaps the global os.Stdout
 		out, code := runSemanticCommandCapturingStdout(t, append(base, "--method", "prophet", "--output", "json")...)
 		require.Equal(t, 1, code, out)
