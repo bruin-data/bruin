@@ -42,8 +42,7 @@ func (d *DevEnvQueryModifier) Modify(ctx context.Context, p *pipeline.Pipeline, 
 		return q, nil
 	}
 
-	assetNameParts := strings.Split(a.Name, ".")
-	if len(assetNameParts) != 2 && len(assetNameParts) != 3 {
+	if !hasRewritableName(a.Name, env.NamePrefix()) {
 		return q, nil
 	}
 
@@ -69,8 +68,7 @@ func (d *DevEnvQueryModifier) ModifyWithConnection(ctx context.Context, p *pipel
 		return q, nil
 	}
 
-	assetNameParts := strings.Split(a.Name, ".")
-	if len(assetNameParts) != 2 && len(assetNameParts) != 3 {
+	if !hasRewritableName(a.Name, env.NamePrefix()) {
 		return q, nil
 	}
 
@@ -80,6 +78,20 @@ func (d *DevEnvQueryModifier) ModifyWithConnection(ctx context.Context, p *pipel
 	}
 
 	return d.modifyWithConnection(ctx, env.NamePrefix(), connName, conn, a, q)
+}
+
+// hasRewritableName reports whether a dev run renames the asset: schema.table
+// and catalog.schema.table names always, single-component names only with a
+// table prefix.
+func hasRewritableName(assetName string, prefix pipeline.NamePrefix) bool {
+	switch strings.Count(assetName, ".") {
+	case 0:
+		return prefix.Table != ""
+	case 1, 2:
+		return true
+	default:
+		return false
+	}
 }
 
 func (d *DevEnvQueryModifier) modifyWithConnection(ctx context.Context, prefix pipeline.NamePrefix, connName string, conn any, a *pipeline.Asset, q *query.Query) (*query.Query, error) {
@@ -295,7 +307,9 @@ func (d *DevEnvQueryModifier) databaseSummaryTableExists(
 	if catalog != "" && database.TableExists(catalog+"."+schema, table) {
 		return true
 	}
-	if !strings.EqualFold(d.Dialect, "spark") {
+	// Spark and Snowflake match unquoted names regardless of case. Snowflake
+	// stores them in uppercase, so dev_ + ORDERS must find DEV_ORDERS.
+	if !strings.EqualFold(d.Dialect, "spark") && !strings.EqualFold(d.Dialect, "snowflake") {
 		return false
 	}
 

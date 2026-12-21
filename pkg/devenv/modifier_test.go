@@ -770,6 +770,20 @@ func TestDevEnvQueryModifier_SparkSummaryLookupIsCaseInsensitive(t *testing.T) {
 	require.False(t, postgresModifier.databaseSummaryTableExists(summary, "LOCAL", "DEV_SOURCE", "EVENTS"))
 }
 
+func TestDevEnvQueryModifier_SnowflakeSummaryLookupIsCaseInsensitive(t *testing.T) {
+	t.Parallel()
+
+	// Snowflake stores unquoted names in uppercase, while the prefixes are
+	// usually written in lowercase: RAW + jane_ORDERS must find RAW.JANE_ORDERS.
+	summary := &ansisql.DBDatabase{
+		Name:    "ANALYTICS",
+		Schemas: []*ansisql.DBSchema{{Name: "RAW", Tables: []*ansisql.DBTable{{Name: "JANE_ORDERS"}}}},
+	}
+	d := &DevEnvQueryModifier{Dialect: "snowflake"}
+	require.True(t, d.databaseSummaryTableExists(summary, "", "RAW", "jane_ORDERS"))
+	require.False(t, d.databaseSummaryTableExists(summary, "", "RAW", "jane_CUSTOMERS"))
+}
+
 func TestDevEnvQueryModifier_SparkSummaryLookupKeepsCatalogsSeparate(t *testing.T) {
 	t.Parallel()
 
@@ -1106,6 +1120,18 @@ func TestRenameSelfReference(t *testing.T) {
 					Return("SELECT * FROM raw.events WHERE id > (SELECT MAX(id) FROM dev_mart.tp_events)", nil)
 			},
 			want: "SELECT * FROM raw.events WHERE id > (SELECT MAX(id) FROM dev_mart.tp_events)",
+		},
+		{
+			name:      "single-component self reference with a table prefix",
+			assetName: "tp_events",
+			prefix:    pipeline.NamePrefix{Schema: "dev_", Table: "tp_"},
+			sql:       "SELECT * FROM events",
+			setup: func(p *mockSQLParser) {
+				p.On("UsedTables", "SELECT * FROM events", "bigquery").Return([]string{"events"}, nil)
+				p.On("RenameTables", "SELECT * FROM events", "bigquery", map[string]string{"events": "tp_events"}).
+					Return("SELECT * FROM tp_events", nil)
+			},
+			want: "SELECT * FROM tp_events",
 		},
 		{
 			name:      "no self reference, SQL is not regenerated",

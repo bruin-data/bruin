@@ -95,7 +95,7 @@ func Render() *cli.Command {
 			&cli.StringFlag{
 				Name:    "environment",
 				Aliases: []string{"e", "env"},
-				Usage:   "the environment to render for, which also applies its schema_prefix",
+				Usage:   "the environment to render for, which also applies its schema_prefix and table_prefix",
 			},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {

@@ -278,7 +278,7 @@ environments:
     table_prefix: jane_
 ```
 
-With this setting, `mart.table1` is built as `mart.jane_table1`, and a reference to `raw.table1` is rewritten to `raw.jane_table1` when that table exists. Like `schema_prefix`, Bruin adds a trailing `_` when the prefix does not end with one.
+With this setting, `mart.table1` is built as `mart.jane_table1`, and a reference to `raw.table1` is rewritten to `raw.jane_table1` when that table exists. An asset without a schema in its name, such as `products`, is built as `jane_products`; references to other tables without a schema are read as written. Like `schema_prefix`, Bruin adds a trailing `_` when the prefix does not end with one.
 
 You can set both prefixes together. With `schema_prefix: dev1` and `table_prefix: jane`, `mart.table1` is built as `dev1_mart.jane_table1`, and a source is only rewritten when its copy with both prefixes exists.
 

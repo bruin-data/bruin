@@ -2066,11 +2066,10 @@ func (a *Asset) AddUpstream(asset *Asset) {
 	})
 }
 
-// NamePrefix is a developer environment's schema_prefix and table_prefix. It
-// applies to schema.table and catalog.schema.table names: the schema is always
-// the component immediately before the table, and the catalog is left
-// untouched. Single-component names are left unchanged, matching the
-// dev-environment query rewriter (see pkg/devenv).
+// NamePrefix is a developer environment's schema_prefix and table_prefix. The
+// schema is always the component immediately before the table, and the catalog
+// is left untouched. A single-component name has no schema, so it only gets the
+// table prefix; otherwise a dev run would write to the original table.
 type NamePrefix struct {
 	Schema string
 	Table  string
@@ -2083,8 +2082,11 @@ func (p NamePrefix) IsZero() bool {
 // Apply returns the prefixed name, e.g. "dev_mart.dev_events" for "mart.events".
 func (p NamePrefix) Apply(name string) string {
 	nameParts := strings.Split(name, ".")
-	if p.IsZero() || len(nameParts) < 2 {
+	if p.IsZero() || name == "" {
 		return name
+	}
+	if len(nameParts) == 1 {
+		return p.Table + name
 	}
 	nameParts[len(nameParts)-2] = p.Schema + nameParts[len(nameParts)-2]
 	nameParts[len(nameParts)-1] = p.Table + nameParts[len(nameParts)-1]
@@ -2093,9 +2095,16 @@ func (p NamePrefix) Apply(name string) string {
 
 // Strip returns the name before Apply, e.g. "mart.events" for
 // "dev_mart.dev_events". It reports false when the name is not a schema.table
-// or catalog.schema.table name that carries the prefixes.
+// or catalog.schema.table name that carries the prefixes, or a single-component
+// name that carries the table prefix.
 func (p NamePrefix) Strip(name string) (string, bool) {
 	parts := strings.Split(name, ".")
+	if len(parts) == 1 {
+		if p.Table == "" || !strings.HasPrefix(name, p.Table) {
+			return "", false
+		}
+		return strings.TrimPrefix(name, p.Table), true
+	}
 	if p.IsZero() || (len(parts) != 2 && len(parts) != 3) {
 		return "", false
 	}
