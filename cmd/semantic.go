@@ -24,14 +24,16 @@ import (
 )
 
 // Semantic groups the commands that operate on the repository-level semantic
-// layer: validating models and running their quality checks.
+// layer: validating models, running their quality checks, and detecting
+// anomalies in their metrics.
 func Semantic(isDebug *bool) *cli.Command {
 	return &cli.Command{
 		Name:  "semantic",
-		Usage: "Validate semantic models and run their quality checks",
+		Usage: "Validate semantic models, run their quality checks, and detect anomalies in their metrics",
 		Commands: []*cli.Command{
 			semanticValidateCommand(isDebug),
 			semanticCheckCommand(isDebug),
+			semanticAnomaliesCommand(isDebug),
 		},
 	}
 }
