@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -748,4 +749,76 @@ func TestInternalPatchDeclaredUpstreamsWithBrokenSibling(t *testing.T) { //nolin
 	content, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Contains(t, string(content), "- extra")
+}
+
+func TestSQLInferenceReadsPostHooks(t *testing.T) {
+	t.Parallel()
+	const header = "/* @bruin\nname: %s\nhooks:\n  post:\n    - query: %s\n@bruin */\n%s"
+	dir, builder := sqlDependencyPipeline(t, map[string]string{
+		"pipeline.yml":         "name: deps\ndefault: {type: duckdb.sql}",
+		"assets/orders.sql":    "-- @bruin.name: raw.orders\nSELECT 1 AS id",
+		"assets/events.sql":    "-- @bruin.name: raw.events\nSELECT 1 AS id",
+		"assets/stage.sql":     "-- @bruin.name: stage\nSELECT 1 AS id",
+		"assets/plain.sql":     fmt.Sprintf(header, "plain", "INSERT INTO audit SELECT * FROM raw.orders", "SELECT * FROM raw.events"),
+		"assets/templated.sql": fmt.Sprintf(header, "templated", "\"INSERT INTO audit SELECT * FROM {{ 'raw.orders' }}\"", "SELECT * FROM raw.events"),
+		"assets/local.sql":     fmt.Sprintf(header, "local", "INSERT INTO audit SELECT * FROM stage", "CREATE TEMP TABLE stage AS SELECT * FROM raw.events; SELECT * FROM stage"),
+		"assets/broken.sql":    fmt.Sprintf(header, "broken", "SELECT 'unterminated", "SELECT * FROM raw.events"),
+		"assets/undefined.sql": fmt.Sprintf(header, "undefined", "\"SELECT * FROM {{ missing() }}\"", "SELECT * FROM raw.events"),
+	})
+	pl, err := builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithMutate())
+	require.NoError(t, err)
+	orders, events := pl.GetAssetByName("raw.orders"), pl.GetAssetByName("raw.events")
+	for name, want := range map[string][]*pipeline.Asset{
+		"plain": {events, orders}, "templated": {events, orders}, "local": {events}, "broken": {events}, "undefined": {events},
+	} {
+		require.Equal(t, want, pl.GetAssetByName(name).GetUpstream(), name)
+	}
+}
+
+// An editor that doesn't pass --variant must not write one variant's rendered
+// values into the definition all variants share.
+func TestInternalPatchWithoutVariantKeepsTemplates(t *testing.T) { //nolint:paralleltest // Writes to the shared process stdout.
+	for name, tc := range map[string]struct {
+		defaults string
+		broken   bool
+	}{
+		"different defaults": {defaults: "\n  depends: [{uri: 'other/gate-{{ variant }}'}]"},
+		"same defaults":      {},
+		"broken sibling":     {defaults: "\n  depends: [{uri: 'other/gate-{{ variant }}'}]", broken: true},
+	} {
+		t.Run(name, func(t *testing.T) { //nolint:paralleltest // Subtests share stdout.
+			dir, _ := sqlDependencyPipeline(t, map[string]string{
+				".git/HEAD":         "ref: refs/heads/main",
+				"pipeline.yml":      "name: p\ndefault:\n  type: duckdb.sql" + tc.defaults + "\nvariants:\n  one: {}\n  two: {}",
+				"assets/raw.sql":    "-- @bruin.name: {{ variant }}.raw\nSELECT 1",
+				"assets/report.sql": "/* @bruin\nname: '{{ variant }}.report'\ndepends: ['{{ variant }}.raw']\n@bruin */\nSELECT 1",
+			})
+			path := filepath.Join(dir, "assets", "report.sql")
+			out, err := captureStdout(t, func() error {
+				return ParseAsset().Run(t.Context(), []string{"parse-asset", "--variant", "two", path})
+			})
+			require.NoError(t, err, out)
+			var parsed struct {
+				Asset map[string]json.RawMessage `json:"asset"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(out), &parsed))
+			require.Contains(t, string(parsed.Asset["name"]), "two.report")
+			parsed.Asset["description"] = json.RawMessage(`"Edited"`)
+			body, err := json.Marshal(parsed.Asset)
+			require.NoError(t, err)
+			if tc.broken {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "assets", "broken.asset.yml"), []byte("name: ["), 0o644))
+			}
+			cmd := PatchAsset()
+			cmd.ExitErrHandler = func(context.Context, *cli.Command, error) {}
+			require.NoError(t, cmd.Run(t.Context(), []string{"patch-asset", "--body", string(body), path}))
+			content, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Contains(t, string(content), "Edited")
+			require.Contains(t, string(content), "{{ variant }}.report")
+			require.Contains(t, string(content), "{{ variant }}.raw")
+			require.NotContains(t, string(content), "two.")
+			require.NotContains(t, string(content), "other/gate")
+		})
+	}
 }

@@ -39,10 +39,10 @@ func Render(ctx context.Context, p *pipeline.Pipeline, a *pipeline.Asset, firstR
 		render = query.FileQuerySplitterExtractor{Renderer: r, BackslashEscapes: true}.RenderScript
 	}
 	sql, err := render(a.ExecutableFile.Content)
-	if err == nil && !firstRun && len(a.Hooks.Pre) > 0 {
-		// Hooks render independently before automatic creation. Their temporary
-		// relations are in scope when the main statement runs.
-		hooks, err := pipeline.ResolveHookTemplatesToNew(pipeline.Hooks{Pre: a.Hooks.Pre}, r)
+	if err == nil && !firstRun && len(a.Hooks.Pre)+len(a.Hooks.Post) > 0 {
+		// Hooks render independently before automatic creation. Temporary
+		// relations stay in scope for the statements that follow them.
+		hooks, err := pipeline.ResolveHookTemplatesToNew(a.Hooks, r)
 		if err != nil {
 			return "", err
 		}

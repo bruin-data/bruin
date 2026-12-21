@@ -34,7 +34,7 @@ When a SQL asset omits `depends`, Bruin parses its query and adds upstream edges
 
 If the query and the upstream asset resolve to different destination connections, Bruin skips the match. Declare cross-connection dependencies explicitly, including when two connection names point to the same warehouse.
 
-Bruin scans pre-hooks in order before the main query. If a pre-hook creates a temporary table from `raw.orders` and the query reads that table, Bruin treats `raw.orders` as the upstream source. A pipeline asset with the same name as the temporary table does not become a dependency.
+Bruin scans pre-hooks, the main query and post-hooks in the order they run. If a pre-hook creates a temporary table from `raw.orders` and the query reads that table, Bruin treats `raw.orders` as the upstream source. A pipeline asset with the same name as the temporary table does not become a dependency.
 
 Tables read by the asset's [custom checks](/quality/custom) also become upstreams, since checks run after the asset. Checks that fail to render or parse are skipped.
 

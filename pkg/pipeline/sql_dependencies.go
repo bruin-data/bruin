@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"slices"
@@ -266,11 +267,12 @@ func (a *Asset) OptsOutOfSQLDependencies() bool {
 	return a.explicitEmptyDepends && len(a.declaredUpstreams()) == 0
 }
 
-// sources returns the names of the assets the rendered query reads.
-func (idx sqlAssetIndex) sources(a *Asset, query string) []string {
+// sources returns the names of the assets the rendered query reads. Callers
+// can ignore syntax errors, since validation reports them.
+func (idx sqlAssetIndex) sources(a *Asset, query string) ([]string, error) {
 	names, err := sqlengine.SourceTables(query, SQLAssetDialects[a.Type])
 	if err != nil {
-		return nil // Validation reports syntax errors.
+		return nil, err
 	}
 	var result []string
 	prefix := cmp.Or(idx.validationPrefix, a.schemaPrefix)
@@ -283,7 +285,7 @@ func (idx sqlAssetIndex) sources(a *Asset, query string) []string {
 			result = append(result, up.Name)
 		}
 	}
-	return result
+	return result, nil
 }
 
 // NeedsSQLDependencyInference reports whether resolving this asset's upstreams
@@ -315,17 +317,16 @@ func (idx sqlAssetIndex) resolve(ctx context.Context, p *Pipeline, a *Asset, ren
 	}
 	deps := idx.customCheckSources(ctx, p, renderAsset, a, render)
 
-	templated := isTemplatedSQL(a.ExecutableFile.Content) ||
-		slices.ContainsFunc(a.Hooks.Pre, func(h Hook) bool { return isTemplatedSQL(h.Query) })
-	if !templated {
-		return append(deps, idx.sources(a, WrapHooks(a.ExecutableFile.Content, Hooks{Pre: a.Hooks.Pre}, nil, a.Type))...)
+	script, found, err := idx.scriptSources(ctx, p, renderAsset, a, render)
+	if err != nil && len(a.Hooks.Post) > 0 {
+		// Don't lose the main query's sources to a post-hook that can't be analyzed.
+		withoutPost := *renderAsset
+		withoutPost.Hooks.Post = nil
+		script, found, _ = idx.scriptSources(ctx, p, &withoutPost, a, render)
 	}
-	if render == nil {
+	deps = append(deps, found...)
+	if render == nil || !isTemplatedSQL(a.ExecutableFile.Content) {
 		return deps
-	}
-	rendered, err := render(ctx, p, renderAsset, false)
-	if err == nil {
-		deps = append(deps, idx.sources(a, rendered)...)
 	}
 	runFullRefresh, _ := ctx.Value(RunConfigFullRefresh).(bool)
 	if a.FullRefreshEnabled(runFullRefresh) || !a.Materialization.LoadsExistingTable() {
@@ -334,10 +335,31 @@ func (idx sqlAssetIndex) resolve(ctx context.Context, p *Pipeline, a *Asset, ren
 	// The runtime can switch to the bootstrap query after scheduling, even
 	// when full refresh is restricted.
 	firstRun, err := render(ctx, p, renderAsset, true)
-	if err == nil && firstRun != "" && firstRun != rendered {
-		deps = append(deps, idx.sources(a, firstRun)...)
+	if err == nil && firstRun != "" && firstRun != script {
+		found, _ := idx.sources(a, firstRun)
+		deps = append(deps, found...)
 	}
 	return deps
+}
+
+// scriptSources analyzes the asset's hooks and main query as one script, so
+// that a temporary table created by one statement stays local to the asset.
+func (idx sqlAssetIndex) scriptSources(ctx context.Context, p *Pipeline, renderAsset, a *Asset, render SQLDependencyRenderer) (string, []string, error) {
+	templatedHook := func(h Hook) bool { return isTemplatedSQL(h.Query) }
+	script := ""
+	if !isTemplatedSQL(a.ExecutableFile.Content) && !slices.ContainsFunc(renderAsset.Hooks.Pre, templatedHook) && !slices.ContainsFunc(renderAsset.Hooks.Post, templatedHook) {
+		script = WrapHooks(a.ExecutableFile.Content, renderAsset.Hooks, nil, a.Type)
+	} else {
+		if render == nil {
+			return "", nil, errors.New("no renderer for templated SQL")
+		}
+		var err error
+		if script, err = render(ctx, p, renderAsset, false); err != nil {
+			return "", nil, err
+		}
+	}
+	found, err := idx.sources(a, script)
+	return script, found, err
 }
 
 // customCheckSources returns the assets that custom checks read, since checks
@@ -362,7 +384,8 @@ func (idx sqlAssetIndex) customCheckSources(ctx context.Context, p *Pipeline, re
 			}
 			sql = rendered
 		}
-		deps = append(deps, idx.sources(a, sql)...)
+		found, _ := idx.sources(a, sql)
+		deps = append(deps, found...)
 	}
 	return deps
 }
