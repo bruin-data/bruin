@@ -643,6 +643,16 @@ Get details for a specific asset:
 bruin cloud assets get --project-id <project-id> --pipeline <pipeline-name> --asset <asset-name>
 ```
 
+#### `skip-external-dependencies`
+
+Start an asset in a running run without waiting for its external dependencies (upstream assets from other pipelines). This applies only to that run. The asset's upstreams in the same pipeline must have succeeded, and the asset must not have started yet. Requires `--yes`:
+
+```bash
+bruin cloud assets skip-external-dependencies \
+  --project-id <project-id> --pipeline <pipeline-name> \
+  --run-id <run-id> --asset <asset-name> --yes
+```
+
 ---
 
 ### `instances`
