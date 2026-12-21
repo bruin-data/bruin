@@ -751,7 +751,7 @@ func TestCloudAssetsCommand_Help(t *testing.T) {
 	cmd := CloudAssets()
 	require.NotNil(t, cmd)
 	assert.Equal(t, "assets", cmd.Name)
-	require.Len(t, cmd.Commands, 9)
+	require.Len(t, cmd.Commands, 10)
 }
 
 func TestCloudInstancesCommand_Help(t *testing.T) {
