@@ -219,6 +219,7 @@ var defaultMapping = map[string]string{
 	"chargebee":             "chargebee-default",
 	"recurly":               "recurly-default",
 	"appsflyer":             "appsflyer-default",
+	"iggy":                  "iggy-default",
 	"kafka":                 "kafka-default",
 	"doris":                 "doris-default",
 	"duckdb":                "duckdb-default",

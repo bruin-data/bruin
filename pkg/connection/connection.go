@@ -91,6 +91,7 @@ import (
 	httpsource "github.com/bruin-data/bruin/pkg/http"
 	"github.com/bruin-data/bruin/pkg/hubspot"
 	"github.com/bruin-data/bruin/pkg/iceberg"
+	"github.com/bruin-data/bruin/pkg/iggy"
 	"github.com/bruin-data/bruin/pkg/indeed"
 	"github.com/bruin-data/bruin/pkg/influxdb"
 	"github.com/bruin-data/bruin/pkg/intercom"
@@ -340,6 +341,7 @@ type Manager struct {
 	BreezyHR             map[string]*breezyhr.Client
 	Brevo                map[string]*brevo.Client
 	Taskade              map[string]*taskade.Client
+	Iggy                 map[string]*iggy.Client
 	Concur               map[string]*concur.Client
 	Vitally              map[string]*vitally.Client
 	Gong                 map[string]*gong.Client
@@ -4416,6 +4418,34 @@ func (m *Manager) AddBrevoConnectionFromConfig(connection *config.BrevoConnectio
 	return nil
 }
 
+func (m *Manager) AddIggyConnectionFromConfig(connection *config.IggyConnection) error {
+	m.mutex.Lock()
+	if m.Iggy == nil {
+		m.Iggy = make(map[string]*iggy.Client)
+	}
+	m.mutex.Unlock()
+
+	client, err := iggy.NewClient(&iggy.Config{
+		Host:     connection.Host,
+		Port:     connection.Port,
+		Username: connection.Username,
+		Password: connection.Password,
+		Stream:   connection.Stream,
+		GroupID:  connection.GroupID,
+	})
+	if err != nil {
+		return err
+	}
+
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	m.Iggy[connection.Name] = client
+	m.availableConnections[connection.Name] = client
+	m.AllConnectionDetails[connection.Name] = connection
+
+	return nil
+}
+
 func (m *Manager) AddTaskadeConnectionFromConfig(connection *config.TaskadeConnection) error {
 	m.mutex.Lock()
 	if m.Taskade == nil {
@@ -5231,6 +5261,7 @@ func buildManager(ctx context.Context, cm *config.Config) (config.ConnectionAndD
 	processConnections(cm.SelectedEnvironment.Connections.BreezyHR, connectionManager.AddBreezyHRConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.Brevo, connectionManager.AddBrevoConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.Taskade, connectionManager.AddTaskadeConnectionFromConfig, &wg, &errList, &mu)
+	processConnections(cm.SelectedEnvironment.Connections.Iggy, connectionManager.AddIggyConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.Concur, connectionManager.AddConcurConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.Vitally, connectionManager.AddVitallyConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.Gong, connectionManager.AddGongConnectionFromConfig, &wg, &errList, &mu)
