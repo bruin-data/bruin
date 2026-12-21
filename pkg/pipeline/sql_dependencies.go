@@ -346,7 +346,7 @@ func (idx sqlAssetIndex) resolve(ctx context.Context, p *Pipeline, a *Asset, ren
 // that a temporary table created by one statement stays local to the asset.
 func (idx sqlAssetIndex) scriptSources(ctx context.Context, p *Pipeline, renderAsset, a *Asset, render SQLDependencyRenderer) (string, []string, error) {
 	templatedHook := func(h Hook) bool { return isTemplatedSQL(h.Query) }
-	script := ""
+	var script string
 	if !isTemplatedSQL(a.ExecutableFile.Content) && !slices.ContainsFunc(renderAsset.Hooks.Pre, templatedHook) && !slices.ContainsFunc(renderAsset.Hooks.Post, templatedHook) {
 		script = WrapHooks(a.ExecutableFile.Content, renderAsset.Hooks, nil, a.Type)
 	} else {

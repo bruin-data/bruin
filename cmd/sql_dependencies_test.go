@@ -778,7 +778,7 @@ func TestSQLInferenceReadsPostHooks(t *testing.T) {
 // An editor that doesn't pass --variant must not write one variant's rendered
 // values into the definition all variants share.
 func TestInternalPatchWithoutVariantKeepsTemplates(t *testing.T) { //nolint:paralleltest // Writes to the shared process stdout.
-	for name, tc := range map[string]struct {
+	for name, tc := range map[string]struct { //nolint:paralleltest // Subtests share stdout.
 		defaults string
 		broken   bool
 	}{
@@ -786,7 +786,7 @@ func TestInternalPatchWithoutVariantKeepsTemplates(t *testing.T) { //nolint:para
 		"same defaults":      {},
 		"broken sibling":     {defaults: "\n  depends: [{uri: 'other/gate-{{ variant }}'}]", broken: true},
 	} {
-		t.Run(name, func(t *testing.T) { //nolint:paralleltest // Subtests share stdout.
+		t.Run(name, func(t *testing.T) {
 			dir, _ := sqlDependencyPipeline(t, map[string]string{
 				".git/HEAD":         "ref: refs/heads/main",
 				"pipeline.yml":      "name: p\ndefault:\n  type: duckdb.sql" + tc.defaults + "\nvariants:\n  one: {}\n  two: {}",
