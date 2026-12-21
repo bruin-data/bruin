@@ -7,11 +7,13 @@ import (
 	"io"
 	"math"
 	"math/big"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"cloud.google.com/go/civil"
 	"github.com/bruin-data/bruin/pkg/anomaly"
 	"github.com/bruin-data/bruin/pkg/query"
 	semantic "github.com/bruin-data/bruin/semantic-engine"
@@ -444,7 +446,18 @@ func runSemanticAnomalies(ctx context.Context, catalog *semanticCommandCatalog, 
 	}
 	report.Step = step.String()
 	req.opts.PeriodCandidates = anomaly.PeriodCandidates(step.Approx())
-	end := anomalyGridEnd(total, step, req.endBefore, time.Now())
+	now := time.Now()
+	if partial := dropPartialBuckets(total, step, req.endBefore, now); len(partial) > 0 {
+		times := make([]string, len(partial))
+		for i, t := range partial {
+			times[i] = formatAnomalyTime(t)
+		}
+		report.Warnings = append(report.Warnings, fmt.Sprintf("left out %s, which had not ended by --end-date or by now: %s", pluralize(len(partial), "incomplete bucket", "incomplete buckets"), strings.Join(times, ", ")))
+	}
+	if slices.IndexFunc(total, func(s fetchedSeries) bool { return len(s.times) > 0 }) < 0 {
+		return nil, errors.New("the semantic query returned no complete time buckets")
+	}
+	end := anomalyGridEnd(total, step, req.endBefore, now)
 	report.LatestBucket = formatAnomalyTime(end)
 
 	var segments []fetchedSeries
@@ -464,6 +477,7 @@ func runSemanticAnomalies(ctx context.Context, catalog *semanticCommandCatalog, 
 		if err != nil {
 			return nil, err
 		}
+		dropPartialBuckets(segments, step, req.endBefore, now)
 		segments, drivers = splitAnomalyWeights(total, segments, weights)
 		segments, report.SkippedSeries = largestSeries(segments, req.metrics[0], req.maxSeries)
 		if report.SkippedSeries > 0 {
@@ -626,20 +640,25 @@ func largestSeries(series []fetchedSeries, metric string, maxCombos int) ([]fetc
 }
 
 // anomalyStep returns the spacing of the time buckets. A known granularity,
-// such as day, sets it, so missing buckets count as zero even when most are
-// missing. Otherwise it is inferred from the total series, which has a row
-// for every bucket any segment has.
+// such as day or month, sets it when the buckets fall on its grid, so missing
+// buckets count as zero even when most are missing. Otherwise it is inferred
+// from the total series, which has a row for every bucket any segment has.
 func anomalyStep(total []fetchedSeries, granularity string) (anomaly.Step, error) {
 	if len(total) == 0 || len(total[0].times) == 0 {
 		return anomaly.Step{}, errors.New("the semantic query returned no rows")
 	}
 	times := append([]time.Time(nil), total[0].times...)
 	sort.Slice(times, func(i, j int) bool { return times[i].Before(times[j]) })
-	named, known := granularityStep(granularity)
-	step, err := anomaly.InferStep(times)
-	if known && (err != nil || stepDivides(named, step)) {
-		return named, nil
+	if named, known := granularityStep(granularity); known {
+		_, _, _, err := anomaly.Regularize(times, make([]float64, len(times)), named)
+		if err == nil {
+			return named, nil
+		}
+		if errors.Is(err, anomaly.ErrTooManyBuckets) {
+			return anomaly.Step{}, err
+		}
 	}
+	step, err := anomaly.InferStep(times)
 	if err != nil {
 		return anomaly.Step{}, errors.Wrap(err, "the time dimension needs evenly spaced buckets; pass a granularity such as --time order_date:day")
 	}
@@ -667,19 +686,6 @@ func granularityStep(granularity string) (anomaly.Step, bool) {
 	return anomaly.Step{}, false
 }
 
-// stepDivides reports whether every gap of the inferred step is a whole
-// number of the named step, as for daily rows that skip every other day.
-func stepDivides(named, inferred anomaly.Step) bool {
-	switch {
-	case named.Months > 0:
-		return inferred.Months > 0 && inferred.Months%named.Months == 0
-	case inferred.Months > 0:
-		return (24*time.Hour)%named.Duration == 0
-	default:
-		return inferred.Duration%named.Duration == 0
-	}
-}
-
 func nextBucket(step anomaly.Step, t time.Time) time.Time {
 	if step.Months > 0 {
 		return t.AddDate(0, step.Months, 0)
@@ -687,10 +693,38 @@ func nextBucket(step anomaly.Step, t time.Time) time.Time {
 	return t.Add(step.Duration)
 }
 
+// bucketComplete reports whether the bucket starting at t ended by --end-date
+// and by now. A bucket still in progress, such as today or a week cut off by
+// --end-date, holds only part of its rows and would look like a drop.
+func bucketComplete(step anomaly.Step, t, endBefore, now time.Time) bool {
+	end := nextBucket(step, t)
+	return !end.After(now) && (endBefore.IsZero() || !end.After(endBefore))
+}
+
+// dropPartialBuckets removes the buckets that have not ended, and returns
+// the ones it removed.
+func dropPartialBuckets(series []fetchedSeries, step anomaly.Step, endBefore, now time.Time) []time.Time {
+	var dropped []time.Time
+	for i := range series {
+		s := &series[i]
+		times, values := s.times[:0], s.values[:0]
+		for j, t := range s.times {
+			if bucketComplete(step, t, endBefore, now) {
+				times, values = append(times, t), append(values, s.values[j])
+			} else if !slices.ContainsFunc(dropped, t.Equal) {
+				dropped = append(dropped, t)
+			}
+		}
+		s.times, s.values = times, values
+	}
+	slices.SortFunc(dropped, time.Time.Compare)
+	return dropped
+}
+
 // anomalyGridEnd returns the last bucket every series is checked up to: the
-// latest bucket with a row, or with --end-date the last bucket before it
-// that has ended by now. Without it, a day with no rows at all would never
-// be checked, and a monitoring job would score the day before instead.
+// latest bucket with a row, or with --end-date the last complete bucket
+// before it. Without it, a day with no rows at all would never be checked,
+// and a monitoring job would score the day before instead.
 func anomalyGridEnd(total []fetchedSeries, step anomaly.Step, endBefore, now time.Time) time.Time {
 	var end time.Time
 	for _, s := range total {
@@ -705,7 +739,7 @@ func anomalyGridEnd(total []fetchedSeries, step anomaly.Step, endBefore, now tim
 	}
 	for range anomaly.MaxPoints {
 		next := nextBucket(step, end)
-		if !next.Before(endBefore) || nextBucket(step, next).After(now) {
+		if !bucketComplete(step, next, endBefore, now) {
 			break
 		}
 		end = next
@@ -738,15 +772,22 @@ func detectSeries(s *fetchedSeries, step anomaly.Step, end time.Time, req *anoma
 		times, values = append(times, t), append(values, 0)
 		filled++
 	}
-	// Detect the cycle before the reported buckets, so an anomaly in them
-	// cannot change how they are scored.
-	opts := req.opts
-	if opts.Period == 0 && req.last > 0 && req.last < len(values) {
-		opts.Period = anomaly.DetectPeriod(values[:len(values)-req.last], opts.PeriodCandidates)
-	}
-	result, err := anomaly.Detect(req.method, values, opts)
+	result, err := anomaly.Detect(req.method, values, req.opts)
 	if err != nil {
 		return nil, errors.Wrapf(err, "metric %s%s", s.metric, dimensionSuffix(s.dims))
+	}
+	// Score the reported buckets with the cycle of all the history before
+	// them, so an anomaly in them cannot change how they are scored. Earlier
+	// buckets keep their scores from their own past only.
+	if from := len(values) - req.last; req.opts.Period == 0 && req.last > 0 && from > 0 {
+		opts := req.opts
+		opts.Period = anomaly.DetectPeriod(values[:from], opts.PeriodCandidates)
+		recent, err := anomaly.Detect(req.method, values, opts)
+		if err != nil {
+			return nil, errors.Wrapf(err, "metric %s%s", s.metric, dimensionSuffix(s.dims))
+		}
+		copy(result.Points[from:], recent.Points[from:])
+		result.Period = recent.Period
 	}
 	d := &detectedSeries{metric: s.metric, dims: s.dims, key: s.key, times: times, filled: filled, result: result, nonneg: true, byTime: make(map[int64]int, len(times))}
 	for i, v := range values {
@@ -1025,6 +1066,10 @@ func anomalyTime(v interface{}) (time.Time, error) {
 	switch val := v.(type) {
 	case time.Time:
 		return val, nil
+	case civil.Date: // BigQuery DATE
+		return val.In(time.UTC), nil
+	case civil.DateTime: // BigQuery DATETIME
+		return val.In(time.UTC), nil
 	case []byte:
 		return anomalyTime(string(val))
 	case string:

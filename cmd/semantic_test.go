@@ -11,7 +11,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"cloud.google.com/go/civil"
 	"github.com/bruin-data/bruin/pkg/anomaly"
 	"github.com/bruin-data/bruin/pkg/semanticcheck"
 	semantic "github.com/bruin-data/bruin/semantic-engine"
@@ -712,11 +714,56 @@ func TestSemanticAnomalies_DuckDB(t *testing.T) { //nolint:paralleltest // runSe
 		assert.Contains(t, report.Anomalies[0].Summary, "revenue was 0 on 2026-04-21")
 	})
 
+	t.Run("last leaves the scores of earlier buckets unchanged", func(t *testing.T) { //nolint:paralleltest // runSemanticCommandCapturingStdout swaps the global os.Stdout
+		var full, recent semanticAnomalyReport
+		out, code := runSemanticCommandCapturingStdout(t, append(base, "--output", "json")...)
+		require.Equal(t, 0, code, out)
+		require.NoError(t, json.Unmarshal([]byte(out), &full))
+		out, code = runSemanticCommandCapturingStdout(t, append(base, "--last", "1", "--output", "json")...)
+		require.Equal(t, 0, code, out)
+		require.NoError(t, json.Unmarshal([]byte(out), &recent))
+		n := len(full.Series[0].Points)
+		require.Len(t, recent.Series[0].Points, n)
+		assert.Equal(t, full.Series[0].Points[:n-1], recent.Series[0].Points[:n-1])
+	})
+
+	t.Run("leaves out a week cut off by the end date", func(t *testing.T) { //nolint:paralleltest // runSemanticCommandCapturingStdout swaps the global os.Stdout
+		args := []string{"anomalies", "--config-file", filepath.Join(root, ".bruin.yml"), "--model", "orders", "--metric", "revenue", "--time", "order_date:week", "--end-date", "2026-04-15", "--output", "json"}
+		out, code := runSemanticCommandCapturingStdout(t, args...)
+		require.Equal(t, 0, code, out)
+		var report semanticAnomalyReport
+		require.NoError(t, json.Unmarshal([]byte(out), &report))
+		assert.Equal(t, "2026-04-06", report.LatestBucket, "the week of 2026-04-13 has rows only through Wednesday")
+		assert.Contains(t, strings.Join(report.Warnings, "\n"), "left out 1 incomplete bucket")
+		for _, a := range report.Anomalies {
+			assert.NotEqual(t, "2026-04-13", a.Time)
+		}
+	})
+
 	t.Run("rejects an unknown method", func(t *testing.T) { //nolint:paralleltest // runSemanticCommandCapturingStdout swaps the global os.Stdout
 		out, code := runSemanticCommandCapturingStdout(t, append(base, "--method", "prophet", "--output", "json")...)
 		require.Equal(t, 1, code, out)
 		assert.Contains(t, out, `unknown anomaly detection method \"prophet\"`)
 	})
+}
+
+func TestAnomalyTimeAndStep(t *testing.T) {
+	t.Parallel()
+	got, err := anomalyTime(civil.Date{Year: 2026, Month: 3, Day: 1})
+	require.NoError(t, err)
+	assert.Equal(t, time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC), got)
+	got, err = anomalyTime(civil.DateTime{Date: civil.Date{Year: 2026, Month: 3, Day: 1}, Time: civil.Time{Hour: 6}})
+	require.NoError(t, err)
+	assert.Equal(t, time.Date(2026, 3, 1, 6, 0, 0, 0, time.UTC), got)
+
+	// January and March without February: the missing month counts as zero.
+	months := []fetchedSeries{{times: []time.Time{time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)}}}
+	step, err := anomalyStep(months, "month")
+	require.NoError(t, err)
+	assert.Equal(t, anomaly.Step{Months: 1}, step)
+	step, err = anomalyStep(months, "")
+	require.NoError(t, err)
+	assert.Equal(t, anomaly.Step{Duration: 59 * 24 * time.Hour}, step, "without a granularity, the gap sets the step")
 }
 
 func TestSemanticAnomalies_DuckDBDetectionFlags(t *testing.T) { //nolint:paralleltest // runSemanticCommandCapturingStdout swaps the global os.Stdout
@@ -730,7 +777,7 @@ func TestSemanticAnomalies_DuckDBDetectionFlags(t *testing.T) { //nolint:paralle
 		require.Equal(t, 0, code, out)
 		var report semanticAnomalyReport
 		require.NoError(t, json.Unmarshal([]byte(out), &report))
-		var times []string
+		times := make([]string, 0, len(report.Anomalies))
 		for _, a := range report.Anomalies {
 			times = append(times, a.Time)
 		}

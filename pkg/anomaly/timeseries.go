@@ -12,6 +12,9 @@ import (
 // far-off outlier date cannot expand into millions of empty buckets.
 const MaxPoints = 100_000
 
+// ErrTooManyBuckets reports a time range of more than MaxPoints buckets.
+var ErrTooManyBuckets = errors.New("too many time buckets")
+
 // Step is the spacing of a regular time series: a calendar step of months
 // for monthly, quarterly, and yearly data, or a fixed duration otherwise.
 type Step struct {
@@ -118,7 +121,7 @@ func Regularize(times []time.Time, values []float64, step Step) (grid []time.Tim
 	origin := times[order[0]]
 	last, _ := step.index(origin, times[order[len(order)-1]])
 	if last+1 > MaxPoints {
-		return nil, nil, 0, fmt.Errorf("the time range spans %d buckets of %s, more than the limit of %d; narrow it with a filter", last+1, step, MaxPoints)
+		return nil, nil, 0, fmt.Errorf("%w: the time range spans %d buckets of %s, more than the limit of %d; narrow it with a filter", ErrTooManyBuckets, last+1, step, MaxPoints)
 	}
 
 	grid = make([]time.Time, last+1)
