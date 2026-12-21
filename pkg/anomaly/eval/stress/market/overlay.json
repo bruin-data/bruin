@@ -1,0 +1,5 @@
+{
+  "Replace": {
+    "pkg/anomaly/eval/market_test.go": "pkg/anomaly/eval/stress/market/_market_test.go"
+  }
+}
