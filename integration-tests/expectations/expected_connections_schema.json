@@ -1150,6 +1150,28 @@
         "api_token"
       ]
     },
+    "CloudflareConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
+        },
+        "api_token": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "api_token"
+      ]
+    },
     "CloudflareRadarConnection": {
       "properties": {
         "name": {
@@ -1710,6 +1732,12 @@
         "reddit_ads": {
           "items": {
             "$ref": "#/$defs/RedditAdsConnection"
+          },
+          "type": "array"
+        },
+        "cloudflare": {
+          "items": {
+            "$ref": "#/$defs/CloudflareConnection"
           },
           "type": "array"
         },

@@ -1188,6 +1188,12 @@ func TestLoadFromFile(t *testing.T) {
 					RefreshToken:       "test-refresh-token",
 				},
 			},
+			Cloudflare: []CloudflareConnection{
+				{
+					ConnectionMetadata: ConnectionMetadata{Name: "cloudflare-1"},
+					APIToken:           "test-api-token",
+				},
+			},
 			CloudflareRadar: []CloudflareRadarConnection{
 				{
 					ConnectionMetadata: ConnectionMetadata{Name: "cloudflareradar-1"},
@@ -2305,6 +2311,16 @@ func TestConfig_AddConnection(t *testing.T) {
 			expectedErr: false,
 		},
 		{
+			name:     "Add Cloudflare connection",
+			envName:  "default",
+			connType: "cloudflare",
+			connName: "cloudflare-conn",
+			creds: map[string]interface{}{
+				"api_token": "test-api-token",
+			},
+			expectedErr: false,
+		},
+		{
 			name:     "Add Cloudflare Radar connection",
 			envName:  "default",
 			connType: "cloudflare_radar",
@@ -2495,6 +2511,10 @@ func TestConfig_AddConnection(t *testing.T) {
 					assert.Len(t, env.Connections.Anthropic, 1)
 					assert.Equal(t, tt.connName, env.Connections.Anthropic[0].Name)
 					assert.Equal(t, tt.creds["api_key"], env.Connections.Anthropic[0].APIKey)
+				case "cloudflare":
+					assert.Len(t, env.Connections.Cloudflare, 1)
+					assert.Equal(t, tt.connName, env.Connections.Cloudflare[0].Name)
+					assert.Equal(t, tt.creds["api_token"], env.Connections.Cloudflare[0].APIToken)
 				case "cloudflare_radar":
 					assert.Len(t, env.Connections.CloudflareRadar, 1)
 					assert.Equal(t, tt.connName, env.Connections.CloudflareRadar[0].Name)
@@ -4048,6 +4068,7 @@ func TestConnections_MergeFrom(t *testing.T) {
 				AppleAds:            []AppleAdsConnection{{ConnectionMetadata: ConnectionMetadata{Name: "appleads1"}}},
 				LinkedInAds:         []LinkedInAdsConnection{{ConnectionMetadata: ConnectionMetadata{Name: "linkedinads1"}}},
 				RedditAds:           []RedditAdsConnection{{ConnectionMetadata: ConnectionMetadata{Name: "redditads1"}}},
+				Cloudflare:          []CloudflareConnection{{ConnectionMetadata: ConnectionMetadata{Name: "cloudflare1"}}},
 				CloudflareRadar:     []CloudflareRadarConnection{{ConnectionMetadata: ConnectionMetadata{Name: "cloudflareradar1"}}},
 				Mailchimp:           []MailchimpConnection{{ConnectionMetadata: ConnectionMetadata{Name: "mailchimp1"}}},
 				Manifold:            []ManifoldConnection{{ConnectionMetadata: ConnectionMetadata{Name: "manifold1"}}},
@@ -4214,6 +4235,7 @@ func TestConnections_MergeFrom(t *testing.T) {
 				AppleAds:            []AppleAdsConnection{{ConnectionMetadata: ConnectionMetadata{Name: "appleads1"}}},
 				LinkedInAds:         []LinkedInAdsConnection{{ConnectionMetadata: ConnectionMetadata{Name: "linkedinads1"}}},
 				RedditAds:           []RedditAdsConnection{{ConnectionMetadata: ConnectionMetadata{Name: "redditads1"}}},
+				Cloudflare:          []CloudflareConnection{{ConnectionMetadata: ConnectionMetadata{Name: "cloudflare1"}}},
 				CloudflareRadar:     []CloudflareRadarConnection{{ConnectionMetadata: ConnectionMetadata{Name: "cloudflareradar1"}}},
 				Mailchimp:           []MailchimpConnection{{ConnectionMetadata: ConnectionMetadata{Name: "mailchimp1"}}},
 				Manifold:            []ManifoldConnection{{ConnectionMetadata: ConnectionMetadata{Name: "manifold1"}}},
