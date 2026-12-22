@@ -530,6 +530,24 @@ func (r *RenderCommand) Run(pl *pipeline.Pipeline, task *pipeline.Asset, modifie
 	qq := queries[0]
 	materializer, hasMaterializer := r.materializers[task.Type]
 
+	applyPrefix := func() error {
+		qq.Query, err = r.renameSelfReferences(task, qq.Query)
+		if err != nil {
+			r.printErrorOrJsonf("Failed to apply the schema prefix: %v\n", err.Error())
+			return cli.Exit("", 1)
+		}
+		return nil
+	}
+
+	// Most Oracle strategies wrap the query in a PL/SQL block, which the SQL
+	// parser cannot read, so like `bruin run` this renames before materializing.
+	renameFirst := task.Type == pipeline.AssetTypeOracleQuery
+	if renameFirst {
+		if err := applyPrefix(); err != nil {
+			return err
+		}
+	}
+
 	if !r.rawQuery {
 		if hasMaterializer {
 			materialized, err := materializer.Render(task, qq.Query)
@@ -559,11 +577,9 @@ func (r *RenderCommand) Run(pl *pipeline.Pipeline, task *pipeline.Asset, modifie
 		}
 	}
 
-	if !isQuerySensorAsset(task.Type) {
-		qq.Query, err = r.renameSelfReferences(task, qq.Query)
-		if err != nil {
-			r.printErrorOrJsonf("Failed to apply the schema prefix: %v\n", err.Error())
-			return cli.Exit("", 1)
+	if !renameFirst && !isQuerySensorAsset(task.Type) {
+		if err := applyPrefix(); err != nil {
+			return err
 		}
 	}
 

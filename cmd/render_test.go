@@ -12,9 +12,11 @@ import (
 	"github.com/bruin-data/bruin/pkg/databricks"
 	duck "github.com/bruin-data/bruin/pkg/duckdb"
 	"github.com/bruin-data/bruin/pkg/jinja"
+	"github.com/bruin-data/bruin/pkg/oracle"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/query"
 	"github.com/bruin-data/bruin/pkg/spark"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/bruin-data/bruin/pkg/starrocks"
 	"github.com/spf13/afero"
 	"github.com/stretchr/testify/assert"
@@ -461,6 +463,47 @@ func TestRenderCommandRenamesSelfReferencesForSchemaPrefix(t *testing.T) {
 			assert.Equal(t, tt.want, payload["query"])
 			renamer.AssertExpectations(t)
 		})
+	}
+}
+
+// Oracle strategies wrap the query in a PL/SQL block, which the SQL parser cannot read.
+func TestRenderCommandRenamesSelfReferencesInsideOraclePLSQL(t *testing.T) {
+	t.Parallel()
+
+	parser, err := sqlparser.NewSQLParser(false)
+	require.NoError(t, err)
+	defer parser.Close()
+	require.NoError(t, parser.Start())
+
+	for strategy, tt := range map[pipeline.MaterializationStrategy]struct{ query, want string }{
+		pipeline.MaterializationStrategyTruncateInsert: {
+			"SELECT 1 AS id FROM dual WHERE NOT EXISTS (SELECT 1 FROM mart.events e)",
+			"BEGIN\n   EXECUTE IMMEDIATE 'TRUNCATE TABLE dev_mart.jane_events';\n   INSERT INTO dev_mart.jane_events SELECT 1 AS id FROM dual WHERE NOT EXISTS(SELECT 1 FROM dev_mart.jane_events e)\n;\nEND;",
+		},
+		pipeline.MaterializationStrategyDDL: {"", "BEGIN\n   BEGIN\n      EXECUTE IMMEDIATE 'CREATE TABLE dev_mart.jane_events (\n   id NUMBER\n)';\n   EXCEPTION\n      WHEN OTHERS THEN\n         IF SQLCODE != -955 THEN\n            RAISE;\n         END IF;\n   END;\nEND;"},
+	} {
+		extractor := new(mockExtractor)
+		extractor.On("ExtractQueriesFromString", tt.query).Return([]*query.Query{{Query: tt.query}}, nil)
+		writer := new(bytes.Buffer)
+		render := &RenderCommand{
+			extractor:     extractor,
+			materializers: map[pipeline.AssetType]queryMaterializer{pipeline.AssetTypeOracleQuery: oracle.NewMaterializer(false)},
+			tableRenamer:  parser,
+			namePrefix:    pipeline.NamePrefix{Schema: "dev_", Table: "jane_"},
+			writer:        writer,
+			output:        "json",
+		}
+		require.NoError(t, render.Run(&pipeline.Pipeline{}, &pipeline.Asset{
+			Name:            "dev_mart.jane_events",
+			Type:            pipeline.AssetTypeOracleQuery,
+			ExecutableFile:  pipeline.ExecutableFile{Content: tt.query},
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: strategy},
+			Columns:         []pipeline.Column{{Name: "id", Type: "NUMBER"}},
+		}, ModifierInfo{}), writer.String())
+
+		var payload map[string]string
+		require.NoError(t, json.Unmarshal(writer.Bytes(), &payload))
+		assert.Equal(t, tt.want, payload["query"])
 	}
 }
 
