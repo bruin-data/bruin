@@ -6,12 +6,15 @@ Bruin supports Snowflake as a data platform.
 
 To set up a Snowflake connection, add a `snowflake` connection to the `connections` section of your `.bruin.yml` file. The examples below show the supported fields, followed by how to obtain each value.
 
-Snowflake connections support two authentication methods:
+Snowflake connections support three authentication methods:
 
 - Password authentication: provide `username` and `password`.
 - Key-pair authentication: provide `username` and either `private_key_path` or `private_key`. If the private key is passphrase-protected, also set `password` to that passphrase.
+- OAuth authentication: provide `username` and an OAuth access token in `token`.
 
-Both methods use the same Snowflake account, database, schema, warehouse, role, and region fields. Choose one authentication method and configure it as shown below.
+If more than one is configured, Bruin uses key-pair authentication first, then OAuth, then password.
+
+All methods use the same Snowflake account, database, schema, warehouse, role, and region fields. Choose one authentication method and configure it as shown below.
 
 ### Read-only connections
 
@@ -239,6 +242,21 @@ cat rsa_key.p8
 
 </details>
 
+#### `token`
+
+<details>
+<summary>How to get this value</summary>
+
+Use this only for OAuth authentication. It is an OAuth access token issued for the Snowflake user, either by Snowflake OAuth or by an external OAuth provider configured as a Snowflake security integration. Access tokens expire, so refresh the value in `.bruin.yml` when it does.
+
+Programmatic method: list the OAuth security integrations configured in your account:
+
+```sql
+SHOW SECURITY INTEGRATIONS;
+```
+
+</details>
+
 ### Password Authentication
 
 ```yaml
@@ -395,6 +413,28 @@ Set `password` to the passphrase you used when generating the key. This works wi
 ```
 
 For more details on how to set up key-pair authentication, see [Snowflake's key-pair authentication guide](https://docs.snowflake.com/en/user-guide/key-pair-auth).
+
+### OAuth Authentication
+
+Set `token` to an OAuth access token for the Snowflake user. Do not set `private_key` or `private_key_path`, since key-pair authentication takes precedence.
+
+```yaml
+    connections:
+      snowflake:
+        - name: "connection_name"
+          username: "sfuser"
+          token: "your_oauth_access_token"
+          account: "organization-account"
+          database: "dev"
+          schema: "schema_name" # optional
+          warehouse: "warehouse_name" # optional
+          role: "data_analyst" # optional
+          region: "eu-west1" # required
+```
+
+OAuth tokens are not passed to ingestr, so use password or key-pair authentication for Snowflake connections used by ingestr assets.
+
+For more details, see [Snowflake's OAuth guide](https://docs.snowflake.com/en/user-guide/oauth-intro).
 
 ## Query Tags
 
