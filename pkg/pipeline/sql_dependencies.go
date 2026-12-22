@@ -350,9 +350,13 @@ func (idx sqlAssetIndex) materializationSources(ctx context.Context, p *Pipeline
 	switch a.Materialization.Strategy { //nolint:exhaustive // Other strategies don't use these expressions.
 	case MaterializationStrategyMerge:
 		for _, column := range a.Columns {
-			expressions = append(expressions, column.MergeSQL)
+			if !column.PrimaryKey && usesMergeSQL(a.Type) { // Keys are never updated.
+				expressions = append(expressions, column.MergeSQL)
+			}
 		}
-		expressions = append(expressions, a.Materialization.IncrementalPredicate)
+		if a.Type != AssetTypeStarRocksQuery { // Its merge is a plain INSERT.
+			expressions = append(expressions, a.Materialization.IncrementalPredicate)
+		}
 	case MaterializationStrategyDeleteInsert:
 		expressions = append(expressions, a.Materialization.IncrementalPredicate)
 	}
@@ -369,6 +373,16 @@ func (idx sqlAssetIndex) materializationSources(ctx context.Context, p *Pipeline
 		deps = append(deps, found...)
 	}
 	return deps
+}
+
+// usesMergeSQL reports whether the platform's merge applies `merge_sql`.
+func usesMergeSQL(t AssetType) bool {
+	switch t { //nolint:exhaustive // The other platforms apply it or have no merge.
+	case AssetTypeSynapseQuery, AssetTypeFabricQuery, AssetTypeFabricQueryLegacy, AssetTypeClickHouse:
+		return false
+	default:
+		return true
+	}
 }
 
 // scriptSources analyzes the asset's hooks and main query as one script, so

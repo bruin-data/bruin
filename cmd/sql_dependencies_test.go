@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/jinja"
@@ -931,6 +932,12 @@ func TestSQLInferenceReadsMaterializationExpressions(t *testing.T) {
 		"assets/templated.sql": asset("templated", "  strategy: delete+insert\n  incremental_key: id"+predicate("dt >= (SELECT min(dt) FROM {{ 'raw.watermark' }})"), ""),
 		"assets/merge.sql": asset("merge", "  strategy: merge"+predicate(watermark),
 			"columns:\n  - {name: id, primary_key: true}\n  - {name: dt, merge_sql: '(SELECT max(dt) FROM raw.scores)'}"),
+		"assets/key.sql": asset("key", "  strategy: merge",
+			"columns:\n  - {name: id, primary_key: true, merge_sql: '(SELECT max(id) FROM raw.scores)'}\n  - {name: dt, update_on_merge: true}"),
+		"assets/clickhouse_events.sql": "-- @bruin.name: ch.events\n-- @bruin.type: clickhouse.sql\nSELECT 1 AS id",
+		"assets/clickhouse_scores.sql": "-- @bruin.name: ch.scores\n-- @bruin.type: clickhouse.sql\nSELECT 1 AS id",
+		"assets/ignored.sql": strings.ReplaceAll(asset("ignored", "  strategy: merge",
+			"type: clickhouse.sql\ncolumns:\n  - {name: id, primary_key: true}\n  - {name: dt, merge_sql: '(SELECT max(dt) FROM ch.scores)'}"), "raw.events", "ch.events"),
 		"assets/local.sql": asset("local", "  strategy: delete+insert\n  incremental_key: id"+predicate("dt >= (SELECT min(dt) FROM scores)"),
 			"hooks:\n  pre:\n    - query: CREATE TEMP TABLE scores AS SELECT * FROM raw.watermark"),
 		"assets/shadow.sql": "-- @bruin.name: scores\nSELECT 1 AS dt",
@@ -954,6 +961,8 @@ func TestSQLInferenceReadsMaterializationExpressions(t *testing.T) {
 		"comment":   {"raw.events", "raw.watermark"},
 		"templated": {"raw.events", "raw.watermark"},
 		"merge":     {"raw.events", "raw.scores", "raw.watermark"},
+		"key":       {"raw.events"},
+		"ignored":   {"ch.events"},
 		"local":     {"raw.events", "raw.watermark"},
 		"broken":    {"raw.events"},
 		"append":    {"raw.events"},
