@@ -15,6 +15,7 @@ import (
 
 	"cloud.google.com/go/civil"
 	"github.com/bruin-data/bruin/pkg/anomaly"
+	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/semanticcheck"
 	semantic "github.com/bruin-data/bruin/semantic-engine"
 	"github.com/stretchr/testify/assert"
@@ -95,7 +96,7 @@ func TestSemanticSchemaPrefixer(t *testing.T) {
 	require.NoError(t, noPrefix.rewriteChecks(checks, "duckdb"))
 	assert.Equal(t, "SELECT count(*) FROM analytics.orders", checks[0].SQL)
 
-	prefixer := &semanticSchemaPrefixer{prefix: "dev_"}
+	prefixer := &semanticSchemaPrefixer{prefix: pipeline.NamePrefix{Schema: "dev_"}}
 	defer prefixer.Close()
 	require.NoError(t, prefixer.rewriteChecks(checks, "duckdb"))
 	assert.Contains(t, checks[0].SQL, "dev_analytics.orders")
@@ -108,6 +109,12 @@ func TestSemanticSchemaPrefixer(t *testing.T) {
 	assert.Contains(t, sail[0].SQL, "dev_analytics.orders")
 	assert.Contains(t, sail[0].SQL, "RLIKE")
 	assert.NotContains(t, sail[0].SQL, "REGEXP_LIKE")
+
+	withTable := &semanticSchemaPrefixer{prefix: pipeline.NamePrefix{Schema: "dev_", Table: "tp_"}}
+	defer withTable.Close()
+	tableChecks := []semantic.CompiledCheck{{SQL: "SELECT count(*) FROM analytics.orders"}}
+	require.NoError(t, withTable.rewriteChecks(tableChecks, "duckdb"))
+	assert.Contains(t, tableChecks[0].SQL, "dev_analytics.tp_orders")
 }
 
 func TestSemanticResultLabelAndPluralize(t *testing.T) {
