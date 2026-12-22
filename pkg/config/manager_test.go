@@ -2,8 +2,10 @@ package config
 
 import (
 	"encoding/json"
+	"maps"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -357,6 +359,102 @@ func TestLoadFromFile(t *testing.T) {
 					ConnectionMetadata: ConnectionMetadata{Name: "breezyhr-1"},
 					APIKey:             "breezyhr-api-key-123",
 					CompanyID:          "abc123",
+				},
+			},
+			Brevo: []BrevoConnection{
+				{
+					ConnectionMetadata: ConnectionMetadata{Name: "brevo-1"},
+					APIKey:             "brevo-api-key-123",
+				},
+			},
+			Taskade: []TaskadeConnection{
+				{
+					ConnectionMetadata: ConnectionMetadata{Name: "taskade-1"},
+					APIKey:             "taskade-api-key-123",
+				},
+			},
+			Iggy: []IggyConnection{
+				{
+					ConnectionMetadata: ConnectionMetadata{Name: "iggy-1"},
+					Host:               "localhost",
+					Port:               8090,
+					Username:           "iggy",
+					Password:           "iggy-password",
+					Stream:             "shop",
+					GroupID:            "warehouse",
+				},
+			},
+			Concur: []ConcurConnection{
+				{
+					ConnectionMetadata: ConnectionMetadata{Name: "concur-1"},
+					ClientID:           "concur-client-id",
+					ClientSecret:       "concur-client-secret",
+					RefreshToken:       "concur-refresh-token",
+					Geolocation:        "emea",
+					Lang:               "de",
+				},
+			},
+			Vitally: []VitallyConnection{
+				{
+					ConnectionMetadata: ConnectionMetadata{Name: "vitally-1"},
+					APIKey:             "sk_live_123",
+					Subdomain:          "acme",
+				},
+			},
+			Gong: []GongConnection{
+				{
+					ConnectionMetadata: ConnectionMetadata{Name: "gong-1"},
+					AccessKey:          "gong-key",
+					AccessKeySecret:    "gong-secret",
+				},
+			},
+			Outreach: []OutreachConnection{
+				{
+					ConnectionMetadata: ConnectionMetadata{Name: "outreach-1"},
+					ClientID:           "cid",
+					ClientSecret:       "csecret",
+					RefreshToken:       "rtoken",
+				},
+			},
+			Confluence: []ConfluenceConnection{
+				{
+					ConnectionMetadata: ConnectionMetadata{Name: "confluence-1"},
+					Domain:             "company.atlassian.net",
+					Email:              "user@company.com",
+					APIToken:           "conf-token",
+					BodyFormat:         "storage",
+				},
+			},
+			SageIntacct: []SageIntacctConnection{
+				{
+					ConnectionMetadata: ConnectionMetadata{Name: "sageintacct-1"},
+					ClientID:           "abc.app.sage.com",
+					ClientSecret:       "csecret",
+					Username:           "api_user@acme",
+					Entity:             "US-100",
+				},
+			},
+			Avalara: []AvalaraConnection{
+				{
+					ConnectionMetadata: ConnectionMetadata{Name: "avalara-1"},
+					AccountID:          "1100012345",
+					LicenseKey:         "lic-key",
+					Environment:        "sandbox",
+				},
+			},
+			ElevenX: []ElevenXConnection{
+				{
+					ConnectionMetadata: ConnectionMetadata{Name: "11x-1"},
+					APIKey:             "11x-key",
+					OrgID:              "org-1",
+				},
+			},
+			PitchAPI: []PitchAPIConnection{
+				{
+					ConnectionMetadata: ConnectionMetadata{Name: "pitchapi-1"},
+					APIKey:             "pk_live_abc",
+					League:             "l_B8x2K9",
+					Season:             "2025/2026",
 				},
 			},
 			PeeringDB: []PeeringDBConnection{
@@ -999,6 +1097,7 @@ func TestLoadFromFile(t *testing.T) {
 					Email:              "user@company.com",
 					APIToken:           "test-api-token",
 					CloudID:            "test-cloud-id",
+					BaseURL:            "https://jira-proxy.internal",
 				},
 			},
 			Monday: []MondayConnection{
@@ -1806,6 +1905,26 @@ func TestConfig_SelectEnvironment(t *testing.T) {
 	require.NoError(t, err)
 	assert.EqualExportedValues(t, defaultEnv, conf.SelectedEnvironment)
 	assert.Equal(t, "default", conf.SelectedEnvironmentName)
+
+	conf.Environments["dev"] = Environment{Connections: &Connections{}, SchemaPrefix: "jane", TablePrefix: "tmp_"}
+	require.NoError(t, conf.SelectEnvironment("dev"))
+	assert.Equal(t, "jane_", conf.SelectedEnvironment.SchemaPrefix)
+	assert.Equal(t, "tmp_", conf.SelectedEnvironment.TablePrefix, "a prefix that already ends with an underscore is kept")
+}
+
+func TestConfig_CloneEnvironmentCopiesPrefixes(t *testing.T) {
+	t.Parallel()
+
+	conf := Config{Environments: map[string]Environment{
+		"dev": {Connections: &Connections{}, SchemaPrefix: "dev_", TablePrefix: "jane_"},
+	}}
+	require.NoError(t, conf.CloneEnvironment("dev", "copy", ""))
+	assert.Equal(t, "dev_", conf.Environments["copy"].SchemaPrefix)
+	assert.Equal(t, "jane_", conf.Environments["copy"].TablePrefix)
+
+	require.NoError(t, conf.CloneEnvironment("dev", "override", "stg_"))
+	assert.Equal(t, "stg_", conf.Environments["override"].SchemaPrefix)
+	assert.Equal(t, "jane_", conf.Environments["override"].TablePrefix, "--schema-prefix does not reset the table prefix")
 }
 
 func TestConfig_AddConnection(t *testing.T) {
@@ -1946,6 +2065,140 @@ func TestConfig_AddConnection(t *testing.T) {
 			creds: map[string]interface{}{
 				"api_key":    "key_123",
 				"company_id": "abc123",
+			},
+			expectedErr: false,
+		},
+		{
+			name:     "Add Brevo connection",
+			envName:  "default",
+			connType: "brevo",
+			connName: "brevo-conn",
+			creds: map[string]interface{}{
+				"api_key": "xkeysib-123",
+			},
+			expectedErr: false,
+		},
+		{
+			name:     "Add Concur connection",
+			envName:  "default",
+			connType: "concur",
+			connName: "concur-conn",
+			creds: map[string]interface{}{
+				"client_id":     "cid",
+				"client_secret": "secret",
+				"refresh_token": "rt",
+				"geolocation":   "emea",
+				"lang":          "de",
+			},
+			expectedErr: false,
+		},
+		{
+			name:     "Add Iggy connection",
+			envName:  "default",
+			connType: "iggy",
+			connName: "iggy-conn",
+			creds: map[string]interface{}{
+				"host":     "localhost",
+				"port":     8090,
+				"username": "iggy",
+				"password": "secret",
+				"stream":   "shop",
+				"group_id": "warehouse",
+			},
+			expectedErr: false,
+		},
+		{
+			name:     "Add Gong connection",
+			envName:  "default",
+			connType: "gong",
+			connName: "gong-conn",
+			creds: map[string]interface{}{
+				"access_key":        "gong-key",
+				"access_key_secret": "gong-secret",
+			},
+			expectedErr: false,
+		},
+		{
+			name:     "Add Outreach connection",
+			envName:  "default",
+			connType: "outreach",
+			connName: "outreach-conn",
+			creds: map[string]interface{}{
+				"client_id":     "cid",
+				"client_secret": "csecret",
+				"refresh_token": "rtoken",
+			},
+			expectedErr: false,
+		},
+		{
+			name:     "Add Confluence connection",
+			envName:  "default",
+			connType: "confluence",
+			connName: "confluence-conn",
+			creds: map[string]interface{}{
+				"domain":      "company.atlassian.net",
+				"email":       "user@company.com",
+				"api_token":   "conf-token",
+				"body_format": "storage",
+			},
+			expectedErr: false,
+		},
+		{
+			name:     "Add SageIntacct connection",
+			envName:  "default",
+			connType: "sageintacct",
+			connName: "sageintacct-conn",
+			creds: map[string]interface{}{
+				"client_id":     "abc.app.sage.com",
+				"client_secret": "csecret",
+				"username":      "api_user@acme",
+				"entity":        "US-100",
+			},
+			expectedErr: false,
+		},
+		{
+			name:     "Add Avalara connection",
+			envName:  "default",
+			connType: "avalara",
+			connName: "avalara-conn",
+			creds: map[string]interface{}{
+				"account_id":  "1100012345",
+				"license_key": "lic-key",
+				"environment": "sandbox",
+			},
+			expectedErr: false,
+		},
+		{
+			name:     "Add ElevenX connection",
+			envName:  "default",
+			connType: "11x",
+			connName: "11x-conn",
+			creds: map[string]interface{}{
+				"api_key": "11x-key",
+				"org_id":  "org-1",
+			},
+			expectedErr: false,
+		},
+		{
+			name:     "Add PitchAPI connection",
+			envName:  "default",
+			connType: "pitchapi",
+			connName: "pitchapi-conn",
+			creds: map[string]interface{}{
+				"api_key": "pk_live_abc",
+				"league":  "l_B8x2K9",
+				"season":  "2025/2026",
+			},
+			expectedErr: false,
+		},
+		{
+			name:     "Add Vitally connection",
+			envName:  "default",
+			connType: "vitally",
+			connName: "vitally-conn",
+			creds: map[string]interface{}{
+				"api_key":   "sk_live_123",
+				"subdomain": "acme",
 			},
 			expectedErr: false,
 		},
@@ -2275,6 +2528,71 @@ func TestConfig_AddConnection(t *testing.T) {
 					assert.Equal(t, tt.connName, env.Connections.BreezyHR[0].Name)
 					assert.Equal(t, tt.creds["api_key"], env.Connections.BreezyHR[0].APIKey)
 					assert.Equal(t, tt.creds["company_id"], env.Connections.BreezyHR[0].CompanyID)
+				case "brevo":
+					assert.Len(t, env.Connections.Brevo, 1)
+					assert.Equal(t, tt.connName, env.Connections.Brevo[0].Name)
+					assert.Equal(t, tt.creds["api_key"], env.Connections.Brevo[0].APIKey)
+				case "concur":
+					assert.Len(t, env.Connections.Concur, 1)
+					assert.Equal(t, tt.connName, env.Connections.Concur[0].Name)
+					assert.Equal(t, tt.creds["client_id"], env.Connections.Concur[0].ClientID)
+					assert.Equal(t, tt.creds["refresh_token"], env.Connections.Concur[0].RefreshToken)
+					assert.Equal(t, tt.creds["geolocation"], env.Connections.Concur[0].Geolocation)
+					assert.Equal(t, tt.creds["lang"], env.Connections.Concur[0].Lang)
+				case "iggy":
+					assert.Len(t, env.Connections.Iggy, 1)
+					assert.Equal(t, tt.connName, env.Connections.Iggy[0].Name)
+					assert.Equal(t, tt.creds["host"], env.Connections.Iggy[0].Host)
+					assert.Equal(t, tt.creds["port"], env.Connections.Iggy[0].Port)
+					assert.Equal(t, tt.creds["stream"], env.Connections.Iggy[0].Stream)
+					assert.Equal(t, tt.creds["group_id"], env.Connections.Iggy[0].GroupID)
+				case "gong":
+					assert.Len(t, env.Connections.Gong, 1)
+					assert.Equal(t, tt.connName, env.Connections.Gong[0].Name)
+					assert.Equal(t, tt.creds["access_key"], env.Connections.Gong[0].AccessKey)
+					assert.Equal(t, tt.creds["access_key_secret"], env.Connections.Gong[0].AccessKeySecret)
+				case "outreach":
+					assert.Len(t, env.Connections.Outreach, 1)
+					assert.Equal(t, tt.connName, env.Connections.Outreach[0].Name)
+					assert.Equal(t, tt.creds["client_id"], env.Connections.Outreach[0].ClientID)
+					assert.Equal(t, tt.creds["client_secret"], env.Connections.Outreach[0].ClientSecret)
+					assert.Equal(t, tt.creds["refresh_token"], env.Connections.Outreach[0].RefreshToken)
+				case "confluence":
+					assert.Len(t, env.Connections.Confluence, 1)
+					assert.Equal(t, tt.connName, env.Connections.Confluence[0].Name)
+					assert.Equal(t, tt.creds["domain"], env.Connections.Confluence[0].Domain)
+					assert.Equal(t, tt.creds["email"], env.Connections.Confluence[0].Email)
+					assert.Equal(t, tt.creds["api_token"], env.Connections.Confluence[0].APIToken)
+					assert.Equal(t, tt.creds["body_format"], env.Connections.Confluence[0].BodyFormat)
+				case "sageintacct":
+					assert.Len(t, env.Connections.SageIntacct, 1)
+					assert.Equal(t, tt.connName, env.Connections.SageIntacct[0].Name)
+					assert.Equal(t, tt.creds["client_id"], env.Connections.SageIntacct[0].ClientID)
+					assert.Equal(t, tt.creds["client_secret"], env.Connections.SageIntacct[0].ClientSecret)
+					assert.Equal(t, tt.creds["username"], env.Connections.SageIntacct[0].Username)
+					assert.Equal(t, tt.creds["entity"], env.Connections.SageIntacct[0].Entity)
+				case "avalara":
+					assert.Len(t, env.Connections.Avalara, 1)
+					assert.Equal(t, tt.connName, env.Connections.Avalara[0].Name)
+					assert.Equal(t, tt.creds["account_id"], env.Connections.Avalara[0].AccountID)
+					assert.Equal(t, tt.creds["license_key"], env.Connections.Avalara[0].LicenseKey)
+					assert.Equal(t, tt.creds["environment"], env.Connections.Avalara[0].Environment)
+				case "11x":
+					assert.Len(t, env.Connections.ElevenX, 1)
+					assert.Equal(t, tt.connName, env.Connections.ElevenX[0].Name)
+					assert.Equal(t, tt.creds["api_key"], env.Connections.ElevenX[0].APIKey)
+					assert.Equal(t, tt.creds["org_id"], env.Connections.ElevenX[0].OrgID)
+				case "pitchapi":
+					assert.Len(t, env.Connections.PitchAPI, 1)
+					assert.Equal(t, tt.connName, env.Connections.PitchAPI[0].Name)
+					assert.Equal(t, tt.creds["api_key"], env.Connections.PitchAPI[0].APIKey)
+					assert.Equal(t, tt.creds["league"], env.Connections.PitchAPI[0].League)
+					assert.Equal(t, tt.creds["season"], env.Connections.PitchAPI[0].Season)
+				case "vitally":
+					assert.Len(t, env.Connections.Vitally, 1)
+					assert.Equal(t, tt.connName, env.Connections.Vitally[0].Name)
+					assert.Equal(t, tt.creds["api_key"], env.Connections.Vitally[0].APIKey)
+					assert.Equal(t, tt.creds["subdomain"], env.Connections.Vitally[0].Subdomain)
 				case "peeringdb":
 					assert.Len(t, env.Connections.PeeringDB, 1)
 					assert.Equal(t, tt.connName, env.Connections.PeeringDB[0].Name)
@@ -2448,6 +2766,177 @@ func TestDeleteConnection(t *testing.T) {
 							Connections: &Connections{
 								BreezyHR: []BreezyHRConnection{
 									{ConnectionMetadata: ConnectionMetadata{Name: "breezyhr-conn"}, APIKey: "key_123", CompanyID: "abc123"},
+								},
+							},
+						},
+					},
+				}
+			},
+			expectedErr: false,
+		},
+		{
+			name:     "Delete existing Brevo connection",
+			envName:  "default",
+			connName: "brevo-conn",
+			setupConfig: func() *Config {
+				return &Config{
+					Environments: map[string]Environment{
+						"default": {
+							Connections: &Connections{
+								Brevo: []BrevoConnection{
+									{ConnectionMetadata: ConnectionMetadata{Name: "brevo-conn"}, APIKey: "xkeysib-123"},
+								},
+							},
+						},
+					},
+				}
+			},
+			expectedErr: false,
+		},
+		{
+			name:     "Delete existing Gong connection",
+			envName:  "default",
+			connName: "gong-conn",
+			setupConfig: func() *Config {
+				return &Config{
+					Environments: map[string]Environment{
+						"default": {
+							Connections: &Connections{
+								Gong: []GongConnection{
+									{ConnectionMetadata: ConnectionMetadata{Name: "gong-conn"}, AccessKey: "gong-key", AccessKeySecret: "gong-secret"},
+								},
+							},
+						},
+					},
+				}
+			},
+			expectedErr: false,
+		},
+		{
+			name:     "Delete existing Outreach connection",
+			envName:  "default",
+			connName: "outreach-conn",
+			setupConfig: func() *Config {
+				return &Config{
+					Environments: map[string]Environment{
+						"default": {
+							Connections: &Connections{
+								Outreach: []OutreachConnection{
+									{ConnectionMetadata: ConnectionMetadata{Name: "outreach-conn"}, ClientID: "cid", ClientSecret: "csecret", RefreshToken: "rtoken"},
+								},
+							},
+						},
+					},
+				}
+			},
+			expectedErr: false,
+		},
+		{
+			name:     "Delete existing Confluence connection",
+			envName:  "default",
+			connName: "confluence-conn",
+			setupConfig: func() *Config {
+				return &Config{
+					Environments: map[string]Environment{
+						"default": {
+							Connections: &Connections{
+								Confluence: []ConfluenceConnection{
+									{ConnectionMetadata: ConnectionMetadata{Name: "confluence-conn"}, Domain: "company.atlassian.net", Email: "user@company.com", APIToken: "conf-token", BodyFormat: "storage"},
+								},
+							},
+						},
+					},
+				}
+			},
+			expectedErr: false,
+		},
+		{
+			name:     "Delete existing SageIntacct connection",
+			envName:  "default",
+			connName: "sageintacct-conn",
+			setupConfig: func() *Config {
+				return &Config{
+					Environments: map[string]Environment{
+						"default": {
+							Connections: &Connections{
+								SageIntacct: []SageIntacctConnection{
+									{ConnectionMetadata: ConnectionMetadata{Name: "sageintacct-conn"}, ClientID: "abc.app.sage.com", ClientSecret: "csecret", Username: "api_user@acme", Entity: "US-100"},
+								},
+							},
+						},
+					},
+				}
+			},
+			expectedErr: false,
+		},
+		{
+			name:     "Delete existing Avalara connection",
+			envName:  "default",
+			connName: "avalara-conn",
+			setupConfig: func() *Config {
+				return &Config{
+					Environments: map[string]Environment{
+						"default": {
+							Connections: &Connections{
+								Avalara: []AvalaraConnection{
+									{ConnectionMetadata: ConnectionMetadata{Name: "avalara-conn"}, AccountID: "1100012345", LicenseKey: "lic-key", Environment: "sandbox"},
+								},
+							},
+						},
+					},
+				}
+			},
+			expectedErr: false,
+		},
+		{
+			name:     "Delete existing ElevenX connection",
+			envName:  "default",
+			connName: "11x-conn",
+			setupConfig: func() *Config {
+				return &Config{
+					Environments: map[string]Environment{
+						"default": {
+							Connections: &Connections{
+								ElevenX: []ElevenXConnection{
+									{ConnectionMetadata: ConnectionMetadata{Name: "11x-conn"}, APIKey: "11x-key", OrgID: "org-1"},
+								},
+							},
+						},
+					},
+				}
+			},
+			expectedErr: false,
+		},
+		{
+			name:     "Delete existing PitchAPI connection",
+			envName:  "default",
+			connName: "pitchapi-conn",
+			setupConfig: func() *Config {
+				return &Config{
+					Environments: map[string]Environment{
+						"default": {
+							Connections: &Connections{
+								PitchAPI: []PitchAPIConnection{
+									{ConnectionMetadata: ConnectionMetadata{Name: "pitchapi-conn"}, APIKey: "pk_live_abc", League: "l_B8x2K9", Season: "2025/2026"},
+								},
+							},
+						},
+					},
+				}
+			},
+			expectedErr: false,
+		},
+		{
+			name:     "Delete existing Vitally connection",
+			envName:  "default",
+			connName: "vitally-conn",
+			setupConfig: func() *Config {
+				return &Config{
+					Environments: map[string]Environment{
+						"default": {
+							Connections: &Connections{
+								Vitally: []VitallyConnection{
+									{ConnectionMetadata: ConnectionMetadata{Name: "vitally-conn"}, APIKey: "sk_live_123", Subdomain: "acme"},
 								},
 							},
 						},
@@ -3646,6 +4135,15 @@ func TestConnections_MergeFrom(t *testing.T) {
 				BreezyHR:            []BreezyHRConnection{{ConnectionMetadata: ConnectionMetadata{Name: "breezyhr1"}}},
 				Privatus:            []PrivatusConnection{{ConnectionMetadata: ConnectionMetadata{Name: "privatus1"}}},
 				PeeringDB:           []PeeringDBConnection{{ConnectionMetadata: ConnectionMetadata{Name: "peeringdb1"}}},
+				Brevo:               []BrevoConnection{{ConnectionMetadata: ConnectionMetadata{Name: "brevo1"}}},
+				Vitally:             []VitallyConnection{{ConnectionMetadata: ConnectionMetadata{Name: "vitally1"}}},
+				Gong:                []GongConnection{{ConnectionMetadata: ConnectionMetadata{Name: "gong1"}}},
+				Outreach:            []OutreachConnection{{ConnectionMetadata: ConnectionMetadata{Name: "outreach1"}}},
+				Confluence:          []ConfluenceConnection{{ConnectionMetadata: ConnectionMetadata{Name: "confluence1"}}},
+				SageIntacct:         []SageIntacctConnection{{ConnectionMetadata: ConnectionMetadata{Name: "sageintacct1"}}},
+				Avalara:             []AvalaraConnection{{ConnectionMetadata: ConnectionMetadata{Name: "avalara1"}}},
+				ElevenX:             []ElevenXConnection{{ConnectionMetadata: ConnectionMetadata{Name: "11x1"}}},
+				PitchAPI:            []PitchAPIConnection{{ConnectionMetadata: ConnectionMetadata{Name: "pitchapi1"}}},
 			},
 			want: &Connections{
 				AwsConnection:       []AwsConnection{{ConnectionMetadata: ConnectionMetadata{Name: "aws1"}}},
@@ -3803,6 +4301,15 @@ func TestConnections_MergeFrom(t *testing.T) {
 				BreezyHR:            []BreezyHRConnection{{ConnectionMetadata: ConnectionMetadata{Name: "breezyhr1"}}},
 				Privatus:            []PrivatusConnection{{ConnectionMetadata: ConnectionMetadata{Name: "privatus1"}}},
 				PeeringDB:           []PeeringDBConnection{{ConnectionMetadata: ConnectionMetadata{Name: "peeringdb1"}}},
+				Brevo:               []BrevoConnection{{ConnectionMetadata: ConnectionMetadata{Name: "brevo1"}}},
+				Vitally:             []VitallyConnection{{ConnectionMetadata: ConnectionMetadata{Name: "vitally1"}}},
+				Gong:                []GongConnection{{ConnectionMetadata: ConnectionMetadata{Name: "gong1"}}},
+				Outreach:            []OutreachConnection{{ConnectionMetadata: ConnectionMetadata{Name: "outreach1"}}},
+				Confluence:          []ConfluenceConnection{{ConnectionMetadata: ConnectionMetadata{Name: "confluence1"}}},
+				SageIntacct:         []SageIntacctConnection{{ConnectionMetadata: ConnectionMetadata{Name: "sageintacct1"}}},
+				Avalara:             []AvalaraConnection{{ConnectionMetadata: ConnectionMetadata{Name: "avalara1"}}},
+				ElevenX:             []ElevenXConnection{{ConnectionMetadata: ConnectionMetadata{Name: "11x1"}}},
+				PitchAPI:            []PitchAPIConnection{{ConnectionMetadata: ConnectionMetadata{Name: "pitchapi1"}}},
 			},
 			expectedErr: false,
 		},
@@ -4501,6 +5008,112 @@ func TestConnectionsSchemaIncludesMaxConcurrentAssets(t *testing.T) {
 	schema, err := GetConnectionsSchema()
 	require.NoError(t, err)
 	assert.Contains(t, schema, "max_concurrent_assets")
+}
+
+func TestConfigSchema(t *testing.T) {
+	t.Parallel()
+
+	raw, err := GetConfigSchema()
+	require.NoError(t, err)
+
+	var schema struct {
+		Ref  string                     `json:"$ref"`
+		Defs map[string]json.RawMessage `json:"$defs"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(raw), &schema))
+	assert.Equal(t, "#/$defs/Config", schema.Ref)
+
+	type object struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+		Required   []string                   `json:"required"`
+	}
+	def := func(name string) object {
+		var o object
+		require.NoError(t, json.Unmarshal(schema.Defs[name], &o))
+		return o
+	}
+
+	cfg := def("Config")
+	assert.ElementsMatch(t, []string{"default_environment", "environments", "cloud"}, slices.Collect(maps.Keys(cfg.Properties)))
+	assert.Equal(t, []string{"environments"}, cfg.Required)
+	assert.ElementsMatch(t, []string{"connections", "schema_prefix", "table_prefix", "config"}, slices.Collect(maps.Keys(def("Environment").Properties)))
+	assert.Contains(t, def("CloudConfig").Properties, "default_team")
+	assert.Contains(t, def("EnvironmentConfig").Properties, "full_refresh_restricted")
+
+	connRaw, err := GetConnectionsSchema()
+	require.NoError(t, err)
+	var conns struct {
+		Defs map[string]json.RawMessage `json:"$defs"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(connRaw), &conns))
+	for name, connDef := range conns.Defs {
+		// Apart from the settings a linked connection may leave to its vault item, definitions are the same.
+		var fromConfig map[string]any
+		require.NoError(t, json.Unmarshal(schema.Defs[name], &fromConfig))
+		if elseClause, ok := fromConfig["else"].(map[string]any); ok {
+			if moved, ok := elseClause["required"].([]any); ok {
+				fromConfig["required"] = append(fromConfig["required"].([]any), moved...)
+			}
+			for _, rule := range []string{"anyOf", "oneOf"} {
+				if moved, ok := elseClause[rule]; ok {
+					fromConfig[rule] = moved
+				}
+			}
+			delete(fromConfig, "if")
+			delete(fromConfig, "else")
+		}
+		var fromConnections map[string]any
+		require.NoError(t, json.Unmarshal(connDef, &fromConnections))
+		if required, ok := fromConnections["required"].([]any); ok {
+			slices.SortFunc(required, func(a, b any) int { return strings.Compare(a.(string), b.(string)) })
+		}
+		if required, ok := fromConfig["required"].([]any); ok {
+			slices.SortFunc(required, func(a, b any) int { return strings.Compare(a.(string), b.(string)) })
+		}
+		assert.Equal(t, fromConnections, fromConfig, name)
+	}
+}
+
+func TestConfigSchemaRequiresSettingsOnlyForConnectionsWithoutALink(t *testing.T) {
+	t.Parallel()
+
+	raw, err := GetConfigSchema()
+	require.NoError(t, err)
+	type clause struct {
+		Required   []string         `json:"required"`
+		AnyOf      []map[string]any `json:"anyOf"`
+		Properties map[string]struct {
+			Type      string `json:"type"`
+			MinLength int    `json:"minLength"`
+		} `json:"properties"`
+	}
+	var schema struct {
+		Defs map[string]struct {
+			Required []string         `json:"required"`
+			AnyOf    []map[string]any `json:"anyOf"`
+			If       *clause          `json:"if"`
+			Else     *clause          `json:"else"`
+		} `json:"$defs"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(raw), &schema))
+
+	pg := schema.Defs["PostgresConnection"]
+	assert.Equal(t, []string{"name"}, pg.Required)
+	require.NotNil(t, pg.If)
+	assert.Equal(t, []string{"bruin_external_vault"}, pg.If.Required)
+	assert.Equal(t, 1, pg.If.Properties["bruin_external_vault"].MinLength, "an empty link is no link")
+	require.NotNil(t, pg.Else)
+	assert.ElementsMatch(t, []string{"username", "password", "host", "port", "database"}, pg.Else.Required)
+
+	for _, name := range []string{"AthenaConnection", "DuckDBConnection", "OracleConnection"} {
+		def := schema.Defs[name]
+		assert.Empty(t, def.AnyOf, "%s: its \"one of these\" settings apply only without a link", name)
+		require.NotNil(t, def.Else, name)
+		assert.NotEmpty(t, def.Else.AnyOf, name)
+	}
+
+	bruinCloud := schema.Defs["BruinCloudConnection"]
+	assert.Nil(t, bruinCloud.If, "a connection that can't be linked keeps its required settings")
 }
 
 func TestConnectionCustomMarshalersPreserveMaxConcurrentAssets(t *testing.T) {

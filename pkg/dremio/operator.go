@@ -40,9 +40,7 @@ func NewBasicOperator(conn config.ConnectionGetter, extractor query.QueryExtract
 			Hoister: hoister,
 		},
 		devEnv: &devenv.DevEnvQueryModifier{
-			// Dremio's SQL is closest to Trino/Presto, so we reuse that dialect
-			// for dev-env rewrites.
-			Dialect: "trino",
+			Dialect: "dremio",
 			Conn:    conn,
 			Parser:  parser,
 		},
@@ -97,11 +95,15 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	}
 
 	q := queries[0]
-	materialized, err := o.materializer.Render(t, q.String())
+	writer := ctx.Value(executor.KeyPrinter)
+	insertNames, err := query.CheckByName(ctx, writer, o.extractor, o.devEnv, p, t, connName, q.String())
 	if err != nil {
 		return err
 	}
-	writer := ctx.Value(executor.KeyPrinter)
+	materialized, err := o.materializer.Render(t.WithInsertColumns(insertNames), q.String())
+	if err != nil {
+		return err
+	}
 	err = o.materializer.LogIfFullRefreshAndDDL(writer, t)
 	if err != nil {
 		return err

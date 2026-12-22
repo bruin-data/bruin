@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/date"
-	"github.com/bruin-data/bruin/pkg/devenv"
+	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/pkg/errors"
 	"github.com/spf13/afero"
@@ -113,23 +113,21 @@ func renderStdin(ctx context.Context, c *cli.Command, fs afero.Fs) (string, erro
 		return "", err
 	}
 
-	schemaPrefix := ""
-	if cm.SelectedEnvironment != nil {
-		schemaPrefix = cm.SelectedEnvironment.SchemaPrefix
-	}
+	namePrefix := cm.SelectedEnvironment.NamePrefix()
 	// Like `bruin query`, tables are only rewritten on local connections: the
 	// rewrite checks which prefixed tables exist on the database.
-	if schemaPrefix == "" || useCloud {
+	if namePrefix.IsZero() || useCloud {
 		return sql, nil
 	}
 
-	return prefixStdinQuery(ctx, sql, dialect, schemaPrefix, this, connectionName, conn)
+	return prefixStdinQuery(ctx, sql, dialect, namePrefix, this, connectionName, conn)
 }
 
-// prefixStdinQuery applies the schema prefix exactly like `bruin query`, then
-// points references to the asset's own table, if one is given, at its prefixed
-// name the way `bruin run` does.
-func prefixStdinQuery(ctx context.Context, sql, dialect, schemaPrefix, this, connectionName string, conn any) (string, error) {
+// prefixStdinQuery applies the environment prefixes exactly like `bruin query`.
+// this is the prefixed name of the asset the SQL belongs to, or empty; its
+// references to the asset's own table are renamed the way `bruin query --asset`
+// renames them.
+func prefixStdinQuery(ctx context.Context, sql, dialect string, prefix pipeline.NamePrefix, this, connectionName string, conn any) (string, error) {
 	parser, err := sqlparser.NewSQLParser(false)
 	if err != nil {
 		return "", errors.Wrap(err, "failed to initialize SQL parser")
@@ -139,17 +137,9 @@ func prefixStdinQuery(ctx context.Context, sql, dialect, schemaPrefix, this, con
 		return "", errors.Wrap(err, "failed to start SQL parser")
 	}
 
-	sql, err = applySchemaPrefix(ctx, sql, dialect, schemaPrefix, false, parser, connectionName, conn)
+	sql, err = applyNamePrefix(ctx, sql, dialect, prefix, false, parser, connectionName, conn, this)
 	if err != nil {
-		return "", errors.Wrap(err, "failed to apply schema prefix")
-	}
-	if this == "" || dialect == "" {
-		return sql, nil
-	}
-
-	sql, err = devenv.RenameSelfReference(parser, dialect, this, schemaPrefix, sql)
-	if err != nil {
-		return "", errors.Wrap(err, "failed to apply schema prefix")
+		return "", errors.Wrap(err, "failed to apply the environment prefixes")
 	}
 	return sql, nil
 }

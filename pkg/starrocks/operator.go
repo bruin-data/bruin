@@ -95,12 +95,16 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	}
 
 	q := queries[0]
-	materialized, err := o.materializer.Render(t, q.String())
+	writer := ctx.Value(executor.KeyPrinter)
+	insertNames, err := query.CheckByName(ctx, writer, o.extractor, o.devEnv, p, t, connName, q.String())
+	if err != nil {
+		return err
+	}
+	materialized, err := o.materializer.Render(t.WithInsertColumns(insertNames), q.String())
 	if err != nil {
 		return err
 	}
 
-	writer := ctx.Value(executor.KeyPrinter)
 	if err = o.materializer.LogIfFullRefreshAndDDL(writer, t); err != nil {
 		return err
 	}
@@ -122,7 +126,12 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 
 		ansisql.LogQueryIfVerbose(ctx, writer, queryToRun.Query)
 
-		if err = conn.RunQueryWithoutResult(ctx, queryToRun); err != nil {
+		if sessionVariables := insertOverwriteSessionVariables(t, queryToRun.Query); len(sessionVariables) > 0 {
+			err = conn.RunQueryWithSessionVariables(ctx, queryToRun, sessionVariables)
+		} else {
+			err = conn.RunQueryWithoutResult(ctx, queryToRun)
+		}
+		if err != nil {
 			return err
 		}
 		lastQuery = queryToRun

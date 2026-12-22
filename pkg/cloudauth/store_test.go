@@ -30,7 +30,7 @@ func TestGlobalStore(t *testing.T) {
 	require.NoError(t, yaml.Unmarshal(data, &cm))
 	assert.Equal(t, "default", cm.DefaultEnvironmentName)
 	assert.Equal(t, "acme", cm.GetDefaultTeam())
-	ref, err := cm.ResolveCloudConnection()
+	ref, err := cm.ResolveCloudConnection("")
 	require.NoError(t, err)
 	require.NotNil(t, ref)
 	assert.Equal(t, "cloud", ref.Connection.Name)

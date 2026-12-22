@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/config"
 	"github.com/bruin-data/bruin/pkg/devenv"
 	"github.com/bruin-data/bruin/pkg/executor"
@@ -62,6 +63,7 @@ func (o BasicOperator) Run(ctx context.Context, ti scheduler.TaskInstance) error
 
 func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pipeline.Asset) error {
 	ctx = query.WithQueryType(ctx, query.QueryTypeMain)
+	ctx = WithJobOptions(ctx, t.BigQuery)
 	extractor, err := o.extractor.CloneForAsset(ctx, p, t)
 	if err != nil {
 		return errors.Wrapf(err, "failed to clone extractor for asset %s", t.Name)
@@ -103,15 +105,20 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		return errors.Errorf("asset '%s' is an Iceberg table but has no storage URI, set bigquery.storage_uri on the asset or storage_uri on the '%s' connection", t.Name, connName)
 	}
 
-	materialized, err := o.materializer.Render(renderAsset, q.String())
+	writer := ctx.Value(executor.KeyPrinter)
+	insertNames, err := query.CheckByName(ctx, writer, o.extractor, o.devEnv, p, t, connName, q.String())
 	if err != nil {
 		return err
 	}
-	writer := ctx.Value(executor.KeyPrinter)
+	materialized, err := o.materializer.Render(renderAsset.WithInsertColumns(insertNames), q.String())
+	if err != nil {
+		return err
+	}
 	err = o.materializer.LogIfFullRefreshAndDDL(writer, t)
 	if err != nil {
 		return err
 	}
+	plain := q.String()
 	q.Query = materialized
 
 	if t.Materialization.Strategy == pipeline.MaterializationStrategyTimeInterval {
@@ -141,10 +148,21 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	}
 
 	if checker, ok := conn.(queryLimitChecker); ok {
-		if err := checker.CheckQueryLimits(ctx, annotatedQuery); err != nil {
+		limited := annotatedQuery
+		adds, _ := byname.AddColumns(byname.CacheFromContext(ctx), connName, t)
+		if len(adds) > 0 {
+			// the insert names columns the table gets just before it: estimate the query it reads now, and the
+			// whole statement (a merge also reads the table) when it runs, after the ALTER
+			if limited, err = o.plainQuery(ctx, p, t, plain); err != nil {
+				return err
+			}
+		}
+		if err := checker.CheckQueryLimits(ctx, limited); err != nil {
 			return err
 		}
-		ctx = context.WithValue(ctx, queryLimitsCheckedContextKey{}, true)
+		if len(adds) == 0 {
+			ctx = context.WithValue(ctx, queryLimitsCheckedContextKey{}, true)
+		}
 	}
 
 	if t.Materialization.Type != pipeline.MaterializationTypeNone {
@@ -176,6 +194,9 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		}
 	}
 
+	if err := query.AddNewColumns(ctx, o.devEnv, p, t, connName, conn.RunQueryWithoutResult); err != nil {
+		return err
+	}
 	err = conn.RunQueryWithoutResult(ctx, annotatedQuery)
 	if err != nil {
 		return err
@@ -189,6 +210,18 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	}
 
 	return nil
+}
+
+// plainQuery is the asset's query as the run reads it, without the insert: dev names and the annotation comment.
+func (o BasicOperator) plainQuery(ctx context.Context, p *pipeline.Pipeline, t *pipeline.Asset, raw string) (*query.Query, error) {
+	q := &query.Query{Query: raw}
+	if o.devEnv != nil {
+		var err error
+		if q, err = o.devEnv.Modify(ctx, p, t, q); err != nil {
+			return nil, err
+		}
+	}
+	return ansisql.AddAnnotationComment(ctx, q, t.Name, "main", p.Name)
 }
 
 // WithIcebergSettings fills in the storage URI from the connection's prefix when the asset doesn't set one.

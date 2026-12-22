@@ -26,6 +26,7 @@ CREATE SCHEMA dev_mart;
 CREATE TABLE raw.events (id INT);
 CREATE TABLE raw.orders (id INT);
 CREATE TABLE dev_raw.events (id INT);
+CREATE TABLE dev_raw.tp_events (id INT);
 CREATE TABLE mart.daily (id INT);
 `}))
 
@@ -39,6 +40,13 @@ environments:
           path: '%[1]s'
   dev:
     schema_prefix: dev_
+    connections:
+      duckdb:
+        - name: local
+          path: '%[1]s'
+  dev_tables:
+    schema_prefix: dev_
+    table_prefix: tp_
     connections:
       duckdb:
         - name: local
@@ -92,6 +100,12 @@ environments:
 			env:   "dev",
 			stdin: "CREATE TABLE raw.orders_copy AS SELECT * FROM raw.orders",
 			want:  "CREATE TABLE raw.orders_copy AS SELECT * FROM raw.orders",
+		},
+		{
+			name:  "table_prefix renders and prefixes tables that have a prefixed copy",
+			env:   "dev_tables",
+			stdin: "SELECT '{{ table_prefix }}' AS t, * FROM raw.events JOIN raw.orders USING (id)",
+			want:  "SELECT 'tp_' AS t, * FROM dev_raw.tp_events AS events JOIN raw.orders USING (id)",
 		},
 		{
 			name:  "BRUIN_THIS points self references at the prefixed asset table",

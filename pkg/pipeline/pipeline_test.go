@@ -1899,6 +1899,59 @@ func TestPipeline_FormatContent_ErrorHandling(t *testing.T) {
 	})
 }
 
+func TestPipeline_SmartRetries(t *testing.T) {
+	t.Parallel()
+
+	// Set for the pipeline's assets under default only; there is no top-level setting.
+	var p pipeline.Pipeline
+	require.NoError(t, yaml.Unmarshal([]byte("name: test\ndefault:\n  smart_retries:\n    enabled: true\n"), &p))
+	require.NotNil(t, p.DefaultValues)
+	require.NotNil(t, p.DefaultValues.SmartRetries)
+	require.NotNil(t, p.DefaultValues.SmartRetries.Enabled)
+	assert.True(t, *p.DefaultValues.SmartRetries.Enabled)
+
+	var unset pipeline.Pipeline
+	require.NoError(t, yaml.Unmarshal([]byte("name: test\n"), &unset))
+	assert.Nil(t, unset.DefaultValues)
+
+	var bare pipeline.Pipeline
+	require.ErrorContains(t, yaml.Unmarshal([]byte("name: test\ndefault:\n  smart_retries: true\n"), &bare), "cannot unmarshal !!bool `true` into pipeline.SmartRetriesConfig")
+
+	// The assets carry it in the JSON the orchestrator reads, only when set; the pipeline doesn't.
+	encoded, err := json.Marshal(&pipeline.Pipeline{Name: "test", Assets: []*pipeline.Asset{
+		{Name: "on", SmartRetries: p.DefaultValues.SmartRetries},
+		{Name: "unset"},
+	}})
+	require.NoError(t, err)
+	var decoded map[string]any
+	require.NoError(t, json.Unmarshal(encoded, &decoded))
+	assert.NotContains(t, decoded, "smart_retries")
+	assets := decoded["assets"].([]any)
+	assert.Equal(t, map[string]any{"enabled": true}, assets[0].(map[string]any)["smart_retries"])
+	assert.NotContains(t, assets[1], "smart_retries")
+}
+
+func TestBuilder_SetupDefaultsFromPipelineMergesSmartRetries(t *testing.T) {
+	t.Parallel()
+
+	on, off := true, false
+	builder := pipeline.NewBuilder(pipeline.BuilderConfig{}, nil, nil, afero.NewMemMapFs(), nil, nil)
+	defaults := &pipeline.Pipeline{DefaultValues: &pipeline.DefaultValues{SmartRetries: &pipeline.SmartRetriesConfig{Enabled: &on}}}
+
+	unset, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{Name: "unset"}, defaults)
+	require.NoError(t, err)
+	assert.Equal(t, &pipeline.SmartRetriesConfig{Enabled: &on}, unset.SmartRetries)
+
+	empty, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{Name: "empty", SmartRetries: &pipeline.SmartRetriesConfig{}}, defaults)
+	require.NoError(t, err)
+	assert.Equal(t, &pipeline.SmartRetriesConfig{Enabled: &on}, empty.SmartRetries, "settings the asset leaves out come from the defaults")
+
+	own, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{Name: "own", SmartRetries: &pipeline.SmartRetriesConfig{Enabled: &off}}, defaults)
+	require.NoError(t, err)
+	assert.Equal(t, &pipeline.SmartRetriesConfig{Enabled: &off}, own.SmartRetries)
+	assert.True(t, *defaults.DefaultValues.SmartRetries.Enabled, "the defaults aren't changed")
+}
+
 func TestPipeline_MaxActiveSteps(t *testing.T) {
 	t.Parallel()
 
@@ -3242,6 +3295,7 @@ func TestBuilder_SetupDefaultsFromPipelineAppliesAssetFieldDefaults(t *testing.T
 	t.Parallel()
 
 	falseValue := false
+	trueValue := true
 	requirePartitionFilter := true
 	partitionExpirationDays := 30.0
 	partitionKeyImmutable := true
@@ -3360,6 +3414,7 @@ func TestBuilder_SetupDefaultsFromPipelineAppliesAssetFieldDefaults(t *testing.T
 		},
 		RerunCooldown:     &rerunCooldown,
 		Retries:           &retries,
+		SmartRetries:      &pipeline.SmartRetriesConfig{Enabled: &trueValue},
 		RefreshRestricted: &falseValue,
 		Notifications: &pipeline.Notifications{
 			Slack: []pipeline.SlackNotification{{Channel: "#default"}},
@@ -3416,6 +3471,7 @@ func TestBuilder_SetupDefaultsFromPipelineAppliesAssetFieldDefaults(t *testing.T
 	assert.Equal(t, &pipeline.RoutingConfig{EgressGateway: "default-gateway"}, got.Routing)
 	assert.Equal(t, &rerunCooldown, got.RerunCooldown)
 	assert.Equal(t, &retries, got.Retries)
+	assert.Equal(t, &pipeline.SmartRetriesConfig{Enabled: &trueValue}, got.SmartRetries)
 	assert.Equal(t, &falseValue, got.RefreshRestricted)
 	assert.Len(t, got.Columns, 2)
 	assert.Equal(t, "asset column", got.Columns[0].Description)
@@ -4083,26 +4139,31 @@ func TestColumn_SQLType(t *testing.T) {
 	}
 }
 
-func TestAsset_PrefixSchema(t *testing.T) {
+func TestAsset_PrefixName(t *testing.T) {
 	t.Parallel()
 
+	schemaOnly := pipeline.NamePrefix{Schema: "dev_"}
+	both := pipeline.NamePrefix{Schema: "dev_", Table: "tp_"}
 	tests := []struct {
 		name   string
 		asset  string
-		prefix string
+		prefix pipeline.NamePrefix
 		want   string
 	}{
-		{name: "empty prefix is a no-op", asset: "schema.table", prefix: "", want: "schema.table"},
-		{name: "two-part prefixes the schema", asset: "analytics.events", prefix: "dev_", want: "dev_analytics.events"},
-		{name: "three-part prefixes the middle (schema), keeps catalog", asset: "raw.analytics.events", prefix: "dev_", want: "raw.dev_analytics.events"},
-		{name: "single component has no schema to prefix", asset: "events", prefix: "dev_", want: "events"},
+		{name: "empty prefix is a no-op", asset: "schema.table", want: "schema.table"},
+		{name: "two-part prefixes the schema", asset: "analytics.events", prefix: schemaOnly, want: "dev_analytics.events"},
+		{name: "three-part prefixes the middle (schema), keeps catalog", asset: "raw.analytics.events", prefix: schemaOnly, want: "raw.dev_analytics.events"},
+		{name: "single component has no schema to prefix", asset: "events", prefix: schemaOnly, want: "events"},
+		{name: "single component gets the table prefix", asset: "events", prefix: both, want: "tp_events"},
+		{name: "table prefix only", asset: "analytics.events", prefix: pipeline.NamePrefix{Table: "tp_"}, want: "analytics.tp_events"},
+		{name: "both prefixes, three-part keeps catalog", asset: "raw.analytics.events", prefix: both, want: "raw.dev_analytics.tp_events"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			a := &pipeline.Asset{Name: tt.asset}
-			a.PrefixSchema(tt.prefix)
+			a.PrefixName(tt.prefix)
 			assert.Equal(t, tt.want, a.Name)
 		})
 	}
@@ -4113,9 +4174,42 @@ func TestAsset_PrefixSchema(t *testing.T) {
 			{Name: "customer_id", ForeignKey: &pipeline.ColumnReference{Table: "analytics.customers", Column: "id"}},
 		},
 	}
-	a.PrefixSchema("dev_")
-	assert.Equal(t, "dev_analytics.orders", a.Name)
-	assert.Equal(t, "dev_analytics.customers", a.Columns[0].ForeignKey.Table)
+	a.PrefixName(both)
+	assert.Equal(t, "dev_analytics.tp_orders", a.Name)
+	assert.Equal(t, "dev_analytics.tp_customers", a.Columns[0].ForeignKey.Table)
+}
+
+func TestNamePrefix_Strip(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		input  string
+		prefix pipeline.NamePrefix
+		want   string
+		wantOK bool
+	}{
+		{name: "schema.table", input: "dev_mart.table1", prefix: pipeline.NamePrefix{Schema: "dev_"}, want: "mart.table1", wantOK: true},
+		{name: "catalog.schema.table", input: "db.dev_mart.table1", prefix: pipeline.NamePrefix{Schema: "dev_"}, want: "db.mart.table1", wantOK: true},
+		{name: "both prefixes", input: "db.dev_mart.tp_table1", prefix: pipeline.NamePrefix{Schema: "dev_", Table: "tp_"}, want: "db.mart.table1", wantOK: true},
+		{name: "table prefix only", input: "mart.tp_table1", prefix: pipeline.NamePrefix{Table: "tp_"}, want: "mart.table1", wantOK: true},
+		{name: "table is not prefixed", input: "dev_mart.table1", prefix: pipeline.NamePrefix{Schema: "dev_", Table: "tp_"}},
+		{name: "schema is not prefixed", input: "mart.table1", prefix: pipeline.NamePrefix{Schema: "dev_"}},
+		{name: "empty prefix", input: "dev_mart.table1"},
+		{name: "no schema", input: "dev_table1", prefix: pipeline.NamePrefix{Schema: "dev_"}},
+		{name: "single component with a table prefix", input: "tp_table1", prefix: pipeline.NamePrefix{Schema: "dev_", Table: "tp_"}, want: "table1", wantOK: true},
+		{name: "single component without the table prefix", input: "table1", prefix: pipeline.NamePrefix{Table: "tp_"}},
+		{name: "empty name", input: "", prefix: pipeline.NamePrefix{Schema: "dev_"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, ok := tt.prefix.Strip(tt.input)
+			assert.Equal(t, tt.wantOK, ok)
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }
 
 func TestAsset_PrefixUpstreams(t *testing.T) {
@@ -4128,10 +4222,10 @@ func TestAsset_PrefixUpstreams(t *testing.T) {
 			{Type: "uri", Value: "raw.analytics.events"}, // non-asset deps are untouched
 		},
 	}
-	a.PrefixUpstreams("dev_")
+	a.PrefixUpstreams(pipeline.NamePrefix{Schema: "dev_", Table: "tp_"})
 
-	assert.Equal(t, "dev_analytics.events", a.Upstreams[0].Value)
-	assert.Equal(t, "raw.dev_analytics.events", a.Upstreams[1].Value)
+	assert.Equal(t, "dev_analytics.tp_events", a.Upstreams[0].Value)
+	assert.Equal(t, "raw.dev_analytics.tp_events", a.Upstreams[1].Value)
 	assert.Equal(t, "raw.analytics.events", a.Upstreams[2].Value)
 }
 

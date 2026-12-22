@@ -342,7 +342,6 @@ func TestDevEnvQueryModifier_Modify_ThreePartNames(t *testing.T) {
 					"tsql",
 					map[string]string{
 						"mydb.myschema.mytable": "mydb.dev_myschema.mytable",
-						"myschema.mytable":      "dev_myschema.mytable",
 					},
 				).Return("select * from mydb.dev_myschema.mytable", nil)
 			},
@@ -375,9 +374,7 @@ func TestDevEnvQueryModifier_Modify_ThreePartNames(t *testing.T) {
 					"RenameTables",
 					"select * from mydb.myschema.mytable",
 					"tsql",
-					map[string]string{
-						"myschema.mytable": "dev_myschema.mytable",
-					},
+					map[string]string{},
 				).Return("select * from mydb.myschema.mytable", nil)
 			},
 		},
@@ -406,7 +403,6 @@ func TestDevEnvQueryModifier_Modify_ThreePartNames(t *testing.T) {
 					"select * from upstreamdb.myschema.mytable",
 					"tsql",
 					map[string]string{
-						"myschema.mytable":            "dev_myschema.mytable",
 						"upstreamdb.myschema.mytable": "upstreamdb.dev_myschema.mytable",
 					},
 				).Return("select * from upstreamdb.dev_myschema.mytable", nil)
@@ -443,9 +439,7 @@ func TestDevEnvQueryModifier_Modify_ThreePartNames(t *testing.T) {
 					"RenameTables",
 					"select * from upstreamdb.myschema.mytable",
 					"tsql",
-					map[string]string{
-						"myschema.mytable": "dev_myschema.mytable",
-					},
+					map[string]string{},
 				).Return("select * from upstreamdb.myschema.mytable", nil)
 			},
 		},
@@ -498,7 +492,6 @@ func TestDevEnvQueryModifier_Modify_ThreePartNames(t *testing.T) {
 					"select * from mydb.myschema.mytable t1 join otherschema.othertable t2 on t1.id = t2.id",
 					"tsql",
 					map[string]string{
-						"myschema.mytable":       "dev_myschema.mytable",
 						"mydb.myschema.mytable":  "mydb.dev_myschema.mytable",
 						"otherschema.othertable": "dev_otherschema.othertable",
 					},
@@ -548,7 +541,6 @@ func TestDevEnvQueryModifier_Modify_ThreePartNames(t *testing.T) {
 					"select * from db1.schema1.table1 t1 join db2.schema2.table2 t2 on t1.id = t2.id",
 					"tsql",
 					map[string]string{
-						"myschema.mytable":   "dev_myschema.mytable",
 						"db1.schema1.table1": "db1.dev_schema1.table1",
 					},
 				).Return("select * from db1.dev_schema1.table1 t1 join db2.schema2.table2 t2 on t1.id = t2.id", nil)
@@ -619,7 +611,6 @@ func TestDevEnvQueryModifier_Modify_ThreePartAssetWithCatalogQualifiedSummary(t 
 	sqlParser.On("UsedTables", inputQuery, "spark").
 		Return([]string{"source.events", "local.source.events"}, nil)
 	expectedMapping := map[string]string{
-		"local.target.output": "local.dev_target.output",
 		"source.events":       "dev_source.events",
 		"local.source.events": "local.dev_source.events",
 	}
@@ -673,7 +664,6 @@ func TestDevEnvQueryModifier_Modify_ThreePartAssetOnNonSparkDialect(t *testing.T
 	sqlParser.On("UsedTables", inputQuery, "bigquery").
 		Return([]string{"analytics.events", "myproject.analytics.events"}, nil)
 	expectedMapping := map[string]string{
-		"myproject.analytics.orders": "myproject.dev_analytics.orders",
 		"analytics.events":           "dev_analytics.events",
 		"myproject.analytics.events": "myproject.dev_analytics.events",
 	}
@@ -770,6 +760,20 @@ func TestDevEnvQueryModifier_SparkSummaryLookupIsCaseInsensitive(t *testing.T) {
 	require.False(t, postgresModifier.databaseSummaryTableExists(summary, "LOCAL", "DEV_SOURCE", "EVENTS"))
 }
 
+func TestDevEnvQueryModifier_SnowflakeSummaryLookupIsCaseInsensitive(t *testing.T) {
+	t.Parallel()
+
+	// Snowflake stores unquoted names in uppercase, while the prefixes are
+	// usually written in lowercase: RAW + jane_ORDERS must find RAW.JANE_ORDERS.
+	summary := &ansisql.DBDatabase{
+		Name:    "ANALYTICS",
+		Schemas: []*ansisql.DBSchema{{Name: "RAW", Tables: []*ansisql.DBTable{{Name: "JANE_ORDERS"}}}},
+	}
+	d := &DevEnvQueryModifier{Dialect: "snowflake"}
+	require.True(t, d.databaseSummaryTableExists(summary, "", "RAW", "jane_ORDERS"))
+	require.False(t, d.databaseSummaryTableExists(summary, "", "RAW", "jane_CUSTOMERS"))
+}
+
 func TestDevEnvQueryModifier_SparkSummaryLookupKeepsCatalogsSeparate(t *testing.T) {
 	t.Parallel()
 
@@ -844,9 +848,7 @@ func TestDevEnvQueryModifier_Modify_FetchesSummaryOnSecondConnection(t *testing.
 
 	queryB := "SELECT * FROM otherdb.schema1.table1"
 	sqlParser.On("UsedTables", queryB, "postgres").Return([]string{"otherdb.schema1.table1"}, nil)
-	sqlParser.On("RenameTables", queryB, "postgres", map[string]string{
-		"schema1.table1": "dev_schema1.table1",
-	}).Return("SELECT * FROM otherdb.schema1.table1", nil)
+	sqlParser.On("RenameTables", queryB, "postgres", map[string]string{}).Return("SELECT * FROM otherdb.schema1.table1", nil)
 
 	modifier := &DevEnvQueryModifier{
 		Dialect: "postgres",
@@ -903,9 +905,7 @@ func TestDevEnvQueryModifier_Modify_DoesNotCacheFailedSummary(t *testing.T) {
 
 	queryB := "SELECT * FROM otherdb.schema.table"
 	sqlParser.On("UsedTables", queryB, "postgres").Return([]string{"otherdb.schema.table"}, nil)
-	sqlParser.On("RenameTables", queryB, "postgres", map[string]string{
-		"schema1.table1": "dev_schema1.table1",
-	}).Return("SELECT * FROM otherdb.schema.table", nil)
+	sqlParser.On("RenameTables", queryB, "postgres", map[string]string{}).Return("SELECT * FROM otherdb.schema.table", nil)
 
 	modifier := &DevEnvQueryModifier{
 		Dialect: "postgres",
@@ -956,7 +956,6 @@ func TestDevEnvQueryModifierBatchesCrossCatalogTableChecks(t *testing.T) {
 		nil,
 	)
 	expectedMapping := map[string]string{
-		"target.output":       "dev_target.output",
 		"other.source.events": "other.dev_source.events",
 	}
 	outputQuery := "SELECT * FROM other.dev_source.events UNION ALL SELECT * FROM other.source.users"
@@ -989,7 +988,7 @@ func TestDevEnvQueryModifier_ModifyForConnection(t *testing.T) {
 		t.Parallel()
 
 		d := &DevEnvQueryModifier{Dialect: "postgres", Parser: new(mockSQLParser)}
-		got, err := d.ModifyForConnection(context.Background(), "", "postgres-default", new(mockConnectionWithoutDatabaseSummary), &query.Query{Query: inputQuery})
+		got, err := d.ModifyForConnection(context.Background(), pipeline.NamePrefix{}, "postgres-default", new(mockConnectionWithoutDatabaseSummary), "", &query.Query{Query: inputQuery})
 		require.NoError(t, err)
 		assert.Equal(t, inputQuery, got.Query)
 	})
@@ -998,7 +997,7 @@ func TestDevEnvQueryModifier_ModifyForConnection(t *testing.T) {
 		t.Parallel()
 
 		d := &DevEnvQueryModifier{Dialect: "postgres", Parser: new(mockSQLParser)}
-		_, err := d.ModifyForConnection(context.Background(), "dev_", "postgres-default", new(mockConnectionWithoutDatabaseSummary), &query.Query{Query: inputQuery})
+		_, err := d.ModifyForConnection(context.Background(), pipeline.NamePrefix{Schema: "dev_"}, "postgres-default", new(mockConnectionWithoutDatabaseSummary), "", &query.Query{Query: inputQuery})
 		require.EqualError(t, err, "the connection 'postgres-default' does not support developer environments, please create an issue if you'd like that")
 	})
 
@@ -1022,40 +1021,57 @@ func TestDevEnvQueryModifier_ModifyForConnection(t *testing.T) {
 			Return("select * from dev_schema1.table1 t1 join schema2.table1 t2 using (someid)", nil)
 
 		d := &DevEnvQueryModifier{Dialect: "postgres", Parser: parser}
-		got, err := d.ModifyForConnection(context.Background(), "dev_", "postgres-default", conn, &query.Query{Query: inputQuery})
+		got, err := d.ModifyForConnection(context.Background(), pipeline.NamePrefix{Schema: "dev_"}, "postgres-default", conn, "", &query.Query{Query: inputQuery})
 		require.NoError(t, err)
 		assert.Equal(t, "select * from dev_schema1.table1 t1 join schema2.table1 t2 using (someid)", got.Query)
 		parser.AssertExpectations(t)
 		conn.AssertExpectations(t)
 	})
-}
 
-func TestUnprefixedName(t *testing.T) {
-	t.Parallel()
+	t.Run("table prefix renames to the prefixed table in the same schema", func(t *testing.T) {
+		t.Parallel()
 
-	tests := []struct {
-		name      string
-		assetName string
-		prefix    string
-		want      string
-		wantOK    bool
-	}{
-		{name: "schema.table", assetName: "dev_mart.table1", prefix: "dev_", want: "mart.table1", wantOK: true},
-		{name: "catalog.schema.table", assetName: "db.dev_mart.table1", prefix: "dev_", want: "db.mart.table1", wantOK: true},
-		{name: "schema is not prefixed", assetName: "mart.table1", prefix: "dev_"},
-		{name: "empty prefix", assetName: "dev_mart.table1", prefix: ""},
-		{name: "no schema", assetName: "dev_table1", prefix: "dev_"},
-		{name: "empty name", assetName: "", prefix: "dev_"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+		conn := new(mockConnectionInstance)
+		conn.On("GetDatabaseSummary", mock.Anything).Return(&ansisql.DBDatabase{
+			Name: "db1",
+			Schemas: []*ansisql.DBSchema{
+				{Name: "schema1", Tables: []*ansisql.DBTable{{Name: "table1"}, {Name: "dev_table1"}}},
+				{Name: "schema2", Tables: []*ansisql.DBTable{{Name: "table1"}}},
+				// Only the schema prefix applied, which is not the dev copy.
+				{Name: "dev_schema2", Tables: []*ansisql.DBTable{{Name: "table1"}}},
+			},
+		}, nil)
 
-			got, ok := UnprefixedName(tt.assetName, tt.prefix)
-			assert.Equal(t, tt.wantOK, ok)
-			assert.Equal(t, tt.want, got)
-		})
-	}
+		parser := new(mockSQLParser)
+		parser.On("UsedTables", inputQuery, "postgres").Return([]string{"schema1.table1", "schema2.table1"}, nil)
+		parser.On("RenameTables", inputQuery, "postgres", map[string]string{"schema1.table1": "schema1.dev_table1"}).
+			Return("select * from schema1.dev_table1 t1 join schema2.table1 t2 using (someid)", nil)
+
+		d := &DevEnvQueryModifier{Dialect: "postgres", Parser: parser}
+		got, err := d.ModifyForConnection(context.Background(), pipeline.NamePrefix{Table: "dev_"}, "postgres-default", conn, "", &query.Query{Query: inputQuery})
+		require.NoError(t, err)
+		assert.Equal(t, "select * from schema1.dev_table1 t1 join schema2.table1 t2 using (someid)", got.Query)
+		parser.AssertExpectations(t)
+		conn.AssertExpectations(t)
+	})
+
+	t.Run("the queried asset's own table is renamed", func(t *testing.T) {
+		t.Parallel()
+
+		const assetQuery = "select * from products"
+		conn := new(mockConnectionInstance)
+		conn.On("GetDatabaseSummary", mock.Anything).Return(&ansisql.DBDatabase{Name: "db1"}, nil)
+		parser := new(mockSQLParser)
+		parser.On("UsedTables", assetQuery, "postgres").Return([]string{"products"}, nil)
+		parser.On("RenameTables", assetQuery, "postgres", map[string]string{"products": "dev_products"}).
+			Return("select * from dev_products", nil)
+
+		d := &DevEnvQueryModifier{Dialect: "postgres", Parser: parser}
+		got, err := d.ModifyForConnection(context.Background(), pipeline.NamePrefix{Table: "dev_"}, "postgres-default", conn, "dev_products", &query.Query{Query: assetQuery})
+		require.NoError(t, err)
+		assert.Equal(t, "select * from dev_products", got.Query)
+		parser.AssertExpectations(t)
+	})
 }
 
 func TestRenameSelfReference(t *testing.T) {
@@ -1066,7 +1082,7 @@ func TestRenameSelfReference(t *testing.T) {
 	tests := []struct {
 		name      string
 		assetName string
-		prefix    string
+		prefix    pipeline.NamePrefix
 		sql       string
 		setup     func(p *mockSQLParser)
 		want      string
@@ -1075,7 +1091,7 @@ func TestRenameSelfReference(t *testing.T) {
 		{
 			name:      "self reference is pointed at the prefixed table",
 			assetName: "dev_mart.events",
-			prefix:    "dev_",
+			prefix:    pipeline.NamePrefix{Schema: "dev_"},
 			sql:       selfReferencing,
 			setup: func(p *mockSQLParser) {
 				p.On("UsedTables", selfReferencing, "bigquery").Return([]string{"raw.events", "mart.events"}, nil)
@@ -1087,7 +1103,7 @@ func TestRenameSelfReference(t *testing.T) {
 		{
 			name:      "catalog qualified self reference",
 			assetName: "proj.dev_mart.events",
-			prefix:    "dev_",
+			prefix:    pipeline.NamePrefix{Schema: "dev_"},
 			sql:       "SELECT * FROM proj.mart.events",
 			setup: func(p *mockSQLParser) {
 				p.On("UsedTables", "SELECT * FROM proj.mart.events", "bigquery").Return([]string{"proj.mart.events"}, nil)
@@ -1097,9 +1113,53 @@ func TestRenameSelfReference(t *testing.T) {
 			want: "SELECT * FROM proj.dev_mart.events",
 		},
 		{
+			name:      "self reference with a table prefix",
+			assetName: "dev_mart.tp_events",
+			prefix:    pipeline.NamePrefix{Schema: "dev_", Table: "tp_"},
+			sql:       selfReferencing,
+			setup: func(p *mockSQLParser) {
+				p.On("UsedTables", selfReferencing, "bigquery").Return([]string{"raw.events", "mart.events"}, nil)
+				p.On("RenameTables", selfReferencing, "bigquery", map[string]string{"mart.events": "dev_mart.tp_events"}).
+					Return("SELECT * FROM raw.events WHERE id > (SELECT MAX(id) FROM dev_mart.tp_events)", nil)
+			},
+			want: "SELECT * FROM raw.events WHERE id > (SELECT MAX(id) FROM dev_mart.tp_events)",
+		},
+		{
+			name:      "single-component self reference with a table prefix",
+			assetName: "tp_events",
+			prefix:    pipeline.NamePrefix{Schema: "dev_", Table: "tp_"},
+			sql:       "SELECT * FROM events",
+			setup: func(p *mockSQLParser) {
+				p.On("UsedTables", "SELECT * FROM events", "bigquery").Return([]string{"events"}, nil)
+				p.On("RenameTables", "SELECT * FROM events", "bigquery", map[string]string{"events": "tp_events"}).
+					Return("SELECT * FROM tp_events", nil)
+			},
+			want: "SELECT * FROM tp_events",
+		},
+		{
+			name:      "bare self reference is left out when a qualified table has the same name",
+			assetName: "tp_products",
+			prefix:    pipeline.NamePrefix{Table: "tp_"},
+			sql:       "SELECT * FROM products p JOIN raw.products r ON p.id = r.id",
+			setup: func(p *mockSQLParser) {
+				p.On("UsedTables", "SELECT * FROM products p JOIN raw.products r ON p.id = r.id", "bigquery").Return([]string{"products", "raw.products"}, nil)
+			},
+			want: "SELECT * FROM products p JOIN raw.products r ON p.id = r.id",
+		},
+		{
+			name:      "CTE with the asset's name is not renamed",
+			assetName: "tp_products",
+			prefix:    pipeline.NamePrefix{Table: "tp_"},
+			sql:       "WITH products AS (SELECT 1 AS id) SELECT * FROM products",
+			setup: func(p *mockSQLParser) {
+				p.On("UsedTables", "WITH products AS (SELECT 1 AS id) SELECT * FROM products", "bigquery").Return([]string{}, nil)
+			},
+			want: "WITH products AS (SELECT 1 AS id) SELECT * FROM products",
+		},
+		{
 			name:      "no self reference, SQL is not regenerated",
 			assetName: "dev_mart.events",
-			prefix:    "dev_",
+			prefix:    pipeline.NamePrefix{Schema: "dev_"},
 			sql:       "SELECT * FROM raw.events",
 			setup: func(p *mockSQLParser) {
 				p.On("UsedTables", "SELECT * FROM raw.events", "bigquery").Return([]string{"raw.events"}, nil)
@@ -1109,7 +1169,7 @@ func TestRenameSelfReference(t *testing.T) {
 		{
 			name:      "differently cased self reference is left as is, like Modify",
 			assetName: "dev_mart.events",
-			prefix:    "dev_",
+			prefix:    pipeline.NamePrefix{Schema: "dev_"},
 			sql:       "SELECT * FROM MART.events",
 			setup: func(p *mockSQLParser) {
 				p.On("UsedTables", "SELECT * FROM MART.events", "bigquery").Return([]string{"MART.events"}, nil)
@@ -1119,7 +1179,7 @@ func TestRenameSelfReference(t *testing.T) {
 		{
 			name:      "asset without a prefixed schema, parser is not used",
 			assetName: "mart.events",
-			prefix:    "dev_",
+			prefix:    pipeline.NamePrefix{Schema: "dev_"},
 			sql:       selfReferencing,
 			want:      selfReferencing,
 		},
@@ -1132,7 +1192,7 @@ func TestRenameSelfReference(t *testing.T) {
 		{
 			name:      "parser error is returned",
 			assetName: "dev_mart.events",
-			prefix:    "dev_",
+			prefix:    pipeline.NamePrefix{Schema: "dev_"},
 			sql:       selfReferencing,
 			setup: func(p *mockSQLParser) {
 				p.On("UsedTables", selfReferencing, "bigquery").Return([]string{}, errors.New("cannot parse"))
@@ -1160,4 +1220,38 @@ func TestRenameSelfReference(t *testing.T) {
 			parser.AssertExpectations(t)
 		})
 	}
+}
+
+func TestDevEnvQueryModifier_ModifyWithConnection(t *testing.T) {
+	t.Parallel()
+
+	// The getter's connection must not be used: the asset runs on the routed client.
+	getter := new(mockConnectionFetcher)
+	routed := new(mockConnectionInstance)
+	routed.On("GetDatabaseSummary", mock.Anything).Return(&ansisql.DBDatabase{
+		Name: "awsdatacatalog",
+		Schemas: []*ansisql.DBSchema{
+			{Name: "raw", Tables: []*ansisql.DBTable{{Name: "events"}}},
+			{Name: "dev_raw", Tables: []*ansisql.DBTable{{Name: "events"}}},
+		},
+	}, nil).Once()
+	parser := new(mockSQLParser)
+	parser.On("UsedTables", "select * from raw.events", "athena").Return([]string{"raw.events"}, nil)
+	parser.On("RenameTables", "select * from raw.events", "athena", mock.Anything).
+		Return("select * from dev_raw.events", nil)
+
+	d := &DevEnvQueryModifier{Dialect: "athena", Conn: getter, Parser: parser}
+	p := &pipeline.Pipeline{DefaultConnections: map[string]string{"aws": "athena-default"}}
+	a := &pipeline.Asset{Name: "dev_analytics.orders", Type: pipeline.AssetTypeAthenaQuery}
+	ctx := context.WithValue(t.Context(), config.EnvironmentContextKey, &config.Environment{SchemaPrefix: "dev_"})
+
+	got, err := d.ModifyWithConnection(ctx, p, a, routed, &query.Query{Query: "select * from raw.events"})
+	require.NoError(t, err)
+	assert.Equal(t, "select * from dev_raw.events", got.Query)
+	routed.AssertExpectations(t)
+	getter.AssertNotCalled(t, "GetConnection", mock.Anything)
+
+	unprefixed, err := d.ModifyWithConnection(t.Context(), p, a, routed, &query.Query{Query: "select 1"})
+	require.NoError(t, err)
+	assert.Equal(t, "select 1", unprefixed.Query)
 }

@@ -95,7 +95,7 @@ func Render() *cli.Command {
 			&cli.StringFlag{
 				Name:    "environment",
 				Aliases: []string{"e", "env"},
-				Usage:   "the environment to render for, which also applies its schema_prefix",
+				Usage:   "the environment to render for, which also applies its schema_prefix and table_prefix",
 			},
 			&cli.BoolFlag{
 				Name:  "stdin",
@@ -247,13 +247,13 @@ func Render() *cli.Command {
 					return cli.Exit("", 1)
 				}
 			}
-			schemaPrefix := ""
+			var namePrefix pipeline.NamePrefix
 			if cm != nil && cm.SelectedEnvironment != nil {
 				applyEnvironmentRefreshRestrictionToAsset(cm.SelectedEnvironment, asset)
-				// Same as `bruin run`: the asset is built under the prefixed schema.
-				schemaPrefix = cm.SelectedEnvironment.SchemaPrefix
-				asset.PrefixSchema(schemaPrefix)
-				asset.PrefixUpstreams(schemaPrefix)
+				// Same as `bruin run`: the asset is built under the prefixed schema and table.
+				namePrefix = cm.SelectedEnvironment.NamePrefix()
+				asset.PrefixName(namePrefix)
+				asset.PrefixUpstreams(namePrefix)
 			}
 			clickHouseCluster, err := clickHouseClusterForRender(cm, pl, asset)
 			if err != nil {
@@ -283,9 +283,9 @@ func Render() *cli.Command {
 					applyEnvironmentRefreshRestrictionToAsset(cm.SelectedEnvironment, asset)
 				}
 
-				for _, conn := range cm.SelectedEnvironment.Connections.AthenaConnection {
+				for i, conn := range cm.SelectedEnvironment.Connections.AthenaConnection {
 					if conn.Name == connName {
-						resultsLocation = conn.QueryResultsPath
+						resultsLocation = cm.PreviewOf(&cm.SelectedEnvironment.Connections.AthenaConnection[i]).(*config.AthenaConnection).QueryResultsPath
 						break
 					}
 				}
@@ -314,6 +314,10 @@ func Render() *cli.Command {
 			if err != nil {
 				return err
 			}
+			if err := renderPlatformSettingsForRender(asset, forAsset); err != nil {
+				printError(err, c.String("output"), "Failed to render platform settings:")
+				return cli.Exit("", 1)
+			}
 			if err := renderAssetHooks(runCtx, pl, asset, forAsset); err != nil {
 				printError(err, c.String("output"), "Failed to render hooks:")
 				return cli.Exit("", 1)
@@ -327,8 +331,8 @@ func Render() *cli.Command {
 				defer p.Close()
 				hoister = p
 				tableRenamer = p
-			} else if schemaPrefix != "" {
-				printError(parserErr, c.String("output"), "Failed to initialize the SQL parser for the schema prefix")
+			} else if !namePrefix.IsZero() {
+				printError(parserErr, c.String("output"), "Failed to initialize the SQL parser for the environment prefixes")
 				return cli.Exit("", 1)
 			}
 
@@ -339,7 +343,7 @@ func Render() *cli.Command {
 				},
 				hoister:      hoister,
 				tableRenamer: tableRenamer,
-				schemaPrefix: schemaPrefix,
+				namePrefix:   namePrefix,
 				materializers: map[pipeline.AssetType]queryMaterializer{
 					pipeline.AssetTypeMySQLQuery:              mysql.NewMaterializer(fullRefresh),
 					pipeline.AssetTypeDorisQuery:              doris.NewMaterializer(fullRefresh),
@@ -399,6 +403,22 @@ func Render() *cli.Command {
 	}
 }
 
+// renderPlatformSettingsForRender resolves templated platform settings with the asset's run-time
+// renderer, the same way `bruin run`'s asset mutator does, so they are validated and materialized
+// with their final values.
+func renderPlatformSettingsForRender(asset *pipeline.Asset, renderer jinja.RendererInterface) error {
+	if err := pipeline.RenderDatabricksConfig(renderer.Render, asset.Name, &asset.Databricks); err != nil {
+		return err
+	}
+	if err := pipeline.RenderStarRocksConfig(renderer.Render, asset.Name, &asset.StarRocks); err != nil {
+		return err
+	}
+	if err := pipeline.RenderDuckDBConfig(renderer.Render, asset.Name, &asset.DuckDB); err != nil {
+		return err
+	}
+	return pipeline.RenderAthenaConfig(renderer.Render, asset.Name, &asset.Athena)
+}
+
 func clickHouseClusterForRender(cm *config.Config, pl *pipeline.Pipeline, asset *pipeline.Asset) (string, error) {
 	if cm == nil || cm.SelectedEnvironment == nil || cm.SelectedEnvironment.Connections == nil ||
 		(asset.Type != pipeline.AssetTypeClickHouse && asset.Type != pipeline.AssetTypeClickHouseQuerySensor) {
@@ -408,7 +428,7 @@ func clickHouseClusterForRender(cm *config.Config, pl *pipeline.Pipeline, asset 
 	if err != nil {
 		return "", err
 	}
-	conn, ok := cm.SelectedEnvironment.Connections.GetConnection(connName).(*config.ClickHouseConnection)
+	conn, ok := cm.PreviewOf(cm.SelectedEnvironment.Connections.GetConnection(connName)).(*config.ClickHouseConnection)
 	if !ok {
 		return "", nil
 	}
@@ -425,7 +445,7 @@ func bigQueryAssetForRender(cm *config.Config, pl *pipeline.Pipeline, asset *pip
 	if err != nil {
 		return nil, err
 	}
-	conn, ok := cm.SelectedEnvironment.Connections.GetConnection(connName).(*config.GoogleCloudPlatformConnection)
+	conn, ok := cm.PreviewOf(cm.SelectedEnvironment.Connections.GetConnection(connName)).(*config.GoogleCloudPlatformConnection)
 	if !ok {
 		return asset, nil
 	}
@@ -493,9 +513,9 @@ type RenderCommand struct {
 	builder       taskCreator
 	hoister       pipeline.DeclareHoister
 	tableRenamer  devenv.TableRenamer
-	// schemaPrefix is the selected environment's schema_prefix; the asset name
-	// is expected to carry it already.
-	schemaPrefix string
+	// namePrefix is the selected environment's schema_prefix and table_prefix;
+	// the asset name is expected to carry them already.
+	namePrefix pipeline.NamePrefix
 
 	output   string
 	writer   io.Writer
@@ -593,10 +613,10 @@ func (r *RenderCommand) Run(pl *pipeline.Pipeline, task *pipeline.Asset, modifie
 	return err
 }
 
-// renameSelfReferences applies the schema prefix to the asset's references to
+// renameSelfReferences applies the environment prefixes to the asset's references to
 // its own table. Assets without a SQL dialect are rendered as-is.
 func (r *RenderCommand) renameSelfReferences(task *pipeline.Asset, sql string) (string, error) {
-	if r.schemaPrefix == "" || r.tableRenamer == nil {
+	if r.namePrefix.IsZero() || r.tableRenamer == nil {
 		return sql, nil
 	}
 	dialect, err := sqlparser.AssetTypeToDialect(task.Type)
@@ -604,7 +624,7 @@ func (r *RenderCommand) renameSelfReferences(task *pipeline.Asset, sql string) (
 		return sql, nil //nolint:nilerr // assets without a SQL dialect are rendered as-is
 	}
 
-	return devenv.RenameSelfReference(r.tableRenamer, dialect, task.Name, r.schemaPrefix, sql)
+	return devenv.RenameSelfReference(r.tableRenamer, dialect, task.Name, r.namePrefix, sql)
 }
 
 func isQuerySensorAsset(assetType pipeline.AssetType) bool {

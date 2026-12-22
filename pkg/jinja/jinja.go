@@ -24,6 +24,7 @@ type Renderer struct {
 	queryRenderLock *sync.Mutex
 	macroContent    string
 	repositoryRoot  string
+	sourceMap       *SourceMap
 }
 
 func init() { //nolint: gochecknoinits
@@ -140,10 +141,25 @@ func (r *Renderer) SetContextValue(key string, value any) {
 	r.context.Set(key, value)
 }
 
+// CloneForWorker keeps the template inputs but gives each worker its own render lock.
+func (r *Renderer) CloneForWorker() *Renderer {
+	clone := *r
+	clone.context = exec.EmptyContext().Update(r.context)
+	clone.queryRenderLock = &sync.Mutex{}
+	return &clone
+}
+
 // WithRepositoryRoot returns a copy scoped to a trusted checkout root; without one, template file access is denied.
 func (r *Renderer) WithRepositoryRoot(root string) *Renderer {
 	clone := *r
 	clone.repositoryRoot = root
+	return &clone
+}
+
+// WithPipelineMacros loads the macro preamble for analysis outside a pipeline run.
+func (r *Renderer) WithPipelineMacros(pipe *pipeline.Pipeline) *Renderer {
+	clone := *r
+	clone.macroContent = pipelineMacroContent(pipe)
 	return &clone
 }
 
@@ -177,6 +193,7 @@ func defaultContext(startDate, endDate, executionDate *time.Time, pipelineName, 
 		"full_refresh":          fullRefresh,
 		"commit_hash":           "",
 		"schema_prefix":         "",
+		"table_prefix":          "",
 		"bruin":                 BuiltinFunctions(),
 	}
 }
@@ -239,8 +256,10 @@ func (r *Renderer) Render(query string) (string, error) {
 	}
 	r.queryRenderLock.Unlock()
 
-	// Now you can render the template with the given
-	// gonja.context how often you want to.
+	if r.sourceMap != nil {
+		*r.sourceMap = SourceMap{preamble: len(fullQuery) - len(query)}
+		r.sourceMap.trace(tpl.Root().Nodes)
+	}
 	out, err := tpl.ExecuteToString(r.context)
 	if err != nil {
 		customError := findRenderErrorType(err)
@@ -257,9 +276,15 @@ func (r *Renderer) Render(query string) (string, error) {
 			return "", errors.New("failed to isolate the rendered query from the macro output, please ensure every block opened in your macros is also closed there")
 		}
 
+		if r.sourceMap != nil {
+			r.sourceMap.skipped = len(out) - len(renderedQuery)
+		}
 		out = renderedQuery
 	}
 
+	if r.sourceMap != nil {
+		r.sourceMap.Rendered = out
+	}
 	return out, nil
 }
 
@@ -368,6 +393,7 @@ func (r *Renderer) CloneForAsset(ctx context.Context, pipe *pipeline.Pipeline, a
 	jinjaContext["commit_hash"] = pipe.Commit
 	if env, ok := ctx.Value(config.EnvironmentContextKey).(*config.Environment); ok && env != nil {
 		jinjaContext["schema_prefix"] = env.SchemaPrefix
+		jinjaContext["table_prefix"] = env.TablePrefix
 	}
 
 	// Override built-in functions with platform-specific variants for this asset.

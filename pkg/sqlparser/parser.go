@@ -10,30 +10,36 @@ import (
 
 	"github.com/bruin-data/bruin/pkg/jinja"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlengine"
 	"github.com/pkg/errors"
 )
 
-// SQLParser analyzes SQL in-process with pkg/sqlengine. It used to drive an embedded Python
-// interpreter running SQLGlot; the API and behavior are unchanged.
+// SQLParser analyzes SQL in-process with pkg/sqlengine. Its API dates from when parsing ran in a
+// separate process, which is why it still has Start and Close.
 type SQLParser struct {
 	tmpDir         string
 	started        bool
 	randomize      bool
 	MaxQueryLength int
 
-	// mutex serializes commands per instance, like the single-threaded Python process did.
+	// mutex serializes commands per instance: commands on one parser run one at a time.
 	mutex      sync.Mutex
 	startMutex sync.Mutex
 }
 
+// DefaultMaxQueryLength is the largest SQL, in bytes, that ColumnLineage analyzes by default.
+// Lineage time grows linearly with query size (about 0.5 s for 1 MiB), so the bound only stops
+// pathological inputs such as generated multi-megabyte queries.
+const DefaultMaxQueryLength = 1 << 20
+
 func NewSQLParser(randomize bool) (*SQLParser, error) {
-	return NewSQLParserWithConfig(randomize, 10000)
+	return NewSQLParserWithConfig(randomize, DefaultMaxQueryLength)
 }
 
 // NewSQLParserCached creates a SQLParser. It is kept for API compatibility: parsing no longer
 // needs any extracted files, so cached and uncached parsers are equivalent.
 func NewSQLParserCached() (*SQLParser, error) {
-	return newSQLParserInternal("bruin-cli-embedded-cached", false, 10000), nil
+	return newSQLParserInternal("bruin-cli-embedded-cached", false, DefaultMaxQueryLength), nil
 }
 
 func NewSQLParserWithConfig(randomize bool, maxQueryLength int) (*SQLParser, error) {
@@ -80,6 +86,18 @@ type Lineage struct {
 	Errors             []string        `json:"errors"`
 }
 
+const partialLineagePrefix = "Incomplete lineage for "
+
+// CanApplyColumns permits per-column omissions, but not unverified qualification guesses.
+func (l *Lineage) CanApplyColumns() bool {
+	for _, issue := range l.Errors {
+		if !strings.HasPrefix(issue, partialLineagePrefix) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *SQLParser) ColumnLineage(sql, dialect string, schema Schema) (*Lineage, error) {
 	if len(sql) > s.MaxQueryLength {
 		return &Lineage{
@@ -122,7 +140,16 @@ func (s *SQLParser) ColumnLineage(sql, dialect string, schema Schema) (*Lineage,
 	return &lineage, nil
 }
 
+// InvalidQueryError distinguishes render and syntax errors from incomplete dependency analysis.
+type InvalidQueryError struct{ error }
+
+func (e *InvalidQueryError) Unwrap() error { return e.error }
+
 func (s *SQLParser) UsedTables(sql, dialect string) ([]string, error) {
+	return s.usedTables(sql, dialect, nil)
+}
+
+func (s *SQLParser) usedTables(sql, dialect string, opts *sqlengine.ParseOptions) ([]string, error) {
 	err := s.Start()
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to start sql parser")
@@ -131,7 +158,14 @@ func (s *SQLParser) UsedTables(sql, dialect string) ([]string, error) {
 	var tables tablesResponse
 	var sendErr, decodeErr error
 	if validUTF8(sql, dialect) {
-		decodeErr = s.callDirect(&tables, func() (any, error) { return getTables(sql, dialect), nil })
+		decodeErr = s.callDirect(&tables, func() (any, error) {
+			var names []string
+			names, err = tablesNamed(sql, dialect, getTableName, opts)
+			return map[string]any{"tables": names}, err
+		})
+		if err != nil {
+			return nil, err
+		}
 	} else {
 		sendErr, decodeErr = s.call("get-tables", map[string]interface{}{"query": sql, "dialect": dialect}, &tables)
 	}
@@ -230,8 +264,8 @@ func (s *SQLParser) HoistDeclaresList(queries []string, assetType pipeline.Asset
 }
 
 func (s *SQLParser) sendCommand(pc *parserCommand) (string, error) {
-	// Round-trip through JSON so that handlers observe exactly what the Python process received
-	// (map key order, null for nil maps/slices, numbers as float64).
+	// Round-trip through JSON so that handlers observe exactly what a JSON request decodes to
+	// (null for nil maps/slices, numbers as float64).
 	payload, err := json.Marshal(pc)
 	if err != nil {
 		return "", err
@@ -269,20 +303,20 @@ var assetTypeDialectMap = map[pipeline.AssetType]string{
 	pipeline.AssetTypeRedshiftQuery:     "redshift",
 	pipeline.AssetTypeAthenaQuery:       "athena",
 	pipeline.AssetTypeTrinoQuery:        "trino",
-	pipeline.AssetTypeDremioQuery:       "trino",
-	pipeline.AssetTypeSailQuery:         "trino",
+	pipeline.AssetTypeDremioQuery:       "dremio",
+	pipeline.AssetTypeSailQuery:         "spark",
 	pipeline.AssetTypeSparkQuery:        "spark",
 	pipeline.AssetTypeFabricSparkQuery:  "spark",
 	pipeline.AssetTypeClickHouse:        "clickhouse",
 	pipeline.AssetTypeDatabricksQuery:   "databricks",
 	pipeline.AssetTypeMsSQLQuery:        "tsql",
-	pipeline.AssetTypeSynapseQuery:      "tsql",
+	pipeline.AssetTypeSynapseQuery:      "synapse",
 	pipeline.AssetTypeDuckDBQuery:       "duckdb",
 	pipeline.AssetTypeMotherduckQuery:   "duckdb",
 	pipeline.AssetTypeOracleQuery:       "oracle",
 	pipeline.AssetTypeFabricQuery:       "fabric",
 	pipeline.AssetTypeFabricQueryLegacy: "fabric",
-	pipeline.AssetTypeVerticaQuery:      "postgres",
+	pipeline.AssetTypeVerticaQuery:      "vertica",
 }
 
 func AssetTypeToDialect(assetType pipeline.AssetType) (string, error) {
@@ -309,18 +343,18 @@ var connectionTypeDialectMap = map[string]string{
 	"redshift":              "redshift",
 	"athena":                "athena",
 	"trino":                 "trino",
-	"dremio":                "trino",
-	"sail":                  "trino",
+	"dremio":                "dremio",
+	"sail":                  "spark",
 	"spark":                 "spark",
 	"clickhouse":            "clickhouse",
 	"databricks":            "databricks",
 	"mssql":                 "tsql",
-	"synapse":               "tsql",
+	"synapse":               "synapse",
 	"duckdb":                "duckdb",
 	"motherduck":            "duckdb",
 	"oracle":                "oracle",
 	"fabric":                "fabric",
-	"vertica":               "postgres",
+	"vertica":               "vertica",
 }
 
 // ConnectionTypeToDialect maps a connection type identifier (e.g. "clickhouse")
@@ -333,7 +367,16 @@ func ConnectionTypeToDialect(connectionType string) string {
 func (s *SQLParser) AddLimit(sql string, limit int, dialect string) (string, error) {
 	if validUTF8(sql, dialect) {
 		// The limit crosses the JSON round trip as a float64.
-		return s.sendQueryCommandDirect(func() (any, error) { return addLimit(sql, int(float64(limit)), dialect) })
+		var cause error
+		query, err := s.sendQueryCommandDirect(func() (any, error) {
+			var result any
+			result, cause = addLimit(sql, int(float64(limit)), dialect)
+			return result, cause
+		})
+		if cause != nil {
+			return "", cause
+		}
+		return query, err
 	}
 	return s.sendQueryCommand("add-limit", map[string]interface{}{
 		"query":   sql,
@@ -377,6 +420,44 @@ func (s *SQLParser) FreezeTime(sql string, dialect string, executionTime string)
 		"dialect":        dialect,
 		"execution_time": executionTime,
 	})
+}
+
+// FreezeTimeForDuckDB behaves like FreezeTime for DuckDB queries, freezing
+// CURRENT_TIMESTAMP / NOW() as UTC TIMESTAMPTZ literals and LOCALTIMESTAMP /
+// LOCALTIME as naive UTC wall-clock literals.
+func (s *SQLParser) FreezeTimeForDuckDB(sql string, executionTime string) (string, error) {
+	return s.sendQueryCommand("freeze-time", map[string]interface{}{
+		"query":          sql,
+		"dialect":        "duckdb",
+		"execution_time": executionTime,
+		"tz_aware":       true,
+	})
+}
+
+// Transpile parses sql in sourceDialect and renders it in targetDialect
+// through the shared AST, joining multiple statements with "; ".
+func (s *SQLParser) Transpile(sql string, sourceDialect string, targetDialect string) (string, error) {
+	return s.transpile(sql, sourceDialect, targetDialect, nil)
+}
+
+// TranspileStrict behaves like Transpile, but fails with an error whenever the
+// target dialect flags an unsupported construct instead of warning and falling back.
+func (s *SQLParser) TranspileStrict(sql string, sourceDialect string, targetDialect string) (string, error) {
+	raise := sqlengine.ErrorLevelRaise
+	return s.transpile(sql, sourceDialect, targetDialect, &sqlengine.TranspileOptions{
+		Generate: &sqlengine.GenerateOptions{UnsupportedLevel: &raise},
+	})
+}
+
+func (s *SQLParser) transpile(sql, sourceDialect, targetDialect string, opts *sqlengine.TranspileOptions) (string, error) {
+	if err := s.Start(); err != nil {
+		return "", errors.Wrap(err, "failed to start sql parser")
+	}
+	stmts, err := sqlengine.Transpile(sql, sourceDialect, targetDialect, opts)
+	if err != nil {
+		return "", err
+	}
+	return strings.Join(stmts, "; "), nil
 }
 
 // CTE is a named common table expression to prepend to a query. The JSON tags
@@ -427,11 +508,42 @@ func (s *SQLParser) IsSingleSelectQuery(sql string, dialect string) (bool, error
 }
 
 func (s *SQLParser) GetMissingDependenciesForAsset(asset *pipeline.Asset, pipeline *pipeline.Pipeline, renderer jinja.RendererInterface) ([]string, error) {
-	return getMissingDependenciesForAsset(s, asset, pipeline, renderer)
+	return NewDependencyChecker(s, pipeline).MissingDependencies(asset, renderer)
 }
 
-func getMissingDependenciesForAsset(p Parser, asset *pipeline.Asset, pl *pipeline.Pipeline, renderer jinja.RendererInterface) ([]string, error) {
-	if err := p.Start(); err != nil {
+// DependencyChecker shares the asset name index for one pipeline validation.
+type DependencyChecker struct {
+	parser     Parser
+	pipeline   *pipeline.Pipeline
+	assetNames map[string]bool
+}
+
+func NewDependencyChecker(p Parser, pl *pipeline.Pipeline) *DependencyChecker {
+	names := make(map[string]bool, len(pl.Assets))
+	for _, a := range pl.Assets {
+		names[strings.ToLower(a.Name)] = true
+	}
+	return &DependencyChecker{parser: p, pipeline: pl, assetNames: names}
+}
+
+// Workers share the read-only pipeline index but not the parser's command lock.
+// A custom parser has no clone contract, so use it on one worker only.
+func (c *DependencyChecker) Workers(limit int) []*DependencyChecker {
+	workers := []*DependencyChecker{c}
+	p, ok := c.parser.(*SQLParser)
+	if !ok {
+		return workers
+	}
+	for len(workers) < limit {
+		worker := *c
+		worker.parser = newSQLParserInternal(p.tmpDir, p.randomize, p.MaxQueryLength)
+		workers = append(workers, &worker)
+	}
+	return workers
+}
+
+func (c *DependencyChecker) MissingDependencies(asset *pipeline.Asset, renderer jinja.RendererInterface) ([]string, error) {
+	if err := c.parser.Start(); err != nil {
 		return []string{}, errors.Wrap(err, "failed to start sql parser")
 	}
 
@@ -440,23 +552,19 @@ func getMissingDependenciesForAsset(p Parser, asset *pipeline.Asset, pl *pipelin
 		return []string{}, nil //nolint:nilerr
 	}
 
-	renderedQ, err := renderer.Render(mergeMacrosWithQuery(asset.ExecutableFile.Content, pl.Macros))
+	renderedQ, err := RenderAssetQuery(renderer, c.pipeline, asset)
 	if err != nil {
-		return []string{}, errors.New("failed to render the query before parsing the SQL")
+		return []string{}, &InvalidQueryError{errors.Wrap(err, "failed to render the query before parsing the SQL")}
 	}
 
-	tables, err := p.UsedTables(renderedQ, dialect)
+	tables, err := c.assetTables(renderedQ, dialect)
 	if err != nil {
 		return []string{}, errors.Wrap(err, "failed to get used tables")
 	}
+	tables = append(tables, c.customCheckTables(asset, renderer, dialect)...)
 
 	if len(tables) == 0 && len(asset.Upstreams) == 0 {
 		return []string{}, nil
-	}
-
-	pipelineAssetNames := make(map[string]bool, len(pl.Assets))
-	for _, a := range pl.Assets {
-		pipelineAssetNames[strings.ToLower(a.Name)] = true
 	}
 
 	usedTableNameMap := make(map[string]string, len(tables))
@@ -483,7 +591,7 @@ func getMissingDependenciesForAsset(p Parser, asset *pipeline.Asset, pl *pipelin
 			continue
 		}
 
-		if _, ok := pipelineAssetNames[usedTable]; !ok {
+		if !c.assetNames[usedTable] {
 			continue
 		}
 
@@ -493,18 +601,54 @@ func getMissingDependenciesForAsset(p Parser, asset *pipeline.Asset, pl *pipelin
 	return missingDependencies, nil
 }
 
-func mergeMacrosWithQuery(query string, macros []pipeline.Macro) string {
-	if len(macros) == 0 {
-		return query
+func (c *DependencyChecker) assetTables(query, dialect string) ([]string, error) {
+	if parser, ok := c.parser.(*SQLParser); ok {
+		raise := sqlengine.ErrorLevelRaise
+		return parser.usedTables(query, dialect, &sqlengine.ParseOptions{ErrorLevel: &raise})
+	}
+	return c.parser.UsedTables(query, dialect)
+}
+
+func (c *DependencyChecker) customCheckTables(asset *pipeline.Asset, renderer jinja.RendererInterface, dialect string) []string {
+	var tables []string
+	for _, check := range asset.CustomChecks {
+		if strings.TrimSpace(check.Query) == "" {
+			continue
+		}
+		// Broken check queries are skipped so they cannot fail the asset's dependency lint.
+		rendered, err := renderWithPipelineMacros(renderer, c.pipeline, check.Query)
+		if err != nil {
+			continue
+		}
+		used, err := c.parser.UsedTables(rendered, dialect)
+		if err != nil {
+			continue
+		}
+		tables = append(tables, used...)
+	}
+	return tables
+}
+
+// RenderAssetQuery applies the same pipeline macros to dependency and column analysis.
+func RenderAssetQuery(renderer jinja.RendererInterface, pl *pipeline.Pipeline, asset *pipeline.Asset) (string, error) {
+	return renderWithPipelineMacros(renderer, pl, asset.ExecutableFile.Content)
+}
+
+func renderWithPipelineMacros(renderer jinja.RendererInterface, pl *pipeline.Pipeline, query string) (string, error) {
+	if len(pl.Macros) == 0 {
+		return renderer.Render(query)
+	}
+	if r, ok := renderer.(*jinja.Renderer); ok {
+		return r.WithPipelineMacros(pl).Render(query)
 	}
 
 	var b strings.Builder
-	for _, macro := range macros {
+	for _, macro := range pl.Macros {
 		b.WriteString(string(macro))
 		b.WriteString("\n")
 	}
 	b.WriteString("\n")
 	b.WriteString(query)
 
-	return b.String()
+	return renderer.Render(b.String())
 }

@@ -265,6 +265,11 @@ func (c *DopplerClient) getDopplerManager(name string) (config.ConnectionAndDeta
 		DefaultEnvironmentName:  "default",
 	}
 
+	// A link here would read a 1Password item and send its values wherever the backend's entry points.
+	if cfg.HasExternalVaultConnections() {
+		return nil, errors.Errorf("connection '%s' from the secrets backend can't use bruin_external_vault", name)
+	}
+
 	manager, errs := connection.NewManagerFromConfig(&cfg)
 	if len(errs) > 0 {
 		return nil, errors.Wrapf(errs[0], "failed to configure connection '%s'", name)

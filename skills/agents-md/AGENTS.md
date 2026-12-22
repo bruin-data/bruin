@@ -62,6 +62,7 @@ This file gives AI agents the repo-specific context they need for Bruin pipeline
 - Check `.agents/skills/` for repository-specific skills before starting specialized work.
 - Open the relevant `SKILL.md` and follow its workflow when the task matches its purpose.
 - Use the smallest applicable skill. Do not run broad maintenance or action skills when a diagnosis skill is enough.
+- To move connection secrets into 1Password, use the `move-secrets-to-1password` skill and the `bruin connections move-to-vault` command it describes. Never call `op` directly or edit `.bruin.yml` by hand for this.
 - If a skill has an `Actions` placeholder, treat it as a policy gap: report findings and stop before modifying data, source systems, production settings, credentials, or repo files.
 - When a skill and Bruin docs disagree, verify with the current Bruin CLI help or MCP docs and report the discrepancy.
 

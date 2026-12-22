@@ -3,11 +3,20 @@ package sqlparser
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/bruin-data/bruin/pkg/sqlengine"
 )
 
-// attrErr mirrors the AttributeError Python raises when calling a Query builder on a non-Query.
+// Re-parsing cannot detect clauses the generator dropped. Treat its warnings as
+// errors before returning SQL that Bruin will execute.
+func rewriteOptions() *sqlengine.GenerateOptions {
+	raise := sqlengine.ErrorLevelRaise
+	return &sqlengine.GenerateOptions{UnsupportedLevel: &raise}
+}
+
+// attrErr is the error for calling a query builder (limit, with_, ...) on a node that is not a
+// query. The message keeps its historical wording ("'<kind>' object has no attribute '<attr>'").
 func attrErr(e *sqlengine.Expr, attr string) error {
 	name := "NoneType"
 	if e != nil {
@@ -17,7 +26,7 @@ func attrErr(e *sqlengine.Expr, attr string) error {
 }
 
 // ---------------------------------------------------------------------------
-// rename.py
+// Table renaming
 // ---------------------------------------------------------------------------
 
 type tablePath struct {
@@ -39,7 +48,9 @@ func splitTablePath(name string) tablePath {
 	return p
 }
 
-// replaceTableReferences mirrors rename.replace_table_references.
+// replaceTableReferences renames the tables in query according to a mapping of old to new
+// (dotted) table names, and drops the db / catalog from column references to mapped tables. A
+// renamed table without an alias keeps its old name as the alias.
 func replaceTableReferences(query, dialectName string, mappingAny any) (any, error) {
 	d, err := getDialect(dialectName)
 	if err != nil {
@@ -69,7 +80,7 @@ func replaceTableReferences(query, dialectName string, mappingAny any) (any, err
 	for k := range mapping {
 		keys = append(keys, k)
 	}
-	// Go's JSON encoder sorts map keys; Python iterates the received dict in that order.
+	// Apply the mapping in sorted key order, so overlapping entries resolve deterministically.
 	sortStrings(keys)
 
 	for _, pq := range parsed {
@@ -77,6 +88,9 @@ func replaceTableReferences(query, dialectName string, mappingAny any) (any, err
 			return nil, &pyError{"'NoneType' object has no attribute 'find_all'"}
 		}
 		for tableNode := range pq.FindAll(sqlengine.KTable) {
+			if isInArrayColumn(tableNode) {
+				continue
+			}
 			if mappingIsNil {
 				return nil, &pyError{"'NoneType' object has no attribute 'items'"}
 			}
@@ -95,7 +109,8 @@ func replaceTableReferences(query, dialectName string, mappingAny any) (any, err
 				dst := splitTablePath(newTableName)
 				thisNode, ok := tableNode.Arg("this").(*sqlengine.Expr)
 				if !ok || thisNode == nil {
-					// Python: table_node.this.set(...) on None / a raw string.
+					// The table's name is not an expression (nil or a raw string), so it can't be
+					// renamed.
 					return nil, &pyError{fmt.Sprintf("'%s' object has no attribute 'set'", pyTypeName(tableNode.Arg("this")))}
 				}
 				thisNode.Set("this", *dst.table)
@@ -109,7 +124,7 @@ func replaceTableReferences(query, dialectName string, mappingAny any) (any, err
 				} else if dst.schema == nil {
 					tableNode.Set("catalog", nil)
 				}
-				if tableNode.Alias() == "" && *src.table != *dst.table {
+				if tableNode.Alias() == "" && *src.table != *dst.table && !tableNode.Parent().IsA(sqlengine.KIn) {
 					tableNode.Set("alias", *src.table)
 				}
 			}
@@ -145,14 +160,14 @@ func replaceTableReferences(query, dialectName string, mappingAny any) (any, err
 			}
 		}
 
-		if dialectName == "tsql" {
+		if dialectName == "tsql" || dialectName == "synapse" {
 			preserveTSQLInferredAliasCase(pq)
 		}
 	}
 
 	outs := make([]string, 0, len(parsed))
 	for _, pq := range parsed {
-		s, err := d.GenerateOwned(pq, nil)
+		s, err := d.GenerateOwned(pq, rewriteOptions())
 		if err != nil {
 			return nil, err
 		}
@@ -169,7 +184,9 @@ func sortStrings(s []string) {
 	}
 }
 
-// preserveTSQLInferredAliasCase mirrors rename._preserve_tsql_inferred_alias_case, except that it keeps user-written aliases.
+// preserveTSQLInferredAliasCase gives the aliases that T-SQL output qualification adds to derived
+// table columns the exact case and quoting of their source column. User-written aliases are left
+// alone.
 func preserveTSQLInferredAliasCase(q *sqlengine.Expr) {
 	userAliases := make(map[*sqlengine.Expr]struct{})
 	for alias := range q.FindAll(sqlengine.KAlias) {
@@ -210,18 +227,17 @@ func preserveTSQLInferredAliasCase(q *sqlengine.Expr) {
 }
 
 // ---------------------------------------------------------------------------
-// add_limit / is_single_select
+// add-limit / is-single-select
 // ---------------------------------------------------------------------------
 
 func addLimit(query string, limit int, dialectName string) (any, error) {
-	dialectName = normalizeDialect(dialectName)
 	d, err := getDialect(dialectName)
 	if err != nil {
-		return map[string]any{"error": "cannot parse query"}, nil //nolint:nilerr // reported in the response, like the Python command
+		return map[string]any{"error": "cannot parse query"}, nil //nolint:nilerr // reported in the response's error field
 	}
 	parsed, err := d.ParseOne(query, nil)
-	if err != nil || parsed == nil {
-		return map[string]any{"error": "cannot parse query"}, nil //nolint:nilerr // reported in the response, like the Python command
+	if err != nil {
+		return nil, err
 	}
 	if !parsed.IsA(sqlengine.KQuery) {
 		return nil, attrErr(parsed, "limit")
@@ -230,7 +246,7 @@ func addLimit(query string, limit int, dialectName string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	out, err := d.GenerateOwned(limited, nil)
+	out, err := d.GenerateOwned(limited, rewriteOptions())
 	if err != nil {
 		return nil, err
 	}
@@ -238,7 +254,6 @@ func addLimit(query string, limit int, dialectName string) (any, error) {
 }
 
 func isSingleSelectQuery(query, dialectName string) map[string]any {
-	dialectName = normalizeDialect(dialectName)
 	if pyStrip(query) == "" {
 		return map[string]any{"is_single_select": false, "error": "cannot parse query"}
 	}
@@ -260,11 +275,10 @@ func isSingleSelectQuery(query, dialectName string) map[string]any {
 }
 
 // ---------------------------------------------------------------------------
-// extract_select / select_cte / freeze_time / add_ctes
+// Unit test helpers: extract-select / select-cte / freeze-time / add-ctes
 // ---------------------------------------------------------------------------
 
 func parseOneForUnitTest(query, dialectName string) (*sqlengine.Dialect, *sqlengine.Expr, map[string]any) {
-	dialectName = normalizeDialect(dialectName)
 	if pyStrip(query) == "" {
 		return nil, nil, map[string]any{"error": "cannot parse query"}
 	}
@@ -284,7 +298,8 @@ func parseOneForUnitTest(query, dialectName string) (*sqlengine.Dialect, *sqleng
 
 var writeKinds = []sqlengine.Kind{sqlengine.KInsert, sqlengine.KUpdate, sqlengine.KDelete, sqlengine.KMerge}
 
-// preserveFabricDerivedColumnCase mirrors _preserve_fabric_derived_column_case.
+// preserveFabricDerivedColumnCase aliases the bare column projections of CTEs and subqueries that
+// have no column list to their own name (keeping their quoting), so Fabric keeps their case.
 func preserveFabricDerivedColumnCase(e *sqlengine.Expr) {
 	for derived := range e.FindAll(sqlengine.KCTE, sqlengine.KSubquery) {
 		alias := derived.ArgE("alias")
@@ -321,10 +336,10 @@ func extractSelect(query, dialectName string) map[string]any {
 	if inner.Find(writeKinds...) != nil {
 		return map[string]any{"error": "asset contains a write statement and cannot be unit tested read-only"}
 	}
-	if normalizeDialect(dialectName) == "fabric" {
+	if dialectName == "fabric" {
 		preserveFabricDerivedColumnCase(inner)
 	}
-	out, err := d.GenerateOwned(inner, nil)
+	out, err := d.GenerateOwned(inner, rewriteOptions())
 	if err != nil {
 		return map[string]any{"error": err.Error()}
 	}
@@ -340,41 +355,34 @@ func selectCTE(query, dialectName, cteName string) map[string]any {
 	if with == nil {
 		return map[string]any{"error": "the query defines no CTEs to assert"}
 	}
-	target := ""
-	found := false
+	var target *sqlengine.Expr
 	var available []string
 	for _, cte := range with.Expressions() {
 		name := cte.AliasOrName()
 		available = append(available, name)
 		if pyLower(name) == pyLower(cteName) {
-			target = name
-			found = true
+			target = cte.ArgE("alias").This()
 		}
 	}
-	if !found {
+	if target == nil {
 		quoted := make([]string, len(available))
 		for i, a := range available {
 			quoted[i] = sqlengine.PyRepr(a)
 		}
 		return map[string]any{"error": fmt.Sprintf("no CTE named %s in the query (available: [%s])", sqlengine.PyRepr(cteName), strings.Join(quoted, ", "))}
 	}
-	withSQL, err := d.Generate(with, nil)
-	if err != nil {
-		return map[string]any{"error": err.Error()}
-	}
-	combined := withSQL + " SELECT * FROM " + target
-	reparsed, err := d.ParseOne(combined, nil)
-	if err != nil {
-		return map[string]any{"error": err.Error()}
-	}
-	out, err := d.GenerateOwned(reparsed, nil)
+	// Copy just the identifier: its original parent is still in the WITH clause.
+	table := sqlengine.New(sqlengine.KTable, "this", target.Copy())
+	selection := sqlengine.New(sqlengine.KSelect, "with_", with,
+		"expressions", []*sqlengine.Expr{sqlengine.Star()}, "from_", sqlengine.New(sqlengine.KFrom, "this", table))
+	out, err := d.GenerateOwned(selection, rewriteOptions())
 	if err != nil {
 		return map[string]any{"error": err.Error()}
 	}
 	return map[string]any{"query": out}
 }
 
-func freezeTime(query, dialectName, executionTime string) map[string]any {
+func freezeTime(query, dialectName, executionTime string, tzAware bool) map[string]any {
 	if executionTime == "" {
 		return map[string]any{"error": "execution_time is required"}
 	}
@@ -382,7 +390,11 @@ func freezeTime(query, dialectName, executionTime string) map[string]any {
 	if errResp != nil {
 		return errResp
 	}
-	pieces := strings.Split(strings.ReplaceAll(executionTime, "T", " "), " ")
+	normalizedTime := executionTime
+	if tzAware {
+		normalizedTime = normalizeExecutionTimeUTC(executionTime)
+	}
+	pieces := strings.Split(strings.ReplaceAll(normalizedTime, "T", " "), " ")
 	datePart := pieces[0]
 	timePart := "00:00:00"
 	if len(pieces) > 1 {
@@ -390,20 +402,56 @@ func freezeTime(query, dialectName, executionTime string) map[string]any {
 	}
 	frozen := parsed.Transform(func(n *sqlengine.Expr) *sqlengine.Expr {
 		switch {
-		case n.IsA(sqlengine.KCurrentTimestamp):
+		case tzAware && n.IsA(sqlengine.KLocaltimestamp):
+			return sqlengine.CastToType(sqlengine.LiteralString(datePart+" "+timePart), "TIMESTAMP")
+		case n.IsA(sqlengine.KCurrentTimestamp) || (tzAware && isCurrentTimestampFunc(n)):
+			if tzAware {
+				return sqlengine.CastToType(sqlengine.LiteralString(datePart+" "+timePart+"+00"), "TIMESTAMPTZ")
+			}
 			return sqlengine.CastToType(sqlengine.LiteralString(executionTime), "TIMESTAMP")
 		case n.IsA(sqlengine.KCurrentDate):
 			return sqlengine.CastToType(sqlengine.LiteralString(datePart), "DATE")
-		case n.IsA(sqlengine.KCurrentTime):
+		case n.IsA(sqlengine.KCurrentTime) || (tzAware && n.IsA(sqlengine.KLocaltime)):
 			return sqlengine.CastToType(sqlengine.LiteralString(timePart), "TIME")
 		}
 		return n
 	}, true)
-	out, err := d.GenerateOwned(frozen, nil)
+	out, err := d.GenerateOwned(frozen, rewriteOptions())
 	if err != nil {
 		return map[string]any{"error": err.Error()}
 	}
 	return map[string]any{"query": out}
+}
+
+// isCurrentTimestampFunc reports whether n is a zero-argument DuckDB function
+// call that returns the current timestamp but the parser keeps as an anonymous
+// function, such as NOW() (which MySQL NOW() and ClickHouse now() transpile to).
+func isCurrentTimestampFunc(n *sqlengine.Expr) bool {
+	if !n.IsA(sqlengine.KAnonymous) || len(n.Expressions()) != 0 {
+		return false
+	}
+	switch strings.ToUpper(n.Name()) {
+	case "NOW", "GET_CURRENT_TIMESTAMP", "TRANSACTION_TIMESTAMP":
+		return true
+	}
+	return false
+}
+
+func normalizeExecutionTimeUTC(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02T15:04Z07:00",
+		"2006-01-02 15:04:05.999999999Z07:00",
+		"2006-01-02 15:04:05Z07:00",
+		"2006-01-02 15:04Z07:00",
+	} {
+		if t, err := time.Parse(layout, trimmed); err == nil {
+			return t.UTC().Format("2006-01-02 15:04:05.999999")
+		}
+	}
+	return trimmed
 }
 
 func addCTEs(query, dialectName string, ctesAny any) map[string]any {
@@ -440,7 +488,7 @@ func addCTEs(query, dialectName string, ctesAny any) map[string]any {
 		}
 		cur := parsed
 		for _, c := range ctes {
-			// with_ is defined on Query, Insert and Update.
+			// Only queries, INSERT and UPDATE take a WITH clause.
 			if !cur.IsA(sqlengine.KQuery, sqlengine.KInsert, sqlengine.KUpdate) {
 				return nil, attrErr(cur, "with_")
 			}
@@ -455,7 +503,7 @@ func addCTEs(query, dialectName string, ctesAny any) map[string]any {
 	if err != nil {
 		return map[string]any{"error": err.Error()}
 	}
-	out, err := d.GenerateOwned(result, nil)
+	out, err := d.GenerateOwned(result, rewriteOptions())
 	if err != nil {
 		return map[string]any{"error": err.Error()}
 	}
@@ -501,7 +549,6 @@ func checkReadOnlyQuery(query, dialectName string, blocked blockedFunctions) map
 	if strings.Contains(query, "\x00") {
 		return map[string]any{"is_read_only": false, "error": ""}
 	}
-	dialectName = normalizeDialect(dialectName)
 	d, err := getDialect(dialectName)
 	if err != nil {
 		return map[string]any{"is_read_only": false, "error": err.Error()}
@@ -605,7 +652,8 @@ func isReadOnlyStatement(stmt *sqlengine.Expr, d *sqlengine.Dialect, dialectName
 
 func pyUpper(s string) string { return sqlengine.PyUpper(s) }
 
-// pyTypeName mirrors type(v).__name__ for raw argument values.
+// pyTypeName names the type of a raw argument value for error messages: NoneType, str or the
+// expression kind.
 func pyTypeName(v any) string {
 	switch x := v.(type) {
 	case nil:

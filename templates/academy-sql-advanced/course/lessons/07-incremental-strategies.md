@@ -7,7 +7,7 @@
 - Turn the customer-history stub into an SCD2 asset and explain its first-run requirement.
 
 ## Concepts to teach
-`create+replace` rebuilds everything, `append` duplicates on rerun, `delete+insert` replaces rows for an incremental key, `truncate+insert` preserves table structure while rewriting all rows, and `merge` needs a truly unique primary key. `time_interval` bounds a time-keyed replacement. SCD2 strategies preserve changing dimension history and need a full-refresh first run. For the supplied stub, use `snapshot_at` as the incremental key, keep `customer_id` as the primary key, and expose the snapshot attributes in the query; Bruin adds `_valid_from`, `_valid_until`, and `_is_current`.
+`create+replace` rebuilds everything, `append` duplicates on rerun, `delete+insert` replaces rows for an incremental key, `truncate+insert` preserves table structure while rewriting all rows, and `merge` needs a truly unique primary key. `time_interval` bounds a time-keyed replacement. SCD2 strategies preserve changing dimension history. The supplied stub already exists as a plain table without validity columns, so its first SCD2 run needs `--full-refresh` to rebuild it. For the supplied stub, use `snapshot_at` as the incremental key, keep `customer_id` as the primary key, and expose the snapshot attributes in the query; Bruin adds `_valid_from`, `_valid_until`, and `_is_current`.
 
 For this data, `ordered_at` is business time and `_loaded_at` is ingestion time. Replace business-time partitions while filtering changed source rows by ingestion time. Confusing them either misses late data or rewrites the wrong period.
 

@@ -3,13 +3,16 @@ package lint
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/jinja"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/query"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -566,4 +569,606 @@ func TestQueryValidatorRule_Validate(t *testing.T) {
 			conn.AssertExpectations(t)
 		})
 	}
+}
+
+func TestQueryValidatorRule_ByNameWithoutMaterializerDuckDB(t *testing.T) {
+	t.Parallel()
+
+	asset := &pipeline.Asset{
+		Name:            "ds.users",
+		Type:            pipeline.AssetTypeDuckDBQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+		ExecutableFile:  pipeline.ExecutableFile{Content: "asset query"},
+	}
+	p := &pipeline.Pipeline{Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{"duckdb": "duck"}}
+	extractor := new(mockExtractor)
+	extractor.On("CloneForAsset", mock.Anything, p, asset).Return(extractor, nil)
+	extractor.On("ExtractQueriesFromString", "asset query").Return([]*query.Query{{Query: "SELECT country, city FROM raw.users"}}, nil)
+	validator := new(mockValidator)
+	validator.On("IsValid", mock.Anything, mock.Anything).Return(true, nil)
+	connections := new(mockConnectionManager)
+	connections.On("GetConnection", "duck").Return(validator)
+	fetch := func(context.Context, string, string) ([]string, error) { return []string{"city", "country"}, nil }
+	ctx := byname.WithCache(t.Context(), byname.NewCache(fetch))
+
+	rule := &QueryValidatorRule{
+		TaskType:     pipeline.AssetTypeDuckDBQuery,
+		Connections:  connections,
+		Extractor:    extractor,
+		HookRenderer: jinja.NewRendererWithYesterday("test-pipeline", "test-run-id"),
+		Logger:       zap.NewNop().Sugar(),
+	}
+	issues, err := rule.ValidateAsset(ctx, p, asset)
+	require.NoError(t, err)
+	require.Len(t, issues, 1)
+	assert.Contains(t, issues[0].Description, `"country" is written into "city"`)
+}
+
+// Snowflake validates the SELECT alone (no materializer); the by-name check still runs.
+func TestQueryValidatorRule_ByNameWithoutMaterializer(t *testing.T) {
+	t.Parallel()
+	on, off := true, false
+	asset := func(flag *bool, q string) *pipeline.Asset {
+		return &pipeline.Asset{
+			Name:            "ds.t",
+			Type:            pipeline.AssetTypeSnowflakeQuery,
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: flag},
+			ExecutableFile:  pipeline.ExecutableFile{Content: q},
+		}
+	}
+	tests := []struct {
+		name         string
+		asset        *pipeline.Asset
+		wantIssue    string
+		wantWarning  bool
+		wantValidate bool
+	}{
+		{"flag off, another order: warning, the SELECT is still validated", asset(&off, "SELECT 'b' AS city, '1' AS id"), "different order than the table's", true, true},
+		{"flag on, a column the table doesn't have: error", asset(&on, "SELECT '1' AS id, 'x' AS town"), `the table has no column named "TOWN"`, false, false},
+		{"flag on, same names: no issue", asset(&on, "SELECT '1' AS id, 'b' AS city"), "", false, true},
+	}
+	for _, tt := range tests {
+		for _, level := range []string{"asset", "pipeline"} {
+			t.Run(tt.name+" ("+level+")", func(t *testing.T) {
+				t.Parallel()
+				ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
+					return []string{"ID", "CITY"}, nil
+				}))
+				p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{tt.asset}, DefaultConnections: map[string]string{"snowflake": "sf"}}
+
+				validator := new(mockValidator)
+				validator.On("IsValid", mock.Anything, mock.Anything).Return(true, nil)
+				connections := new(mockConnectionManager)
+				connections.On("GetConnection", "sf").Return(validator)
+				rule := &QueryValidatorRule{
+					TaskType:    pipeline.AssetTypeSnowflakeQuery,
+					Connections: connections,
+					Extractor:   &query.WholeFileExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
+					WorkerCount: 1,
+					Logger:      zap.NewNop().Sugar(),
+				}
+
+				var issues []*Issue
+				var err error
+				if level == "asset" {
+					issues, err = rule.ValidateAsset(ctx, p, tt.asset)
+				} else {
+					issues, err = rule.Validate(ctx, p)
+				}
+				require.NoError(t, err)
+				if tt.wantIssue == "" {
+					assert.Empty(t, issues)
+				} else {
+					require.Len(t, issues, 1)
+					assert.Contains(t, issues[0].Description, tt.wantIssue)
+					assert.Equal(t, tt.wantWarning, issues[0].warning != nil)
+				}
+				if tt.wantValidate {
+					validator.AssertCalled(t, "IsValid", mock.Anything, mock.Anything)
+				} else {
+					validator.AssertNotCalled(t, "IsValid", mock.Anything, mock.Anything)
+				}
+			})
+		}
+	}
+}
+
+// ClickHouse can't check a query without running it: only the by-name check runs, never IsValid.
+func TestQueryValidatorRule_ByNameOnly(t *testing.T) {
+	t.Parallel()
+	off := false
+	asset := &pipeline.Asset{
+		Name:            "ds.t",
+		Type:            pipeline.AssetTypeClickHouse,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off},
+		ExecutableFile:  pipeline.ExecutableFile{Content: "SELECT 'b' AS city, 1 AS id"},
+	}
+	for _, level := range []string{"asset", "pipeline"} {
+		t.Run(level, func(t *testing.T) {
+			t.Parallel()
+			ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
+				return []string{"id", "city"}, nil
+			}))
+			p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{"clickhouse": "ch"}}
+			connections := new(mockConnectionManager)
+			connections.On("GetConnection", "ch").Return(struct{}{}) // no IsValid
+			rule := &QueryValidatorRule{
+				TaskType:    pipeline.AssetTypeClickHouse,
+				Connections: connections,
+				Extractor:   &query.WholeFileExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
+				ByNameOnly:  true,
+				WorkerCount: 1,
+				Logger:      zap.NewNop().Sugar(),
+			}
+			var issues []*Issue
+			var err error
+			if level == "asset" {
+				issues, err = rule.ValidateAsset(ctx, p, asset)
+			} else {
+				issues, err = rule.Validate(ctx, p)
+			}
+			require.NoError(t, err)
+			require.Len(t, issues, 1, "only the by-name warning, no 'not a valid instance'")
+			assert.Contains(t, issues[0].Description, "different order than the table's")
+		})
+	}
+}
+
+func TestQueryValidatorRule_ByNameOnlyChecksEvolvingMerge(t *testing.T) {
+	t.Parallel()
+	on := true
+	asset := &pipeline.Asset{
+		Name:            "ds.t",
+		Type:            pipeline.AssetTypeSnowflakeQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyMerge},
+		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
+		ExecutableFile:  pipeline.ExecutableFile{Content: "SELECT id, count(*) FROM t GROUP BY id"},
+	}
+	ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
+		return []string{"ID", "N"}, nil
+	}))
+	p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{"snowflake": "sf"}}
+	connections := new(mockConnectionManager)
+	connections.On("GetConnection", "sf").Return(struct{}{})
+	rule := &QueryValidatorRule{
+		TaskType:    pipeline.AssetTypeSnowflakeQuery,
+		Connections: connections,
+		Extractor:   &query.WholeFileExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
+		ByNameOnly:  true,
+		WorkerCount: 1,
+		Logger:      zap.NewNop().Sugar(),
+	}
+	issues, err := rule.ValidateAsset(ctx, p, asset)
+	require.NoError(t, err)
+	require.Len(t, issues, 1, "the run checks a merge with schema evolution on, so validate does too")
+	assert.Contains(t, issues[0].Description, "a column has no name")
+}
+
+func TestQueryValidatorRule_ByNameOnlyAthena(t *testing.T) {
+	t.Parallel()
+	off := false
+	asset := &pipeline.Asset{
+		Name:            "ds.t",
+		Type:            pipeline.AssetTypeAthenaQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off},
+		ExecutableFile:  pipeline.ExecutableFile{Content: "SELECT 'b' AS city, 1 AS id"},
+	}
+	ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
+		return []string{"id", "city"}, nil
+	}))
+	p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{"athena": "ath"}}
+	connections := new(mockConnectionManager)
+	connections.On("GetConnection", "ath").Return(struct{}{})
+	rule := &QueryValidatorRule{
+		TaskType:    pipeline.AssetTypeAthenaQuery,
+		Connections: connections,
+		Extractor:   &query.WholeFileExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
+		ByNameOnly:  true,
+		WorkerCount: 1,
+		Logger:      zap.NewNop().Sugar(),
+	}
+	issues, err := rule.ValidateAsset(ctx, p, asset)
+	require.NoError(t, err)
+	require.Len(t, issues, 1, "only the by-name warning")
+	assert.Contains(t, issues[0].Description, `"city" is written into "id"`)
+}
+
+func TestQueryValidatorRule_ByNameOnlyOracle(t *testing.T) {
+	t.Parallel()
+	off := false
+	asset := &pipeline.Asset{
+		Name:            "ds.t",
+		Type:            pipeline.AssetTypeOracleQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off},
+		ExecutableFile:  pipeline.ExecutableFile{Content: "SELECT 'b' AS city, 1 AS id FROM dual"},
+	}
+	ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
+		return []string{"ID", "CITY"}, nil // Oracle stores unquoted names in upper case
+	}))
+	p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{"oracle": "ora"}}
+	connections := new(mockConnectionManager)
+	connections.On("GetConnection", "ora").Return(struct{}{})
+	rule := &QueryValidatorRule{
+		TaskType:    pipeline.AssetTypeOracleQuery,
+		Connections: connections,
+		Extractor:   &query.OracleScriptExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
+		ByNameOnly:  true,
+		WorkerCount: 1,
+		Logger:      zap.NewNop().Sugar(),
+	}
+	issues, err := rule.ValidateAsset(ctx, p, asset)
+	require.NoError(t, err)
+	require.Len(t, issues, 1, "only the by-name warning")
+	assert.Contains(t, issues[0].Description, `"CITY" is written into "ID"`)
+}
+
+func TestQueryValidatorRule_ByNameOnlyDatabricks(t *testing.T) {
+	t.Parallel()
+	off := false
+	asset := &pipeline.Asset{
+		Name:            "ds.t",
+		Type:            pipeline.AssetTypeDatabricksQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off},
+		ExecutableFile:  pipeline.ExecutableFile{Content: "SELECT 'b' AS city, 1 AS id"},
+	}
+	ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
+		return []string{"id", "city"}, nil
+	}))
+	p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{"databricks": "dbx"}}
+	connections := new(mockConnectionManager)
+	connections.On("GetConnection", "dbx").Return(struct{}{})
+	rule := &QueryValidatorRule{
+		TaskType:    pipeline.AssetTypeDatabricksQuery,
+		Connections: connections,
+		Extractor:   &query.WholeFileExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
+		ByNameOnly:  true,
+		WorkerCount: 1,
+		Logger:      zap.NewNop().Sugar(),
+	}
+	issues, err := rule.ValidateAsset(ctx, p, asset)
+	require.NoError(t, err)
+	require.Len(t, issues, 1, "only the by-name warning")
+	assert.Contains(t, issues[0].Description, `"city" is written into "id"`)
+}
+
+func TestQueryValidatorRule_ByNameOnlyTrinoDremio(t *testing.T) {
+	t.Parallel()
+	off := false
+	for _, typ := range []pipeline.AssetType{pipeline.AssetTypeTrinoQuery, pipeline.AssetTypeDremioQuery} {
+		t.Run(string(typ), func(t *testing.T) {
+			t.Parallel()
+			asset := &pipeline.Asset{
+				Name:            "ds.t",
+				Type:            typ,
+				Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+				SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off},
+				ExecutableFile:  pipeline.ExecutableFile{Content: "SELECT 'b' AS city, 1 AS id"},
+			}
+			ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
+				return []string{"id", "city"}, nil
+			}))
+			p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{"trino": "conn", "dremio": "conn"}}
+			connections := new(mockConnectionManager)
+			connections.On("GetConnection", "conn").Return(struct{}{}) // no IsValid
+			rule := &QueryValidatorRule{
+				TaskType:    typ,
+				Connections: connections,
+				Extractor:   &query.FileQuerySplitterExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
+				ByNameOnly:  true,
+				WorkerCount: 1,
+				Logger:      zap.NewNop().Sugar(),
+			}
+			issues, err := rule.ValidateAsset(ctx, p, asset)
+			require.NoError(t, err)
+			require.Len(t, issues, 1, "only the by-name warning, no 'not a valid instance'")
+			assert.Contains(t, issues[0].Description, "different order than the table's")
+		})
+	}
+}
+
+// A ddl asset built from its columns has no query (the splitter returns none): a by-name-only rule has nothing
+// to check.
+func TestQueryValidatorRule_ByNameOnlySkipsAssetWithoutQuery(t *testing.T) {
+	t.Parallel()
+	asset := &pipeline.Asset{
+		Name:            "ds.t",
+		Type:            pipeline.AssetTypeClickHouse,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyDDL},
+		Columns:         []pipeline.Column{{Name: "id", Type: "Int32"}},
+	}
+	for _, oneAsset := range []bool{true, false} {
+		t.Run(strconv.FormatBool(oneAsset), func(t *testing.T) {
+			t.Parallel()
+			p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{"clickhouse": "ch"}}
+			connections := new(mockConnectionManager)
+			connections.On("GetConnection", "ch").Return(struct{}{})
+			rule := &QueryValidatorRule{
+				TaskType:    pipeline.AssetTypeClickHouse,
+				Connections: connections,
+				Extractor:   &query.FileQuerySplitterExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
+				ByNameOnly:  true,
+				WorkerCount: 1,
+				Logger:      zap.NewNop().Sugar(),
+			}
+			var issues []*Issue
+			var err error
+			if oneAsset {
+				issues, err = rule.ValidateAsset(t.Context(), p, asset)
+			} else {
+				issues, err = rule.Validate(t.Context(), p)
+			}
+			require.NoError(t, err)
+			assert.Empty(t, issues)
+		})
+	}
+}
+
+func TestQueryValidatorRule_ByNameOnlyVertica(t *testing.T) {
+	t.Parallel()
+	off := false
+	asset := &pipeline.Asset{
+		Name:            "ds.t",
+		Type:            pipeline.AssetTypeVerticaQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off},
+		ExecutableFile:  pipeline.ExecutableFile{Content: "SELECT 'b' AS city, 1 AS id"},
+	}
+	ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
+		return []string{"ID", "City"}, nil // Vertica keeps the case a table was created with
+	}))
+	p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{"vertica": "v"}}
+	connections := new(mockConnectionManager)
+	connections.On("GetConnection", "v").Return(struct{}{})
+	rule := &QueryValidatorRule{
+		TaskType:    pipeline.AssetTypeVerticaQuery,
+		Connections: connections,
+		Extractor:   &query.WholeFileExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
+		ByNameOnly:  true,
+		WorkerCount: 1,
+		Logger:      zap.NewNop().Sugar(),
+	}
+	issues, err := rule.ValidateAsset(ctx, p, asset)
+	require.NoError(t, err)
+	require.Len(t, issues, 1, "only the by-name warning")
+	assert.Contains(t, issues[0].Description, `"city" is written into "ID"`)
+}
+
+// Spark keeps a leading SET or USE for the session: the by-name check still reads the main query.
+func TestQueryValidatorRule_ByNameOnlyReadsMainQueryAfterSessionStatements(t *testing.T) {
+	t.Parallel()
+	off := false
+	asset := &pipeline.Asset{
+		Name:            "lake.ds.t",
+		Type:            pipeline.AssetTypeSparkQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off},
+		ExecutableFile:  pipeline.ExecutableFile{Content: "SET spark.sql.ansi.enabled = true;\nSELECT 'b' AS city, 1 AS id"},
+	}
+	for _, oneAsset := range []bool{true, false} {
+		t.Run(strconv.FormatBool(oneAsset), func(t *testing.T) {
+			t.Parallel()
+			ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
+				return []string{"id", "city"}, nil
+			}))
+			p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{"spark": "sp"}}
+			connections := new(mockConnectionManager)
+			connections.On("GetConnection", "sp").Return(struct{}{})
+			rule := &QueryValidatorRule{
+				TaskType:    pipeline.AssetTypeSparkQuery,
+				Connections: connections,
+				Extractor:   &query.FileQuerySplitterExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run"), PreserveSessionStatements: true, BackslashEscapes: true},
+				ByNameOnly:  true,
+				WorkerCount: 1,
+				Logger:      zap.NewNop().Sugar(),
+			}
+			var issues []*Issue
+			var err error
+			if oneAsset {
+				issues, err = rule.ValidateAsset(ctx, p, asset)
+			} else {
+				issues, err = rule.Validate(ctx, p)
+			}
+			require.NoError(t, err)
+			require.Len(t, issues, 1, "the order warning, not a skipped asset")
+			assert.Contains(t, issues[0].Description, `"city" is written into "id"`)
+		})
+	}
+}
+
+// T-SQL clients have no dry run: the rule only runs the by-name check. SQL Server compares names ignoring
+// case, Fabric's warehouse is case-sensitive.
+func TestQueryValidatorRule_ByNameOnlyTSQL(t *testing.T) {
+	t.Parallel()
+	off := false
+	tests := []struct {
+		name      string
+		assetType pipeline.AssetType
+		conn      string
+		query     string
+		table     []string
+		want      string
+	}{
+		{"sql server, other order", pipeline.AssetTypeMsSQLQuery, "mssql", "SELECT 'b' AS city, 1 AS id", []string{"id", "city"}, `"city" is written into "id"`},
+		{"sql server, same names in another case", pipeline.AssetTypeMsSQLQuery, "mssql", "SELECT 1 AS ID, 'b' AS City", []string{"id", "city"}, ""},
+		{"synapse, other order", pipeline.AssetTypeSynapseQuery, "synapse", "SELECT 'b' AS city, 1 AS id", []string{"id", "city"}, `"city" is written into "id"`},
+		{"fabric, another case is another column", pipeline.AssetTypeFabricQuery, "fabric", "SELECT 1 AS id, 'b' AS City", []string{"id", "city"}, `the table has no column named "City"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			asset := &pipeline.Asset{
+				Name:            "dbo.t",
+				Type:            tt.assetType,
+				Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+				SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off},
+				ExecutableFile:  pipeline.ExecutableFile{Content: tt.query},
+			}
+			ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
+				return tt.table, nil
+			}))
+			p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{tt.conn: "c"}}
+			connections := new(mockConnectionManager)
+			connections.On("GetConnection", "c").Return(struct{}{})
+			rule := &QueryValidatorRule{
+				TaskType:    tt.assetType,
+				Connections: connections,
+				Extractor:   &query.WholeFileExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
+				ByNameOnly:  true,
+				WorkerCount: 1,
+				Logger:      zap.NewNop().Sugar(),
+			}
+			issues, err := rule.ValidateAsset(ctx, p, asset)
+			require.NoError(t, err)
+			if tt.want == "" {
+				assert.Empty(t, issues)
+				return
+			}
+			require.Len(t, issues, 1, "only the by-name warning")
+			assert.Contains(t, issues[0].Description, tt.want)
+		})
+	}
+}
+
+func TestQueryValidatorRule_ReportsNewColumns(t *testing.T) {
+	t.Parallel()
+	on := true
+	newAsset := func(content string) *pipeline.Asset {
+		return &pipeline.Asset{
+			Name:            "ds.t",
+			Type:            pipeline.AssetTypeBigqueryQuery,
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
+			ExecutableFile:  pipeline.ExecutableFile{Content: content},
+		}
+	}
+	tests := []struct {
+		name        string
+		query       string
+		exclude     bool
+		renderErr   error
+		wantIssues  []string
+		wantWarning []bool
+		wantDryRun  bool
+	}{
+		{
+			name:        "new columns: reported with their types, rendered, and the dry run checks the query alone",
+			query:       "SELECT id, DATE '2024-01-01' AS signup_date FROM raw.src",
+			wantIssues:  []string{`The run will add the query's new columns to the table (schema evolution): "signup_date" DATE.`},
+			wantWarning: []bool{true},
+			wantDryRun:  true,
+		},
+		{
+			name:       "warnings excluded: no report, the dry run still checks the query alone",
+			query:      "SELECT id, DATE '2024-01-01' AS signup_date FROM raw.src",
+			exclude:    true,
+			wantDryRun: true,
+		},
+		{
+			name:        "a materialization error is still reported, as the run would fail on it",
+			query:       "SELECT id, DATE '2024-01-01' AS signup_date FROM raw.src",
+			renderErr:   errors.New("incremental_key must be a date or timestamp"),
+			wantIssues:  []string{`"signup_date" DATE`, "Failed to materialize query: incremental_key must be a date or timestamp"},
+			wantWarning: []bool{true, false},
+			wantDryRun:  true,
+		},
+		{
+			name:        "a new column without a type: the run would fail, so it's an error",
+			query:       "SELECT id, extra FROM raw.src",
+			wantIssues:  []string{"Define its type in the query: CAST(extra AS <type>) AS extra."},
+			wantWarning: []bool{false},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			asset := newAsset(tt.query)
+			c := byname.NewTypedCache(func(context.Context, string, string) ([]sqlparser.Column, error) {
+				return []sqlparser.Column{{Name: "id", Type: "INT64"}}, nil
+			})
+			c.Validating = true
+			ctx := byname.WithCache(t.Context(), c)
+			p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{"google_cloud_platform": "gcp"}}
+			validator := new(mockValidator)
+			if tt.wantDryRun {
+				validator.On("IsValid", mock.Anything, mock.MatchedBy(func(q *query.Query) bool { return q.Query == tt.query })).Return(true, nil)
+			}
+			connections := new(mockConnectionManager)
+			connections.On("GetConnection", "gcp").Return(validator)
+			mat := new(mockMaterializer)
+			byNameColumns := mock.MatchedBy(func(a *pipeline.Asset) bool { return len(a.InsertColumns()) == 2 })
+			mat.On("Render", byNameColumns, tt.query).Return("INSERT INTO ds.t (`id`, `signup_date`) "+tt.query, tt.renderErr).Maybe()
+			rule := &QueryValidatorRule{
+				TaskType:        pipeline.AssetTypeBigqueryQuery,
+				Connections:     connections,
+				Extractor:       &query.WholeFileExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
+				Materializer:    mat,
+				ExcludeWarnings: tt.exclude,
+				WorkerCount:     1,
+				Logger:          zap.NewNop().Sugar(),
+			}
+			issues, err := rule.ValidateAsset(ctx, p, asset)
+			require.NoError(t, err)
+			require.Len(t, issues, len(tt.wantIssues))
+			for i, want := range tt.wantIssues {
+				assert.Contains(t, issues[i].Description, want)
+				assert.Equal(t, tt.wantWarning[i], issues[i].warning != nil)
+			}
+			validator.AssertExpectations(t)
+			if tt.wantDryRun {
+				mat.AssertNumberOfCalls(t, "Render", 1)
+			}
+		})
+	}
+}
+
+func TestQueryValidatorRule_NewColumnsDontLeakBetweenAssets(t *testing.T) {
+	t.Parallel()
+	on, off := true, false
+	asset := func(enabled *bool, content string) *pipeline.Asset {
+		return &pipeline.Asset{
+			Name:            "ds.t",
+			Type:            pipeline.AssetTypeBigqueryQuery,
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: enabled},
+			ExecutableFile:  pipeline.ExecutableFile{Content: content},
+		}
+	}
+	c := byname.NewTypedCache(func(context.Context, string, string) ([]sqlparser.Column, error) {
+		return []sqlparser.Column{{Name: "id", Type: "INT64"}}, nil
+	})
+	c.Validating = true
+	ctx := byname.WithCache(t.Context(), c) // one cache for every pipeline, as in bruin validate
+	validate := func(a *pipeline.Asset) []*Issue {
+		t.Helper()
+		p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{a}, DefaultConnections: map[string]string{"google_cloud_platform": "gcp"}}
+		validator := new(mockValidator)
+		validator.On("IsValid", mock.Anything, mock.Anything).Return(true, nil)
+		connections := new(mockConnectionManager)
+		connections.On("GetConnection", "gcp").Return(validator)
+		mat := new(mockMaterializer)
+		mat.On("Render", mock.Anything, mock.Anything).Return("INSERT INTO ds.t SELECT 1", nil)
+		rule := &QueryValidatorRule{
+			TaskType:     pipeline.AssetTypeBigqueryQuery,
+			Connections:  connections,
+			Extractor:    &query.WholeFileExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
+			Materializer: mat,
+			WorkerCount:  1,
+			Logger:       zap.NewNop().Sugar(),
+		}
+		issues, err := rule.ValidateAsset(ctx, p, a)
+		require.NoError(t, err)
+		return issues
+	}
+
+	first := validate(asset(&on, "SELECT id, DATE '2024-01-01' AS signup_date FROM raw.src"))
+	require.Len(t, first, 1)
+	assert.Contains(t, first[0].Description, `"signup_date" DATE`)
+
+	later := validate(asset(&off, "SELECT id FROM raw.src"))
+	assert.Empty(t, later, "a later asset on the same table never gets the earlier asset's new columns")
 }

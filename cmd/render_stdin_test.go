@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/spf13/afero"
 	"github.com/stretchr/testify/assert"
@@ -37,17 +38,21 @@ func TestPrefixStdinQuery(t *testing.T) {
 	t.Parallel()
 
 	conn := summaryConnection{db: &ansisql.DBDatabase{Name: "analytics", Schemas: []*ansisql.DBSchema{
-		dbSchema("raw", "events", "orders"),
-		dbSchema("dev_raw", "events"),
+		dbSchema("raw", "events", "orders", "tp_orders"),
+		dbSchema("dev_raw", "events", "tp_events"),
 		dbSchema("mart", "daily", "weekly"),
 		dbSchema("dev_mart", "weekly"),
 	}}}
+	schemaOnly := pipeline.NamePrefix{Schema: "dev_"}
+	tableOnly := pipeline.NamePrefix{Table: "tp_"}
+	schemaAndTable := pipeline.NamePrefix{Schema: "dev_", Table: "tp_"}
 
 	tests := []struct {
-		name string
-		this string
-		sql  string
-		want string
+		name   string
+		prefix pipeline.NamePrefix
+		this   string
+		sql    string
+		want   string
 	}{
 		{
 			name: "table with a prefixed copy is rewritten",
@@ -123,6 +128,26 @@ func TestPrefixStdinQuery(t *testing.T) {
 			sql:  "SELECT * FROM mart.weekly JOIN mart.daily USING (id)",
 			want: "SELECT * FROM dev_mart.weekly JOIN dev_mart.daily USING (id)",
 		},
+		{
+			// A renamed table keeps its old name as its alias, like in `bruin query`.
+			name:   "table prefix alone points at the prefixed table when it exists",
+			prefix: tableOnly,
+			sql:    "SELECT * FROM raw.orders JOIN raw.events USING (id)",
+			want:   "SELECT * FROM raw.tp_orders AS orders JOIN raw.events USING (id)",
+		},
+		{
+			name:   "schema and table prefixes are applied together",
+			prefix: schemaAndTable,
+			sql:    "SELECT * FROM raw.events JOIN raw.orders USING (id)",
+			want:   "SELECT * FROM dev_raw.tp_events AS events JOIN raw.orders USING (id)",
+		},
+		{
+			name:   "self reference gets both prefixes",
+			prefix: schemaAndTable,
+			this:   "dev_mart.tp_daily",
+			sql:    "SELECT MAX(id) FROM mart.daily",
+			want:   "SELECT MAX(id) FROM dev_mart.tp_daily AS daily",
+		},
 	}
 
 	for _, dialect := range []string{"duckdb", "postgres"} {
@@ -130,7 +155,11 @@ func TestPrefixStdinQuery(t *testing.T) {
 			t.Run(dialect+"/"+tt.name, func(t *testing.T) {
 				t.Parallel()
 
-				got, err := prefixStdinQuery(t.Context(), tt.sql, dialect, "dev_", tt.this, "conn", conn)
+				prefix := tt.prefix
+				if prefix.IsZero() {
+					prefix = schemaOnly
+				}
+				got, err := prefixStdinQuery(t.Context(), tt.sql, dialect, prefix, tt.this, "conn", conn)
 				require.NoError(t, err)
 				assert.Equal(t, tt.want, got)
 			})
@@ -150,24 +179,27 @@ func TestPrefixStdinQueryMatchesBruinQuery(t *testing.T) {
 	t.Cleanup(func() { _ = parser.Close() })
 	require.NoError(t, parser.Start())
 
-	for _, sql := range []string{
-		"select id from raw.events where id > 1",
-		"SELECT 1; SELECT * FROM raw.events",
-		"WITH e AS (SELECT * FROM raw.events) SELECT * FROM e JOIN raw.orders USING (id)",
-		"DROP TABLE raw.events",
+	prefix := pipeline.NamePrefix{Schema: "dev_"}
+	for _, tt := range []struct{ sql, this string }{
+		{sql: "select id from raw.events where id > 1"},
+		{sql: "SELECT 1; SELECT * FROM raw.events"},
+		{sql: "WITH e AS (SELECT * FROM raw.events) SELECT * FROM e JOIN raw.orders USING (id)"},
+		{sql: "DROP TABLE raw.events"},
+		{sql: "SELECT * FROM raw.orders JOIN raw.events USING (id)", this: "dev_raw.orders"},
 	} {
-		want, err := applySchemaPrefix(t.Context(), sql, "duckdb", "dev_", false, parser, "conn", conn)
+		// What `bruin query --query`, or `--asset` for an asset, runs.
+		want, err := applyNamePrefix(t.Context(), tt.sql, "duckdb", prefix, false, parser, "conn", conn, tt.this)
 		require.NoError(t, err)
-		got, err := prefixStdinQuery(t.Context(), sql, "duckdb", "dev_", "", "conn", conn)
+		got, err := prefixStdinQuery(t.Context(), tt.sql, "duckdb", prefix, tt.this, "conn", conn)
 		require.NoError(t, err)
-		assert.Equal(t, want, got, sql)
+		assert.Equal(t, want, got, tt.sql)
 	}
 }
 
 func TestPrefixStdinQueryRequiresDevEnvironmentSupport(t *testing.T) {
 	t.Parallel()
 
-	_, err := prefixStdinQuery(t.Context(), "SELECT * FROM raw.events", "duckdb", "dev_", "", "conn", struct{}{})
+	_, err := prefixStdinQuery(t.Context(), "SELECT * FROM raw.events", "duckdb", pipeline.NamePrefix{Schema: "dev_"}, "", "conn", struct{}{})
 	require.ErrorContains(t, err, "the connection 'conn' does not support developer environments")
 }
 
@@ -224,6 +256,7 @@ environments:
           database: db
   cloud_dev:
     schema_prefix: dev_
+    table_prefix: tp_
     connections:
       postgres:
         - name: pg
@@ -317,9 +350,9 @@ func TestRenderStdinCommandOutput(t *testing.T) {
 		},
 		{
 			name:  "cloud connections render templates but leave tables as written",
-			stdin: "SELECT '{{ schema_prefix }}' AS prefix FROM raw.events",
+			stdin: "SELECT '{{ schema_prefix }}' AS s, '{{ table_prefix }}' AS t FROM raw.events",
 			args:  []string{"--environment", "cloud_dev", "--output", "json"},
-			want:  `{"query":"SELECT 'dev_' AS prefix FROM raw.events"}`,
+			want:  `{"query":"SELECT 'dev_' AS s, 'tp_' AS t FROM raw.events"}`,
 		},
 	}
 

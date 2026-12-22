@@ -1,7 +1,5 @@
 package sqlengine
 
-// Port of sqlglot/parsers/tsql.py (TSQLParser and its module-level builders).
-
 import (
 	"math/big"
 	"regexp"
@@ -10,7 +8,6 @@ import (
 	"time"
 )
 
-// tsqlFULL_FORMAT_TIME_MAPPING mirrors parsers/tsql.py FULL_FORMAT_TIME_MAPPING.
 var tsqlFULL_FORMAT_TIME_MAPPING = map[string]string{
 	"weekday": "%A",
 	"dw":      "%A",
@@ -20,7 +17,6 @@ var tsqlFULL_FORMAT_TIME_MAPPING = map[string]string{
 	"m":       "%B",
 }
 
-// tsqlDATE_DELTA_INTERVAL mirrors parsers/tsql.py DATE_DELTA_INTERVAL.
 var tsqlDATE_DELTA_INTERVAL = map[string]string{
 	"year":    "year",
 	"yyyy":    "year",
@@ -39,16 +35,14 @@ var tsqlDATE_DELTA_INTERVAL = map[string]string{
 	"d":       "day",
 }
 
-// tsqlDATE_FMT_RE mirrors parsers/tsql.py DATE_FMT_RE.
 var tsqlDATE_FMT_RE = regexp.MustCompile("([dD]{1,2})|([mM]{1,2})|([yY]{1,4})|([hH]{1,2})|([sS]{1,2})")
 
-// tsqlTRANSPILE_SAFE_NUMBER_FMT mirrors parsers/tsql.py TRANSPILE_SAFE_NUMBER_FMT (N = Numeric, C = Currency).
+// tsqlTRANSPILE_SAFE_NUMBER_FMT lists the FORMAT number patterns that transpile safely
+// (N = Numeric, C = Currency).
 var tsqlTRANSPILE_SAFE_NUMBER_FMT = newStrSet("N", "C")
 
-// tsqlOPTIONS mirrors parsers/tsql.py OPTIONS.
-// Unsupported options:
-// - OPTIMIZE FOR ( @variable_name { UNKNOWN | = <literal_constant> } [ , ...n ] )
-// - TABLE HINT.
+// tsqlOPTIONS lists the query hints of an OPTION (...) clause. Not supported:
+// OPTIMIZE FOR ( @variable_name { UNKNOWN | = <literal_constant> } [ , ...n ] ) and TABLE HINT.
 var tsqlOPTIONS = OptionsType{
 	"DISABLE_OPTIMIZED_PLAN_FORCING":        {},
 	"FAST":                                  {},
@@ -77,7 +71,6 @@ var tsqlOPTIONS = OptionsType{
 	"USE":                                   {{"PLAN"}},
 }
 
-// tsqlFOR_XML_OPTIONS mirrors parsers/tsql.py FOR_XML_OPTIONS.
 var tsqlFOR_XML_OPTIONS = OptionsType{
 	"AUTO":     {},
 	"EXPLICIT": {},
@@ -86,7 +79,7 @@ var tsqlFOR_XML_OPTIONS = OptionsType{
 	"BINARY":   {{"BASE64"}},
 }
 
-// tsqlFOR_JSON_OPTIONS mirrors parsers/tsql.py FOR_JSON_OPTIONS.
+// tsqlFOR_JSON_OPTIONS lists the keyword options of a FOR JSON clause:
 // FOR JSON { AUTO | PATH } [, ROOT [ ( 'name' ) ] ] [, INCLUDE_NULL_VALUES ] [, WITHOUT_ARRAY_WRAPPER ].
 var tsqlFOR_JSON_OPTIONS = OptionsType{
 	"AUTO":                  {},
@@ -95,13 +88,30 @@ var tsqlFOR_JSON_OPTIONS = OptionsType{
 	"WITHOUT_ARRAY_WRAPPER": {},
 }
 
-// tsqlOPTIONS_THAT_REQUIRE_EQUAL mirrors parsers/tsql.py OPTIONS_THAT_REQUIRE_EQUAL.
 var tsqlOPTIONS_THAT_REQUIRE_EQUAL = newStrSet("MAX_GRANT_PERCENT", "MIN_GRANT_PERCENT", "LABEL")
 
-// tsqlDialect returns the TSQL dialect (Python `from sqlglot.dialects.tsql import TSQL`).
+// tsqlBARE_TABLE_HINTS lists the table hints that may be written in parentheses without WITH,
+// as in FROM t (NOLOCK).
+var tsqlBARE_TABLE_HINTS = newStrSet(
+	"NOLOCK",
+	"READUNCOMMITTED",
+	"UPDLOCK",
+	"REPEATABLEREAD",
+	"SERIALIZABLE",
+	"READCOMMITTED",
+	"TABLOCK",
+	"TABLOCKX",
+	"PAGLOCK",
+	"ROWLOCK",
+	"NOWAIT",
+	"READPAST",
+	"XLOCK",
+	"SNAPSHOT",
+	"NOEXPAND",
+)
+
 func tsqlDialect() *Dialect { return MustDialect("tsql") }
 
-// tsqlLiteralStringOpt mirrors exp.Literal.string(value) where value may be None (str(None) == "None").
 func tsqlLiteralStringOpt(s string, ok bool) *Expr {
 	if !ok {
 		return LiteralString("None")
@@ -109,7 +119,6 @@ func tsqlLiteralStringOpt(s string, ok bool) *Expr {
 	return LiteralString(s)
 }
 
-// tsqlMergeMappings mirrors {**a, **b}.
 func tsqlMergeMappings(a, b map[string]string) map[string]string {
 	out := make(map[string]string, len(a)+len(b))
 	for k, v := range a {
@@ -121,7 +130,6 @@ func tsqlMergeMappings(a, b map[string]string) map[string]string {
 	return out
 }
 
-// tsqlBuildFormattedTime mirrors parsers/tsql.py _build_formatted_time.
 func tsqlBuildFormattedTime(kind Kind, fullFormatMapping bool) FuncBuilder {
 	return func(args []*Expr, _ *Dialect) *Expr {
 		var fmtV *Expr = seqGet(args, 0)
@@ -142,7 +150,8 @@ func tsqlBuildFormattedTime(kind Kind, fullFormatMapping bool) FuncBuilder {
 	}
 }
 
-// tsqlBuildFormat mirrors parsers/tsql.py _build_format.
+// tsqlBuildFormat builds FORMAT(value, format[, culture]) as a NumberToStr for number patterns and
+// as a TimeToStr with a converted format otherwise.
 func tsqlBuildFormat(args []*Expr, _ *Dialect) *Expr {
 	this := seqGet(args, 0)
 	fmtV := seqGet(args, 1)
@@ -166,7 +175,6 @@ func tsqlBuildFormat(args []*Expr, _ *Dialect) *Expr {
 	return New(KTimeToStr, "this", this, "format", fmtV, "culture", culture)
 }
 
-// tsqlBuildEomonth mirrors parsers/tsql.py _build_eomonth.
 func tsqlBuildEomonth(args []*Expr, _ *Dialect) *Expr {
 	date := New(KTsOrDsToDate, "this", seqGet(args, 0))
 	monthLag := seqGet(args, 1)
@@ -186,7 +194,6 @@ func tsqlBuildEomonth(args []*Expr, _ *Dialect) *Expr {
 	return New(KLastDay, "this", this)
 }
 
-// tsqlBuildHashbytes mirrors parsers/tsql.py _build_hashbytes.
 func tsqlBuildHashbytes(args []*Expr, _ *Dialect) *Expr {
 	if len(args) < 2 {
 		panic(&ValueError{Msg: "not enough values to unpack (expected 2, got " + strconv.Itoa(len(args)) + ")"})
@@ -200,7 +207,7 @@ func tsqlBuildHashbytes(args []*Expr, _ *Dialect) *Expr {
 		kind = pyUpper(kindE.Name())
 	}
 
-	// args.pop(0): the caller validates the built expression against the shortened list.
+	// MD5 and SHA drop the algorithm argument: validate the built expression against the rest.
 	if kind == "MD5" {
 		return WithValidateArgs(New(KMD5, "this", data), args[1:])
 	}
@@ -221,10 +228,9 @@ func tsqlBuildHashbytes(args []*Expr, _ *Dialect) *Expr {
 	return dhFunc("HASHBYTES", anyArgs...)
 }
 
-// tsqlDEFAULT_START_DATE mirrors parsers/tsql.py DEFAULT_START_DATE.
+// tsqlDEFAULT_START_DATE is the date a numeric DATETIME value counts days from.
 var tsqlDEFAULT_START_DATE = time.Date(1900, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// tsqlIntToPy mirrors expression.to_py() for an integer literal (or a negated one).
 func tsqlIntToPy(e *Expr) int {
 	if e.IsA(KNeg) {
 		return -tsqlIntToPy(e.This())
@@ -232,7 +238,6 @@ func tsqlIntToPy(e *Expr) int {
 	return dhPyIntValue(e.ThisS())
 }
 
-// tsqlBuildDateDelta mirrors parsers/tsql.py _build_date_delta.
 func tsqlBuildDateDelta(kind Kind, unitMapping map[string]string, bigInt bool) FuncBuilder {
 	return func(args []*Expr, _ *Dialect) *Expr {
 		unit := seqGet(args, 0)
@@ -267,7 +272,7 @@ func tsqlBuildDateDelta(kind Kind, unitMapping map[string]string, bigInt bool) F
 	}
 }
 
-// tsqlBuildDatetimefromparts mirrors parsers/tsql.py _build_datetimefromparts.
+// tsqlBuildDatetimefromparts builds DATETIMEFROMPARTS as a TimestampFromParts.
 // https://learn.microsoft.com/en-us/sql/t-sql/functions/datetimefromparts-transact-sql?view=sql-server-ver16#syntax
 func tsqlBuildDatetimefromparts(args []*Expr, _ *Dialect) *Expr {
 	return New(
@@ -282,7 +287,7 @@ func tsqlBuildDatetimefromparts(args []*Expr, _ *Dialect) *Expr {
 	)
 }
 
-// tsqlBuildTimefromparts mirrors parsers/tsql.py _build_timefromparts.
+// tsqlBuildTimefromparts builds TIMEFROMPARTS as a TimeFromParts.
 // https://learn.microsoft.com/en-us/sql/t-sql/functions/timefromparts-transact-sql?view=sql-server-ver16#syntax
 func tsqlBuildTimefromparts(args []*Expr, _ *Dialect) *Expr {
 	return New(
@@ -295,7 +300,6 @@ func tsqlBuildTimefromparts(args []*Expr, _ *Dialect) *Expr {
 	)
 }
 
-// tsqlBuildWithArgAsText mirrors parsers/tsql.py _build_with_arg_as_text.
 func tsqlBuildWithArgAsText(kind Kind) FuncBuilder {
 	return func(args []*Expr, _ *Dialect) *Expr {
 		this := seqGet(args, 0)
@@ -315,10 +319,11 @@ func tsqlBuildWithArgAsText(kind Kind) FuncBuilder {
 	}
 }
 
-// tsqlBuildParsename mirrors parsers/tsql.py _build_parsename.
+// tsqlBuildParsename builds PARSENAME as a SplitPart when possible and keeps it as an anonymous
+// call otherwise.
 // https://learn.microsoft.com/en-us/sql/t-sql/functions/parsename-transact-sql?view=sql-server-ver16
 func tsqlBuildParsename(args []*Expr, _ *Dialect) *Expr {
-	// PARSENAME(...) will be stored into exp.SplitPart if:
+	// PARSENAME(...) will be stored into a SplitPart if:
 	// - All args are literals
 	// - The part index (2nd arg) is <= 4 (max valid value, otherwise TSQL returns NULL)
 	allLiterals := true
@@ -345,7 +350,8 @@ func tsqlBuildParsename(args []*Expr, _ *Dialect) *Expr {
 	return New(KAnonymous, "this", "PARSENAME", "expressions", args)
 }
 
-// tsqlPyNumSub mirrors str(n - literal.to_py()) for an int n and a literal.
+// tsqlPyNumSub returns n minus the value of a numeric literal, as text; a string literal panics
+// with a type error.
 func tsqlPyNumSub(n int, lit *Expr) string {
 	if lit.IsNumber() && lit.IsInt() {
 		return strconv.Itoa(n - tsqlIntToPy(lit))
@@ -353,16 +359,14 @@ func tsqlPyNumSub(n int, lit *Expr) string {
 	if lit.IsString() {
 		panic(&ValueError{Msg: "unsupported operand type(s) for -: 'int' and 'str'"})
 	}
-	// Decimal arithmetic: n - Decimal(text)
 	v := chunkDToPyNumber(lit)
 	nv, _ := chunkDParseDecimal(strconv.Itoa(n))
 	return tsqlDecimalSub(nv, v).String()
 }
 
-// tsqlDecimalSub computes a - b for Python Decimal values (exact, no rounding needed for literals).
+// tsqlDecimalSub computes a - b exactly on decimal values (no rounding needed for literals).
 func tsqlDecimalSub(a, b chunkDPyNum) chunkDPyNum {
 	b.neg = !b.neg
-	// align exponents
 	exp := a.exp
 	if b.exp < exp {
 		exp = b.exp
@@ -385,20 +389,23 @@ func tsqlDecimalSub(a, b chunkDPyNum) chunkDPyNum {
 	return out
 }
 
-// tsqlBuildJSONQuery mirrors parsers/tsql.py _build_json_query.
 func tsqlBuildJSONQuery(args []*Expr, d *Dialect) *Expr {
-	if len(args) == 1 {
+	defaultPath := len(args) == 1
+	if defaultPath {
 		// The default value for path is '$'. As a result, if you don't provide a
 		// value for path, JSON_QUERY returns the input expression.
 		args = append(args, LiteralString("$"))
-		// args.append(...) is visible to the caller's validation.
-		return WithValidateArgs(buildExtractJSONWithPath(KJSONExtract)(args, d), args)
 	}
 
-	return buildExtractJSONWithPath(KJSONExtract)(args, d)
+	jsonExtract := buildExtractJSONWithPath(KJSONExtract)(args, d)
+	jsonExtract.Set("json_query", true)
+	if defaultPath {
+		// The default path counts as a passed argument: record it for arity validation.
+		WithValidateArgs(jsonExtract, args)
+	}
+	return jsonExtract
 }
 
-// tsqlBuildDatetrunc mirrors parsers/tsql.py _build_datetrunc.
 func tsqlBuildDatetrunc(args []*Expr, _ *Dialect) *Expr {
 	unit := seqGet(args, 0)
 	this := seqGet(args, 1)
@@ -410,9 +417,15 @@ func tsqlBuildDatetrunc(args []*Expr, _ *Dialect) *Expr {
 	return New(KTimestampTrunc, "this", this, "unit", unit)
 }
 
-// customizeTSQLParser applies the TSQLParser class body on top of the base Parser.
 func customizeTSQLParser(d *Dialect) {
 	P := d.P
+	for _, name := range []string{"WEEKDAY", "DW", "DAYOFWEEK"} {
+		P.EXTRACT_FUNCTIONS[name] = func(args []*Expr, _ *Dialect) *Expr {
+			e := FromArgList(KDayOfWeek, args)
+			e.Meta()["datefirst"] = true
+			return e
+		}
+	}
 
 	P.QUERY_MODIFIER_PARSERS[TK_OPTION] = func(p *Parser) (string, any) { return "options", tsqlParseOptions(p) }
 	P.QUERY_MODIFIER_PARSERS[TK_FOR] = func(p *Parser) (string, any) {
@@ -449,12 +462,20 @@ func customizeTSQLParser(d *Dialect) {
 	P.FUNCTIONS["ISNULL"] = func(args []*Expr, _ *Dialect) *Expr { return buildCoalesce(args, nil, true) }
 	P.FUNCTIONS["JSON_QUERY"] = tsqlBuildJSONQuery
 	P.FUNCTIONS["JSON_VALUE"] = buildExtractJSONWithPath(KJSONExtractScalar)
-	P.FUNCTIONS["LEN"] = tsqlBuildWithArgAsText(KLength)
+	// LEN does not count trailing spaces.
+	P.FUNCTIONS["LEN"] = tsqlBuildWithArgAsText(KRtrimmedLength)
 	P.FUNCTIONS["LEFT"] = tsqlBuildWithArgAsText(KLeft)
 	P.FUNCTIONS["NEWID"] = fromArgList(KUuid)
 	P.FUNCTIONS["RIGHT"] = tsqlBuildWithArgAsText(KRight)
 	P.FUNCTIONS["PARSENAME"] = tsqlBuildParsename
 	P.FUNCTIONS["REPLICATE"] = fromArgList(KRepeat)
+	P.FUNCTIONS["ROUND"] = func(args []*Expr, _ *Dialect) *Expr {
+		e := FromArgList(KRound, args)
+		if len(args) == 3 {
+			e.Meta()["tsql_round_flag"] = true
+		}
+		return e
+	}
 	P.FUNCTIONS["SCHEMA_NAME"] = fromArgList(KCurrentSchema)
 	P.FUNCTIONS["SQUARE"] = func(args []*Expr, _ *Dialect) *Expr {
 		return New(KPow, "this", seqGet(args, 0), "expression", LiteralInt(2))
@@ -492,8 +513,9 @@ func customizeTSQLParser(d *Dialect) {
 		))
 	}
 	P.FUNCTION_PARSERS["DATEPART"] = tsqlParseDatepart
+	P.FUNCTION_PARSERS["OPENROWSET"] = tsqlParseOpenrowset
 
-	// The DCOLON (::) operator serves as a scope resolution (exp.ScopeResolution) operator in T-SQL
+	// The DCOLON (::) operator serves as a scope resolution (ScopeResolution) operator in T-SQL
 	P.COLUMN_OPERATORS[TK_DCOLON] = func(p *Parser, this, to *Expr) *Expr {
 		if to.IsA(KDataType) && to.Arg("this") != DT_USERDEFINED {
 			return p.expression(New(KCast, "this", this, "to", to))
@@ -514,8 +536,15 @@ func customizeTSQLParser(d *Dialect) {
 	P.h.parseInto = tsqlParseInto
 	P.h.parseIdVar = tsqlParseIdVar
 	P.h.parseTableParts = tsqlParseTableParts
+	P.h.parseTablePart = tsqlParseTablePart
+	P.h.parseTable = tsqlParseTable
 	P.h.parseCreate = tsqlParseCreate
 	P.h.parseIf = tsqlParseIf
+	P.h.parseBlock = tsqlParseBlock
+	// END TRY / END CATCH outside a block parser stays a command, as before.
+	P.STATEMENT_PARSERS[TK_END] = func(p *Parser) *Expr { return p.parseAsCommand(p.prev) }
+	P.STATEMENT_PARSERS[TK_COMMAND] = tsqlParseCommand
+	tsqlReserveEnd(d)
 	P.h.parseUnique = tsqlParseUnique
 	P.h.parseUpdate = tsqlParseUpdate
 	P.h.parsePartition = tsqlParsePartition
@@ -523,7 +552,8 @@ func customizeTSQLParser(d *Dialect) {
 	P.h.parsePrimaryKeyPart = tsqlParsePrimaryKeyPart
 }
 
-// tsqlParseExecute mirrors TSQLParser._parse_execute.
+// tsqlParseExecute parses EXEC[UTE] [@status =] proc args, producing an ExecuteSql for
+// sp_executesql.
 func tsqlParseExecute(p *Parser) *Expr {
 	var returnStatus *Expr
 	index := p.index
@@ -536,7 +566,13 @@ func tsqlParseExecute(p *Parser) *Expr {
 		}
 	}
 
-	this := p.parseTable(true, false, nil, false, false, false, false)
+	// EXEC ('...' + @sql) runs a string of dynamic SQL, not a procedure, so it is not a table.
+	var this *Expr
+	if p.matchNoAdvance(TK_L_PAREN) {
+		this = p.parseBitwise()
+	} else {
+		this = p.parseTable(true, false, nil, false, false, false, false)
+	}
 	expressions := p.parseCSV(p.parseExpression, TK_COMMA)
 	execute := p.expression(New(
 		KExecute,
@@ -556,25 +592,23 @@ func tsqlParseExecute(p *Parser) *Expr {
 	return execute
 }
 
-// tsqlParseDatepart mirrors TSQLParser._parse_datepart.
 func tsqlParseDatepart(p *Parser) *Expr {
 	this := p.parseVar(false, tsPtr(newTokenSet(TK_IDENTIFIER)), false)
-	// self._match(TokenType.COMMA) and self._parse_bitwise() -> False when unmatched
+	// false (not nil) when there is no comma.
 	var expression any = false
 	if p.match(TK_COMMA) {
 		expression = p.parseBitwise()
 	}
 	name := mapDatePart(this, p.d)
 
-	return p.expression(New(KExtract, "this", name, "expression", expression))
+	return p.buildExtract(name, expression)
 }
 
-// tsqlParseAlterTableSet mirrors TSQLParser._parse_alter_table_set.
 func tsqlParseAlterTableSet(p *Parser) *Expr {
 	return p.parseWrapped(p.baseParseAlterTableSet, false)
 }
 
-// tsqlParseWrappedSelect mirrors TSQLParser._parse_wrapped_select.
+// tsqlParseWrappedSelect also accepts a MERGE statement where a wrapped select may appear.
 func tsqlParseWrappedSelect(p *Parser, table bool) *Expr {
 	if p.match(TK_MERGE) {
 		comments := p.prevComments
@@ -586,9 +620,8 @@ func tsqlParseWrappedSelect(p *Parser, table bool) *Expr {
 	return p.baseParseWrappedSelect(table)
 }
 
-// tsqlParseDcolon mirrors TSQLParser._parse_dcolon.
 func tsqlParseDcolon(p *Parser) *Expr {
-	// We want to use _parse_types() if the first token after :: is a known type,
+	// We want to use parseTypes if the first token after :: is a known type,
 	// otherwise we could parse something like x::varchar(max) into a function
 	if p.matchSetNoAdvance(p.s.TYPE_TOKENS) {
 		return p.parseTypes(false, false, true, false)
@@ -600,7 +633,8 @@ func tsqlParseDcolon(p *Parser) *Expr {
 	return p.parseTypes(false, false, true, false)
 }
 
-// tsqlParseOptions mirrors TSQLParser._parse_options. Returns nil (None) or a []*Expr.
+// tsqlParseOptions parses an OPTION (hint, ...) clause. It returns nil when there is no OPTION
+// keyword and a []*Expr otherwise.
 func tsqlParseOptions(p *Parser) any {
 	if !p.match(TK_OPTION) {
 		return nil
@@ -619,7 +653,6 @@ func tsqlParseOptions(p *Parser) any {
 	return p.parseWrappedCSV(parseOption, TK_COMMA, false)
 }
 
-// tsqlParseKeyValueOption mirrors TSQLParser._parse_key_value_option.
 func tsqlParseKeyValueOption(p *Parser) *Expr {
 	this := p.parsePrimaryOrVar()
 	var expression *Expr
@@ -630,7 +663,6 @@ func tsqlParseKeyValueOption(p *Parser) *Expr {
 	return New(KXMLKeyValueOption, "this", this, "expression", expression)
 }
 
-// tsqlParseForClauseOption mirrors TSQLParser._parse_for_clause_option.
 func tsqlParseForClauseOption(p *Parser, options OptionsType) *Expr {
 	this := p.parseVarFromOptions(options, false)
 	if this == nil {
@@ -639,7 +671,6 @@ func tsqlParseForClauseOption(p *Parser, options OptionsType) *Expr {
 	return p.expression(New(KQueryOption, "this", this))
 }
 
-// tsqlParseFor mirrors TSQLParser._parse_for.
 func tsqlParseFor(p *Parser) *Expr {
 	if p.matchPair(TK_FOR, TK_XML) {
 		return p.expression(New(
@@ -657,7 +688,7 @@ func tsqlParseFor(p *Parser) *Expr {
 		))
 	}
 
-	// FOR BROWSE — bare keyword, no options. BROWSE has no dedicated TokenType.
+	// FOR BROWSE — bare keyword, no options. BROWSE has no dedicated token type.
 	if p.matchTextSeq("FOR", "BROWSE") {
 		return p.expression(New(KForClause, "kind", "BROWSE"))
 	}
@@ -665,12 +696,8 @@ func tsqlParseFor(p *Parser) *Expr {
 	return nil
 }
 
-// tsqlParseProjections mirrors TSQLParser._parse_projections.
-//
-// T-SQL supports the syntax alias = expression in the SELECT's projection list,
-// so we transform all parsed Selects to convert their EQ projections into Aliases.
-//
-// See: https://learn.microsoft.com/en-us/sql/t-sql/queries/select-clause-transact-sql?view=sql-server-ver16#syntax
+// tsqlParseProjections turns alias = expression projections into aliases:
+// https://learn.microsoft.com/en-us/sql/t-sql/queries/select-clause-transact-sql?view=sql-server-ver16#syntax
 func tsqlParseProjections(p *Parser) ([]*Expr, []*Expr) {
 	projections, _ := p.baseParseProjections()
 	out := make([]*Expr, len(projections))
@@ -684,23 +711,15 @@ func tsqlParseProjections(p *Parser) ([]*Expr, []*Expr) {
 	return out, nil
 }
 
-// tsqlParseCommitOrRollback mirrors TSQLParser._parse_commit_or_rollback.
-//
-// Applies to SQL Server and Azure SQL Database
-// COMMIT [ { TRAN | TRANSACTION }
-//
-//	[ transaction_name | @tran_name_variable ] ]
-//	[ WITH ( DELAYED_DURABILITY = { OFF | ON } ) ]
-//
-// ROLLBACK { TRAN | TRANSACTION }
-//
-//	[ transaction_name | @tran_name_variable
-//	| savepoint_name | @savepoint_variable ]
 func tsqlParseCommitOrRollback(p *Parser) *Expr {
 	rollback := p.prev.Type == TK_ROLLBACK
 
 	p.matchTexts("TRAN", "TRANSACTION")
-	this := p.parseIdVar(true, nil)
+	// The END that closes a block is not a transaction name: BEGIN ... COMMIT END.
+	var this *Expr
+	if !p.matchNoAdvance(TK_END) {
+		this = p.parseIdVar(true, nil)
+	}
 
 	if rollback {
 		return p.expression(New(KRollback, "this", this))
@@ -724,16 +743,31 @@ func tsqlParseCommitOrRollback(p *Parser) *Expr {
 	return p.expression(New(KCommit, "this", this, "durability", durability))
 }
 
-// tsqlParseTransaction mirrors TSQLParser._parse_transaction.
-//
-// Applies to SQL Server and Azure SQL Database
-// BEGIN { TRAN | TRANSACTION }
-// [ { transaction_name | @tran_name_variable }
-// [ WITH MARK [ 'description' ] ]
-// ].
+func tsqlStartsStatement(p *Parser) bool {
+	// Other dialects' statement keywords (e.g. CACHE) can be transaction names.
+	switch p.curr.Type {
+	case TK_COPY:
+		return p.d.Is("synapse") && p.next.Type == TK_INTO
+	case TK_RENAME:
+		return p.d.Is("synapse") && pyUpperEq(p.next.Text, "OBJECT")
+	case TK_SELECT, TK_INSERT, TK_UPDATE, TK_DELETE, TK_MERGE, TK_WITH,
+		TK_BEGIN, TK_COMMIT, TK_ROLLBACK, TK_DECLARE, TK_SET, TK_EXECUTE, TK_COMMAND,
+		TK_CREATE, TK_ALTER, TK_DROP, TK_TRUNCATE, TK_GRANT, TK_REVOKE, TK_USE, TK_KILL:
+		return true
+	}
+	return p.matchTextSeqNoAdvance("IF") || p.matchTextSeqNoAdvance("WHILE")
+}
+
+// tsqlParseTransaction parses BEGIN TRAN[SACTION] and a BEGIN ... END block; any other BEGIN
+// (TRY, CATCH, DISTRIBUTED TRANSACTION, a lone BEGIN) is kept as a Command.
 func tsqlParseTransaction(p *Parser) *Expr {
 	if p.matchTexts("TRAN", "TRANSACTION") {
-		transaction := p.expression(New(KTransaction, "this", p.parseIdVar(true, nil)))
+		// END or ELSE closes the enclosing block or IF; it is not the transaction's name.
+		var name *Expr
+		if p.curr.Type != TK_END && p.curr.Type != TK_ELSE && !tsqlStartsStatement(p) {
+			name = p.parseIdVar(true, nil)
+		}
+		transaction := p.expression(New(KTransaction, "this", name))
 		if p.matchTextSeq("WITH", "MARK") {
 			transaction.Set("mark", p.parseString())
 		}
@@ -741,10 +775,52 @@ func tsqlParseTransaction(p *Parser) *Expr {
 		return transaction
 	}
 
+	if p.matchTextSeq("TRY") {
+		return tsqlParseTryCatch(p)
+	}
+
+	if p.curr.ok() {
+		p.retreat(p.index - 1)
+		startsTransaction := tsqlBlockStartsTransaction(p)
+		p.advance(1)
+		if !startsTransaction {
+			return tsqlParseBlockBody(p, true)
+		}
+	}
+
 	return p.parseAsCommand(p.prev)
 }
 
-// tsqlParseReturns mirrors TSQLParser._parse_returns.
+// tsqlParseTryCatch parses the rest of BEGIN TRY ... END TRY BEGIN CATCH ... END CATCH after
+// BEGIN TRY, as one block whose catch block holds the handler's statements.
+// https://learn.microsoft.com/en-us/sql/t-sql/language-elements/try-catch-transact-sql
+func tsqlParseTryCatch(p *Parser) *Expr {
+	statements := tsqlParseStatementsUntil(p, "TRY")
+	// A semicolon may separate END TRY from BEGIN CATCH; a comment after it stays on the block.
+	var comments []string
+	for {
+		if !p.curr.ok() && p.chunkIndex < len(p.chunks) {
+			p.advanceChunk()
+		} else if p.match(TK_SEMICOLON) {
+			comments = append(comments, p.prev.Comments...)
+		} else {
+			break
+		}
+	}
+	if !p.match(TK_BEGIN) || !p.matchTextSeq("CATCH") {
+		p.raiseError("Expected BEGIN CATCH after END TRY", nil)
+	}
+	// The CATCH block may be empty.
+	var catch *Expr
+	if handler := tsqlParseStatementsUntil(p, "CATCH"); len(handler) > 0 {
+		catch = p.expression(New(KBlock, "expressions", handler))
+	}
+	block := p.expression(New(KBlock, "expressions", statements, "try", true, "catch", catch))
+	block.AddComments(comments, true)
+	return block
+}
+
+// tsqlParseReturns parses RETURNS, including the @table variable of table-valued functions.
 func tsqlParseReturns(p *Parser) *Expr {
 	table := p.parseIdVar(false, &p.s.RETURNS_TABLE_TOKENS)
 	returns := p.baseParseReturns()
@@ -752,7 +828,7 @@ func tsqlParseReturns(p *Parser) *Expr {
 	return returns
 }
 
-// tsqlParseConvert mirrors TSQLParser._parse_convert.
+// tsqlParseConvert parses CONVERT(type, value[, style]); safe marks TRY_CONVERT.
 func tsqlParseConvert(p *Parser, strict bool, safe bool) *Expr {
 	this := p.parseTypes(false, false, true, false)
 	p.match(TK_COMMA)
@@ -762,11 +838,13 @@ func tsqlParseConvert(p *Parser, strict bool, safe bool) *Expr {
 		convert.Set("safe", true)
 	} else {
 		convert.Set("safe", nil)
+		if strict {
+			convert.Set("strict", true)
+		}
 	}
 	return convert
 }
 
-// tsqlParseColumnDef mirrors TSQLParser._parse_column_def.
 func tsqlParseColumnDef(p *Parser, this *Expr, computedColumn bool) *Expr {
 	this = p.baseParseColumnDef(this, computedColumn)
 	if this == nil {
@@ -781,7 +859,8 @@ func tsqlParseColumnDef(p *Parser, this *Expr, computedColumn bool) *Expr {
 	return this
 }
 
-// tsqlParseUserDefinedFunction mirrors TSQLParser._parse_user_defined_function.
+// tsqlParseUserDefinedFunction parses a function or procedure signature; procedure parameters may
+// appear without parentheses.
 func tsqlParseUserDefinedFunction(p *Parser, kind TokenType) *Expr {
 	this := p.baseParseUserDefinedFunction(kind)
 
@@ -812,7 +891,6 @@ func tsqlParseUserDefinedFunction(p *Parser, kind TokenType) *Expr {
 	return p.expression(New(KUserDefinedFunction, "this", this))
 }
 
-// tsqlParseInto mirrors TSQLParser._parse_into.
 func tsqlParseInto(p *Parser) *Expr {
 	into := p.baseParseInto()
 
@@ -823,7 +901,6 @@ func tsqlParseInto(p *Parser) *Expr {
 	if table.IsA(KTable) {
 		tableIdentifier := table.This()
 		if tableIdentifier.ArgB("temporary") {
-			// Promote the temporary property from the Identifier to the Into expression
 			into.Set("temporary", true)
 		}
 	}
@@ -831,7 +908,6 @@ func tsqlParseInto(p *Parser) *Expr {
 	return into
 }
 
-// tsqlParseIdVar mirrors TSQLParser._parse_id_var.
 func tsqlParseIdVar(p *Parser, anyToken bool, tokens *TokenSet) *Expr {
 	isTemporary := p.match(TK_HASH)
 	isGlobal := isTemporary && p.match(TK_HASH)
@@ -848,7 +924,6 @@ func tsqlParseIdVar(p *Parser, anyToken bool, tokens *TokenSet) *Expr {
 	return this
 }
 
-// tsqlParseTableParts mirrors TSQLParser._parse_table_parts.
 func tsqlParseTableParts(p *Parser, schema bool, isDbReference bool, wildcard bool, fast bool) *Expr {
 	table := p.baseParseTableParts(schema, isDbReference, wildcard, fast)
 	if table.IsA(KTable) && table.This().IsA(KIdentifier) {
@@ -867,9 +942,70 @@ func tsqlParseTableParts(p *Parser, schema bool, isDbReference bool, wildcard bo
 	return table
 }
 
-// tsqlParseCreate mirrors TSQLParser._parse_create.
+// tsqlParseTablePart parses one part of a table name, reading name (HINT) as the name followed by
+// a bare table hint rather than as a function call.
+func tsqlParseTablePart(p *Parser, schema bool) *Expr {
+	if !schema && p.next.Type == TK_L_PAREN {
+		index := p.index
+		p.advance(2)
+		isHint := p.matchTextSet(tsqlBARE_TABLE_HINTS) && p.match(TK_R_PAREN)
+		p.retreat(index)
+
+		if isHint {
+			if this := p.parseIdVar(false, nil); this != nil {
+				return this
+			}
+		}
+	}
+
+	return p.baseParseTablePart(schema)
+}
+
+// tsqlParseTable parses a table reference, turning a single unquoted alias column that names a
+// bare table hint, as in FROM t (NOLOCK) or FROM t AS s (NOLOCK), into a WITH (hint) table hint.
+func tsqlParseTable(p *Parser, schema bool, joins bool, aliasTokens *TokenSet, parseBracket bool, isDbReference bool, parsePartition bool, consumePipe bool) *Expr {
+	table := p.baseParseTable(schema, joins, aliasTokens, parseBracket, isDbReference, parsePartition, consumePipe)
+	if !table.IsA(KTable) || table.ArgB("hints") {
+		return table
+	}
+
+	alias := table.ArgE("alias")
+	if alias == nil {
+		return table
+	}
+	columns := alias.ArgL("columns")
+	if len(columns) != 1 {
+		return table
+	}
+	hint := columns[0]
+	if !hint.IsA(KIdentifier) || hint.ArgB("quoted") || !tsqlBARE_TABLE_HINTS.Has(pyUpper(hint.Name())) {
+		return table
+	}
+	for _, part := range table.Parts() {
+		if !part.IsA(KIdentifier) {
+			return table
+		}
+	}
+
+	v := VarExpr(hint.Name())
+	v.AddComments(hint.PopComments(), false)
+	alias.Set("columns", nil)
+	if alias.This() == nil {
+		table.AddComments(alias.PopComments(), false)
+		table.Set("alias", p.parseTableAlias(aliasTokens))
+	}
+	table.Set("hints", []*Expr{New(KWithTableHint, "expressions", []*Expr{v})})
+
+	return table
+}
+
 func tsqlParseCreate(p *Parser) *Expr {
 	create := p.baseParseCreate()
+
+	// CREATE PROCEDURE p AS BEGIN TRY ...: the body is the TRY block, which writes its own BEGIN.
+	if create.IsA(KCreate) && create.ArgB("begin") && create.Expression().ArgB("try") {
+		create.Set("begin", nil)
+	}
 
 	if create.IsA(KCreate) {
 		var table *Expr
@@ -890,13 +1026,26 @@ func tsqlParseCreate(p *Parser) *Expr {
 	return create
 }
 
-// tsqlParseIf mirrors TSQLParser._parse_if.
+// tsqlParseIf parses IF <condition> <statement> [ELSE <statement>], where each statement may be a
+// BEGIN ... END block. The ELSE may follow a semicolon.
 func tsqlParseIf(p *Parser) *Expr {
 	this := p.parseCondition()
+	if this == nil || this.IsA(KTuple) {
+		p.raiseError("Expected a condition after IF", nil)
+	} else if this.IsA(KParen) {
+		this = this.This()
+	}
 	trueE := p.parseBlock()
+	if len(trueE.Expressions()) == 0 || trueE.Expressions()[0] == nil {
+		p.raiseError("Expected a statement after the IF condition", nil)
+	}
 
-	// self._match(TokenType.ELSE) and self._parse_block() -> False when unmatched
+	// false (not nil) when ELSE is absent.
 	var falseE any = false
+	if !p.curr.ok() && p.chunkIndex < len(p.chunks) && len(p.chunks[p.chunkIndex]) > 0 &&
+		p.chunks[p.chunkIndex][0].Type == TK_ELSE {
+		p.advanceChunk()
+	}
 	if p.match(TK_ELSE) {
 		falseE = p.parseBlock()
 	}
@@ -904,7 +1053,129 @@ func tsqlParseIf(p *Parser) *Expr {
 	return p.expression(New(KIfBlock, "this", this, "true", trueE, "false", falseE))
 }
 
-// tsqlParseUnique mirrors TSQLParser._parse_unique.
+// tsqlBlockStartsTransaction reports whether the BEGIN at the current token starts a statement
+// of its own (BEGIN TRANSACTION, BEGIN TRY, ...) rather than a BEGIN ... END block.
+func tsqlBlockStartsTransaction(p *Parser) bool {
+	switch pyUpper(p.next.Text) {
+	case "TRAN", "TRANSACTION", "DISTRIBUTED", "TRY", "CATCH", "DIALOG", "CONVERSATION":
+		return true
+	}
+	return false
+}
+
+// tsqlParseBlock parses the body of an IF, WHILE or CREATE PROCEDURE: a BEGIN ... END block, or
+// a single statement. In a block, statements need no semicolons between them and END closes it.
+func tsqlParseBlock(p *Parser) *Expr {
+	// CREATE PROCEDURE ... AS BEGIN has already consumed the BEGIN and records it itself.
+	consumed := p.prev.Type == TK_BEGIN && p.prev != sentinelNone
+	// CREATE PROCEDURE p AS BEGIN TRANSACTION ...: the BEGIN opens a transaction, not a block, and
+	// the body runs to the end of the batch.
+	if consumed {
+		switch pyUpper(p.curr.Text) {
+		case "TRAN", "TRANSACTION", "DISTRIBUTED":
+			return p.baseParseBlock()
+		}
+	}
+	if !consumed && !(p.matchNoAdvance(TK_BEGIN) && !tsqlBlockStartsTransaction(p)) {
+		return p.expression(New(KBlock, "expressions", []*Expr{p.parseStatement()}))
+	}
+	if !consumed {
+		p.advance(1)
+	}
+	if p.matchTextSeq("TRY") {
+		// The block writes its own BEGIN TRY; tsqlParseCreate drops the CREATE's BEGIN.
+		return tsqlParseTryCatch(p)
+	}
+	return tsqlParseBlockBody(p, !consumed)
+}
+
+// tsqlParseBlockBody parses the statements of a block after its BEGIN, up to its END. With begin
+// the block writes its own BEGIN; a CREATE PROCEDURE body leaves it to the CREATE.
+func tsqlParseBlockBody(p *Parser, begin bool) *Expr {
+	statements := tsqlParseStatementsUntilEnd(p)
+	return p.expression(New(KBlock, "expressions", statements, "begin", begin))
+}
+
+// tsqlParseCommand keeps a statement the parser does not model (PRINT, THROW, ...) as a command
+// that runs to the end of the statement. Since a statement inside a block needs no semicolon, it
+// also ends before an END or ELSE outside a CASE: IF @x = 1 BEGIN PRINT 'a' END ELSE PRINT 'b'.
+func tsqlParseCommand(p *Parser) *Expr {
+	start := p.prev
+	depth := 0
+	for p.curr.ok() {
+		switch p.curr.Type {
+		case TK_CASE:
+			depth++
+		case TK_END:
+			if depth == 0 {
+				return tsqlCommand(p, start)
+			}
+			depth--
+		case TK_ELSE:
+			if depth == 0 {
+				return tsqlCommand(p, start)
+			}
+		}
+		p.advance(1)
+	}
+	return tsqlCommand(p, start)
+}
+
+func tsqlCommand(p *Parser, start *Token) *Expr {
+	text := []rune(p.findSQL(start, p.prev))
+	size := min(len([]rune(start.Text)), len(text))
+	command := New(KCommand, "this", string(text[:size]), "expression", string(text[size:]))
+	// The command's text stops at its last token, so keep the comments after its first token,
+	// such as PRINT 'x' -- note.
+	if start != p.prev {
+		for i := p.index - 1; i >= 0 && p.tokens[i] != start; i-- {
+			command.AddComments(p.tokens[i].Comments, true)
+		}
+	}
+	return command
+}
+
+// tsqlParseStatementsUntilEnd parses statements, across semicolon-separated chunks, up to and
+// including END, which is kept as a closing EndStatement.
+func tsqlParseStatementsUntilEnd(p *Parser) []*Expr {
+	return append(tsqlParseStatementsUntil(p, ""), New(KEndStatement))
+}
+
+// tsqlParseStatementsUntil parses statements, across semicolon-separated chunks, up to and
+// including END followed by word (END TRY, END CATCH), or a bare END when word is empty.
+func tsqlParseStatementsUntil(p *Parser, word string) []*Expr {
+	p.blockDepth++
+	defer func() { p.blockDepth-- }()
+	statements := []*Expr{}
+	for {
+		if !p.curr.ok() {
+			if p.chunkIndex >= len(p.chunks) {
+				if word == "" {
+					p.raiseError("Expected END to close BEGIN", p.prev)
+				} else {
+					p.raiseError("Expected END "+word, p.prev)
+				}
+				return statements
+			}
+			p.advanceChunk()
+			continue
+		}
+		if p.match(TK_END) {
+			if word != "" && !p.matchTextSeq(word) {
+				p.raiseError("Expected END "+word, p.prev)
+			}
+			return statements
+		}
+		chunk, index := p.chunkIndex, p.index
+		statement := p.parseStatement()
+		if statement == nil || (p.chunkIndex == chunk && p.index == index) {
+			p.raiseError("Invalid expression / Unexpected token", nil)
+			return statements
+		}
+		statements = append(statements, statement)
+	}
+}
+
 func tsqlParseUnique(p *Parser) *Expr {
 	var this *Expr
 	if p.matchTexts("CLUSTERED", "NONCLUSTERED") {
@@ -916,14 +1187,12 @@ func tsqlParseUnique(p *Parser) *Expr {
 	return p.expression(New(KUniqueColumnConstraint, "this", this))
 }
 
-// tsqlParseUpdate mirrors TSQLParser._parse_update.
 func tsqlParseUpdate(p *Parser) *Expr {
 	expression := p.baseParseUpdate()
 	expression.Set("options", tsqlParseOptions(p))
 	return expression
 }
 
-// tsqlParsePartition mirrors TSQLParser._parse_partition.
 func tsqlParsePartition(p *Parser) *Expr {
 	if !p.matchTextSeq("WITH", "(", "PARTITIONS") {
 		return nil
@@ -949,7 +1218,6 @@ func tsqlParsePartition(p *Parser) *Expr {
 	return partition
 }
 
-// tsqlParseAlterTableAlter mirrors TSQLParser._parse_alter_table_alter.
 func tsqlParseAlterTableAlter(p *Parser) *Expr {
 	expression := p.baseParseAlterTableAlter()
 
@@ -964,7 +1232,70 @@ func tsqlParseAlterTableAlter(p *Parser) *Expr {
 	return expression
 }
 
-// tsqlParsePrimaryKeyPart mirrors TSQLParser._parse_primary_key_part.
 func tsqlParsePrimaryKeyPart(p *Parser) *Expr {
 	return p.parseOrdered(nil)
+}
+
+// tsqlReserveEnd makes END a reserved word, as it is in T-SQL: it closes a BEGIN ... END block
+// and is never an alias or a name (SELECT * FROM u END is not u aliased END). The tokenizer no
+// longer reads the rest of a statement that starts with END as raw text, so an ELSE after the
+// END of a block (...; END ELSE ...) is seen.
+func tsqlReserveEnd(d *Dialect) {
+	P := d.P
+	P.ALIAS_TOKENS = P.ALIAS_TOKENS.Without(TK_END)
+	P.COLON_PLACEHOLDER_TOKENS = P.COLON_PLACEHOLDER_TOKENS.Without(TK_END)
+	P.COMMENT_TABLE_ALIAS_TOKENS = P.COMMENT_TABLE_ALIAS_TOKENS.Without(TK_END)
+	P.FETCH_TOKENS = P.FETCH_TOKENS.Without(TK_END)
+	P.ID_VAR_TOKENS = P.ID_VAR_TOKENS.Without(TK_END)
+	P.RETURNS_TABLE_TOKENS = P.RETURNS_TABLE_TOKENS.Without(TK_END)
+	P.TABLE_ALIAS_TOKENS = P.TABLE_ALIAS_TOKENS.Without(TK_END)
+	P.UNNEST_OFFSET_ALIAS_TOKENS = P.UNNEST_OFFSET_ALIAS_TOKENS.Without(TK_END)
+	P.UPDATE_ALIAS_TOKENS = P.UPDATE_ALIAS_TOKENS.Without(TK_END)
+	P.WINDOW_ALIAS_TOKENS = P.WINDOW_ALIAS_TOKENS.Without(TK_END)
+
+	// Nor does it read the rest of a statement after PRINT, THROW, ... as raw text, which would
+	// swallow the END after it (BEGIN PRINT 'x' END); tsqlParseCommand finds where it ends.
+	d.T.COMMANDS = d.T.COMMANDS.Without(TK_END, TK_COMMAND)
+	// THROW, like PRINT, is a statement kept as a command.
+	d.T.KEYWORDS["THROW"] = TK_COMMAND
+	d.tok = newTokenizerConfig(d.T, d.S)
+}
+
+// tsqlParseOpenrowset parses OPENROWSET(...). The BULK form reads files, such as
+// OPENROWSET(BULK 'path/*.parquet', FORMAT = 'PARQUET') [WITH (column definitions)]; its options
+// name files, formats and data sources, never tables, so they are kept as written, together with
+// the WITH clause that follows. Other forms are ordinary function arguments.
+// https://learn.microsoft.com/en-us/sql/t-sql/functions/openrowset-bulk-transact-sql
+func tsqlParseOpenrowset(p *Parser) *Expr {
+	if !pyUpperEq(p.curr.Text, "BULK") {
+		args := p.parseCSV(p.parseAssignment, TK_COMMA)
+		return p.expression(New(KAnonymous, "this", "OPENROWSET", "expressions", args))
+	}
+	start := p.curr
+	depth := 0
+	for p.curr.ok() {
+		switch p.curr.Type {
+		case TK_L_PAREN:
+			depth++
+		case TK_R_PAREN:
+			if depth > 0 {
+				depth--
+				break
+			}
+			// Keep going through a WITH (...) clause; its closing parenthesis ends the call.
+			if p.next.Type == TK_WITH {
+				p.advance(2)
+				if !p.matchNoAdvance(TK_L_PAREN) {
+					p.raiseError("Expecting (", nil)
+				}
+				p.advance(1)
+				continue
+			}
+			args := []*Expr{chunkAVar(p.findSQL(start, p.prev))}
+			return p.expression(New(KAnonymous, "this", "OPENROWSET", "expressions", args))
+		}
+		p.advance(1)
+	}
+	p.raiseError("Expecting )", nil)
+	return nil
 }

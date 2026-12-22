@@ -8,12 +8,18 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/bruin-data/bruin/pkg/athena"
 	"github.com/bruin-data/bruin/pkg/bigquery"
 	"github.com/bruin-data/bruin/pkg/clickhouse"
+	"github.com/bruin-data/bruin/pkg/databricks"
+	"github.com/bruin-data/bruin/pkg/date"
+	duck "github.com/bruin-data/bruin/pkg/duckdb"
 	"github.com/bruin-data/bruin/pkg/executor"
 	"github.com/bruin-data/bruin/pkg/glossary"
 	"github.com/bruin-data/bruin/pkg/helpers"
@@ -23,7 +29,9 @@ import (
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/python"
 	"github.com/bruin-data/bruin/pkg/query"
+	"github.com/bruin-data/bruin/pkg/snowflake"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
+	"github.com/bruin-data/bruin/pkg/starrocks"
 	"github.com/bruin-data/bruin/pkg/tablename"
 	"github.com/pkg/errors"
 	"github.com/robfig/cron/v3"
@@ -1661,6 +1669,142 @@ func EnsureMaterializationValuesAreValidForSingleAsset(ctx context.Context, p *p
 			})
 		}
 
+	case pipeline.MaterializationTypeMaterializedView:
+		if asset.Type != pipeline.AssetTypeBigqueryQuery && asset.Type != pipeline.AssetTypeDatabricksQuery && asset.Type != pipeline.AssetTypeStarRocksQuery {
+			issues = append(issues, &Issue{
+				Task: asset,
+				Description: fmt.Sprintf(
+					"Materialization type '%s' is not supported for %s assets, available types are: %v",
+					asset.Materialization.Type,
+					asset.Type,
+					availableMaterializationTypesForAsset(asset.Type),
+				),
+			})
+			return issues, nil
+		}
+		if asset.Materialization.Strategy != pipeline.MaterializationStrategyNone {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization strategy is not supported for materialized views",
+			})
+		}
+		if asset.Materialization.IncrementalKey != "" {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization incremental key is not supported for materialized views",
+			})
+		}
+		if asset.Materialization.IncrementalPredicate != "" {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization incremental predicate is not supported for materialized views",
+			})
+		}
+	case pipeline.MaterializationTypeStreamingTable:
+		if asset.Type != pipeline.AssetTypeDatabricksQuery {
+			issues = append(issues, &Issue{
+				Task: asset,
+				Description: fmt.Sprintf(
+					"Materialization type '%s' is not supported for %s assets, available types are: %v",
+					asset.Materialization.Type,
+					asset.Type,
+					availableMaterializationTypesForAsset(asset.Type),
+				),
+			})
+			return issues, nil
+		}
+		if asset.Materialization.Strategy != pipeline.MaterializationStrategyNone {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization strategy is not supported for streaming tables",
+			})
+		}
+		if asset.Materialization.IncrementalKey != "" {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization incremental key is not supported for streaming tables",
+			})
+		}
+		if asset.Materialization.IncrementalPredicate != "" {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization incremental predicate is not supported for streaming tables",
+			})
+		}
+	case pipeline.MaterializationTypeDynamicTable:
+		if asset.Type != pipeline.AssetTypeSnowflakeQuery {
+			issues = append(issues, &Issue{
+				Task: asset,
+				Description: fmt.Sprintf(
+					"Materialization type '%s' is not supported for %s assets, available types are: %v",
+					asset.Materialization.Type,
+					asset.Type,
+					availableMaterializationTypesForAsset(asset.Type),
+				),
+			})
+			return issues, nil
+		}
+		if asset.Materialization.Strategy != pipeline.MaterializationStrategyNone {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization strategy is not supported for dynamic tables",
+			})
+		}
+		if asset.Materialization.IncrementalKey != "" {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization incremental key is not supported for dynamic tables",
+			})
+		}
+		if asset.Materialization.IncrementalPredicate != "" {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization incremental predicate is not supported for dynamic tables",
+			})
+		}
+		if asset.Materialization.PartitionBy != "" {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization partition_by is not supported for dynamic tables",
+			})
+		}
+	case pipeline.MaterializationTypeExternal:
+		if asset.Type != pipeline.AssetTypeDuckDBQuery && asset.Type != pipeline.AssetTypeMotherduckQuery {
+			issues = append(issues, &Issue{
+				Task: asset,
+				Description: fmt.Sprintf(
+					"Materialization type '%s' is not supported for %s assets, available types are: %v",
+					asset.Materialization.Type,
+					asset.Type,
+					availableMaterializationTypesForAsset(asset.Type),
+				),
+			})
+			return issues, nil
+		}
+		if asset.Materialization.Strategy != pipeline.MaterializationStrategyNone {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization strategy is not supported for external materializations",
+			})
+		}
+		if asset.Materialization.IncrementalKey != "" {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization incremental key is not supported for external materializations",
+			})
+		}
+		if asset.Materialization.IncrementalPredicate != "" {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization incremental predicate is not supported for external materializations",
+			})
+		}
+		if asset.Materialization.ClusterBy != nil {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: "Materialization cluster_by is not supported for external materializations",
+			})
+		}
 	case pipeline.MaterializationTypeTable:
 		if asset.Materialization.IncrementalPredicate != "" && !supportsIncrementalPredicate(asset) {
 			issues = append(issues, &Issue{
@@ -1717,8 +1861,11 @@ func EnsureMaterializationValuesAreValidForSingleAsset(ctx context.Context, p *p
 				})
 			}
 
+			// StarRocks merges on its primary key table's key, which `starrocks.keys`
+			// can set instead of the columns' `primary_key`.
+			hasStarRocksKeys := asset.Type == pipeline.AssetTypeStarRocksQuery && len(asset.StarRocks.Keys) > 0
 			primaryKeys := asset.ColumnNamesWithPrimaryKey()
-			if len(primaryKeys) == 0 {
+			if len(primaryKeys) == 0 && !hasStarRocksKeys {
 				issues = append(issues, &Issue{
 					Task:        asset,
 					Description: "Materialization strategy 'merge' requires the 'primary_key' field to be set on at least one column",
@@ -1793,15 +1940,53 @@ func EnsureMaterializationValuesAreValidForSingleAsset(ctx context.Context, p *p
 			Description: fmt.Sprintf(
 				"Materialization type '%s' is not supported, available types are: %v",
 				asset.Materialization.Type,
-				[]pipeline.MaterializationType{
-					pipeline.MaterializationTypeView,
-					pipeline.MaterializationTypeTable,
-				},
+				availableMaterializationTypesForAsset(asset.Type),
 			),
 		})
 	}
 
 	return issues, nil
+}
+
+func availableMaterializationTypesForAsset(assetType pipeline.AssetType) []pipeline.MaterializationType {
+	switch assetType {
+	case pipeline.AssetTypeBigqueryQuery:
+		return []pipeline.MaterializationType{
+			pipeline.MaterializationTypeView,
+			pipeline.MaterializationTypeTable,
+			pipeline.MaterializationTypeMaterializedView,
+		}
+	case pipeline.AssetTypeSnowflakeQuery:
+		return []pipeline.MaterializationType{
+			pipeline.MaterializationTypeView,
+			pipeline.MaterializationTypeTable,
+			pipeline.MaterializationTypeDynamicTable,
+		}
+	case pipeline.AssetTypeDatabricksQuery:
+		return []pipeline.MaterializationType{
+			pipeline.MaterializationTypeView,
+			pipeline.MaterializationTypeTable,
+			pipeline.MaterializationTypeMaterializedView,
+			pipeline.MaterializationTypeStreamingTable,
+		}
+	case pipeline.AssetTypeStarRocksQuery:
+		return []pipeline.MaterializationType{
+			pipeline.MaterializationTypeView,
+			pipeline.MaterializationTypeTable,
+			pipeline.MaterializationTypeMaterializedView,
+		}
+	case pipeline.AssetTypeDuckDBQuery, pipeline.AssetTypeMotherduckQuery:
+		return []pipeline.MaterializationType{
+			pipeline.MaterializationTypeView,
+			pipeline.MaterializationTypeTable,
+			pipeline.MaterializationTypeExternal,
+		}
+	default:
+		return []pipeline.MaterializationType{
+			pipeline.MaterializationTypeView,
+			pipeline.MaterializationTypeTable,
+		}
+	}
 }
 
 // supportsIncrementalPredicate reports whether the asset's materializer applies
@@ -1834,6 +2019,176 @@ func EnsureBigQueryTableOptionsAreValid(ctx context.Context, p *pipeline.Pipelin
 	}
 
 	if err := bigquery.ValidateTableOptions(asset); err != nil {
+		return []*Issue{ //nolint:nilerr
+			{
+				Task:        asset,
+				Description: err.Error(),
+			},
+		}, nil
+	}
+
+	return []*Issue{}, nil
+}
+
+func EnsureSnowflakeTableOptionsAreValid(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
+	if asset.Type != pipeline.AssetTypeSnowflakeQuery {
+		return []*Issue{}, nil
+	}
+
+	if err := snowflake.ValidateTableOptions(asset); err != nil {
+		return []*Issue{ //nolint:nilerr
+			{
+				Task:        asset,
+				Description: err.Error(),
+			},
+		}, nil
+	}
+
+	return []*Issue{}, nil
+}
+
+func EnsureDatabricksTableOptionsAreValid(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
+	if asset.Type != pipeline.AssetTypeDatabricksQuery {
+		return []*Issue{}, nil
+	}
+
+	if err := databricks.ValidateTableOptions(asset); err != nil {
+		return []*Issue{ //nolint:nilerr
+			{
+				Task:        asset,
+				Description: err.Error(),
+			},
+		}, nil
+	}
+
+	return []*Issue{}, nil
+}
+
+func EnsureStarRocksTableOptionsAreValid(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
+	if asset.Type != pipeline.AssetTypeStarRocksQuery {
+		return []*Issue{}, nil
+	}
+
+	if err := starrocks.ValidateTableOptions(asset); err != nil {
+		return []*Issue{ //nolint:nilerr
+			{
+				Task:        asset,
+				Description: err.Error(),
+			},
+		}, nil
+	}
+
+	return []*Issue{}, nil
+}
+
+func EnsureDuckDBTableOptionsAreValid(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
+	if asset.Type != pipeline.AssetTypeDuckDBQuery && asset.Type != pipeline.AssetTypeMotherduckQuery {
+		return []*Issue{}, nil
+	}
+
+	// Run and render resolve templated settings before validating them, so validate a
+	// rendered copy here too; `format: "{{ var.format }}"` must not fail as a raw template.
+	rendered, err := renderDuckDBConfigForValidation(ctx, p, asset)
+	if err != nil {
+		return []*Issue{ //nolint:nilerr
+			{
+				Task:        asset,
+				Description: fmt.Sprintf("failed to render duckdb settings for asset %s: %v", asset.Name, err),
+			},
+		}, nil
+	}
+
+	if err := duck.ValidateTableOptions(rendered); err != nil {
+		return []*Issue{ //nolint:nilerr
+			{
+				Task:        asset,
+				Description: err.Error(),
+			},
+		}, nil
+	}
+
+	return []*Issue{}, nil
+}
+
+// renderDuckDBConfigForValidation returns a copy of the asset whose duckdb settings are rendered
+// with the validation run context (yesterday's interval, pipeline variables), leaving the
+// original asset untouched.
+func renderDuckDBConfigForValidation(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) (*pipeline.Asset, error) {
+	if asset.DuckDB.IsZero() {
+		return asset, nil
+	}
+
+	render, err := validationRenderFunc(ctx, p, asset)
+	if err != nil {
+		return nil, err
+	}
+
+	rendered := *asset
+	if err := pipeline.RenderDuckDBConfig(render, asset.Name, &rendered.DuckDB); err != nil {
+		return nil, err
+	}
+	return &rendered, nil
+}
+
+// renderAthenaConfigForValidation returns a copy of the asset whose athena settings are rendered
+// with the validation run context, leaving the original asset untouched.
+func renderAthenaConfigForValidation(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) (*pipeline.Asset, error) {
+	if asset.Athena.IsZero() {
+		return asset, nil
+	}
+
+	render, err := validationRenderFunc(ctx, p, asset)
+	if err != nil {
+		return nil, err
+	}
+
+	rendered := *asset
+	if err := pipeline.RenderAthenaConfig(render, asset.Name, &rendered.Athena); err != nil {
+		return nil, err
+	}
+	return &rendered, nil
+}
+
+// validationRenderFunc returns a renderer for the asset with the validation run context
+// (yesterday's interval, pipeline variables), matching what run and render resolve.
+func validationRenderFunc(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) (pipeline.RenderFunc, error) {
+	validationCtx := ctx
+	if _, ok := ctx.Value(pipeline.RunConfigStartDate).(time.Time); !ok {
+		startDate := date.StartOfYesterdayUTC(time.Now())
+		endDate := time.Date(startDate.Year(), startDate.Month(), startDate.Day(), 23, 59, 59, 999999999, time.UTC)
+		validationCtx = context.WithValue(validationCtx, pipeline.RunConfigStartDate, startDate)
+		validationCtx = context.WithValue(validationCtx, pipeline.RunConfigEndDate, endDate)
+		validationCtx = context.WithValue(validationCtx, pipeline.RunConfigExecutionDate, startDate)
+	}
+	if _, ok := validationCtx.Value(pipeline.RunConfigRunID).(string); !ok {
+		validationCtx = context.WithValue(validationCtx, pipeline.RunConfigRunID, "validation-run-id")
+	}
+
+	r, err := intervalRenderer.CloneForAsset(validationCtx, p, asset)
+	if err != nil {
+		return nil, err
+	}
+	return r.Render, nil
+}
+
+func EnsureAthenaTableOptionsAreValid(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
+	if asset.Type != pipeline.AssetTypeAthenaQuery {
+		return []*Issue{}, nil
+	}
+
+	// Run and render resolve templated settings before validating them, so validate a
+	// rendered copy here too; `table_type: "{{ var.table_type }}"` must not fail as a raw template.
+	rendered, err := renderAthenaConfigForValidation(ctx, p, asset)
+	if err != nil {
+		return []*Issue{ //nolint:nilerr
+			{
+				Task:        asset,
+				Description: fmt.Sprintf("failed to render athena settings for asset %s: %v", asset.Name, err),
+			},
+		}, nil
+	}
+
+	if err := athena.ValidateTableOptions(rendered); err != nil {
 		return []*Issue{ //nolint:nilerr
 			{
 				Task:        asset,
@@ -2510,12 +2865,15 @@ func (g *GlossaryChecker) EnsureParentDomainsExistInGlossary(ctx context.Context
 var ansiEscape = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 
 type UsedTableValidatorRule struct {
-	renderer jinja.RendererInterface
-	parser   sqlparser.Parser
+	renderer        jinja.RendererInterface
+	parser          sqlparser.Parser
+	excludeWarnings bool
 }
 
+var usedTablesWarning = &SimpleRule{Identifier: "used-tables", Fast: true, Severity: ValidatorSeverityWarning}
+
 func (u UsedTableValidatorRule) Name() string {
-	return "used-tables"
+	return "sql-syntax"
 }
 
 func (u UsedTableValidatorRule) IsFast() bool {
@@ -2527,14 +2885,62 @@ func (u UsedTableValidatorRule) GetApplicableLevels() []Level {
 }
 
 func (u UsedTableValidatorRule) GetSeverity() ValidatorSeverity {
-	return ValidatorSeverityWarning
+	return ValidatorSeverityCritical
 }
 
 func (u UsedTableValidatorRule) Validate(ctx context.Context, p *pipeline.Pipeline) ([]*Issue, error) {
-	return CallFuncForEveryAsset(u.ValidateAsset)(ctx, p)
+	checker := sqlparser.NewDependencyChecker(u.parser, p)
+	assets, ok := ctx.Value(AssetsToValidateKey).([]*pipeline.Asset)
+	if !ok {
+		assets = p.Assets
+	}
+	excludeTag, _ := ctx.Value(excludeTagKey).(string)
+	// These checks read declared dependencies, never other assets' results.
+	// Keep custom renderers serial: CloneForAsset need not be concurrency-safe.
+	limit := 1
+	renderer, ok := u.renderer.(*jinja.Renderer)
+	if ok {
+		limit = min(4, runtime.GOMAXPROCS(0), len(assets))
+	}
+	workers := checker.Workers(limit)
+	results := make([]struct {
+		issues []*Issue
+		err    error
+	}, len(assets))
+	var wg sync.WaitGroup
+	for start, worker := range workers {
+		rule := u
+		if start != 0 {
+			rule.renderer = renderer.CloneForWorker()
+		}
+		wg.Go(func() {
+			for i := start; i < len(assets); i += len(workers) {
+				if ContainsTag(assets[i].Tags, excludeTag) {
+					continue
+				}
+				results[i].issues, results[i].err = rule.validateAsset(ctx, p, assets[i], worker)
+				if results[i].err != nil {
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	issues := make([]*Issue, 0)
+	for _, result := range results {
+		if result.err != nil {
+			return issues, result.err
+		}
+		issues = append(issues, result.issues...)
+	}
+	return issues, nil
 }
 
 func (u UsedTableValidatorRule) ValidateAsset(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
+	return u.validateAsset(ctx, p, asset, sqlparser.NewDependencyChecker(u.parser, p))
+}
+
+func (u UsedTableValidatorRule) validateAsset(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset, checker *sqlparser.DependencyChecker) ([]*Issue, error) {
 	issues := make([]*Issue, 0)
 
 	assetRenderer, err := u.renderer.CloneForAsset(ctx, p, asset)
@@ -2542,9 +2948,21 @@ func (u UsedTableValidatorRule) ValidateAsset(ctx context.Context, p *pipeline.P
 		return nil, err
 	}
 
-	missingDeps, err := u.parser.GetMissingDependenciesForAsset(asset, p, assetRenderer)
+	var source jinja.SourceMap
+	if r, ok := assetRenderer.(*jinja.Renderer); ok && asset.ExecutableFile.Name != "" {
+		assetRenderer = r.WithSourceMap(&source)
+	}
+	missingDeps, err := checker.MissingDependencies(asset, assetRenderer)
+	var invalid *sqlparser.InvalidQueryError
+	if errors.As(err, &invalid) {
+		return []*Issue{{Task: asset, Description: sqlLocation(asset.ExecutableFile, &source, invalid)}}, nil
+	}
+	if u.excludeWarnings {
+		return nil, nil
+	}
 	if err != nil {
 		issues = append(issues, &Issue{
+			warning:     usedTablesWarning,
 			Task:        asset,
 			Description: "failed to get missing dependencies: " + ansiEscape.ReplaceAllString(err.Error(), ""),
 		})
@@ -2556,8 +2974,9 @@ func (u UsedTableValidatorRule) ValidateAsset(ctx context.Context, p *pipeline.P
 	}
 
 	issues = append(issues, &Issue{
+		warning:     usedTablesWarning,
 		Task:        asset,
-		Description: "There are some tables that are referenced in the query but not included in the 'depends' list.",
+		Description: "There are some tables that are referenced in the query or its custom checks but not included in the 'depends' list.",
 		Context:     missingDeps,
 	})
 

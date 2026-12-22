@@ -4,7 +4,7 @@ Unit tests pin an asset's transformation logic by running its query against cont
 
 They are the complement to [quality checks](/quality/overview): a quality check validates the *real data an asset produces*, after it runs; a unit test validates the *logic itself*, before it runs, against rows you supply. Checks catch bad data; unit tests catch bad SQL. The two are independent and work well together.
 
-A unit test replaces the upstream tables an asset reads with mock rows, runs the query as a single read-only `SELECT` on the asset's connection, and compares the result to what you expect. Nothing is written to the warehouse, so there is nothing to create or clean up.
+A unit test replaces the upstream tables an asset reads with mock rows, runs the query as a single read-only `SELECT` (no DDL, no artifacts on the target), and compares the result to what you expect. By default tests run against the asset's configured warehouse connection (`engine: warehouse`); set `engine: duckdb` on a test (or pass `--engine duckdb`) to transpile the query from the asset's dialect and run it locally in an isolated in-memory DuckDB instance without warehouse credentials.
 
 ## Defining a Unit Test
 
@@ -33,15 +33,37 @@ WHERE status = 'paid'
 GROUP BY status
 ```
 
-This mocks `analytics.orders` with those three rows, runs the query on the `snowflake_default` connection, and checks that the only output row is `{status: paid, revenue: 150}`.
+This mocks `analytics.orders` with those three rows, runs the query as a read-only `SELECT`, and checks that the only output row is `{status: paid, revenue: 150}`.
+
+## Execution Engine
+
+Each test can set `engine:` to control where it executes:
+
+- **`warehouse` (default)**: runs the read-only fixture query against the asset's configured connection from `.bruin.yml`.
+- **`duckdb`**: detects the source SQL dialect from the asset's `type`, transpiles the rewritten query into DuckDB, and executes it locally in an isolated in-memory DuckDB instance (UTC timezone, external file/network access disabled). No warehouse connection or `.bruin.yml` credentials are needed.
+
+```yaml
+unit_tests:
+  - name: refunds_excluded
+    engine: duckdb
+    inputs:
+      - asset: analytics.orders
+        rows:
+          - {id: 1, status: paid, amount: 100}
+    expected:
+      rows:
+        - {status: paid, revenue: 100}
+```
+
+You can also override every test's engine for a run from the CLI with `bruin unit-test --engine duckdb` (or `--engine warehouse`). `.bruin.yml` connections are only loaded when at least one test runs on `warehouse`.
 
 ## Inputs
 
 Each entry under `inputs:` is a table the query reads (`asset:`) and the rows that stand in for it. Rows are sparse: a column you leave out of a row is `NULL` in that row. Only columns that at least one row sets exist in the mock, so list every column the query reads, using `null` where the value doesn't matter. When the input is itself a pipeline asset with declared `columns:`, Bruin casts the fixture to those types, so an all-null column still gets the right type instead of the database guessing.
 
-On DuckDB, timestamps with an explicit timezone, such as `2026-10-09T11:00:00Z` or `2026-10-09T12:00:00+01:00`, retain their timezone for `TIMESTAMPTZ` (`TIMESTAMP WITH TIME ZONE`) columns. This also applies to inputs without a declared column type, so a cast in the query sees the original timezone. Dates and timestamps without a timezone keep their existing interpretation. These rules apply to both inline inputs and shared fixtures.
+A timestamp with an explicit offset, such as `2026-10-09T11:00:00Z` or `2026-10-09T12:00:00+01:00`, keeps its offset when the column's declared type is timezone-aware: Snowflake `TIMESTAMP_TZ` and `TIMESTAMP_LTZ`, BigQuery `TIMESTAMP`, PostgreSQL `TIMESTAMPTZ`, T-SQL `DATETIMEOFFSET`, Trino `TIMESTAMP WITH TIME ZONE`, Spark and Databricks `TIMESTAMP`, and so on. For any other declared type, such as `TIMESTAMP_NTZ` or `DATETIME`, the offset is dropped and the time is used as written. On a `duckdb.sql` asset, an input without a declared column type also keeps its offset, so a cast in the query sees it. Dates and timestamps without an offset are used as written. These rules apply to both inline inputs and shared fixtures.
 
-A nested value, a YAML object or list, is written as JSON text, so it can fill a `json` column. On BigQuery, declared `json` columns are built with `PARSE_JSON`.:
+A nested value, a YAML object or list, is written as JSON text, so it can fill a `json` column. On BigQuery, declared `json` columns are built with `PARSE_JSON`:
 
 ```yaml
 inputs:
@@ -140,7 +162,7 @@ Each CTE is checked by running the asset's own `WITH` clause up to that CTE, wit
 
 ## Freezing Time
 
-If an asset stamps rows with `CURRENT_TIMESTAMP`, `CURRENT_DATE`, or `NOW()`, its output changes on every run and can't be asserted. Set `execution_time` to pin those functions to a fixed value:
+If an asset stamps rows with `CURRENT_TIMESTAMP`, `CURRENT_DATE`, `NOW()`, `LOCALTIMESTAMP`, `LOCALTIME`, or a dialect's equivalent such as `GETDATE()`, its output changes on every run and can't be asserted. Set `execution_time` to pin those functions to a fixed value:
 
 ```yaml
 unit_tests:
@@ -170,11 +192,16 @@ unit_tests:
 
 - The asset is a single SQL statement. A bare `SELECT` works, and so does a `materialization: none` asset that wraps a SELECT in DDL (`CREATE OR REPLACE VIEW … AS SELECT`, `CREATE TABLE … AS SELECT`, `INSERT … SELECT`); the test runs the inner SELECT and never issues the DDL. An asset with no read logic to test (a plain `DELETE`, `UPDATE`, `MERGE`, `TRUNCATE`, or a CTE that writes) is rejected rather than run, so the test stays read-only.
 - The pipeline is inside a git repository, the same as `bruin render`.
-- The asset's connection is configured in `.bruin.yml`.
+- For `engine: warehouse` (default), the asset's connection must be configured in `.bruin.yml`. For `engine: duckdb` (or `--engine duckdb`), no warehouse connection or `.bruin.yml` configuration is required.
 
-## Supported Platforms
+## DuckDB Engine Notes
 
-Verified on BigQuery, Snowflake, PostgreSQL, and MySQL, with two- and three-part table names. Other SQL connections that can run a query should work too.
+When running with `engine: duckdb` (or `--engine duckdb`), Bruin detects the source SQL dialect from the asset's `type` (`bq.sql`, `sf.sql`, `pg.sql`, `rs.sql`, `ms.sql`, `ch.sql`, `databricks.sql`, `trino.sql`, `athena.sql`, `mysql.sql`, `vertica.sql`, `duckdb.sql`, and others) and transpiles the query into DuckDB for local execution.
+
+Keep these differences in mind when using the DuckDB engine:
+
+- **Unsupported dialect constructs**: Queries using functions or non-ISO week modes that cannot be faithfully represented in DuckDB (for example BigQuery `EXTRACT(WEEK …)`, MySQL `WEEK(d)`/`YEARWEEK(d)` without mode `3`, T-SQL `DATEPART`/`DATEDIFF`/`DATETRUNC` with `week`/`weekday`, or non-UTC ClickHouse `DateTime('tz')` columns) report an explicit transpilation error. Use the ISO-week form or run that test with `engine: warehouse`.
+- **String comparison collation**: DuckDB compares strings case-sensitively and keeps trailing spaces, unlike MySQL or SQL Server default collations.
 
 ## Running
 

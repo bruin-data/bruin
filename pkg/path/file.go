@@ -3,6 +3,7 @@ package path
 import (
 	"bytes"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -43,10 +44,68 @@ func WriteYaml(fs afero.Fs, path string, content interface{}) error {
 	return nil
 }
 
-// WriteSecretFile writes a file that may hold credentials, such as .bruin.yml.
-// New files are created owner-only (0600); an existing file keeps its mode.
+// WriteSecretFile writes a file that may hold credentials, such as .bruin.yml. New files are created owner-only (0600);
+// an existing file keeps its mode, and a symlink keeps its target. The data goes to a temporary file beside the file,
+// which then replaces it in one step, so a failed write never leaves it cut off.
 func WriteSecretFile(fs afero.Fs, path string, data []byte) error {
-	return afero.WriteFile(fs, path, data, 0o600)
+	// A symlinked file, such as a shared config, is replaced where it lives so the link keeps pointing at it.
+	if fs.Name() == "OsFs" {
+		target, err := linkTarget(path)
+		if err != nil {
+			return err
+		}
+		path = target
+	}
+	mode := os.FileMode(0o600)
+	if info, err := fs.Stat(path); err == nil {
+		mode = info.Mode().Perm()
+	}
+	tmp, err := afero.TempFile(fs, filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if errors.Is(err, os.ErrPermission) {
+		// A folder the user can't add files to may still let the file itself be rewritten.
+		return afero.WriteFile(fs, path, data, mode)
+	}
+	if err != nil {
+		return err
+	}
+	_, err = tmp.Write(data)
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = fs.Chmod(tmp.Name(), mode)
+	}
+	if err == nil {
+		err = fs.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		_ = fs.Remove(tmp.Name())
+	}
+	return err
+}
+
+// linkTarget follows path's symlinks to the file they name, even one that doesn't exist yet.
+func linkTarget(path string) (string, error) {
+	for range 40 {
+		info, err := os.Lstat(path)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			return path, nil //nolint:nilerr // a missing file is the target itself
+		}
+		target, err := os.Readlink(path)
+		if err != nil {
+			return "", err
+		}
+		if !filepath.IsAbs(target) {
+			// The link's folder is resolved first, so a ".." in the target climbs out of the real folder, as reading does.
+			dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+			if err != nil {
+				return "", err
+			}
+			target = filepath.Join(dir, target)
+		}
+		path = target
+	}
+	return "", errors.Errorf("%s: too many symlinks", path)
 }
 
 // WriteSecretYaml is WriteYaml for files that may hold credentials.

@@ -14,7 +14,7 @@ To list all the connections in the `.bruin.yml` file, run the following command:
 bruin connections list
 ```
 
-The output will look like this. `FILLED FIELDS` lists the names of the fields that are set on each connection, never their values:
+The output will look like this. `FILLED FIELDS` lists the names of the fields that are set on each connection, never their values. `connections list` doesn't print JSON, since it would include secret values:
 
 ```plaintext
 Environment: default
@@ -35,10 +35,10 @@ Environment: someother
 
 ### Listing from a secrets backend
 
-With `--secrets-backend vault`, `aws` or `azure`, connections are listed directly from the secrets backend instead of `.bruin.yml`, so no local config file or git repository is required:
+With `--secrets-backend vault`, `aws`, `azure` or `gcp`, connections are listed directly from the secrets backend instead of `.bruin.yml`, so no local config file or git repository is required:
 
 ```bash
-bruin connections list --secrets-backend vault -o json
+bruin connections list --secrets-backend vault
 ```
 
 This uses the same settings as `bruin run` for that backend, and the credentials must be allowed to list secrets in addition to reading them:
@@ -46,8 +46,9 @@ This uses the same settings as `bruin run` for that backend, and the credentials
 - [Vault](../secrets/vault.md#listing-secrets): **list** on the keys under `BRUIN_VAULT_PATH`.
 - [AWS Secrets Manager](../secrets/aws-secrets-manager.md#listing-connections): `secretsmanager:ListSecrets`. Only secrets under `BRUIN_AWS_SECRET_PREFIX` are listed, if set.
 - [Azure Key Vault](../secrets/azure-key-vault.md#listing-connections): the **List** secret permission (included in **Key Vault Secrets User**). Only secrets under `BRUIN_AZURE_SECRET_PREFIX` are listed, if set.
+- [GCP Secret Manager](../secrets/gcp-secret-manager.md#listing-connections): `secretmanager.secrets.list` on the project (included in `roles/secretmanager.viewer`, not in `roles/secretmanager.secretAccessor`). Only secrets under `BRUIN_GCP_SECRET_PREFIX` are listed, if set.
 
-For AWS and Azure, secrets that aren't in the Bruin secret format are skipped.
+For AWS, Azure and GCP, secrets that aren't in the Bruin secret format are skipped.
 
 > [!NOTE]
 > The `doppler` backend doesn't support listing and returns an "unsupported" error for `connections list`.
@@ -56,10 +57,10 @@ For AWS and Azure, secrets that aren't in the Bruin secret format are skipped.
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
-| `--output`, `-o` | str | `plain` | Output format: `plain` or `json`. |
+| `--output`, `-o` | str | `plain` | Output format: `plain`. |
 | `--environment`, `-e`, `--env` | str | - | The environment to list connections for. |
 | `--config-file` | str | - | The path to the .bruin.yml file. |
-| `--secrets-backend` | str | - | List connections from a secrets backend instead of `.bruin.yml`. Supported: `vault`, `aws`, `azure`. |
+| `--secrets-backend` | str | - | List connections from a secrets backend instead of `.bruin.yml`. Supported: `vault`, `aws`, `azure`, `gcp`. |
 
 ## Add Connection
 
@@ -151,6 +152,93 @@ Delete a connection named "test-connection" from the "staging" environment:
 ```bash
 bruin connections delete -e staging -n test-connection -o json
 ```
+
+## List Vaults
+
+To list the vaults you can link connections to with `bruin_external_vault`, together with the link prefix for each:
+
+```bash
+bruin connections vaults
+```
+
+```
+op://z9x8c7         Clients/Acme
+op://Private        Private
+op://acme_dev   acme_dev
+```
+
+Each vault is linked by its name. A vault whose name another vault shares, or that can't be used in a link, such as one containing `/`, is linked by its ID instead. The command runs `op vault list`, so 1Password may ask you to approve access.
+
+### Flags
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--provider` | str | `op` | The vault provider. `op` (1Password) is the only one so far. |
+| `--output`, `-o` | str | `plain` | Output format: `plain` or `json`. |
+
+With `-o json`, each vault has an `id`, a `name` and the `uri` to use in `bruin_external_vault`, followed by `/<item>`:
+
+```json
+[{"id":"q2w3e4","name":"Private","uri":"op://Private"}]
+```
+
+### Create a vault
+
+To create a vault for your connections' items:
+
+```bash
+bruin connections vaults create --name "Bruin Demo"
+```
+
+```
+Created the vault 'Bruin Demo'. Link connections to its items with op://Bruin Demo/<item>.
+Only you can open it for now; share it with your team in the provider.
+```
+
+With `-o json`, it prints the new vault like `bruin connections vaults -o json` does: `{"id":"...","name":"Bruin Demo","uri":"op://Bruin Demo"}`. Links name the vault, so the name can't contain `/` or start with `-`, and Bruin refuses a name another vault already has. The command runs `op vault create`, so 1Password may ask you to approve access, and on a business account you need permission to create vaults. Who else can open the vault is managed in 1Password.
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--name`, `-n` | str | - | The name of the vault. |
+| `--provider` | str | `op` | The vault provider. `op` (1Password) is the only one so far. |
+| `--output`, `-o` | str | `plain` | Output format: `plain` or `json`. |
+
+## Move a Connection to a Vault
+
+To move a connection's settings into a new 1Password item and link the connection to it:
+
+```bash
+bruin connections move-to-vault --env dev --name analytics_pg --vault op://acme_dev --dry-run
+bruin connections move-to-vault --env dev --name analytics_pg --vault op://acme_dev --yes
+```
+
+To move several connections in one run, repeat `--name`, or use `--all` for every connection of the environment that isn't linked yet:
+
+```bash
+bruin connections move-to-vault --env dev --all --vault op://acme_dev --dry-run
+bruin connections move-to-vault --env dev --name analytics_pg --name events_pg --vault op://acme_dev --yes
+```
+
+Bruin plans every connection first and asks once, then moves them one after another in the same process, so 1Password asks you to approve access once for the whole run. A connection that can't move is skipped with the reason, and a failed move doesn't stop the others.
+
+The item is called `<environment>_<connection>`. `--dry-run` lists the settings that would move and the ones that stay in `.bruin.yml`, with the reason, without contacting 1Password. See [1Password](../secrets/1password.md#moving-a-connection-into-1password) for what stays and how the move works.
+
+### Flags
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--environment`, `-e`, `--env` | str | - | The environment of the connection. |
+| `--name`, `-n` | str | - | The name of a connection to move. Repeat it to move several. |
+| `--all` | bool | `false` | Move every connection of the environment that isn't linked yet, instead of naming them. |
+| `--vault` | str | - | The vault to create the item in, such as `op://acme_dev`. |
+| `--dry-run` | bool | `false` | Show the plan without changing anything. |
+| `--yes`, `-y` | bool | `false` | Move without asking; required without a terminal. |
+| `--output`, `-o` | str | `plain` | Output format: `plain` or `json`. |
+| `--config-file` | str | - | The path to the `.bruin.yml` file. |
+
+With `-o json`, `--dry-run` prints the plan: `environment`, `name`, `type`, `bruin_external_vault`, `moves` and `stays`, each setting with its `name`, whether it is a `secret`, and for settings that stay the `reason`, and `warnings`.
+
+With several connections, `-o json` prints one object: `--dry-run` gives `{"plans": [...], "skipped": [...]}`, and moving gives `{"moved": [...], "failed": [...], "skipped": [...]}`, each entry with the connection's `name` and either its link, attached files and warnings, or its `error`. The command exits with 1 if a move failed or a connection named with `--name` was skipped.
 
 ## Test Connection
 

@@ -130,8 +130,11 @@ func loadCurlConnectionLookup(ctx context.Context, c *cli.Command) (curlConnecti
 	}
 
 	if secretsBackendFromContext(ctx) == "" {
-		connections := cm.SelectedEnvironment.Connections
 		return func(name string) (any, error) {
+			connections, err := cm.ConnectionsFor(ctx, name)
+			if err != nil {
+				return nil, err
+			}
 			details := connections.GetConnection(name)
 			if details == nil {
 				return nil, config.NewConnectionNotFoundError(ctx, "", name)

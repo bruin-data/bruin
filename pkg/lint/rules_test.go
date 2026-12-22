@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -2036,6 +2037,47 @@ func TestEnsureMaterializationValuesAreValid(t *testing.T) {
 						{Name: "dt"},
 						{Name: "abc"},
 					},
+				},
+			},
+			wantErr: assert.NoError,
+			want: []string{
+				"Materialization strategy 'merge' requires the 'primary_key' field to be set on at least one column",
+			},
+		},
+		{
+			name: "starrocks merge accepts starrocks.keys instead of primary_key columns",
+			assets: []*pipeline.Asset{
+				{
+					Name: "task1",
+					Type: pipeline.AssetTypeStarRocksQuery,
+					Materialization: pipeline.Materialization{
+						Type:     pipeline.MaterializationTypeTable,
+						Strategy: pipeline.MaterializationStrategyMerge,
+					},
+					Columns: []pipeline.Column{
+						{Name: "dt"},
+						{Name: "abc"},
+					},
+					StarRocks: pipeline.StarRocksConfig{Keys: []string{"dt"}},
+				},
+			},
+			wantErr: assert.NoError,
+		},
+		{
+			name: "starrocks.keys does not satisfy merge on other platforms",
+			assets: []*pipeline.Asset{
+				{
+					Name: "task1",
+					Type: pipeline.AssetTypeDuckDBQuery,
+					Materialization: pipeline.Materialization{
+						Type:     pipeline.MaterializationTypeTable,
+						Strategy: pipeline.MaterializationStrategyMerge,
+					},
+					Columns: []pipeline.Column{
+						{Name: "dt"},
+						{Name: "abc"},
+					},
+					StarRocks: pipeline.StarRocksConfig{Keys: []string{"dt"}},
 				},
 			},
 			wantErr: assert.NoError,
@@ -4322,6 +4364,172 @@ func (m *mockSQLParser) Close() error {
 	return args.Error(0)
 }
 
+func TestOfflineSQLValidation(t *testing.T) {
+	t.Parallel()
+	parser, err := sqlparser.NewSQLParser(false)
+	require.NoError(t, err)
+	defer parser.Close()
+	p := &pipeline.Pipeline{Assets: []*pipeline.Asset{{Name: "raw.orders"}}}
+	for name, query := range map[string]string{
+		"broken":   "{% for i in [1,2,3] %}SELECT {{ i }} AS id UNION ALL {% endfor %}SELECT 4 AS id WHERE",
+		"template": "SELECT {{ missing_fn() }} AS answer",
+		"quote":    "SELECT 'unterminated",
+		"valid":    "SELECT * FROM raw.orders",
+	} {
+		p.Assets = append(p.Assets, &pipeline.Asset{Name: name, Type: pipeline.AssetTypeBigqueryQuery, ExecutableFile: pipeline.ExecutableFile{Content: query}})
+	}
+	for _, exclude := range []bool{false, true} {
+		rules, err := GetRules(afero.NewMemMapFs(), nil, exclude, parser, false)
+		require.NoError(t, err)
+		var checks []Rule
+		for _, rule := range rules {
+			if rule.IsFast() && (rule.Name() == "sql-syntax" || rule.Name() == "used-tables") {
+				checks = append(checks, rule)
+			}
+		}
+		result, err := RunLintRulesOnPipeline(t.Context(), p, checks, parser)
+		require.NoError(t, err)
+		got := map[string]string{}
+		for rule, issues := range result.Issues {
+			for _, issue := range issues {
+				got[issue.Task.Name] = issue.Description
+				if issue.Task.Name == "valid" {
+					assert.Equal(t, ValidatorSeverityWarning, rule.GetSeverity())
+				} else {
+					assert.Equal(t, ValidatorSeverityCritical, rule.GetSeverity())
+				}
+			}
+		}
+		assert.Contains(t, got["broken"], "WHERE")
+		assert.Contains(t, got["template"], "missing_fn")
+		assert.Contains(t, got["quote"], "[SQL002] Unterminated string")
+		assert.Equal(t, !exclude, got["valid"] != "")
+	}
+}
+
+func TestUsedTableValidatorPipelineNames(t *testing.T) {
+	t.Parallel()
+	parser, err := sqlparser.NewSQLParser(false)
+	require.NoError(t, err)
+	defer parser.Close()
+	rule := UsedTableValidatorRule{renderer: jinja.NewRendererWithYesterday("test", "test"), parser: parser}
+	query := &pipeline.Asset{Name: "report", Type: pipeline.AssetTypeDuckDBQuery, ExecutableFile: pipeline.ExecutableFile{Content: "SELECT * FROM raw.events"}}
+	source := &pipeline.Asset{Name: "RAW.Events"}
+	pl := &pipeline.Pipeline{Assets: []*pipeline.Asset{query, source}}
+	for _, name := range []string{"RAW.Events", "other"} {
+		source.Name = name
+		got, err := rule.Validate(t.Context(), pl)
+		require.NoError(t, err)
+		want, err := rule.ValidateAsset(t.Context(), pl, query)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+		if name == "RAW.Events" {
+			require.Len(t, got, 1)
+			require.Equal(t, []string{"raw.events"}, got[0].Context)
+		} else {
+			require.Empty(t, got)
+		}
+	}
+}
+
+func TestUsedTableValidatorCustomCheckTables(t *testing.T) {
+	t.Parallel()
+	parser, err := sqlparser.NewSQLParser(false)
+	require.NoError(t, err)
+	defer parser.Close()
+	rule := UsedTableValidatorRule{renderer: jinja.NewRendererWithYesterday("test", "test"), parser: parser}
+	report := &pipeline.Asset{
+		Name: "mart.report", Type: pipeline.AssetTypeDuckDBQuery,
+		ExecutableFile: pipeline.ExecutableFile{Content: "SELECT * FROM raw.events"},
+		Upstreams:      []pipeline.Upstream{{Type: "asset", Value: "raw.events"}},
+		CustomChecks: []pipeline.CustomCheck{
+			{Name: "orders_match", Query: "SELECT count(*) FROM mart.report r LEFT JOIN {{ orders() }} o ON r.id = o.id WHERE o.id IS NULL"},
+			{Name: "broken", Query: "SELECT 'unterminated"},
+		},
+	}
+	pl := &pipeline.Pipeline{
+		Assets: []*pipeline.Asset{report, {Name: "raw.events"}, {Name: "raw.orders"}},
+		Macros: []pipeline.Macro{"{% macro orders() %}raw.orders{% endmacro %}"},
+	}
+
+	issues, err := rule.ValidateAsset(t.Context(), pl, report)
+	require.NoError(t, err)
+	require.Len(t, issues, 1)
+	require.Equal(t, []string{"raw.orders"}, issues[0].Context)
+
+	report.Upstreams = append(report.Upstreams, pipeline.Upstream{Type: "asset", Value: "raw.orders"})
+	issues, err = rule.ValidateAsset(t.Context(), pl, report)
+	require.NoError(t, err)
+	require.Empty(t, issues)
+}
+
+func TestUsedTableValidatorIssueOrder(t *testing.T) {
+	t.Parallel()
+	parser, err := sqlparser.NewSQLParser(false)
+	require.NoError(t, err)
+	defer parser.Close()
+	rule := UsedTableValidatorRule{renderer: jinja.NewRenderer(jinja.Context{"source": "src"}), parser: parser}
+	pl := &pipeline.Pipeline{Assets: []*pipeline.Asset{{Name: "src"}}}
+	for i := range 24 {
+		query := "SELECT * FROM {{ source }}"
+		if i%3 == 0 {
+			query = "SELECT * FROM"
+		}
+		pl.Assets = append(pl.Assets, &pipeline.Asset{
+			Name: fmt.Sprintf("report_%d", i), Type: pipeline.AssetTypeDuckDBQuery,
+			ExecutableFile: pipeline.ExecutableFile{Content: query},
+		})
+	}
+	pl.Assets[4].Tags = []string{"skip"}
+	selected := pl.Assets[2:21]
+	ctx := context.WithValue(t.Context(), AssetsToValidateKey, selected)
+	ctx = context.WithValue(ctx, excludeTagKey, "skip")
+	var want []*Issue
+	for _, asset := range selected {
+		if asset != pl.Assets[4] {
+			issues, err := rule.ValidateAsset(ctx, pl, asset)
+			require.NoError(t, err)
+			want = append(want, issues...)
+		}
+	}
+	require.Len(t, want, len(selected)-1)
+	got, err := rule.Validate(ctx, pl)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+}
+
+func BenchmarkUsedTableValidatorPipeline(b *testing.B) {
+	parser, err := sqlparser.NewSQLParser(false)
+	require.NoError(b, err)
+	defer parser.Close()
+	rule := UsedTableValidatorRule{renderer: jinja.NewRendererWithYesterday("test", "test"), parser: parser}
+	for _, tc := range []struct {
+		name  string
+		size  int
+		query string
+	}{
+		{"1000", 1000, "SELECT * FROM raw.events"},
+		{"4000", 4000, "SELECT * FROM raw.events"},
+		{"1000-wide", 1000, "SELECT " + strings.Repeat("x + 1, ", 99) + "x FROM raw.events"},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			pl := &pipeline.Pipeline{}
+			for i := range tc.size {
+				pl.Assets = append(pl.Assets, &pipeline.Asset{
+					Name: fmt.Sprintf("report_%d", i), Type: pipeline.AssetTypeDuckDBQuery,
+					ExecutableFile: pipeline.ExecutableFile{Content: tc.query},
+				})
+			}
+			for b.Loop() {
+				issues, err := rule.Validate(b.Context(), pl)
+				if err != nil || len(issues) != 0 {
+					b.Fatalf("unexpected issues: %v, %v", issues, err)
+				}
+			}
+		})
+	}
+}
+
 func TestUsedTableValidatorRule_ValidateAsset(t *testing.T) {
 	t.Parallel()
 
@@ -4357,9 +4565,9 @@ func TestUsedTableValidatorRule_ValidateAsset(t *testing.T) {
 				ExecutableFile:  pipeline.ExecutableFile{Content: "SELECT 1"},
 			},
 			setup: func(p *mockSQLParser) {
-				p.On("GetMissingDependenciesForAsset", mock.Anything, mock.Anything, mock.Anything).Return([]string{}, errors.New("Failed to render the query before parsing the SQL"))
+				p.On("UsedTables", mock.Anything, mock.Anything).Return([]string{}, errors.New("invalid SQL"))
 			},
-			want:    []string{"failed to get missing dependencies: Failed to render the query before parsing the SQL"},
+			want:    []string{"failed to get missing dependencies: failed to get used tables: invalid SQL"},
 			wantErr: assert.NoError,
 		},
 		{
@@ -4369,9 +4577,9 @@ func TestUsedTableValidatorRule_ValidateAsset(t *testing.T) {
 				ExecutableFile: pipeline.ExecutableFile{Content: "SELEC 1"},
 			},
 			setup: func(p *mockSQLParser) {
-				p.On("GetMissingDependenciesForAsset", mock.Anything, mock.Anything, mock.Anything).Return([]string{}, errors.New("Invalid expression / Unexpected token. Line 1, Col: 5.\n  \x1b[4mSELEC\x1b[0m 1"))
+				p.On("UsedTables", mock.Anything, mock.Anything).Return([]string{}, errors.New("Invalid expression / Unexpected token. Line 1, Col: 5.\n  \x1b[4mSELEC\x1b[0m 1"))
 			},
-			want:    []string{"failed to get missing dependencies: Invalid expression / Unexpected token. Line 1, Col: 5.\n  SELEC 1"},
+			want:    []string{"failed to get missing dependencies: failed to get used tables: Invalid expression / Unexpected token. Line 1, Col: 5.\n  SELEC 1"},
 			wantErr: assert.NoError,
 		},
 		{
@@ -4386,7 +4594,7 @@ func TestUsedTableValidatorRule_ValidateAsset(t *testing.T) {
 				},
 			},
 			setup: func(p *mockSQLParser) {
-				p.On("GetMissingDependenciesForAsset", mock.Anything, mock.Anything, mock.Anything).Return([]string{}, nil)
+				p.On("UsedTables", mock.Anything, mock.Anything).Return([]string{"asset1", "asset2"}, nil)
 			},
 			want:    []string{},
 			wantErr: assert.NoError,
@@ -4403,9 +4611,9 @@ func TestUsedTableValidatorRule_ValidateAsset(t *testing.T) {
 				},
 			},
 			setup: func(p *mockSQLParser) {
-				p.On("GetMissingDependenciesForAsset", mock.Anything, mock.Anything, mock.Anything).Return([]string{"asset3"}, nil)
+				p.On("UsedTables", mock.Anything, mock.Anything).Return([]string{"asset3"}, nil)
 			},
-			want:    []string{"There are some tables that are referenced in the query but not included in the 'depends' list."},
+			want:    []string{"There are some tables that are referenced in the query or its custom checks but not included in the 'depends' list."},
 			wantErr: assert.NoError,
 		},
 	}
@@ -4414,11 +4622,12 @@ func TestUsedTableValidatorRule_ValidateAsset(t *testing.T) {
 			t.Parallel()
 
 			parser := new(mockSQLParser)
+			parser.On("Start").Return(nil)
 			if tt.setup != nil {
 				tt.setup(parser)
 			}
 
-			u := UsedTableValidatorRule{jinja.NewRendererWithYesterday("test", "test"), parser}
+			u := UsedTableValidatorRule{renderer: jinja.NewRendererWithYesterday("test", "test"), parser: parser}
 			got, err := u.ValidateAsset(t.Context(), pp, tt.asset)
 			if !tt.wantErr(t, err) {
 				return

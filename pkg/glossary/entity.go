@@ -148,7 +148,15 @@ func LoadGlossaryFromFile(path string) (*Glossary, error) {
 	result := make([]*Entity, len(glossary.Entities))
 	idx := 0
 	for name, entity := range glossary.Entities {
+		// An entry with no body (`Customer:`) decodes to nil.
+		if entity == nil {
+			entity = &Entity{}
+		}
 		for attrName, attr := range entity.Attributes {
+			if attr == nil {
+				attr = &Attribute{}
+				entity.Attributes[attrName] = attr
+			}
 			if attr.Name == "" {
 				attr.Name = attrName
 			}
@@ -165,6 +173,9 @@ func LoadGlossaryFromFile(path string) (*Glossary, error) {
 	domains := make([]*Domain, len(glossary.Domains))
 	idx = 0
 	for name, domain := range glossary.Domains {
+		if domain == nil {
+			domain = &Domain{}
+		}
 		if domain.Name == "" {
 			domain.Name = name
 		}

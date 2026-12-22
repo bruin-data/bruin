@@ -314,12 +314,11 @@ Set the dataset names and brand pattern in `pipeline.yml`, then validate:
 bruin validate --fast my-search-pipeline
 ```
 
-The staging models are incremental, so the destination tables have to exist before
-an ordinary run can replace days in them. Build them once with `--full-refresh`,
-scoped to the earliest date your exports cover:
+The staging models are incremental. Bruin creates their tables on the first run,
+so scope that run to the earliest date your exports cover:
 
 ```bash
-bruin run --full-refresh --no-validation \
+bruin run --no-validation \
   --start-date 2026-01-01 --end-date 2026-08-12 my-search-pipeline
 ```
 

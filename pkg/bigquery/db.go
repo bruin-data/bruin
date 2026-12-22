@@ -83,11 +83,21 @@ var (
 type (
 	queryLimitsCheckedContextKey struct{}
 	softQueryLimitsContextKey    struct{}
+	jobOptionsContextKey         struct{}
 )
 
 // WithSoftQueryLimits enables BigQuery soft-limit checks for query execution paths.
 func WithSoftQueryLimits(ctx context.Context) context.Context {
 	return context.WithValue(ctx, softQueryLimitsContextKey{}, true)
+}
+
+// WithJobOptions attaches per-asset BigQuery job execution options (priority, maximum_bytes_billed,
+// job_labels) to ctx so queryForExecution applies them to the underlying BigQuery job.
+func WithJobOptions(ctx context.Context, cfg pipeline.BigQueryConfig) context.Context {
+	if cfg.MaximumBytesBilled == nil && strings.TrimSpace(cfg.Priority) == "" && len(cfg.JobLabels) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, jobOptionsContextKey{}, cfg)
 }
 
 type Client struct {
@@ -569,6 +579,27 @@ func (d *Client) queryForExecution(ctx context.Context, queryString string) *big
 	if d.config != nil {
 		if limit := d.config.bytesBilledLimit(); limit != nil {
 			bqQuery.MaxBytesBilled = *limit
+		}
+	}
+	if opts, ok := ctx.Value(jobOptionsContextKey{}).(pipeline.BigQueryConfig); ok {
+		if opts.MaximumBytesBilled != nil && *opts.MaximumBytesBilled > 0 {
+			if bqQuery.MaxBytesBilled == 0 || *opts.MaximumBytesBilled < bqQuery.MaxBytesBilled {
+				bqQuery.MaxBytesBilled = *opts.MaximumBytesBilled
+			}
+		}
+		switch strings.ToLower(strings.TrimSpace(opts.Priority)) {
+		case "batch":
+			bqQuery.Priority = bigquery.BatchPriority
+		case "interactive":
+			bqQuery.Priority = bigquery.InteractivePriority
+		}
+		if len(opts.JobLabels) > 0 {
+			if bqQuery.Labels == nil {
+				bqQuery.Labels = make(map[string]string, len(opts.JobLabels))
+			}
+			for k, v := range opts.JobLabels {
+				bqQuery.Labels[k] = v
+			}
 		}
 	}
 	if d.isReadOnly() {

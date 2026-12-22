@@ -42,7 +42,7 @@ func TestHoistDeclaresContractBlocksAndPreservation(t *testing.T) {
 	}
 	bad := "SELECT 1; DECLARE x STRING; SELECT 'unterminated"
 	got, err := sharedSQLParser.HoistDeclares(bad, pipeline.AssetTypeBigqueryQuery)
-	require.EqualError(t, err, "Error tokenizing 'SELECT 1; DECLARE x STRING; SELECT 'unterminate'")
+	require.EqualError(t, err, "[SQL002] Unterminated string. Line 1, Col: 36.\n  SELECT 1; DECLARE x STRING; SELECT 'unterminated")
 	require.Equal(t, bad, got)
 	got, err = sharedSQLParser.HoistDeclares("SELECT 1; DECLARE x INT", pipeline.AssetTypePython)
 	require.EqualError(t, err, "unsupported asset type python")
@@ -107,7 +107,8 @@ func TestHoistDeclaresListContractInputsAndErrors(t *testing.T) {
 	require.Equal(t, []string{"DECLARE a INT, b STRING", "SELECT 1", "DECLARE c INT; SELECT 2"}, got)
 }
 
-// The expected values below were recorded from the Python reference (codegen/pythonsrc).
+// TestHoistDeclaresContractScripts pins hoisting results for whole scripts; the expected values
+// are recorded outputs, not computed by the code under test.
 func TestHoistDeclaresContractScripts(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -167,7 +168,7 @@ func TestHoistDeclaresContractDialectNames(t *testing.T) {
 	require.Equal(t, map[string]any{"query": "SELECT 1; DECLARE x INT;", "error": "Unknown dialect 'not_a_dialect'."}, hoistDeclares("SELECT 1; DECLARE x INT;", "not_a_dialect"))
 	// The list operation falls back to BigQuery's DECLARE grammar for each entry.
 	require.Equal(t, map[string]any{"queries": []string{"DECLARE x INT64", "SELECT 1"}, "error": ""}, hoistDeclaresList([]string{"SELECT 1", "DECLARE x INT64"}, "not_a_dialect"))
-	// vertica is read as postgres, so dollar quotes are strings; bigquery has no dollar quotes.
+	// Vertica, like Postgres, has dollar-quoted strings; bigquery has no dollar quotes.
 	require.Equal(t, "DECLARE x INT;\nSELECT $$a;b$$;", hoistDeclares("SELECT $$a;b$$;\nDECLARE x INT;", "vertica")["query"])
 	require.Equal(t, "DECLARE x INT;\nSELECT $$a;\nb$$;", hoistDeclares("SELECT $$a;b$$;\nDECLARE x INT;", "bigquery")["query"])
 }

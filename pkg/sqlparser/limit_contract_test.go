@@ -16,8 +16,10 @@ func TestAddLimitContract(t *testing.T) {
 		"mysql":  "SELECT id FROM orders LIMIT 7 OFFSET 2", "oracle": "SELECT id FROM orders OFFSET 2 ROWS FETCH FIRST 7 ROWS ONLY",
 		"postgres": "SELECT id FROM orders LIMIT 7 OFFSET 2", "redshift": "SELECT id FROM orders LIMIT 7 OFFSET 2",
 		"snowflake": "SELECT id FROM orders LIMIT 7 OFFSET 2", "spark": "SELECT id FROM orders LIMIT 7 OFFSET 2",
-		"starrocks": "SELECT id FROM orders LIMIT 7 OFFSET 2", "trino": "SELECT id FROM orders OFFSET 2 LIMIT 7",
-		"tsql": "SELECT id FROM orders ORDER BY (SELECT NULL) OFFSET 2 ROWS FETCH FIRST 7 ROWS ONLY",
+		"starrocks": "SELECT id FROM orders LIMIT 7 OFFSET 2", "dremio": "SELECT id FROM orders LIMIT 7 OFFSET 2", "trino": "SELECT id FROM orders OFFSET 2 LIMIT 7",
+		"synapse": "SELECT id FROM orders ORDER BY (SELECT NULL) OFFSET 2 ROWS FETCH FIRST 7 ROWS ONLY",
+		"tsql":    "SELECT id FROM orders ORDER BY (SELECT NULL) OFFSET 2 ROWS FETCH FIRST 7 ROWS ONLY",
+		"vertica": "SELECT id FROM orders LIMIT 7 OFFSET 2",
 	}
 	for _, dialect := range contractDialects {
 		t.Run("dialect/"+dialect, func(t *testing.T) {
@@ -32,14 +34,20 @@ func TestAddLimitContract(t *testing.T) {
 		limit                      int
 	}{
 		{"replace existing", "SELECT id FROM t LIMIT 99", "duckdb", "SELECT id FROM t LIMIT 3", 3},
+		// DuckDB returns row 2 for the list, but no rows for the tuple.
+		{"list with null", "SELECT * FROM (VALUES (1),(2)) t(id) WHERE id NOT IN [1,NULL]", "duckdb", "SELECT * FROM (VALUES (1), (2)) AS t(id) WHERE NOT id IN [1, NULL] LIMIT 10", 10},
+		{"tuple with null", "SELECT * FROM (VALUES (1),(2)) t(id) WHERE id NOT IN (1,NULL)", "duckdb", "SELECT * FROM (VALUES (1), (2)) AS t(id) WHERE NOT id IN (1, NULL) LIMIT 10", 10},
+		{"empty list", "SELECT 1 IN []", "duckdb", "SELECT 1 IN [] LIMIT 10", 10},
 		{"union outer not branch", "SELECT 1 AS n UNION ALL SELECT 2 AS n LIMIT 9", "postgres", "SELECT 1 AS n UNION ALL SELECT 2 AS n LIMIT 4", 4},
 		{"subquery outer not inner", "SELECT * FROM (SELECT * FROM t LIMIT 8) AS x", "duckdb", "SELECT * FROM (SELECT * FROM t LIMIT 8) AS x LIMIT 2", 2},
 		{"zero", "SELECT * FROM t", "mysql", "SELECT * FROM t LIMIT 0", 0},
-		// SQLGlot currently emits a negative LIMIT rather than rejecting it.
+		// The engine currently emits a negative LIMIT rather than rejecting it.
 		{"negative", "SELECT * FROM t", "postgres", "SELECT * FROM t LIMIT -1", -1},
 		{"tsql top replaced", "SELECT TOP 20 id FROM t", "tsql", "SELECT TOP 6 id FROM t", 6},
 		{"tsql percent and ties removed", "SELECT TOP 10 PERCENT WITH TIES id FROM t ORDER BY id", "tsql", "SELECT TOP 7 id FROM t ORDER BY id", 7},
 		{"mysql offset comma syntax", "SELECT * FROM t LIMIT 2, 10", "mysql", "SELECT * FROM t LIMIT 7 OFFSET 2", 7},
+		{"mysql subtract negative", "SELECT 1--2 AS x FROM src", "mysql", "SELECT 1 - -2 AS x FROM src LIMIT 10", 10},
+		{"mysql spaced comment", "SELECT 1-- 2 AS x FROM src", "mysql", "SELECT 1 /* 2 AS x FROM src */ LIMIT 10", 10},
 		// Replacing a per-group limit currently drops BY, making it global.
 		{"clickhouse limit by removed", "SELECT * FROM t LIMIT 3 BY id", "clickhouse", "SELECT * FROM t LIMIT 7", 7},
 		{"parenthesized set keeps branch limit and gains outer", "(SELECT 1 UNION ALL SELECT 2 LIMIT 8)", "postgres", "(SELECT 1 UNION ALL SELECT 2 LIMIT 8) LIMIT 3", 3},
@@ -57,14 +65,14 @@ func TestAddLimitContract(t *testing.T) {
 		})
 	}
 	for _, tc := range []struct{ name, query, dialect, errorText string }{
-		{"empty", "", "duckdb", "cannot parse query"},
-		{"malformed", "SELECT * FROM", "duckdb", "cannot parse query"},
+		{"empty", "", "duckdb", "No expression was parsed from ''"},
+		{"malformed", "SELECT * FROM", "duckdb", contractSelectStarFromError},
 		{"multiple statements form block", "SELECT 1; SELECT 2", "duckdb", "'Block' object has no attribute 'limit'"},
 		{"insert is not limitable", "INSERT INTO dest SELECT id FROM src", "postgres", "'Insert' object has no attribute 'limit'"},
 		{"invalid dialect", "SELECT 1", "not-a-dialect", "cannot parse query"},
 		{"malformed query wins no detail over invalid dialect", "SELECT * FROM", "not-a-dialect", "cannot parse query"},
-		// SQLGlot currently rejects ClickHouse's valid per-key plus global LIMIT form.
-		{"clickhouse per-key and global limit", "SELECT * FROM t LIMIT 2 BY id LIMIT 9", "clickhouse", "cannot parse query"},
+		// The engine currently rejects ClickHouse's valid per-key plus global LIMIT form.
+		{"clickhouse per-key and global limit", "SELECT * FROM t LIMIT 2 BY id LIMIT 9", "clickhouse", "Found multiple 'LIMIT' clauses. Line 1, Col: 35.\n  SELECT * FROM t LIMIT 2 BY id LIMIT 9"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

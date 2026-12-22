@@ -2,17 +2,18 @@ package sqlparser
 
 import (
 	"encoding/json"
+	"errors"
 	"math"
 	"unicode/utf8"
 )
 
-// Commands used to cross a process boundary to Python as JSON, so every request and response
-// went through a JSON round trip. The in-process engine keeps the observable semantics of that
-// round trip without paying for it: requests are normalized to exactly the shapes encoding/json
-// decodes into (objects, arrays, float64 numbers, strings, bools, nil), and results are converted
-// to the typed responses with json.Unmarshal semantics (an empty JSON array decodes to an empty,
-// non-nil slice; null to nil). Values outside the handled shapes, and strings with invalid UTF-8
-// (which encoding/json coerces), take the real JSON round trip instead.
+// Commands once ran in a separate process, so every request and response went through a JSON
+// round trip. The in-process engine keeps the observable semantics of that round trip without
+// paying for it: requests are normalized to exactly the shapes encoding/json decodes into
+// (objects, arrays, float64 numbers, strings, bools, nil), and results are converted to the typed
+// responses with json.Unmarshal semantics (an empty JSON array decodes to an empty, non-nil
+// slice; null to nil). Values outside the handled shapes, and strings with invalid UTF-8 (which
+// encoding/json coerces), take the real JSON round trip instead.
 
 // The response types are aliases of unnamed struct types, like the ones the public methods used to
 // decode into, so that encoding/json error messages (which name the struct type) are unchanged.
@@ -52,7 +53,7 @@ func (s *SQLParser) call(command string, contents map[string]any, out any) (send
 		if err != nil {
 			return err, nil
 		}
-		return nil, json.Unmarshal([]byte(payload), out)
+		return nil, unmarshalResponse([]byte(payload), out)
 	}
 	s.mutex.Lock()
 	result := runCommand(command, norm)
@@ -60,7 +61,7 @@ func (s *SQLParser) call(command string, contents map[string]any, out any) (send
 	if decodeResponse(result, out) {
 		return nil, nil
 	}
-	return nil, json.Unmarshal(encodeResponse(result), out)
+	return nil, unmarshalResponse(encodeResponse(result), out)
 }
 
 // callDirect runs a command function under the parser lock and decodes its response into out,
@@ -73,7 +74,26 @@ func (s *SQLParser) callDirect(out any, run func() (any, error)) (decodeErr erro
 	if decodeResponse(result, out) {
 		return nil
 	}
-	return json.Unmarshal(encodeResponse(result), out)
+	return unmarshalResponse(encodeResponse(result), out)
+}
+
+func unmarshalResponse(payload []byte, out any) error {
+	// Lineage.Errors describes analysis issues. A command failure instead has
+	// a singular error and no analysis result, including after panic recovery.
+	if lineage, ok := out.(*Lineage); ok {
+		response := struct {
+			*Lineage
+			Error string `json:"error"`
+		}{Lineage: lineage}
+		if err := json.Unmarshal(payload, &response); err != nil {
+			return err
+		}
+		if response.Error != "" {
+			return errors.New(response.Error)
+		}
+		return nil
+	}
+	return json.Unmarshal(payload, out)
 }
 
 func validUTF8(ss ...string) bool {
@@ -217,7 +237,7 @@ func normalizeValue(v any) (any, bool) {
 }
 
 // checkSchema passes a schema through as a Schema instead of its decoded map[string]any form:
-// the lineage command reads both identically (sorted keys, nil column maps as None), so only the
+// the lineage command reads both identically (sorted keys, nil column maps as null), so only the
 // UTF-8 coercion of the JSON round trip needs checking.
 func checkSchema(x map[string]map[string]string) (any, bool) {
 	if x == nil {
@@ -245,6 +265,9 @@ func decodeResponse(result any, out any) bool {
 	}
 	switch o := out.(type) {
 	case *Lineage:
+		if m["error"] != nil {
+			return false
+		}
 		cols, ok1 := jsonColumns(m, "columns")
 		nonSel, ok2 := jsonColumns(m, "non_selected_columns")
 		errs, ok3 := jsonStrings(m, "errors")

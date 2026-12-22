@@ -1,0 +1,63 @@
+package query
+
+import (
+	"context"
+	"fmt"
+	"io"
+
+	"github.com/bruin-data/bruin/pkg/byname"
+	"github.com/bruin-data/bruin/pkg/pipeline"
+)
+
+// Modifier rewrites a query's table names for a dev run (devenv.DevEnvQueryModifier).
+type Modifier interface {
+	Modify(ctx context.Context, p *pipeline.Pipeline, a *pipeline.Asset, q *Query) (*Query, error)
+}
+
+// CheckByName is the by-name check (4d) on the query as the run executes it, with a dev run's table names.
+// It returns the names to insert by, or nil to insert by position.
+func CheckByName(ctx context.Context, writer any, extractor AssetCloner, dev Modifier, p *pipeline.Pipeline, t *pipeline.Asset, connName, rawQuery string) ([]string, error) {
+	devNames := func(ctx context.Context, a *pipeline.Asset, q string) (string, error) {
+		if dev == nil {
+			return q, nil
+		}
+		m, err := dev.Modify(ctx, p, a, &Query{Query: q})
+		if err != nil {
+			return "", err
+		}
+		return m.Query, nil
+	}
+	render := AssetRenderer(extractor, p)
+	up := byname.Upstreams{Pipeline: p, Render: func(ctx context.Context, a *pipeline.Asset) (string, error) {
+		q, err := render(ctx, a)
+		if err != nil {
+			return "", err
+		}
+		return devNames(ctx, a, q)
+	}}
+	w, _ := writer.(io.Writer)
+	return byname.Check(ctx, w, up, connName, t, func(ctx context.Context) (string, error) { return devNames(ctx, t, rawQuery) })
+}
+
+// AddNewColumns runs the ALTER that adds the columns the by-name check found missing from the asset's table
+// (schema evolution on), each through the dev rewrite, before the insert; a new column without a type fails here.
+func AddNewColumns(ctx context.Context, dev Modifier, p *pipeline.Pipeline, t *pipeline.Asset, connName string, run func(context.Context, *Query) error) error {
+	c := byname.CacheFromContext(ctx)
+	stmts, err := byname.AddColumns(c, connName, t)
+	if err != nil || len(stmts) == 0 {
+		return err
+	}
+	for _, s := range stmts {
+		q := &Query{Query: s}
+		if dev != nil {
+			if q, err = dev.Modify(ctx, p, t, q); err != nil {
+				return err
+			}
+		}
+		if err := run(ctx, q); err != nil {
+			return fmt.Errorf("adding the query's new columns to the table: %w", err)
+		}
+	}
+	c.Forget(t.Name) // later reads see the new columns
+	return nil
+}

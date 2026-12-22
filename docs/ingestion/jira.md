@@ -28,6 +28,7 @@ To connect to Jira, you need to add a configuration item to the connections sect
 * `email`: is the email address used for authentication with the Jira API.
 * `api_token`: is the API token for authentication (required for Jira Cloud).
 * `cloud_id` (optional): is your Atlassian site's cloud ID. Only needed for service accounts, and detected automatically when it's not set.
+* `base_url` (optional): a URL that replaces `https://<domain>`, e.g. to reach Jira through a proxy. Use `https`: over plain `http` the email and API token are sent unencrypted.
 
 For details on how to obtain these credentials, please refer [here](https://getbruin.com/docs/ingestr/supported-sources/jira.html#authentication).
 
@@ -66,6 +67,9 @@ parameters:
 | `project_versions` | id | - | replace | Fetches versions for each project. |
 | `project_components` | id | - | replace | Fetches components for each project. |
 | `issue_changelogs` | id | - | replace | Fetches changelog entries for all issues across all projects. |
+| `worklogs` | id | updated | merge | Fetches time tracking entries for all issues. Deleted worklogs are kept with `is_deleted = true` and `deleted_at` set. |
+| `boards` | id | - | replace | Fetches all Scrum, Kanban and team-managed boards the account can see. |
+| `sprints` | id | - | replace | Fetches future, active and closed sprints of every board. |
 
 ### Step 3: [Run](/commands/run) asset to ingest data
 
@@ -77,7 +81,11 @@ As a result of this command, Bruin will ingest data from the given Jira table in
 
 ## Incremental Loading
 
-The `issues` table supports incremental loading based on the `updated` field. This means subsequent runs will only fetch issues that have been modified since the last run, making the data ingestion more efficient for large Jira instances.
+The `issues` and `worklogs` tables support incremental loading. With an interval start, `issues` only fetches issues updated since then, and `worklogs` only fetches worklogs created, updated or deleted since then.
+
+When a worklog is deleted in Jira, its row is kept with `is_deleted` set to `true`, so filter on `is_deleted = false` to count only time that's still logged.
+
+`boards` and `sprints` read the Jira Software API. With a scoped token they need the `read:board-scope:jira-software`, `read:project:jira` and `read:sprint:jira-software` scopes.
 
 > [!NOTE]
-> Most tables use "replace" write disposition, meaning they will overwrite existing data on each run. Only the `issues` table supports incremental loading with "merge" disposition.
+> Most tables use "replace" write disposition, meaning they will overwrite existing data on each run. The `issues` and `worklogs` tables use "merge" disposition.

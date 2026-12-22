@@ -28,7 +28,7 @@ bruin render --stdin --connection <name> [flags] < query.sql
 | `--apply-interval-modifiers` |       | Apply [interval modifiers](/assets/interval-modifiers). Off unless the flag is given — useful for previewing the window a Bruin Cloud run would use, since Cloud always applies them. |
 | `--var`               |       | Override pipeline variables with custom values. |
 | `--output [format]`   | `-o`  | Specify the output format (e.g., `json`). Defaults to console output.  |
-| `--environment`       | `-e`, `--env` | The environment from `.bruin.yml` to render for. Applies its `schema_prefix`; see [Schema prefixes](#schema-prefixes). |
+| `--environment`       | `-e`, `--env` | The environment from `.bruin.yml` to render for. Applies its `schema_prefix` and `table_prefix`; see [Schema prefixes](#schema-prefixes). |
 | `--config-file`       |       | The path to the `.bruin.yml` file. |
 | `--stdin`             |       | Render the SQL on standard input instead of an asset file. Requires `--connection`; see [Rendering SQL from standard input](#rendering-sql-from-standard-input). |
 | `--connection`        | `-c`  | The connection to render `--stdin` SQL for. Only valid with `--stdin`. |
@@ -76,8 +76,8 @@ echo "SELECT * FROM raw.events" | bruin render --stdin --connection my_connectio
 
 `bruin render --stdin --connection <name>` renders SQL without an asset file. It shows the SQL [`bruin query --connection <name> --query`](/commands/query) would run on that connection and environment, without running it:
 
-- The SQL is rendered as one Jinja template with the same variables as `bruin query`, including <code v-pre>{{ start_date }}</code>, <code v-pre>{{ end_date }}</code> and <code v-pre>{{ schema_prefix }}</code>. <code v-pre>{{ full_refresh }}</code> follows `--full-refresh`.
-- When the environment has a `schema_prefix`, the same schema-prefix rewrite as [`bruin query`](/commands/query#schema-prefixes) is applied. Render connects to the database to see which prefixed tables exist.
+- The SQL is rendered as one Jinja template with the same variables as `bruin query`, including <code v-pre>{{ start_date }}</code>, <code v-pre>{{ end_date }}</code>, <code v-pre>{{ schema_prefix }}</code> and <code v-pre>{{ table_prefix }}</code>. <code v-pre>{{ full_refresh }}</code> follows `--full-refresh`.
+- When the environment has a `schema_prefix` or `table_prefix`, the same table rewrite as [`bruin query`](/commands/query#schema-prefixes) is applied. Render connects to the database to see which prefixed tables exist.
 - There is no asset, so no materialization or hooks are applied, and `--full-refresh` only sets <code v-pre>{{ full_refresh }}</code>.
 
 The output is the rendered SQL; `--raw-query` is implied. With `--output json` it is a single JSON object:
@@ -100,7 +100,7 @@ Variables are available both by name, e.g. <code v-pre>{{ count }}</code> as in 
 
 ### Self references
 
-Python assets can query their own table. During `bruin run` in an environment with a `schema_prefix`, the asset is named with the prefix, e.g. `dev_mart.events`, and Python assets get that name as `BRUIN_THIS`. With `--this`, or `BRUIN_THIS` set, references written exactly as the unprefixed name (`mart.events`) point at the prefixed table even before it exists, the same rule `render` uses for an asset's own table. <code v-pre>{{ this }}</code> renders to that name.
+Python assets can query their own table. During `bruin run` in an environment with a `schema_prefix` or `table_prefix`, the asset is named with the prefixes, e.g. `dev_mart.events`, and Python assets get that name as `BRUIN_THIS`. With `--this`, or `BRUIN_THIS` set, references written exactly as the unprefixed name (`mart.events`) point at the prefixed table even before it exists, the same rule [`bruin query --asset`](/commands/query#schema-prefixes) uses for an asset's own table. <code v-pre>{{ this }}</code> renders to that name.
 
 ### Connections that run in Bruin Cloud
 
@@ -108,10 +108,10 @@ For a connection marked `use_cloud: true`, there is no local connection to check
 
 ## Schema prefixes
 
-When the environment has a [`schema_prefix`](/getting-started/devenv#schema-based-environments), `render` shows the asset as `bruin run` would build it in that environment. It uses the default environment unless you pass `--environment`.
+When the environment has a [`schema_prefix`](/getting-started/devenv#schema-based-environments) or [`table_prefix`](/getting-started/devenv#table-prefixes), `render` shows the asset as `bruin run` would build it in that environment. It uses the default environment unless you pass `--environment`.
 
-- The asset is created under the prefixed schema, e.g. `jane_mart.table1` instead of `mart.table1`.
-- <code v-pre>{{ schema_prefix }}</code> renders to the prefix and <code v-pre>{{ this }}</code> to the prefixed asset name.
+- The asset is created under the prefixed schema, e.g. `jane_mart.table1` instead of `mart.table1`. A `table_prefix` prefixes the table name the same way, e.g. `mart.jane_table1`.
+- <code v-pre>{{ schema_prefix }}</code> and <code v-pre>{{ table_prefix }}</code> render to the prefixes and <code v-pre>{{ this }}</code> to the prefixed asset name.
 - References to the asset's own table, e.g. in an incremental query, point at the prefixed table.
 
 Rendering an asset file does not connect to the database, so other tables the query reads are not rewritten. `bruin run` points those at the prefixed schema when the prefixed table exists. To see that rewrite, run the query with [`bruin query --asset`](/commands/query#schema-prefixes).

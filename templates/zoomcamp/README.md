@@ -386,7 +386,7 @@ Run `validate` frequently during development to catch errors early. It's much fa
 bruin validate ./pipeline/pipeline.yml --environment default
 
 # First-time run tip:
-# Use --full-refresh to create/replace tables from scratch (helpful on a new DuckDB file).
+# Use --full-refresh to create/replace tables from scratch.
 bruin run ./pipeline/pipeline.yml --environment default --full-refresh
 
 # Run an ingestion asset, then downstream (to test incrementally)
@@ -768,6 +768,6 @@ Since there's no unique ID per row in taxi data, you'll need a **composite key**
 ### Local Development
 
 - **Validate early and often** to catch errors before execution
-- **Use `--full-refresh`** for initial runs on new databases
+- **Use `--full-refresh`** to rebuild tables from scratch; on a new database, Bruin creates missing tables on the first run
 - **Query tables directly** to verify results after runs
 - **Check lineage** to understand the impact of changes before running

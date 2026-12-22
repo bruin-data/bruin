@@ -1,8 +1,8 @@
 package sqlengine
 
-// dialectCustomizers holds per-dialect customization functions (ports of the dialect's
-// Parser/Generator/Dialect class bodies). They run after the parent's settings were cloned
-// and the generated data tables for the dialect were installed.
+// dialectCustomizers holds per-dialect customization functions (the dialect's parser,
+// generator and dialect overrides). They run after the parent's settings were cloned and the
+// generated data tables for the dialect were installed.
 var dialectCustomizers = map[string]func(d *Dialect){}
 
 func registerCustomizer(name string, fn func(d *Dialect)) { dialectCustomizers[name] = fn }
@@ -19,7 +19,7 @@ type dialectSpec struct {
 func init() {
 	specs := []dialectSpec{
 		{"", "Dialect", "", nil, dialectSettings_base, tokenizerSettings_base, parserSettings_base, generatorSettings_base},
-		{"athena", "Athena", "", nil, dialectSettings_athena, tokenizerSettings_athena, parserSettings_athena, generatorSettings_athena},
+		{"athena", "Athena", "trino", []string{"trino", "presto"}, dialectSettings_athena, tokenizerSettings_athena, parserSettings_athena, generatorSettings_athena},
 		{"bigquery", "BigQuery", "", nil, dialectSettings_bigquery, tokenizerSettings_bigquery, parserSettings_bigquery, generatorSettings_bigquery},
 		{"clickhouse", "ClickHouse", "", nil, dialectSettings_clickhouse, tokenizerSettings_clickhouse, parserSettings_clickhouse, generatorSettings_clickhouse},
 		{"hive", "Hive", "", nil, dialectSettings_hive, tokenizerSettings_hive, parserSettings_hive, generatorSettings_hive},
@@ -32,11 +32,17 @@ func init() {
 		{"duckdb", "DuckDB", "", nil, dialectSettings_duckdb, tokenizerSettings_duckdb, parserSettings_duckdb, generatorSettings_duckdb},
 		{"tsql", "TSQL", "", nil, dialectSettings_tsql, tokenizerSettings_tsql, parserSettings_tsql, generatorSettings_tsql},
 		{"fabric", "Fabric", "tsql", []string{"tsql"}, dialectSettings_fabric, tokenizerSettings_fabric, parserSettings_fabric, generatorSettings_fabric},
+		// Synapse has no generated tables of its own: it is T-SQL plus the customizer in d_synapse.go.
+		{"synapse", "Synapse", "tsql", []string{"tsql"}, dialectSettings_tsql, tokenizerSettings_tsql, parserSettings_tsql, generatorSettings_tsql},
 		{"oracle", "Oracle", "", nil, dialectSettings_oracle, tokenizerSettings_oracle, parserSettings_oracle, generatorSettings_oracle},
 		{"postgres", "Postgres", "", nil, dialectSettings_postgres, tokenizerSettings_postgres, parserSettings_postgres, generatorSettings_postgres},
 		{"redshift", "Redshift", "postgres", []string{"postgres"}, dialectSettings_redshift, tokenizerSettings_redshift, parserSettings_redshift, generatorSettings_redshift},
+		// Vertica has no generated tables of its own: it is Postgres plus the customizer in d_vertica.go.
+		{"vertica", "Vertica", "postgres", []string{"postgres"}, dialectSettings_vertica, tokenizerSettings_postgres, parserSettings_postgres, generatorSettings_postgres},
 		{"presto", "Presto", "", nil, dialectSettings_presto, tokenizerSettings_presto, parserSettings_presto, generatorSettings_presto},
 		{"trino", "Trino", "presto", []string{"presto"}, dialectSettings_trino, tokenizerSettings_trino, parserSettings_trino, generatorSettings_trino},
+		// Dremio has no generated tables of its own: it is Trino plus the customizer in d_dremio.go.
+		{"dremio", "Dremio", "trino", []string{"trino", "presto"}, dialectSettings_trino, tokenizerSettings_trino, parserSettings_trino, generatorSettings_trino},
 		{"sqlite", "SQLite", "", nil, dialectSettings_sqlite, tokenizerSettings_sqlite, parserSettings_sqlite, generatorSettings_sqlite},
 		{"snowflake", "Snowflake", "", nil, dialectSettings_snowflake, tokenizerSettings_snowflake, parserSettings_snowflake, generatorSettings_snowflake},
 	}
@@ -55,8 +61,14 @@ func init() {
 }
 
 // setupDialectSettings builds the parser/generator settings of a dialect by cloning its
-// parent's (Python class inheritance), installing the generated data tables and applying
-// the dialect's customizer. Called with dialectMu held.
+// parent's (so a child dialect inherits everything it does not override), installing the
+// generated data tables and applying the dialect's customizer. Called with dialectMu held.
+func dialectSettings_vertica() *DialectSettings {
+	s := dialectSettings_postgres()
+	s.TYPED_DIVISION = false
+	return s
+}
+
 func setupDialectSettings(d *Dialect, sp dialectSpec) {
 	if sp.name == "" {
 		d.P = newBaseParserSettings()
@@ -71,6 +83,9 @@ func setupDialectSettings(d *Dialect, sp dialectSpec) {
 		d.hooks.tokenize = nil
 	}
 	d.P.ParserData = sp.parserData()
+	// The generated tables group % with addition. It associates left with * and /.
+	delete(d.P.TERM, TK_MOD)
+	d.P.FACTOR[TK_MOD] = KMod
 	d.G.GeneratorData = sp.generatorData()
 	if fn := dialectCustomizers[sp.name]; fn != nil {
 		fn(d)

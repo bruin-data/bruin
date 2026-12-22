@@ -4,10 +4,13 @@ import (
 	"bufio"
 	"context"
 	"encoding/csv"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
+	"net"
 	"os"
 	"os/signal"
 	path2 "path"
@@ -34,6 +37,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/telemetry"
 	semantic "github.com/bruin-data/bruin/semantic-engine"
 	"github.com/gofrs/flock"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/pkg/errors"
 	gosnowflake "github.com/snowflakedb/gosnowflake/v2"
@@ -217,13 +221,13 @@ func Query() *cli.Command {
 			// of which resolve to a *cloudQuerier here.
 			_, cloudMode := conn.(*cloudQuerier)
 
-			schemaPrefix := ""
-			if pipelineInfo != nil && pipelineInfo.Config.SelectedEnvironment != nil {
-				schemaPrefix = pipelineInfo.Config.SelectedEnvironment.SchemaPrefix
+			var namePrefix pipeline.NamePrefix
+			if pipelineInfo != nil {
+				namePrefix = pipelineInfo.Config.SelectedEnvironment.NamePrefix()
 			}
 
 			var parser *sqlparser.SQLParser
-			needsParser := !cloudMode && (c.IsSet("limit") || schemaPrefix != "")
+			needsParser := !cloudMode && (c.IsSet("limit") || !namePrefix.IsZero())
 
 			if needsParser {
 				parser, err = sqlparser.NewSQLParser(false)
@@ -238,10 +242,10 @@ func Query() *cli.Command {
 				}
 			}
 
-			if schemaPrefix != "" && parser != nil {
-				queryStr, err = applySchemaPrefix(ctx, queryStr, dialect, schemaPrefix, c.String("semantic-model") != "", parser, connName, conn)
+			if !namePrefix.IsZero() && parser != nil {
+				queryStr, err = applyNamePrefix(ctx, queryStr, dialect, namePrefix, c.String("semantic-model") != "", parser, connName, conn, queryAssetName(pipelineInfo, namePrefix))
 				if err != nil {
-					return handleError(c.String("output"), errors.Wrap(err, "failed to apply schema prefix"))
+					return handleError(c.String("output"), errors.Wrap(err, "failed to apply the environment prefixes"))
 				}
 			}
 
@@ -398,21 +402,9 @@ func Query() *cli.Command {
 					}
 					fmt.Println(string(jsonData))
 				case "csv":
-					writer := csv.NewWriter(os.Stdout)
-					defer writer.Flush()
-					if shouldOutputExecutionSummary(result) {
-						if err = writeExecutionSummaryCSV(writer, result.Execution); err != nil {
-							return handleError(output, err)
-						}
-					} else {
-						if err = writer.Write(result.Columns); err != nil {
-							return handleError(output, errors.Wrap(err, "failed to write CSV header"))
-						}
-						for _, row := range result.Rows {
-							if err = writer.Write(formatQueryRowForCSV(row)); err != nil {
-								return handleError(output, errors.Wrap(err, "failed to write CSV row"))
-							}
-						}
+					if err := writeQueryResultsCSV(os.Stdout, result); err != nil {
+						fmt.Fprintln(os.Stderr, "Error:", err)
+						return cli.Exit("", 1)
 					}
 				default:
 					fmt.Printf("Invalid output type: %s\n", output)
@@ -423,6 +415,27 @@ func Query() *cli.Command {
 			return nil
 		},
 	}
+}
+
+func writeQueryResultsCSV(out io.Writer, result *query.QueryResult) error {
+	writer := csv.NewWriter(out)
+	if shouldOutputExecutionSummary(result) {
+		if err := writeExecutionSummaryCSV(writer, result.Execution); err != nil {
+			return err
+		}
+	} else {
+		if err := writer.Write(result.Columns); err != nil {
+			return errors.Wrap(err, "failed to write CSV header")
+		}
+		for _, row := range result.Rows {
+			if err := writer.Write(formatQueryRowForCSV(row)); err != nil {
+				return errors.Wrap(err, "failed to write CSV row")
+			}
+		}
+	}
+
+	writer.Flush()
+	return errors.Wrap(writer.Error(), "failed to flush CSV output")
 }
 
 func validateQueryCommandFlags(c *cli.Command) error {
@@ -548,7 +561,7 @@ func prepareCloudQueryExecution(c *cli.Command, cm *config.Config) (string, inte
 		return "", nil, "", "", nil, errors.New("cloud query mode requires both --connection and --query")
 	}
 
-	apiKey, err := cloudQueryAPIKey(c, cm)
+	apiKey, team, err := cloudQueryAPIKey(c, cm)
 	if err != nil {
 		return "", nil, "", "", nil, err
 	}
@@ -558,8 +571,12 @@ func prepareCloudQueryExecution(c *cli.Command, cm *config.Config) (string, inte
 		return "", nil, "", "", nil, errors.New("cloud query mode requires a Bruin Cloud connection set id (--cloud-connection-set-id or BRUIN_CLOUD_CONNECTION_SET_ID)")
 	}
 
+	client := bruincloud.NewAPIClient(apiKey)
+	if team != "" {
+		client.SetTeam(team)
+	}
 	querier := &cloudQuerier{
-		client:          bruincloud.NewAPIClient(apiKey),
+		client:          client,
 		connectionSetID: connectionSetID,
 		connectionName:  connectionName,
 		limit:           c.Int64("limit"),
@@ -569,23 +586,24 @@ func prepareCloudQueryExecution(c *cli.Command, cm *config.Config) (string, inte
 }
 
 // cloudQueryAPIKey falls back to the bruin connection in .bruin.yml, like the cloud commands do.
-func cloudQueryAPIKey(c *cli.Command, cm *config.Config) (string, error) {
+// The team is the connection's own team, and only applies when its token is used.
+func cloudQueryAPIKey(c *cli.Command, cm *config.Config) (string, string, error) {
 	if apiKey := c.String("cloud-api-key"); apiKey != "" {
-		return apiKey, nil
+		return apiKey, "", nil
 	}
 	if cm != nil {
-		ref, err := cm.ResolveCloudConnection()
+		ref, err := cm.ResolveCloudConnection(c.String("environment"))
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		if ref != nil {
 			if err := cloudauth.CheckDestination(ref.Connection.APIURL, cloudauth.APIURL()); err != nil {
-				return "", err
+				return "", "", err
 			}
-			return ref.Connection.APIToken, nil
+			return ref.Connection.APIToken, ref.Connection.Team, nil
 		}
 	}
-	return "", errors.New("cloud query mode requires a Bruin Cloud API key (--cloud-api-key, BRUIN_CLOUD_API_KEY, or a bruin connection in .bruin.yml)")
+	return "", "", errors.New("cloud query mode requires a Bruin Cloud API key (--cloud-api-key, BRUIN_CLOUD_API_KEY, or a bruin connection in .bruin.yml)")
 }
 
 func prepareQueryExecution(ctx context.Context, c *cli.Command, fs afero.Fs, vars map[string]any) (string, interface{}, string, string, *ppInfo, error) {
@@ -921,11 +939,12 @@ func newSemanticRenderer(pipelineInfo *ppInfo, vars map[string]any, startDate ti
 const directQueryPipelineName = "your-pipeline-name"
 
 // renderDirectQuery renders SQL that has no asset the way `bruin query --query`
-// does: the whole text is one template, and {{ schema_prefix }} is the prefix of
-// the selected environment.
+// does: the whole text is one template, and {{ schema_prefix }} and
+// {{ table_prefix }} are the prefixes of the selected environment.
 func renderDirectQuery(sql string, renderer *jinja.Renderer, env *config.Environment) (string, error) {
 	if env != nil {
 		renderer.SetContextValue("schema_prefix", env.SchemaPrefix)
+		renderer.SetContextValue("table_prefix", env.TablePrefix)
 	}
 	return extractQuery(sql, &query.WholeFileExtractor{Renderer: renderer})
 }
@@ -1179,7 +1198,7 @@ func extractQuery(content string, extractor query.QueryExtractor) (string, error
 
 // selectQueryEnvironment switches to the --environment given to the query
 // command. It has to run before the query is rendered, since the environment
-// sets the schema_prefix Jinja variable.
+// sets the schema_prefix and table_prefix Jinja variables.
 func selectQueryEnvironment(pipelineInfo *ppInfo, env string) error {
 	if env == "" {
 		return nil
@@ -1604,38 +1623,48 @@ func writeCSVFile(path string, columns []string, rows [][]interface{}) error {
 func formatQueryRowForCSV(row []interface{}) []string {
 	rowStrings := make([]string, len(row))
 	for i, val := range row {
-		if val != nil {
-			rowStrings[i] = fmt.Sprintf("%v", formatQueryCellForDisplay(val))
+		if formatted := formatQueryCellForDisplay(val); formatted != nil {
+			rowStrings[i] = fmt.Sprintf("%v", formatted)
 		}
 	}
 	return rowStrings
 }
 
-// applySchemaPrefix points the query at the selected environment's
-// schema_prefix. SQL queries follow `bruin run`: a schema.table reference is
-// rewritten only when the prefixed table exists on the connection. Semantic
-// queries prefix every reference, matching `bruin semantic check`.
-func applySchemaPrefix(ctx context.Context, queryStr, dialect, schemaPrefix string, semanticQuery bool, parser *sqlparser.SQLParser, connName string, conn interface{}) (string, error) {
+// applyNamePrefix points the query at the selected environment's
+// schema_prefix and table_prefix. SQL queries follow `bruin run`: a
+// schema.table reference is rewritten only when the prefixed table exists on
+// the connection. Semantic queries prefix every reference, matching
+// `bruin semantic check`.
+func applyNamePrefix(ctx context.Context, queryStr, dialect string, prefix pipeline.NamePrefix, semanticQuery bool, parser *sqlparser.SQLParser, connName string, conn interface{}, assetName string) (string, error) {
 	if dialect == "" {
 		// If no dialect, we can't rewrite the query
 		return queryStr, nil
 	}
 
 	if semanticQuery {
-		return prefixTableSchemas(queryStr, dialect, schemaPrefix, parser)
+		return prefixTableNames(queryStr, dialect, prefix, parser)
 	}
 
 	modifier := &devenv.DevEnvQueryModifier{Dialect: dialect, Parser: parser}
-	q, err := modifier.ModifyForConnection(ctx, schemaPrefix, connName, conn, &query.Query{Query: queryStr})
+	q, err := modifier.ModifyForConnection(ctx, prefix, connName, conn, assetName, &query.Query{Query: queryStr})
 	if err != nil {
 		return "", err
 	}
 	return q.Query, nil
 }
 
-// prefixTableSchemas rewrites every schema.table reference in the query to
-// <schemaPrefix>schema.table.
-func prefixTableSchemas(queryStr, dialect, schemaPrefix string, parser *sqlparser.SQLParser) (string, error) {
+// queryAssetName returns the name `bruin run` builds the queried asset under,
+// or empty when the query does not belong to an asset.
+func queryAssetName(pipelineInfo *ppInfo, prefix pipeline.NamePrefix) string {
+	if pipelineInfo == nil || pipelineInfo.Asset == nil {
+		return ""
+	}
+	return prefix.Apply(pipelineInfo.Asset.Name)
+}
+
+// prefixTableNames rewrites every schema.table reference in the query to
+// <schema_prefix>schema.<table_prefix>table.
+func prefixTableNames(queryStr, dialect string, prefix pipeline.NamePrefix, parser *sqlparser.SQLParser) (string, error) {
 	// Get used tables
 	usedTables, err := parser.UsedTables(queryStr, dialect)
 	if err != nil {
@@ -1649,20 +1678,12 @@ func prefixTableSchemas(queryStr, dialect, schemaPrefix string, parser *sqlparse
 
 	renameMapping := map[string]string{}
 
-	// Build rename mapping for tables that should use prefixed schema
+	// Rename every schema.table reference without checking that the prefixed table exists.
 	for _, tableReference := range usedTables {
-		parts := strings.Split(tableReference, ".")
-		if len(parts) != 2 {
+		if strings.Count(tableReference, ".") != 1 {
 			continue
 		}
-		schema := parts[0]
-		table := parts[1]
-		devSchema := schemaPrefix + schema
-		devTable := fmt.Sprintf("%s.%s", devSchema, table)
-
-		// For now, we'll rename all schema.table references to prefix_schema.table
-		// In a production implementation, you might want to check if the prefixed table exists
-		renameMapping[tableReference] = devTable
+		renameMapping[tableReference] = prefix.Apply(tableReference)
 	}
 
 	if len(renameMapping) == 0 {
@@ -1672,7 +1693,7 @@ func prefixTableSchemas(queryStr, dialect, schemaPrefix string, parser *sqlparse
 	// Rewrite the query with the new table names
 	rewrittenQuery, err := parser.RenameTables(queryStr, dialect, renameMapping)
 	if err != nil {
-		return "", errors.Wrap(err, "failed to rewrite query with schema prefix")
+		return "", errors.Wrap(err, "failed to rewrite query with the environment prefixes")
 	}
 
 	return rewrittenQuery, nil
@@ -2073,18 +2094,58 @@ func readQueryLogPreview(path string) (QueryLog, error) {
 }
 
 func formatQueryCellForDisplay(cell interface{}) interface{} {
+	if formatted, ok := formatPostgresValue(cell); ok {
+		return formatted
+	}
 	switch v := cell.(type) {
 	case *big.Rat:
 		return formatBigRatAsDecimal(v)
 	case big.Rat:
 		vcopy := v
 		return formatBigRatAsDecimal(&vcopy)
+	case pgtype.Numeric:
+		return formatPgNumeric(v)
+	case float64:
+		if text, ok := formatNonFiniteFloat(v); ok {
+			return text
+		}
+		return cell
+	case float32:
+		if text, ok := formatNonFiniteFloat(float64(v)); ok {
+			return text
+		}
+		return cell
+	case []byte:
+		// Binary values, such as Postgres bytea, print as hex like Postgres does rather than [222 173 …].
+		// JSON output keeps encoding/json's base64.
+		if v == nil {
+			return nil
+		}
+		return `\x` + hex.EncodeToString(v)
+	case map[string]interface{}:
+		// JSON objects, such as Postgres json and jsonb values, print as JSON rather than map[key:value].
+		var text strings.Builder
+		encoder := json.NewEncoder(&text)
+		encoder.SetEscapeHTML(false)
+		if err := encoder.Encode(v); err != nil {
+			return cell
+		}
+		return strings.TrimSuffix(text.String(), "\n")
+	case []interface{}:
+		formatted := make([]interface{}, len(v))
+		for i, item := range v {
+			formatted[i] = formatQueryCellForDisplay(item)
+		}
+		return formatted
 	default:
 		return cell
 	}
 }
 
 func formatQueryCellForJSON(cell interface{}) interface{} {
+	if formatted, ok := formatPostgresValue(cell); ok {
+		return formatted
+	}
 	switch v := cell.(type) {
 	case *big.Rat:
 		if v == nil {
@@ -2094,8 +2155,50 @@ func formatQueryCellForJSON(cell interface{}) interface{} {
 	case big.Rat:
 		vcopy := v
 		return json.Number(formatBigRatAsDecimal(&vcopy))
+	case pgtype.Numeric:
+		formatted := formatPgNumeric(v)
+		if text, ok := formatted.(string); ok && !v.NaN && v.InfinityModifier == pgtype.Finite {
+			return json.Number(text)
+		}
+		// NaN and ±Infinity have no JSON number form, so they stay strings.
+		return formatted
+	case float64:
+		// encoding/json rejects NaN and ±Infinity, which would fail the whole result.
+		if text, ok := formatNonFiniteFloat(v); ok {
+			return text
+		}
+		return cell
+	case float32:
+		if text, ok := formatNonFiniteFloat(float64(v)); ok {
+			return text
+		}
+		return cell
+	case net.HardwareAddr:
+		// encoding/json would base64-encode the address bytes.
+		return v.String()
+	case []interface{}:
+		formatted := make([]interface{}, len(v))
+		for i, item := range v {
+			formatted[i] = formatQueryCellForJSON(item)
+		}
+		return formatted
 	default:
 		return cell
+	}
+}
+
+// formatNonFiniteFloat names NaN and ±Infinity the way Postgres does, and returns
+// false for finite values.
+func formatNonFiniteFloat(f float64) (string, bool) {
+	switch {
+	case math.IsNaN(f):
+		return "NaN", true
+	case math.IsInf(f, 1):
+		return "Infinity", true
+	case math.IsInf(f, -1):
+		return "-Infinity", true
+	default:
+		return "", false
 	}
 }
 

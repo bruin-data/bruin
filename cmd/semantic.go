@@ -5,13 +5,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/config"
 	"github.com/bruin-data/bruin/pkg/git"
+	"github.com/bruin-data/bruin/pkg/glossary"
 	"github.com/bruin-data/bruin/pkg/logger"
+	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/semanticcheck"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 	semantic "github.com/bruin-data/bruin/semantic-engine"
@@ -164,6 +167,8 @@ type semanticCommandCatalog struct {
 	Selected    []string
 	Connections *semanticConnectionResolver
 	Prefixer    *semanticSchemaPrefixer
+	Glossary    *glossary.Glossary
+	GlossaryErr error
 }
 
 func (c *semanticCommandCatalog) Close() {
@@ -226,7 +231,7 @@ func loadSemanticCommandCatalog(ctx context.Context, c *cli.Command, isDebug boo
 	ctx = context.WithValue(ctx, config.ConfigFilePathContextKey, configFilePath)
 	ctx = context.WithValue(ctx, config.EnvironmentNameContextKey, cm.SelectedEnvironmentName)
 
-	return &semanticCommandCatalog{
+	catalog := &semanticCommandCatalog{
 		Path:     semanticPath,
 		Models:   models,
 		Invalid:  invalid,
@@ -237,8 +242,47 @@ func loadSemanticCommandCatalog(ctx context.Context, c *cli.Command, isDebug boo
 			override: c.String("connection"),
 			logger:   makeLogger(isDebug),
 		},
-		Prefixer: &semanticSchemaPrefixer{prefix: cm.SelectedEnvironment.SchemaPrefix},
-	}, nil
+		Prefixer: &semanticSchemaPrefixer{prefix: cm.SelectedEnvironment.NamePrefix()},
+	}
+	catalog.Glossary, catalog.GlossaryErr = loadSemanticGlossary(models, glossaryRootDir(semanticPath, configFilePath))
+	return catalog, nil
+}
+
+// Falls back to the .bruin.yml directory outside a git repository.
+func glossaryRootDir(semanticPath, configFilePath string) string {
+	if repo, err := git.FindRepoFromPath(semanticPath); err == nil {
+		return repo.Path
+	}
+	return filepath.Dir(configFilePath)
+}
+
+func loadSemanticGlossary(models map[string]*semantic.Model, root string) (*glossary.Glossary, error) {
+	usesDomain := false
+	for _, m := range models {
+		if m != nil && m.Domain != "" {
+			usesDomain = true
+			break
+		}
+	}
+	if !usesDomain {
+		return nil, nil
+	}
+
+	var found *glossary.Glossary
+	for _, name := range DefaultGlossaryReader.FileNames {
+		g, err := glossary.LoadGlossaryFromFile(filepath.Join(root, name))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if found == nil {
+			found = &glossary.Glossary{}
+		}
+		found.Merge(g)
+	}
+	return found, nil
 }
 
 func resolveSemanticConfigPath(configFilePath, pathArg string) (string, error) {
@@ -383,20 +427,24 @@ func semanticCheckDialect(connectionType string) string {
 	if connectionType == "sail" {
 		return "spark"
 	}
+	// The semantic engine writes Synapse checks as T-SQL; only parsing has a Synapse dialect.
+	if connectionType == "synapse" {
+		return "tsql"
+	}
 	return sqlparser.ConnectionTypeToDialect(connectionType)
 }
 
 // semanticSchemaPrefixer rewrites schema.table references to the selected
-// environment's schema_prefix, so checks read the same tables as
+// environment's schema_prefix and table_prefix, so checks read the same tables as
 // `bruin query --semantic-model`. The SQL parser starts on first use.
 type semanticSchemaPrefixer struct {
-	prefix string
+	prefix pipeline.NamePrefix
 	parser *sqlparser.SQLParser
 	err    error
 }
 
 func (p *semanticSchemaPrefixer) rewrite(sql, dialect string) (string, error) {
-	if p == nil || p.prefix == "" || dialect == "" {
+	if p == nil || p.prefix.IsZero() || dialect == "" {
 		return sql, nil
 	}
 	if p.parser == nil && p.err == nil {
@@ -413,7 +461,7 @@ func (p *semanticSchemaPrefixer) rewrite(sql, dialect string) (string, error) {
 	if p.err != nil {
 		return "", p.err
 	}
-	rewritten, err := prefixTableSchemas(sql, dialect, p.prefix, p.parser)
+	rewritten, err := prefixTableNames(sql, dialect, p.prefix, p.parser)
 	if err != nil {
 		return "", errors.Wrap(err, "failed to apply schema prefix")
 	}
@@ -464,6 +512,14 @@ func validateSemanticCatalog(ctx context.Context, catalog *semanticCommandCatalo
 	report := &semanticValidationReport{Path: catalog.Path, Valid: true, Models: []semanticModelValidation{}}
 	for _, name := range catalog.Selected {
 		entry := validateSemanticModel(ctx, catalog, name)
+		if model := catalog.Models[name]; model != nil && model.Domain != "" {
+			switch {
+			case catalog.GlossaryErr != nil:
+				entry.Warnings = append(entry.Warnings, fmt.Sprintf("could not read the glossary to check domain '%s': %v", model.Domain, catalog.GlossaryErr))
+			case catalog.Glossary != nil && catalog.Glossary.GetDomain(model.Domain) == nil:
+				entry.Warnings = append(entry.Warnings, fmt.Sprintf("domain '%s' is not defined in the glossary", model.Domain))
+			}
+		}
 		if !entry.Valid {
 			report.Valid = false
 		}

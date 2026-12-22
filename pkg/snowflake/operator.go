@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
@@ -90,11 +91,19 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	}
 
 	q := queries[0]
-	materialized, err := o.materializer.Render(t, q.String())
+	connName, err := p.GetConnectionNameForAsset(t)
 	if err != nil {
 		return err
 	}
 	writer := ctx.Value(executor.KeyPrinter)
+	insertNames, err := query.CheckByName(ctx, writer, o.extractor, o.devEnv, p, t, connName, q.String())
+	if err != nil {
+		return err
+	}
+	materialized, err := o.materializer.Render(t.WithInsertColumns(insertNames), q.String())
+	if err != nil {
+		return err
+	}
 	err = o.materializer.LogIfFullRefreshAndDDL(writer, t)
 	if err != nil {
 		return err
@@ -113,11 +122,6 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		q.Query = renderedQueries[0].Query
 	}
 
-	connName, err := p.GetConnectionNameForAsset(t)
-	if err != nil {
-		return err
-	}
-
 	rawConn := o.connection.GetConnection(connName)
 	if rawConn == nil {
 		return config.NewConnectionNotFoundError(ctx, "", connName)
@@ -128,7 +132,7 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		return errors.Errorf("connection '%s' is not a snowflake connection", connName)
 	}
 
-	if warehouse, ok := t.Parameters.GetString("warehouse"); ok && warehouse != "" {
+	if warehouse := resolveWarehouse(t); warehouse != "" {
 		conn = o.connectionForWarehouse(ctx, ctx.Value(executor.KeyPrinter), conn, connName, warehouse)
 	}
 
@@ -171,9 +175,15 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	if len(t.Tags) > 0 {
 		tagFields["tags"] = t.Tags
 	}
+	if customTag := strings.TrimSpace(t.Snowflake.QueryTag); customTag != "" {
+		tagFields["query_tag"] = customTag
+	}
 	queryTag, err := ansisql.BuildAnnotationJSON(ctx, tagFields)
 	if err != nil {
 		return errors.Wrap(err, "failed to build annotation query tag")
+	}
+	if queryTag == "" {
+		queryTag = strings.TrimSpace(t.Snowflake.QueryTag)
 	}
 	if queryTag != "" {
 		ctx = gosnowflake.WithQueryTag(ctx, queryTag)

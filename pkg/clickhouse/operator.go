@@ -95,11 +95,16 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	}
 
 	q := queries[0]
+	insertNames, err := query.CheckByName(ctx, writer, o.extractor, o.devEnv, p, t, connName, q.String())
+	if err != nil {
+		return err
+	}
+	rendered := t.WithInsertColumns(insertNames)
 	var materializedQueries, cleanupQueries []string
 	if cleanupMaterializer, ok := mat.(materializerWithCleanup); ok {
-		materializedQueries, cleanupQueries, err = cleanupMaterializer.RenderWithCleanup(t, q.String())
+		materializedQueries, cleanupQueries, err = cleanupMaterializer.RenderWithCleanup(rendered, q.String())
 	} else {
-		materializedQueries, err = mat.Render(t, q.String())
+		materializedQueries, err = mat.Render(rendered, q.String())
 	}
 	if err != nil {
 		return err

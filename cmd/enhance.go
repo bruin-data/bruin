@@ -603,9 +603,15 @@ func getAnthropicAPIKey(ctx context.Context, fs afero.Fs, inputPath, environment
 	// Return the first Anthropic connection's API key
 	if len(env.Connections.Anthropic) > 0 {
 		connectionName := env.Connections.Anthropic[0].Name
-		localAPIKey := env.Connections.Anthropic[0].APIKey
 		if secretsBackendFromContext(ctx) == "" {
-			return localAPIKey, nil
+			connections, err := cm.ConnectionsFor(ctx, connectionName)
+			if err != nil {
+				return "", errors.Wrapf(err, "failed to read the Anthropic connection %q", connectionName)
+			}
+			if conn, ok := connections.GetConnection(connectionName).(*config.AnthropicConnection); ok {
+				return conn.APIKey, nil
+			}
+			return "", nil
 		}
 
 		ctx = context.WithValue(ctx, config.ConfigFilePathContextKey, configFilePath)

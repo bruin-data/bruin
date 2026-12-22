@@ -149,13 +149,13 @@ Runs a materialized ClickHouse asset or an SQL script. An unmaterialized asset c
 | `create+replace` | Supported | Rebuilds the target from the asset query with the configured table options. Indexes and projections are applied before loading the replacement data. If `clickhouse.engine`, `clickhouse.order_by`, `clickhouse.primary_key` and `materialization.cluster_by` are all omitted, requires `columns` with at least one column marked `primary_key: true`. |
 | `append` | Supported | Runs `INSERT INTO <target> <asset query>`. Bruin does not add filtering or deduplicate rows; make the asset query select only the new rows. |
 | `delete+insert` | Supported | Refreshes the values returned for an `incremental_key`: it writes the query result to a temporary table, deletes target rows whose incremental-key value occurs in that table, inserts the temporary-table rows, then drops the temporary table. Requires `incremental_key`, `columns`, and exactly one `primary_key: true` column. |
-| `time_interval` | Supported | On a normal run, deletes target rows in the requested date or timestamp interval, then inserts the asset query result with `SETTINGS insert_deduplicate = 0` so a rerun of the same interval is not suppressed by ClickHouse insert deduplication. Requires `incremental_key`, `time_granularity` (`date` or `timestamp`), and an existing target table. The asset query must filter itself to the same interval. A `--full-refresh` runs `create+replace` with its table options and key requirements. |
+| `time_interval` | Supported | On a normal run, deletes target rows in the requested date or timestamp interval, then inserts the asset query result with `SETTINGS insert_deduplicate = 0` so a rerun of the same interval is not suppressed by ClickHouse insert deduplication. Requires `incremental_key` and `time_granularity` (`date` or `timestamp`). The asset query must filter itself to the same interval. A `--full-refresh` runs `create+replace` with its table options and key requirements. On the [first run](../assets/materialization.md#first-run), Bruin creates the missing target table the same way. |
 | `truncate+insert` | Supported | Truncates the existing table, then inserts the asset query result. This is a full-table refresh that preserves the table definition; it is not an incremental strategy. |
 | `ddl` | Supported | Creates the table if it does not already exist from the defined columns, primary key, optional `materialization.partition_by`, and `clickhouse` table options. Do not include a query in a DDL asset. |
 | `merge` | Supported | Stages the asset query in a MergeTree table, deletes target rows matching the staged primary keys, then inserts the staged rows. Requires `columns` with at least one column marked `primary_key: true`. |
 | `scd2_by_column`, `scd2_by_time` | Supported | Maintains `_valid_from`, `_valid_until` and `_is_current` history columns, creating the destination on the first run. Changes are staged in temporary tables, then applied as deletes and inserts. Both require `columns` with at least one `primary_key: true` column; `scd2_by_time` also requires a non-nullable date or timestamp `incremental_key`. A `--full-refresh` replaces all history with the current source snapshot. See [SCD2 materializations](/assets/materialization.html#scd2-by-column). |
 
-Create the target table with `create+replace` or `ddl` before its first `append`, `delete+insert`, `merge`, `time_interval`, or `truncate+insert` run. ClickHouse validates the chosen engine's key requirements. Declaring a primary key alone does not deduplicate rows during `create+replace`; deduplication depends on the chosen ClickHouse engine.
+When the target table of an `append`, `delete+insert`, `merge`, `time_interval`, or `truncate+insert` asset does not exist, Bruin creates it on the [first run](../assets/materialization.md#first-run) the way a `--full-refresh` does, so the `create+replace` key requirements apply to that run. ClickHouse validates the chosen engine's key requirements. Declaring a primary key alone does not deduplicate rows during `create+replace`; deduplication depends on the chosen ClickHouse engine.
 
 View materializations support only the default strategy, which creates or replaces the view. Table-only strategies, including all incremental strategies, are not supported for views.
 
@@ -645,7 +645,7 @@ B,LinkedIn,SDE 2,2024-01-01
 
 ### `clickhouse.source`
 
-Defines ClickHouse source assets for documenting existing tables and views in your ClickHouse database. These assets are no-op (they don't execute), but are useful for:
+Defines ClickHouse source assets for documenting existing tables and views in your ClickHouse database. These assets don't execute, but their quality checks do. They are useful for:
 
 - Documenting existing ClickHouse tables and views
 - Adding column descriptions and metadata

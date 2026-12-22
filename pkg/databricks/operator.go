@@ -80,7 +80,15 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		return err
 	}
 	q := queries[0]
-	materializedQueries, err := o.materializer.Render(t, q.String())
+	connName, err := p.GetConnectionNameForAsset(t)
+	if err != nil {
+		return err
+	}
+	insertNames, err := query.CheckByName(ctx, writer, o.extractor, o.devEnv, p, t, connName, q.String())
+	if err != nil {
+		return err
+	}
+	materializedQueries, err := o.materializer.Render(t.WithInsertColumns(insertNames), q.String())
 	if err != nil {
 		return err
 	}
@@ -90,11 +98,6 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		if err != nil {
 			return err
 		}
-	}
-
-	connName, err := p.GetConnectionNameForAsset(t)
-	if err != nil {
-		return err
 	}
 
 	rawConn := o.connection.GetConnection(connName)
