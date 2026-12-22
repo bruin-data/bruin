@@ -102,6 +102,7 @@ type Connections struct {
 	AppleAds            []AppleAdsConnection            `yaml:"appleads,omitempty" json:"appleads,omitempty" mapstructure:"appleads"`
 	LinkedInAds         []LinkedInAdsConnection         `yaml:"linkedinads,omitempty" json:"linkedinads,omitempty" mapstructure:"linkedinads"`
 	RedditAds           []RedditAdsConnection           `yaml:"reddit_ads,omitempty" json:"reddit_ads,omitempty" mapstructure:"reddit_ads"`
+	Cloudflare          []CloudflareConnection          `yaml:"cloudflare,omitempty" json:"cloudflare,omitempty" mapstructure:"cloudflare"`
 	CloudflareRadar     []CloudflareRadarConnection     `yaml:"cloudflare_radar,omitempty" json:"cloudflare_radar,omitempty" mapstructure:"cloudflare_radar"`
 	Mailchimp           []MailchimpConnection           `yaml:"mailchimp,omitempty" json:"mailchimp,omitempty" mapstructure:"mailchimp"`
 	Manifold            []ManifoldConnection            `yaml:"manifold,omitempty" json:"manifold,omitempty" mapstructure:"manifold"`
@@ -1546,6 +1547,13 @@ func (c *Config) AddConnection(environmentName, name, connType string, creds map
 		}
 		conn.Name = name
 		env.Connections.RedditAds = append(env.Connections.RedditAds, conn)
+	case "cloudflare":
+		var conn CloudflareConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Cloudflare = append(env.Connections.Cloudflare, conn)
 	case "cloudflare_radar":
 		var conn CloudflareRadarConnection
 		if err := mapstructure.Decode(creds, &conn); err != nil {
@@ -2540,6 +2548,8 @@ func (c *Config) DeleteConnection(environmentName, connectionName string) error 
 		env.Connections.LinkedInAds = removeConnection(env.Connections.LinkedInAds, connectionName)
 	case "reddit_ads":
 		env.Connections.RedditAds = removeConnection(env.Connections.RedditAds, connectionName)
+	case "cloudflare":
+		env.Connections.Cloudflare = removeConnection(env.Connections.Cloudflare, connectionName)
 	case "cloudflare_radar":
 		env.Connections.CloudflareRadar = removeConnection(env.Connections.CloudflareRadar, connectionName)
 	case "linear":
@@ -2935,6 +2945,7 @@ func (c *Connections) MergeFrom(source *Connections) error {
 	mergeConnectionList(&c.AppleAds, source.AppleAds)
 	mergeConnectionList(&c.LinkedInAds, source.LinkedInAds)
 	mergeConnectionList(&c.RedditAds, source.RedditAds)
+	mergeConnectionList(&c.Cloudflare, source.Cloudflare)
 	mergeConnectionList(&c.CloudflareRadar, source.CloudflareRadar)
 	mergeConnectionList(&c.Mailchimp, source.Mailchimp)
 	mergeConnectionList(&c.Manifold, source.Manifold)

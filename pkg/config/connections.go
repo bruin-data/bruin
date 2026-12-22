@@ -2529,6 +2529,17 @@ func (c RedditAdsConnection) GetName() string {
 	return c.Name
 }
 
+// CloudflareConnection holds a Cloudflare API token. Bruin runs nothing on Cloudflare itself: assets
+// get the token through `secrets`, and Bruin Cloud uses it for agents' Cloudflare MCP server.
+type CloudflareConnection struct {
+	ConnectionMetadata `yaml:",inline" mapstructure:",squash"`
+	APIToken           string `yaml:"api_token,omitempty" json:"api_token" mapstructure:"api_token" sensitive:"true"`
+}
+
+func (c CloudflareConnection) GetName() string {
+	return c.Name
+}
+
 type CloudflareRadarConnection struct {
 	ConnectionMetadata `yaml:",inline" mapstructure:",squash"`
 	APIToken           string `yaml:"api_token,omitempty" json:"api_token" mapstructure:"api_token" sensitive:"true"`

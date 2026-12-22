@@ -431,6 +431,35 @@ func TestClient_GetConnectionDetails_ReturnsDetails(t *testing.T) {
 	require.Equal(t, "somevalue", gc.Value)
 }
 
+// Bruin Cloud stores a Cloudflare connection as type "cloudflare". A type the config doesn't know is
+// dropped, and the connection is then reported as not found although Vault has it.
+func TestClient_GetConnectionDetails_ReturnsCloudflareToken(t *testing.T) {
+	t.Parallel()
+	c := &Client{
+		client: &mockVaultClient{
+			response: &vault.Response[schema.KvV2ReadResponse]{
+				Data: schema.KvV2ReadResponse{
+					Data: map[string]any{
+						"details": map[string]any{
+							"api_token": "test-api-token",
+						},
+						"type": "cloudflare",
+					},
+				},
+			},
+		},
+		mountPath: "mount",
+		path:      "path",
+		logger:    &mockLogger{},
+	}
+
+	conn, ok := c.GetConnectionDetails("cloudflare").(*config.CloudflareConnection)
+	require.True(t, ok)
+	require.Equal(t, "cloudflare", conn.Name)
+	require.Equal(t, "test-api-token", conn.APIToken)
+	require.Equal(t, "cloudflare", c.GetConnectionType("cloudflare"))
+}
+
 func TestClient_GetConnectionDetails_ReturnsDetails_FromCache(t *testing.T) {
 	t.Parallel()
 	c := &Client{

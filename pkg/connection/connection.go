@@ -258,6 +258,7 @@ type Manager struct {
 	Kalshi               map[string]*kalshi.Client
 	LinkedInAds          map[string]*linkedinads.Client
 	RedditAds            map[string]*redditads.Client
+	Cloudflare           map[string]*config.CloudflareConnection
 	CloudflareRadar      map[string]*cloudflareradar.Client
 	Mailchimp            map[string]*mailchimp.Client
 	Manifold             map[string]*manifold.Client
@@ -987,6 +988,19 @@ func (m *Manager) AddRedditAdsConnectionFromConfig(connection *config.RedditAdsC
 	m.availableConnections[connection.Name] = client
 	m.AllConnectionDetails[connection.Name] = connection
 
+	return nil
+}
+
+func (m *Manager) AddCloudflareConnectionFromConfig(connection *config.CloudflareConnection) error {
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	if m.Cloudflare == nil {
+		m.Cloudflare = make(map[string]*config.CloudflareConnection)
+	}
+
+	m.Cloudflare[connection.Name] = connection
+	m.availableConnections[connection.Name] = connection
+	m.AllConnectionDetails[connection.Name] = connection
 	return nil
 }
 
@@ -5165,6 +5179,7 @@ func buildManager(ctx context.Context, cm *config.Config) (config.ConnectionAndD
 	processConnections(cm.SelectedEnvironment.Connections.Kalshi, connectionManager.AddKalshiConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.LinkedInAds, connectionManager.AddLinkedInAdsConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.RedditAds, connectionManager.AddRedditAdsConnectionFromConfig, &wg, &errList, &mu)
+	processConnections(cm.SelectedEnvironment.Connections.Cloudflare, connectionManager.AddCloudflareConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.CloudflareRadar, connectionManager.AddCloudflareRadarConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.Mailchimp, connectionManager.AddMailchimpConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.Manifold, connectionManager.AddManifoldConnectionFromConfig, &wg, &errList, &mu)
