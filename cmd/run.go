@@ -1092,11 +1092,26 @@ func Run(isDebug *bool) *cli.Command {
 			renderer := jinja.NewRendererWithStartEndDatesAndMacros(&startDate, &endDate, &defaultExecutionDate, preview.Pipeline.Name, runID, nil, macroContent)
 			DefaultPipelineBuilder.AddAssetMutator(renderAssetParamsMutator(renderer))
 
-			pipelineInfo, err := GetPipeline(runCtx, inputPath, runConfig, logger, variantOpts...)
+			connectionOverride, err := continuedConnectionOverride(c.String("connection-override"), c.Bool("continue"), runConfig.ConnectionOverride)
+			if err != nil {
+				printError(err, c.String("output"), "Invalid --connection-override")
+				return cli.Exit("", 1)
+			}
+			runConfig.ConnectionOverride = connectionOverride
+			// SQL dependencies depend on the refresh restrictions and the connection override, so
+			// infer them once those are applied.
+			pipelineInfo, err := GetPipeline(runCtx, inputPath, runConfig, logger, append(variantOpts, pipeline.WithoutSQLDependencyInference())...)
 			if err != nil {
 				return err
 			}
 			applyEnvironmentRefreshRestriction(cm.SelectedEnvironment, pipelineInfo.Pipeline)
+			// --continue restores these after runCtx is built.
+			inferenceCtx := context.WithValue(runCtx, pipeline.RunConfigFullRefresh, runConfig.FullRefresh)
+			inferenceCtx = context.WithValue(inferenceCtx, pipeline.RunConfigStartDate, startDate)
+			inferenceCtx = context.WithValue(inferenceCtx, pipeline.RunConfigEndDate, endDate)
+			if connectionOverride == "" {
+				DefaultPipelineBuilder.InferSQLDependencies(inferenceCtx, pipelineInfo.Pipeline)
+			}
 			if pipelineInfo.StandalonePythonScript {
 				task = firstPipelineAsset(pipelineInfo.Pipeline)
 				if task == nil {
@@ -1297,12 +1312,6 @@ func Run(isDebug *bool) *cli.Command {
 			}
 
 			foundPipeline := pipelineInfo.Pipeline
-			connectionOverride, err := continuedConnectionOverride(c.String("connection-override"), c.Bool("continue"), runConfig.ConnectionOverride)
-			if err != nil {
-				printError(err, c.String("output"), "Invalid --connection-override")
-				return cli.Exit("", 1)
-			}
-			runConfig.ConnectionOverride = connectionOverride
 			if connectionOverride != "" {
 				var connectionTypes connectionTypeGetter
 				if connectionManager != nil {
@@ -1312,6 +1321,7 @@ func Run(isDebug *bool) *cli.Command {
 					printError(err, c.String("output"), "Invalid --connection-override")
 					return cli.Exit("", 1)
 				}
+				DefaultPipelineBuilder.InferSQLDependencies(inferenceCtx, foundPipeline)
 			}
 			// The pipeline was built before the connections were available, so infer the ingestr
 			// destinations before anything reads them, credential masking included. Validation

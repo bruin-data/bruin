@@ -183,6 +183,8 @@ func Lint(isDebug *bool) *cli.Command {
 			}
 
 			logger.Debugf("switched to the environment '%s'", cm.SelectedEnvironmentName)
+			// Validation keeps the declared asset names, while the SQL may use the prefixed ones.
+			lintCtx = context.WithValue(lintCtx, pipeline.RunConfigValidationNamePrefix, cm.SelectedEnvironment.NamePrefix())
 
 			ctx = context.WithValue(ctx, config.ConfigFilePathContextKey, configFilePath)
 			ctx = context.WithValue(ctx, config.EnvironmentNameContextKey, cm.SelectedEnvironmentName)

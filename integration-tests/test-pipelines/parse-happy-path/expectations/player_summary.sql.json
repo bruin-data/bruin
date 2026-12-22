@@ -5,6 +5,10 @@
     "name": "chess_playground.player_summary",
     "type": "duckdb.sql",
     "description": "",
+    "inferred_upstreams": [
+      "chess_playground.games",
+      "chess_playground.profiles"
+    ],
     "start_date": "",
     "connection": "",
     "tags": [],
@@ -24,13 +28,15 @@
         "type": "asset",
         "value": "chess_playground.games",
         "columns": [],
-        "mode": "full"
+        "mode": "full",
+        "implicit": true
       },
       {
         "type": "asset",
         "value": "chess_playground.profiles",
         "columns": [],
-        "mode": "full"
+        "mode": "full",
+        "implicit": true
       }
     ],
     "image": "",

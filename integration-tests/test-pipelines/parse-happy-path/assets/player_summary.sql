@@ -5,10 +5,6 @@ type: duckdb.sql
 materialization:
    type: table
 
-depends:
-   - chess_playground.games
-   - chess_playground.profiles
-
 hooks:
   pre:
     - query: "select 1"

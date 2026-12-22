@@ -2263,6 +2263,78 @@ func TestIndividualTasks(t *testing.T) {
 	}
 }
 
+func TestWorkflowTasksValidateSchemaPrefixDependencies(t *testing.T) {
+	t.Parallel()
+	f := newBackfillFixture(t)
+	f.write(t, f.config, "default_environment: test\nenvironments:\n  test:\n    schema_prefix: dev_\n    connections:\n      duckdb:\n        - name: local\n          path: data.duckdb\n")
+	f.write(t, filepath.Join(f.dir, "policy.yml"), `custom_rules:
+  - name: raw-schema
+    description: Assets belong in the raw schema
+    criteria: 'asset.Name startsWith "raw."'
+rulesets:
+  - name: naming
+    rules: [raw-schema]
+`)
+	f.asset(t, "a", "-- @bruin.name: raw.a\n-- @bruin.type: duckdb.sql\nSELECT * FROM raw.b")
+	f.asset(t, "b", "-- @bruin.name: raw.b\n-- @bruin.type: duckdb.sql\n{% if schema_prefix and this == 'dev_raw.b' %}SELECT 1{% else %}SELECT * FROM raw.a{% endif %}")
+	out, err := f.command(t.Context(), "validate", "--fast", f.pipeline).CombinedOutput()
+	require.NoError(t, err, string(out))
+	const classify = `name: raw.classify
+type: inference
+connection: local
+parameters:
+  provider: openai
+  model: test
+  input_asset: raw.a
+  context: '{{ row.body }}'
+materialization: {type: table, strategy: merge}
+columns:
+  - {name: id, primary_key: true}
+  - {name: urgent, type: boolean, inference: {prompt: "Is this urgent?"}}
+`
+	for _, input := range []string{"raw.a", "'{{ schema_prefix }}raw.a'"} {
+		f.write(t, filepath.Join(f.pipeline, "assets", "classify.asset.yml"), strings.Replace(classify, "raw.a", input, 1))
+		out, err = f.command(t.Context(), "validate", "--fast", f.pipeline).CombinedOutput()
+		require.NoError(t, err, string(out))
+	}
+	f.asset(t, "b", "-- @bruin.name: raw.b\n-- @bruin.type: duckdb.sql\nSELECT * FROM {{ schema_prefix }}raw.a")
+	out, err = f.command(t.Context(), "validate", "--fast", f.pipeline).CombinedOutput()
+	require.NoError(t, err, string(out))
+}
+
+func TestWorkflowTasksSQLDependenciesWithConnectionOverride(t *testing.T) {
+	t.Parallel()
+	f := newBackfillFixture(t)
+	f.write(t, f.config, `default_environment: test
+environments:
+  test:
+    connections:
+      duckdb:
+        - {name: local, path: data.duckdb}
+        - {name: staging, path: staging.duckdb}
+`)
+	f.asset(t, "raw", "-- @bruin.name: raw\n-- @bruin.type: duckdb.sql\nCREATE TABLE raw AS SELECT 1 AS id")
+	f.asset(t, "prod_report", "-- @bruin.name: prod_report\n-- @bruin.type: duckdb.sql\nSELECT * FROM raw")
+	f.asset(t, "stage_report", "-- @bruin.name: stage_report\n-- @bruin.type: duckdb.sql\n-- @bruin.connection: staging\nSELECT * FROM raw")
+	out, err := f.command(t.Context(), "run", "--no-validation", "--connection-override", "staging", "--downstream", filepath.Join(f.pipeline, "assets", "raw.sql")).CombinedOutput()
+	require.NoError(t, err, string(out))
+	require.Contains(t, string(out), "Finished: stage_report")
+	require.NotContains(t, string(out), "Running:  prod_report")
+}
+
+// Assets that read each other run today, so inference must not turn them into a cycle.
+func TestWorkflowTasksMutualReadsStillRun(t *testing.T) {
+	t.Parallel()
+	f := newBackfillFixture(t)
+	f.query(t, "CREATE TABLE a AS SELECT 1 AS id; CREATE TABLE b AS SELECT 1 AS id")
+	f.asset(t, "a", "-- @bruin.name: a\n-- @bruin.type: duckdb.sql\nSELECT * FROM b")
+	f.asset(t, "b", "-- @bruin.name: b\n-- @bruin.type: duckdb.sql\nSELECT * FROM a")
+	for _, args := range [][]string{{"validate", "--fast"}, {"run", "--timeout", "30"}, {"run", "--no-validation", "--timeout", "30"}} {
+		out, err := f.command(t.Context(), append(args, f.pipeline)...).CombinedOutput()
+		require.NoError(t, err, string(out))
+	}
+}
+
 //nolint:paralleltest
 func TestWorkflowTasks(t *testing.T) {
 	cleanupDuckDBFiles(t)

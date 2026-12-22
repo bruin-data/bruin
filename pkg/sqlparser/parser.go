@@ -302,31 +302,7 @@ type QueryConfig struct {
 	Schema Schema `json:"schema"`
 }
 
-var assetTypeDialectMap = map[pipeline.AssetType]string{
-	pipeline.AssetTypeBigqueryQuery:     "bigquery",
-	pipeline.AssetTypeSnowflakeQuery:    "snowflake",
-	pipeline.AssetTypePostgresQuery:     "postgres",
-	pipeline.AssetTypeMySQLQuery:        "mysql",
-	pipeline.AssetTypeDorisQuery:        "doris",
-	pipeline.AssetTypeStarRocksQuery:    "starrocks",
-	pipeline.AssetTypeRedshiftQuery:     "redshift",
-	pipeline.AssetTypeAthenaQuery:       "athena",
-	pipeline.AssetTypeTrinoQuery:        "trino",
-	pipeline.AssetTypeDremioQuery:       "dremio",
-	pipeline.AssetTypeSailQuery:         "spark",
-	pipeline.AssetTypeSparkQuery:        "spark",
-	pipeline.AssetTypeFabricSparkQuery:  "spark",
-	pipeline.AssetTypeClickHouse:        "clickhouse",
-	pipeline.AssetTypeDatabricksQuery:   "databricks",
-	pipeline.AssetTypeMsSQLQuery:        "tsql",
-	pipeline.AssetTypeSynapseQuery:      "synapse",
-	pipeline.AssetTypeDuckDBQuery:       "duckdb",
-	pipeline.AssetTypeMotherduckQuery:   "duckdb",
-	pipeline.AssetTypeOracleQuery:       "oracle",
-	pipeline.AssetTypeFabricQuery:       "fabric",
-	pipeline.AssetTypeFabricQueryLegacy: "fabric",
-	pipeline.AssetTypeVerticaQuery:      "vertica",
-}
+var assetTypeDialectMap = pipeline.SQLAssetDialects
 
 func AssetTypeToDialect(assetType pipeline.AssetType) (string, error) {
 	dialect, ok := assetTypeDialectMap[assetType]
@@ -569,6 +545,9 @@ func (c *DependencyChecker) MissingDependencies(asset *pipeline.Asset, renderer 
 	tables, err := c.assetTables(renderedQ, dialect)
 	if err != nil {
 		return []string{}, errors.Wrap(err, "failed to get used tables")
+	}
+	if asset.OptsOutOfSQLDependencies() {
+		return []string{}, nil
 	}
 	tables = append(tables, c.customCheckTables(asset, renderer, dialect)...)
 
