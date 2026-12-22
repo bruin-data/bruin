@@ -1568,7 +1568,7 @@ func Run(isDebug *bool) *cli.Command {
 			schemaCache.Describe = queryColumnsDescriber(connectionManager)
 			schemaCache.AssetContext = snowflakeAssetContext
 			exeCtx = byname.WithCache(exeCtx, schemaCache)
-			byname.Prefetch(exeCtx, schemaCache, foundPipeline, pendingAssets)
+			byname.Prefetch(exeCtx, schemaCache, foundPipeline, getPendingMainAssets(s))
 
 			if useTUI {
 				// === TUI mode ===
@@ -3495,6 +3495,17 @@ func getPendingAssets(s *scheduler.Scheduler) []*pipeline.Asset {
 		assets = append(assets, asset)
 	}
 
+	return assets
+}
+
+// getPendingMainAssets returns the assets whose own query will run; checks and metadata pushes don't load the table.
+func getPendingMainAssets(s *scheduler.Scheduler) []*pipeline.Asset {
+	assets := make([]*pipeline.Asset, 0)
+	for _, instance := range s.GetTaskInstancesByStatus(scheduler.Pending) {
+		if instance.GetType() == scheduler.TaskInstanceTypeMain {
+			assets = append(assets, instance.GetAsset())
+		}
+	}
 	return assets
 }
 
