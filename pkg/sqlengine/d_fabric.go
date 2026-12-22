@@ -6,6 +6,7 @@ func init() { registerCustomizer("fabric", customizeFabric) }
 
 func customizeFabric(d *Dialect) {
 	d.P.h.parseCreate = fabricParseCreate
+	tsqlParseCompoundAssignments(d.P)
 	tsqlReserveEnd(d)
 
 	d.G.TRANSFORMS[KCreate] = transformPreprocess([]func(*Expr) *Expr{fabricAddDefaultPrecisionToVarchar}, nil)

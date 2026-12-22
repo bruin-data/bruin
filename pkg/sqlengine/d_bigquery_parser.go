@@ -395,6 +395,14 @@ func customizeBigQueryParser(d *Dialect) {
 	xor := bigqueryBitwiseLevel(TK_CARET, KBitwiseXor, and)
 	P.h.parseBitwise = bigqueryBitwiseLevel(TK_PIPE, KBitwiseOr, xor)
 
+	P.h.parseLambda = bigqueryParseLambda
+	parseNamedArg := P.LAMBDAS[TK_FARROW]
+	P.LAMBDAS[TK_FARROW] = func(p *Parser, expressions []*Expr) *Expr {
+		if table := bigqueryParseTableArg(p); table != nil {
+			return p.expression(New(KKwarg, "this", VarExpr(expressions[0].Name()), "expression", table))
+		}
+		return parseNamedArg(p, expressions)
+	}
 	P.h.parseTablePart = bigqueryParseTablePart
 	P.h.parseTableParts = bigqueryParseTableParts
 	P.h.parseColumn = bigqueryParseColumn
@@ -404,6 +412,36 @@ func customizeBigQueryParser(d *Dialect) {
 	P.h.parseBracket = bigqueryParseBracket
 	P.h.parseUnnest = bigqueryParseUnnest
 	P.h.parseColumnOps = bigqueryParseColumnOps
+}
+
+func bigqueryParseLambda(p *Parser, alias bool) *Expr {
+	if table := bigqueryParseTableArg(p); table != nil {
+		return table
+	}
+	return p.baseParseLambda(alias)
+}
+
+// bigqueryParseTableArg parses a TABLE <table> or MODEL <model> function argument, as in
+// APPENDS(TABLE d.t, NULL, NULL) and ML.WEIGHTS(MODEL d.m), into a table whose arg_keyword metadata
+// holds the keyword. It returns nil when there is none; both words are also valid column names.
+func bigqueryParseTableArg(p *Parser) *Expr {
+	keyword := upperText(p.curr)
+	if keyword != "TABLE" && keyword != "MODEL" || p.curr.Type == TK_IDENTIFIER {
+		return nil
+	}
+	if p.next.Type != TK_VAR && p.next.Type != TK_IDENTIFIER {
+		return nil
+	}
+	return p.tryParseExpr(func() *Expr {
+		p.advance(1)
+		table := p.parseTable(false, false, &TokenSet{}, false, false, false, false)
+		if !table.IsA(KTable) || p.curr.Type != TK_COMMA && p.curr.Type != TK_R_PAREN {
+			p.raiseError("Expected a table", nil)
+			return nil
+		}
+		table.Meta()["arg_keyword"] = keyword
+		return table
+	}, false)
 }
 
 func bigqueryBitwiseLevel(token TokenType, kind Kind, operand func(*Parser) *Expr) func(*Parser) *Expr {

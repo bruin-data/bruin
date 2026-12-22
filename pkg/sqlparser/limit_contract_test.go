@@ -44,18 +44,27 @@ func TestAddLimitContract(t *testing.T) {
 		// The engine currently emits a negative LIMIT rather than rejecting it.
 		{"negative", "SELECT * FROM t", "postgres", "SELECT * FROM t LIMIT -1", -1},
 		{"tsql top replaced", "SELECT TOP 20 id FROM t", "tsql", "SELECT TOP 6 id FROM t", 6},
-		{"tsql percent and ties removed", "SELECT TOP 10 PERCENT WITH TIES id FROM t ORDER BY id", "tsql", "SELECT TOP 7 id FROM t ORDER BY id", 7},
+		{"smaller limit kept", "SELECT id FROM t LIMIT 5", "duckdb", "SELECT id FROM t LIMIT 5", 1000},
+		{"smaller tsql top kept", "SELECT TOP 5 id FROM t", "tsql", "SELECT TOP 5 id FROM t", 1000},
+		{"smaller fetch kept", "SELECT id FROM t ORDER BY id OFFSET 5 ROWS FETCH NEXT 3 ROWS ONLY", "tsql", "SELECT id FROM t ORDER BY id OFFSET 5 ROWS FETCH NEXT 3 ROWS ONLY", 1000},
+		{"smaller limit of a union kept", "SELECT 1 UNION SELECT 2 LIMIT 1", "postgres", "SELECT 1 UNION SELECT 2 LIMIT 1", 1000},
+		{"limit all replaced", "SELECT id FROM t LIMIT ALL", "postgres", "SELECT id FROM t LIMIT 5", 5},
+		{"trailing empty statements", "SELECT id FROM t;; -- done", "postgres", "SELECT id FROM t LIMIT 5", 5},
+		// A limit that can't be compared to the new one stays, under a query with the new one.
+		{"tsql percent", "SELECT TOP 10 PERCENT WITH TIES id FROM t ORDER BY id", "tsql", "SELECT TOP 7 * FROM (SELECT TOP 10 PERCENT WITH TIES id AS id FROM t ORDER BY id) AS _bruin_limited", 7},
+		{"tsql ties that can exceed the limit", "WITH c AS (SELECT 1 AS a) SELECT TOP 5 WITH TIES a FROM c ORDER BY a OPTION (RECOMPILE)", "tsql", "WITH c AS (SELECT 1 AS a) SELECT TOP 9 * FROM (SELECT TOP 5 WITH TIES a AS a FROM c ORDER BY a) AS _bruin_limited OPTION(RECOMPILE)", 9},
 		{"mysql offset comma syntax", "SELECT * FROM t LIMIT 2, 10", "mysql", "SELECT * FROM t LIMIT 7 OFFSET 2", 7},
 		{"mysql subtract negative", "SELECT 1--2 AS x FROM src", "mysql", "SELECT 1 - -2 AS x FROM src LIMIT 10", 10},
 		{"mysql spaced comment", "SELECT 1-- 2 AS x FROM src", "mysql", "SELECT 1 /* 2 AS x FROM src */ LIMIT 10", 10},
-		// Replacing a per-group limit currently drops BY, making it global.
-		{"clickhouse limit by removed", "SELECT * FROM t LIMIT 3 BY id", "clickhouse", "SELECT * FROM t LIMIT 7", 7},
+		{"clickhouse limit by kept", "SELECT * FROM t LIMIT 3 BY id", "clickhouse", "SELECT * FROM t LIMIT 3 BY id LIMIT 7", 7},
+		{"clickhouse per-key and global limit", "SELECT * FROM t LIMIT 2 BY id LIMIT 9", "clickhouse", "SELECT * FROM t LIMIT 2 BY id LIMIT 1", 1},
+		{"clickhouse last rows", "SELECT * FROM t LIMIT -5", "clickhouse", "SELECT * FROM t LIMIT -5", 7},
+		{"clickhouse more last rows", "SELECT * FROM t LIMIT -9", "clickhouse", "SELECT * FROM (SELECT * FROM t LIMIT -9) AS _bruin_limited LIMIT 7", 7},
 		{"parenthesized set keeps branch limit and gains outer", "(SELECT 1 UNION ALL SELECT 2 LIMIT 8)", "postgres", "(SELECT 1 UNION ALL SELECT 2 LIMIT 8) LIMIT 3", 3},
-		{"placeholder limit replaced offset retained", "SELECT * FROM t LIMIT ? OFFSET ?", "postgres", "SELECT * FROM t LIMIT 5 OFFSET ?", 5},
+		{"placeholder limit", "SELECT * FROM t LIMIT ? OFFSET ?", "postgres", "SELECT * FROM (SELECT * FROM t LIMIT ? OFFSET ?) AS _bruin_limited LIMIT 5", 5},
 		{"fetch ties replaced with plain limit", "SELECT * FROM t ORDER BY id FETCH FIRST 10 ROWS WITH TIES", "postgres", "SELECT * FROM t ORDER BY id LIMIT 5", 5},
 		{"oracle rownum is not recognized as limit", "SELECT * FROM t WHERE ROWNUM <= 10", "oracle", "SELECT * FROM t WHERE ROWNUM <= 10 FETCH FIRST 5 ROWS ONLY", 5},
-		// ClickHouse's comma offset plus BY keeps both modifiers when its count is replaced.
-		{"clickhouse comma offset and by retained", "SELECT * FROM t LIMIT 4, 10 BY k", "clickhouse", "SELECT * FROM t LIMIT 7 OFFSET 4 BY k", 7},
+		{"clickhouse comma offset and by retained", "SELECT * FROM t LIMIT 4, 10 BY k", "clickhouse", "SELECT * FROM t LIMIT 4, 10 BY k LIMIT 7", 7},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -71,8 +80,6 @@ func TestAddLimitContract(t *testing.T) {
 		{"insert is not limitable", "INSERT INTO dest SELECT id FROM src", "postgres", "'Insert' object has no attribute 'limit'"},
 		{"invalid dialect", "SELECT 1", "not-a-dialect", "cannot parse query"},
 		{"malformed query wins no detail over invalid dialect", "SELECT * FROM", "not-a-dialect", "cannot parse query"},
-		// The engine currently rejects ClickHouse's valid per-key plus global LIMIT form.
-		{"clickhouse per-key and global limit", "SELECT * FROM t LIMIT 2 BY id LIMIT 9", "clickhouse", "Found multiple 'LIMIT' clauses. Line 1, Col: 35.\n  SELECT * FROM t LIMIT 2 BY id LIMIT 9"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

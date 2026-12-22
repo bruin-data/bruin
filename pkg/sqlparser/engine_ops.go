@@ -2,6 +2,7 @@ package sqlparser
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -48,89 +49,125 @@ func splitTablePath(name string) tablePath {
 	return p
 }
 
+// tableRename is one entry of a rename mapping. parts is how many name parts its source has.
+type tableRename struct {
+	src, dst tablePath
+	parts    int
+}
+
+func (r tableRename) matches(table *sqlengine.Expr) bool {
+	return table.Name() != "" && table.Name() == *r.src.table &&
+		(r.src.schema == nil || *r.src.schema == table.DbName()) &&
+		(r.src.catalog == nil || *r.src.catalog == table.CatalogName())
+}
+
+// tableRenames returns the entries of a mapping, most qualified source first, so that a table is
+// renamed by the entry that names it most precisely.
+func tableRenames(mapping map[string]string) []tableRename {
+	renames := make([]tableRename, 0, len(mapping))
+	for from, to := range mapping {
+		r := tableRename{src: splitTablePath(from), dst: splitTablePath(to), parts: 1}
+		if r.src.schema != nil {
+			r.parts++
+		}
+		if r.src.catalog != nil {
+			r.parts++
+		}
+		renames = append(renames, r)
+	}
+	sort.Slice(renames, func(i, j int) bool {
+		if renames[i].parts != renames[j].parts {
+			return renames[i].parts > renames[j].parts
+		}
+		return *renames[i].src.table < *renames[j].src.table
+	})
+	return renames
+}
+
+// apply renames table. A table whose own name changes keeps the old one as its alias, unless it has
+// an alias already.
+func (r tableRename) apply(table *sqlengine.Expr) error {
+	this, ok := table.Arg("this").(*sqlengine.Expr)
+	if !ok || this == nil {
+		// The table's name is not an expression (nil or a raw string), so it can't be renamed.
+		return &pyError{fmt.Sprintf("'%s' object has no attribute 'set'", pyTypeName(table.Arg("this")))}
+	}
+	set := func(key string, name *string) {
+		if name == nil {
+			table.Set(key, nil)
+		} else if old := table.ArgE(key); old == nil || old.Name() != *name {
+			table.Set(key, renamedIdentifier(*name, old))
+		}
+	}
+	set("db", r.dst.schema)
+	if r.dst.catalog != nil || r.dst.schema == nil {
+		set("catalog", r.dst.catalog)
+	}
+	if *r.src.table == *r.dst.table {
+		return nil
+	}
+	if table.Alias() == "" && !table.Parent().IsA(sqlengine.KIn) {
+		table.Set("alias", sqlengine.New(sqlengine.KTableAlias, "this", tableAliasIdentifier(*r.src.table, this)))
+	}
+	if this.IsA(sqlengine.KIdentifier) {
+		this.Set("quoted", renamedIdentifier(*r.dst.table, this).Arg("quoted"))
+	}
+	this.Set("this", *r.dst.table)
+	return nil
+}
+
 // replaceTableReferences renames the tables in query according to a mapping of old to new
-// (dotted) table names, and drops the db / catalog from column references to mapped tables. A
-// renamed table without an alias keeps its old name as the alias. Renamed parts and aliases are
-// quoted like the names they replace.
+// (dotted) table names, and drops the db / catalog from column references to mapped tables. Each
+// reference is renamed at most once, by the most qualified entry that matches it, so a new name
+// that is also an old one is not renamed again. References to a CTE are left alone. Renamed parts
+// and aliases are quoted like the names they replace.
 func replaceTableReferences(query, dialectName string, mappingAny any) (any, error) {
 	d, err := getDialect(dialectName)
 	if err != nil {
 		return nil, err
 	}
-	parsed, err := d.Parse(query, nil)
+	statements, err := d.Parse(query, nil)
 	if err != nil {
 		return nil, err
 	}
-	var keys []string
-	var mapping map[string]string
-	mappingIsNil := false
-	switch m := mappingAny.(type) {
-	case nil:
-		mappingIsNil = true
-	case map[string]string:
-		if m == nil {
-			mappingIsNil = true
+	parsed := make([]*sqlengine.Expr, 0, len(statements))
+	for _, stmt := range statements {
+		if stmt != nil { // nil is an empty statement, as in "SELECT 1;;"
+			parsed = append(parsed, stmt)
 		}
+	}
+	if len(parsed) == 0 {
+		return map[string]any{"query": query, "error": nil}, nil
+	}
+	var mapping map[string]string
+	switch m := mappingAny.(type) {
+	case map[string]string:
 		mapping = m
 	case map[string]any:
-		mapping = map[string]string{}
+		mapping = make(map[string]string, len(m))
 		for k, v := range m {
 			mapping[k] = str(v)
 		}
 	}
-	for k := range mapping {
-		keys = append(keys, k)
-	}
-	// Apply the mapping in sorted key order, so overlapping entries resolve deterministically.
-	sortStrings(keys)
+	renames := tableRenames(mapping)
 
 	for _, pq := range parsed {
-		if pq == nil {
-			return nil, &pyError{"'NoneType' object has no attribute 'find_all'"}
+		var tables []*sqlengine.Expr
+		for table := range pq.FindAll(sqlengine.KTable) {
+			if !isInArrayColumn(table) && !isCTEReference(table, d) {
+				tables = append(tables, table)
+			}
 		}
-		for tableNode := range pq.FindAll(sqlengine.KTable) {
-			if isInArrayColumn(tableNode) {
-				continue
-			}
-			if mappingIsNil {
-				return nil, &pyError{"'NoneType' object has no attribute 'items'"}
-			}
-			for _, tableName := range keys {
-				newTableName := mapping[tableName]
-				src := splitTablePath(tableName)
-				if tableNode.Name() != *src.table {
-					continue
-				}
-				if src.schema != nil && *src.schema != tableNode.DbName() {
-					continue
-				}
-				if src.catalog != nil && *src.catalog != tableNode.CatalogName() {
-					continue
-				}
-				dst := splitTablePath(newTableName)
-				thisNode, ok := tableNode.Arg("this").(*sqlengine.Expr)
-				if !ok || thisNode == nil {
-					// The table's name is not an expression (nil or a raw string), so it can't be
-					// renamed.
-					return nil, &pyError{fmt.Sprintf("'%s' object has no attribute 'set'", pyTypeName(tableNode.Arg("this")))}
-				}
-				alias := tableAliasIdentifier(*src.table, thisNode)
-				if thisNode.IsA(sqlengine.KIdentifier) {
-					thisNode.Set("quoted", renamedIdentifier(*dst.table, thisNode).Arg("quoted"))
-				}
-				thisNode.Set("this", *dst.table)
-				if dst.schema != nil {
-					tableNode.Set("db", renamedIdentifier(*dst.schema, tableNode.ArgE("db")))
-				} else {
-					tableNode.Set("db", nil)
-				}
-				if dst.catalog != nil {
-					tableNode.Set("catalog", renamedIdentifier(*dst.catalog, tableNode.ArgE("catalog")))
-				} else if dst.schema == nil {
-					tableNode.Set("catalog", nil)
-				}
-				if tableNode.Alias() == "" && *src.table != "" && *src.table != *dst.table && !tableNode.Parent().IsA(sqlengine.KIn) {
-					tableNode.Set("alias", sqlengine.New(sqlengine.KTableAlias, "this", alias))
+		if mapping == nil && len(tables) > 0 {
+			return nil, &pyError{"'NoneType' object has no attribute 'items'"}
+		}
+		for _, table := range tables {
+			for _, r := range renames {
+				if r.matches(table) {
+					if err := r.apply(table); err != nil {
+						return nil, err
+					}
+					break
 				}
 			}
 		}
@@ -145,18 +182,17 @@ func replaceTableReferences(query, dialectName string, mappingAny any) (any, err
 			if colSchema == "" && colCatalog == "" {
 				continue
 			}
-			if mappingIsNil {
+			if mapping == nil {
 				return nil, &pyError{"'NoneType' object is not iterable"}
 			}
-			for _, tableName := range keys {
-				src := splitTablePath(tableName)
-				if colTable != *src.table {
+			for _, r := range renames {
+				if colTable != *r.src.table {
 					continue
 				}
-				if src.schema != nil && colSchema != "" && colSchema != *src.schema {
+				if r.src.schema != nil && colSchema != "" && colSchema != *r.src.schema {
 					continue
 				}
-				if src.catalog != nil && colCatalog != "" && colCatalog != *src.catalog {
+				if r.src.catalog != nil && colCatalog != "" && colCatalog != *r.src.catalog {
 					continue
 				}
 				columnNode.Set("db", nil)
@@ -199,14 +235,6 @@ func renamedIdentifier(name string, old *sqlengine.Expr) *sqlengine.Expr {
 func tableAliasIdentifier(name string, old *sqlengine.Expr) *sqlengine.Expr {
 	quoted := old.ArgB("quoted") || (old.IsA(sqlengine.KIdentifier) && strings.Contains(name, "-"))
 	return sqlengine.ToIdentifier(name, &quoted)
-}
-
-func sortStrings(s []string) {
-	for i := 1; i < len(s); i++ {
-		for j := i; j > 0 && s[j] < s[j-1]; j-- {
-			s[j], s[j-1] = s[j-1], s[j]
-		}
-	}
 }
 
 // preserveTSQLInferredAliasCase gives the aliases that T-SQL output qualification adds to derived
@@ -255,23 +283,42 @@ func preserveTSQLInferredAliasCase(q *sqlengine.Expr) {
 // add-limit / is-single-select
 // ---------------------------------------------------------------------------
 
+// parseSingleStatement parses query like ParseOne, but ignores empty statements after the first, such
+// as a comment after the final semicolon.
+func parseSingleStatement(query string, d *sqlengine.Dialect) (*sqlengine.Expr, error) {
+	statements, err := d.Parse(query, nil)
+	if err == nil {
+		if statements = nonEmptyStatements(statements); len(statements) == 1 {
+			return statements[0], nil
+		}
+	}
+	return d.ParseOne(query, nil)
+}
+
+func nonEmptyStatements(statements []*sqlengine.Expr) []*sqlengine.Expr {
+	out := make([]*sqlengine.Expr, 0, len(statements))
+	for _, stmt := range statements {
+		if stmt != nil && !stmt.IsA(sqlengine.KSemicolon) {
+			out = append(out, stmt)
+		}
+	}
+	return out
+}
+
+// addLimit caps the rows a query returns at limit. A smaller limit in the query is kept.
 func addLimit(query string, limit int, dialectName string) (any, error) {
 	d, err := getDialect(dialectName)
 	if err != nil {
 		return map[string]any{"error": "cannot parse query"}, nil //nolint:nilerr // reported in the response's error field
 	}
-	parsed, err := d.ParseOne(query, nil)
+	parsed, err := parseSingleStatement(query, d)
 	if err != nil {
 		return nil, err
 	}
 	if !parsed.IsA(sqlengine.KQuery) {
 		return nil, attrErr(parsed, "limit")
 	}
-	limited, err := sqlengine.QueryLimitBuildOwned(parsed, limit, d)
-	if err != nil {
-		return nil, err
-	}
-	out, err := d.GenerateOwned(limited, rewriteOptions())
+	out, err := d.GenerateOwned(sqlengine.QueryCapRows(parsed, limit), rewriteOptions())
 	if err != nil {
 		return nil, err
 	}
@@ -292,6 +339,9 @@ func isSingleSelectQuery(query, dialectName string) map[string]any {
 	}
 	if len(stmts) == 0 {
 		return map[string]any{"is_single_select": false, "error": "cannot parse query"}
+	}
+	if nonEmpty := nonEmptyStatements(stmts); len(nonEmpty) > 0 {
+		stmts = nonEmpty
 	}
 	if len(stmts) == 1 {
 		return map[string]any{"is_single_select": stmts[0].IsA(sqlengine.KSelect, sqlengine.KQuery), "error": ""}
@@ -661,6 +711,9 @@ func isReadOnlyStatement(stmt *sqlengine.Expr, d *sqlengine.Dialect, dialectName
 			}
 		} else if dialectName != dialectSnowflake && node.IsA(sqlengine.KAnonymous) {
 			return false, nil
+		}
+		if node.IsA(sqlengine.KParameterizedAgg) && !sqlengine.IsClickHouseAggregate(node.Name()) {
+			return false, nil // f(...)(...) of an unknown function
 		}
 		if node.IsA(sqlengine.KDynamicIdentifier) && node.Arg("expressions") != nil {
 			return false, nil

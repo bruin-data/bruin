@@ -552,6 +552,11 @@ func bigqueryColumnParts(g *Generator, expression *Expr) string {
 }
 
 func bigqueryTableParts(g *Generator, expression *Expr) string {
+	keyword := ""
+	if arg, ok := expression.MetaGet("arg_keyword").(string); ok {
+		keyword = arg + " "
+	}
+
 	// Depending on the context, `x.y` may not resolve to the same data source as `x`.`y`, so
 	// we need to make sure the correct quoting is used in each case.
 	//
@@ -562,10 +567,10 @@ func bigqueryTableParts(g *Generator, expression *Expr) string {
 	// - WITH x AS (SELECT [1, 2] AS y) SELECT * FROM x, `x`.`y` -> implicit unnest
 	if truthy(expression.MetaGet("quoted_table")) {
 		tableParts := bigqueryJoinPartNames(expression.Parts())
-		return g.sql(New(KIdentifier, "this", tableParts, "quoted", true))
+		return keyword + g.sql(New(KIdentifier, "this", tableParts, "quoted", true))
 	}
 
-	return g.baseTableParts(expression)
+	return keyword + g.baseTableParts(expression)
 }
 
 func bigqueryTimetostrSQL(g *Generator, expression *Expr) string {

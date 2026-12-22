@@ -2,6 +2,7 @@ package sqlengine
 
 import (
 	"fmt"
+	"strconv"
 )
 
 // Builder conventions:
@@ -763,6 +764,65 @@ func (e *Expr) QuerySubquery(alias any, copy bool) *Expr {
 // QueryLimit sets LIMIT; an expression that is not a Limit is wrapped in one.
 func (e *Expr) QueryLimit(expression *Expr, copy bool) *Expr {
 	return applyBuilder(expression, e, "limit", copy, KLimit, "expression")
+}
+
+// QueryCapRows makes query return at most n rows, keeping a smaller limit it already has. It modifies
+// query and returns the result, which is a new query around it when the existing limit can't be
+// compared to n: a percentage, a parameter, or a WITH TIES that can return more than n rows.
+func QueryCapRows(query *Expr, n int) *Expr {
+	query.splitLimitBy()
+
+	limit := query.ArgE("limit")
+	count := limit.Expression()
+	if limit.IsA(KFetch) {
+		if count = limit.ArgE("count"); count == nil {
+			count = LiteralInt(1)
+		}
+	}
+	if limit == nil || limit.isLimitAll() || count.IsA(KNull) {
+		return query.QueryLimit(LiteralInt(n), false)
+	}
+
+	options := limit.ArgE("limit_options")
+	if existing, ok := intLiteral(count); ok && !options.ArgB("percent") {
+		// A negative limit is ClickHouse's way to ask for the last rows.
+		switch withTies := options.ArgB("with_ties"); {
+		case existing <= n && -existing <= n && !withTies:
+			return query
+		case existing > n || existing == n && withTies:
+			return query.QueryLimit(LiteralInt(n), false)
+		}
+	}
+
+	// T-SQL allows neither a CTE nor OPTION in a subquery, and ClickHouse allows no FORMAT there.
+	outer := map[string]any{}
+	for _, key := range []string{"with_", "options", "for_", "settings", "format"} {
+		if v := query.Arg(key); truthy(v) {
+			outer[key] = v
+			query.Set(key, nil)
+		}
+	}
+	wrapped := SelectExpr(Star()).SelectFrom(query.QuerySubquery("_bruin_limited", false), false)
+	for key, v := range outer {
+		wrapped.Set(key, v)
+	}
+	return wrapped.QueryLimit(LiteralInt(n), false)
+}
+
+// intLiteral returns the value of an integer literal, possibly negated.
+func intLiteral(e *Expr) (int, bool) {
+	negative := e.IsA(KNeg)
+	if negative {
+		e = e.This()
+	}
+	if !e.IsA(KLiteral) || e.ArgB("is_string") {
+		return 0, false
+	}
+	v, err := strconv.Atoi(e.ThisS())
+	if negative {
+		v = -v
+	}
+	return v, err == nil
 }
 
 // QueryOffset sets OFFSET; an expression that is not an Offset is wrapped in one.

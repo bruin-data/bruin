@@ -292,7 +292,6 @@ func selfReferenceMapping(dialect, assetName string, prefix pipeline.NamePrefix,
 	if !ok {
 		return nil
 	}
-	// UsedTables leaves out CTE names, which RenameTables would rename too.
 	if !slices.Contains(usedTables, original) {
 		return nil
 	}

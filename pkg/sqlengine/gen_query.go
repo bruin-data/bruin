@@ -906,6 +906,7 @@ func (g *Generator) queryModifiers(expression *Expr, sqls ...string) string {
 		parts = append(parts, gen(g, expression))
 	}
 	parts = append(parts, g.sqlKey(expression, "order"))
+	parts = append(parts, g.sqlKey(expression, "limit_by"))
 	parts = append(parts, g.offsetLimitModifiers(expression, limit.IsA(KFetch), limit)...)
 	parts = append(parts, g.afterLimitModifiers(expression)...)
 	parts = append(parts, g.sqlKey(expression, "for_"))
