@@ -1905,6 +1905,26 @@ func TestConfig_SelectEnvironment(t *testing.T) {
 	require.NoError(t, err)
 	assert.EqualExportedValues(t, defaultEnv, conf.SelectedEnvironment)
 	assert.Equal(t, "default", conf.SelectedEnvironmentName)
+
+	conf.Environments["dev"] = Environment{Connections: &Connections{}, SchemaPrefix: "jane", TablePrefix: "tmp_"}
+	require.NoError(t, conf.SelectEnvironment("dev"))
+	assert.Equal(t, "jane_", conf.SelectedEnvironment.SchemaPrefix)
+	assert.Equal(t, "tmp_", conf.SelectedEnvironment.TablePrefix, "a prefix that already ends with an underscore is kept")
+}
+
+func TestConfig_CloneEnvironmentCopiesPrefixes(t *testing.T) {
+	t.Parallel()
+
+	conf := Config{Environments: map[string]Environment{
+		"dev": {Connections: &Connections{}, SchemaPrefix: "dev_", TablePrefix: "jane_"},
+	}}
+	require.NoError(t, conf.CloneEnvironment("dev", "copy", ""))
+	assert.Equal(t, "dev_", conf.Environments["copy"].SchemaPrefix)
+	assert.Equal(t, "jane_", conf.Environments["copy"].TablePrefix)
+
+	require.NoError(t, conf.CloneEnvironment("dev", "override", "stg_"))
+	assert.Equal(t, "stg_", conf.Environments["override"].SchemaPrefix)
+	assert.Equal(t, "jane_", conf.Environments["override"].TablePrefix, "--schema-prefix does not reset the table prefix")
 }
 
 func TestConfig_AddConnection(t *testing.T) {
@@ -5016,7 +5036,7 @@ func TestConfigSchema(t *testing.T) {
 	cfg := def("Config")
 	assert.ElementsMatch(t, []string{"default_environment", "environments", "cloud"}, slices.Collect(maps.Keys(cfg.Properties)))
 	assert.Equal(t, []string{"environments"}, cfg.Required)
-	assert.ElementsMatch(t, []string{"connections", "schema_prefix", "config"}, slices.Collect(maps.Keys(def("Environment").Properties)))
+	assert.ElementsMatch(t, []string{"connections", "schema_prefix", "table_prefix", "config"}, slices.Collect(maps.Keys(def("Environment").Properties)))
 	assert.Contains(t, def("CloudConfig").Properties, "default_team")
 	assert.Contains(t, def("EnvironmentConfig").Properties, "full_refresh_restricted")
 

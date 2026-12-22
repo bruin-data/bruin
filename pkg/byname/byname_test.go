@@ -102,7 +102,7 @@ func TestPrefetch(t *testing.T) {
 func TestPrefetchDevRunReadsThePrefixedTable(t *testing.T) {
 	t.Parallel()
 	a := duckAsset("ds.cities", pipeline.MaterializationStrategyAppend, "SELECT * FROM raw.src")
-	a.PrefixSchema("dev_")
+	a.PrefixName(pipeline.NamePrefix{Schema: "dev_"})
 	p := &pipeline.Pipeline{Assets: []*pipeline.Asset{a}}
 	ctx := context.WithValue(context.Background(), config.EnvironmentContextKey, &config.Environment{SchemaPrefix: "dev_"})
 

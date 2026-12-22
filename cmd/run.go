@@ -894,14 +894,14 @@ func Run(isDebug *bool) *cli.Command {
 			if err != nil {
 				return err
 			}
-			if cm.SelectedEnvironment.SchemaPrefix != "" {
-				// schema prefix implies a developer environment being configured where different assets within this
-				// execution will be built under prefixed schemas. This requires not just modifying the queries,
+			if namePrefix := cm.SelectedEnvironment.NamePrefix(); !namePrefix.IsZero() {
+				// schema and table prefixes imply a developer environment being configured where different assets within this
+				// execution will be built under prefixed schemas or tables. This requires not just modifying the queries,
 				// but also modifying the asset names so that quality checks actually run against the tables in the new schema.
 				// Since we change the asset names, we need to also prefix the upstream since their names would be changed as well.
 				DefaultPipelineBuilder.AddAssetMutator(func(ctx context.Context, asset *pipeline.Asset, foundPipeline *pipeline.Pipeline) (*pipeline.Asset, error) {
-					asset.PrefixSchema(cm.SelectedEnvironment.SchemaPrefix)
-					asset.PrefixUpstreams(cm.SelectedEnvironment.SchemaPrefix)
+					asset.PrefixName(namePrefix)
+					asset.PrefixUpstreams(namePrefix)
 					return asset, nil
 				})
 			}
@@ -1517,7 +1517,7 @@ func Run(isDebug *bool) *cli.Command {
 			if p, parserErr := sqlparser.NewSQLParser(false); parserErr == nil {
 				defer p.Close()
 				hoister = p
-				if cm.SelectedEnvironment.SchemaPrefix != "" {
+				if !cm.SelectedEnvironment.NamePrefix().IsZero() {
 					parser = p
 				}
 			} else {

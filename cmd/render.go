@@ -95,7 +95,7 @@ func Render() *cli.Command {
 			&cli.StringFlag{
 				Name:    "environment",
 				Aliases: []string{"e", "env"},
-				Usage:   "the environment to render for, which also applies its schema_prefix",
+				Usage:   "the environment to render for, which also applies its schema_prefix and table_prefix",
 			},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
@@ -225,13 +225,13 @@ func Render() *cli.Command {
 					return cli.Exit("", 1)
 				}
 			}
-			schemaPrefix := ""
+			var namePrefix pipeline.NamePrefix
 			if cm != nil && cm.SelectedEnvironment != nil {
 				applyEnvironmentRefreshRestrictionToAsset(cm.SelectedEnvironment, asset)
-				// Same as `bruin run`: the asset is built under the prefixed schema.
-				schemaPrefix = cm.SelectedEnvironment.SchemaPrefix
-				asset.PrefixSchema(schemaPrefix)
-				asset.PrefixUpstreams(schemaPrefix)
+				// Same as `bruin run`: the asset is built under the prefixed schema and table.
+				namePrefix = cm.SelectedEnvironment.NamePrefix()
+				asset.PrefixName(namePrefix)
+				asset.PrefixUpstreams(namePrefix)
 			}
 			clickHouseCluster, err := clickHouseClusterForRender(cm, pl, asset)
 			if err != nil {
@@ -309,8 +309,8 @@ func Render() *cli.Command {
 				defer p.Close()
 				hoister = p
 				tableRenamer = p
-			} else if schemaPrefix != "" {
-				printError(parserErr, c.String("output"), "Failed to initialize the SQL parser for the schema prefix")
+			} else if !namePrefix.IsZero() {
+				printError(parserErr, c.String("output"), "Failed to initialize the SQL parser for the environment prefixes")
 				return cli.Exit("", 1)
 			}
 
@@ -321,7 +321,7 @@ func Render() *cli.Command {
 				},
 				hoister:      hoister,
 				tableRenamer: tableRenamer,
-				schemaPrefix: schemaPrefix,
+				namePrefix:   namePrefix,
 				materializers: map[pipeline.AssetType]queryMaterializer{
 					pipeline.AssetTypeMySQLQuery:              mysql.NewMaterializer(fullRefresh),
 					pipeline.AssetTypeDorisQuery:              doris.NewMaterializer(fullRefresh),
@@ -491,9 +491,9 @@ type RenderCommand struct {
 	builder       taskCreator
 	hoister       pipeline.DeclareHoister
 	tableRenamer  devenv.TableRenamer
-	// schemaPrefix is the selected environment's schema_prefix; the asset name
-	// is expected to carry it already.
-	schemaPrefix string
+	// namePrefix is the selected environment's schema_prefix and table_prefix;
+	// the asset name is expected to carry them already.
+	namePrefix pipeline.NamePrefix
 
 	output   string
 	writer   io.Writer
@@ -591,10 +591,10 @@ func (r *RenderCommand) Run(pl *pipeline.Pipeline, task *pipeline.Asset, modifie
 	return err
 }
 
-// renameSelfReferences applies the schema prefix to the asset's references to
+// renameSelfReferences applies the environment prefixes to the asset's references to
 // its own table. Assets without a SQL dialect are rendered as-is.
 func (r *RenderCommand) renameSelfReferences(task *pipeline.Asset, sql string) (string, error) {
-	if r.schemaPrefix == "" || r.tableRenamer == nil {
+	if r.namePrefix.IsZero() || r.tableRenamer == nil {
 		return sql, nil
 	}
 	dialect, err := sqlparser.AssetTypeToDialect(task.Type)
@@ -602,7 +602,7 @@ func (r *RenderCommand) renameSelfReferences(task *pipeline.Asset, sql string) (
 		return sql, nil //nolint:nilerr // assets without a SQL dialect are rendered as-is
 	}
 
-	return devenv.RenameSelfReference(r.tableRenamer, dialect, task.Name, r.schemaPrefix, sql)
+	return devenv.RenameSelfReference(r.tableRenamer, dialect, task.Name, r.namePrefix, sql)
 }
 
 func isQuerySensorAsset(assetType pipeline.AssetType) bool {
