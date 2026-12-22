@@ -20,7 +20,7 @@ func SourceTables(query, dialect string) (tables []string, err error) {
 	if err != nil {
 		return nil, err
 	}
-	scan := sourceTableScan{query: query, dialect: d, found: map[string]bool{}, created: map[string]bool{}, procedures: map[string]*Expr{}}
+	scan := sourceTableScan{query: query, dialect: d, found: map[string]bool{}, created: map[string]bool{}, procedures: map[string][]*procedure{}}
 	for _, stmt := range stmts {
 		scan.statement(stmt)
 	}
@@ -32,9 +32,9 @@ type sourceTableScan struct {
 	queryRunes     []rune
 	dialect        *Dialect
 	found, created map[string]bool
-	// procedures holds the bodies of procedures defined in the script. They
-	// only read tables when called.
-	procedures map[string]*Expr
+	// procedures holds the procedures defined in the script by unqualified
+	// name. They only read tables when called.
+	procedures map[string][]*procedure
 	// removed records local tables the current block body drops or renames.
 	removed map[string]bool
 	// exits records the local tables at each BREAK or CONTINUE in the
@@ -200,6 +200,12 @@ func (s *sourceTableScan) branchScan(stmt *Expr) sourceTableScan {
 	return branch
 }
 
+type procedure struct {
+	name    []string // Lowercase name, with its qualifiers if any.
+	body    *Expr
+	running bool // A procedure can call itself.
+}
+
 // defineProcedure records a procedure's body instead of scanning it, since
 // creating a procedure doesn't run it. It reports whether stmt was handled.
 func (s *sourceTableScan) defineProcedure(stmt *Expr) bool {
@@ -226,7 +232,17 @@ func (s *sourceTableScan) defineProcedure(stmt *Expr) bool {
 			body.Set("expressions", slices.Clone(statements[:end]))
 		}
 	}
-	s.procedures[strings.ToLower(target.Name())] = body
+	name := []string{target.Name()}
+	if target.IsA(KTable, KDot) {
+		name = nil
+		for _, part := range target.Parts() {
+			name = append(name, part.Name())
+		}
+	}
+	// A quoted BigQuery name can hold all its parts in one identifier.
+	name = strings.Split(strings.ToLower(strings.Join(name, ".")), ".")
+	key := name[len(name)-1]
+	s.procedures[key] = append(s.procedures[key], &procedure{name: name, body: body})
 	for _, next := range following {
 		s.statement(next)
 	}
@@ -259,25 +275,47 @@ func (s *sourceTableScan) callProcedures(stmt *Expr) {
 		if name := strings.ToUpper(stmt.Text("this")); name != "CALL" && name != "EXEC" && name != "EXECUTE" {
 			return
 		}
-		call = append(call, stmt.Text("expression"))
+		target := stmt.Text("expression")
+		if strings.EqualFold(stmt.Text("this"), "CALL") {
+			target, _, _ = strings.Cut(target, "(") // Leave out the arguments.
+		}
+		call = append(call, target)
+	case stmt.Is(KExecute) && stmt.This().Is(KTable):
+		call = append(call, sourceTableName(stmt.This(), "", nil))
 	case stmt.IsA(KExecute, KExecuteSql):
 		// Dynamic SQL can hold the call in a string.
 		for node := range stmt.DFS(nil) {
-			call = append(call, node.Name())
+			call = append(call, node.Text("this"), node.Text("expression"))
 		}
 	default:
 		return
 	}
-	words := strings.FieldsFunc(strings.ToLower(strings.Join(call, " ")), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '$'
-	})
-	for _, name := range slices.Sorted(maps.Keys(s.procedures)) {
-		if body := s.procedures[name]; slices.Contains(words, name) {
-			delete(s.procedures, name) // A procedure can call itself.
-			s.repeatedBlock(body)
-			s.procedures[name] = body
+	text := strings.NewReplacer(`"`, "", "`", "", "[", "", "]", "").Replace(strings.ToLower(strings.Join(call, " ")))
+	for _, word := range strings.FieldsFunc(text, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_$#.", r)
+	}) {
+		called := strings.Split(word, ".")
+		for _, proc := range s.procedures[called[len(called)-1]] {
+			// Overloads share a name, so scan every definition that can match.
+			if !proc.running && matchesQualifiers(proc.name, called) {
+				proc.running = true
+				s.repeatedBlock(proc.body)
+				proc.running = false
+			}
 		}
 	}
+}
+
+// matchesQualifiers compares names from the right, as far as both are
+// qualified. T-SQL's db..name leaves the schema empty.
+func matchesQualifiers(a, b []string) bool {
+	for i := 1; i <= min(len(a), len(b)); i++ {
+		x, y := a[len(a)-i], b[len(b)-i]
+		if x != y && x != "" && y != "" {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *sourceTableScan) statement(stmt *Expr) {
