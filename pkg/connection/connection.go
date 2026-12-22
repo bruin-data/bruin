@@ -107,6 +107,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/lumify"
 	"github.com/bruin-data/bruin/pkg/mailchimp"
 	"github.com/bruin-data/bruin/pkg/manifold"
+	"github.com/bruin-data/bruin/pkg/mask"
 	"github.com/bruin-data/bruin/pkg/mixpanel"
 	"github.com/bruin-data/bruin/pkg/monday"
 	"github.com/bruin-data/bruin/pkg/mongo"
@@ -5088,6 +5089,10 @@ func NewManagerFromConfigWithContext(ctx context.Context, cm *config.Config) (co
 
 // buildManager builds the selected environment's connections with their settings used as they are.
 func buildManager(ctx context.Context, cm *config.Config) (config.ConnectionAndDetailsGetter, []error) {
+	// Drivers echo DSNs, secrets included, in their errors; registering the
+	// secrets lets the CLI hide them wherever such an error is printed.
+	mask.Register(mask.InlineSensitiveValues(cm.SelectedEnvironment.Connections)...)
+
 	connectionManager := &Manager{}
 	connectionManager.availableConnections = make(map[string]any)
 	connectionManager.AllConnectionDetails = make(map[string]any)

@@ -29,6 +29,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/devenv"
 	"github.com/bruin-data/bruin/pkg/git"
 	"github.com/bruin-data/bruin/pkg/jinja"
+	"github.com/bruin-data/bruin/pkg/mask"
 	"github.com/bruin-data/bruin/pkg/path"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/query"
@@ -1424,15 +1425,16 @@ func formatSlotMillis(slotMillis int64) string {
 }
 
 func handleError(output string, err error) error {
+	message := mask.String(err.Error())
 	if output == "json" {
-		jsonError, err := json.Marshal(map[string]string{"error": err.Error()})
+		jsonError, err := json.Marshal(map[string]string{"error": message})
 		if err != nil {
 			fmt.Println("Error:", err.Error())
 			return cli.Exit("", 1)
 		}
 		fmt.Println(string(jsonError))
 	} else {
-		fmt.Println("Error:", err.Error())
+		fmt.Println("Error:", message)
 	}
 	return cli.Exit("", 1)
 }
@@ -1896,7 +1898,7 @@ func (l *queryLogWriter) finish(queryErr error) error {
 	l.field("timestamp", time.Now())
 	l.field("success", queryErr == nil)
 	if queryErr != nil {
-		l.field("error", queryErr.Error())
+		l.field("error", mask.String(queryErr.Error()))
 	}
 	l.write("\n}\n")
 
