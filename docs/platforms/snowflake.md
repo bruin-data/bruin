@@ -429,7 +429,6 @@ Set `token` to an OAuth access token for the Snowflake user. Do not set `private
           schema: "schema_name" # optional
           warehouse: "warehouse_name" # optional
           role: "data_analyst" # optional
-          region: "eu-west1" # required
 ```
 
 OAuth tokens are not passed to ingestr, so use password or key-pair authentication for Snowflake connections used by ingestr assets.
