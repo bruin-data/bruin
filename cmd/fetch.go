@@ -1677,7 +1677,7 @@ func prefixTableNames(queryStr, dialect string, prefix pipeline.NamePrefix, pars
 		if strings.Count(tableReference, ".") != 1 {
 			continue
 		}
-		renameMapping[tableReference] = prefix.Apply(tableReference)
+		renameMapping[tableReference] = devenv.PrefixedReference(dialect, prefix, tableReference)
 	}
 
 	if len(renameMapping) == 0 {
