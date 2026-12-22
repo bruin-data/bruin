@@ -35,6 +35,8 @@ type sourceTableScan struct {
 	// procedures holds the procedures defined in the script by unqualified
 	// name. They only read tables when called.
 	procedures map[string][]*procedure
+	// conditional reports that the current statement may not run.
+	conditional bool
 	// removed records local tables the current block body drops or renames.
 	removed map[string]bool
 	// exits records the local tables at each BREAK or CONTINUE in the
@@ -78,6 +80,7 @@ func (s *sourceTableScan) handledBlock(stmt *Expr, isHandler func(*Expr) bool) {
 	body := *s
 	body.created = maps.Clone(s.created)
 	body.removed = removed
+	body.conditional = true
 	for _, child := range stmt.Expressions() {
 		body.statement(child)
 	}
@@ -85,6 +88,7 @@ func (s *sourceTableScan) handledBlock(stmt *Expr, isHandler func(*Expr) bool) {
 	maps.DeleteFunc(start, func(name string, _ bool) bool { return removed[name] })
 	handler := *s
 	handler.removed = removed
+	handler.conditional = true
 	var handled map[string]bool
 	for _, child := range stmt.IterExpressions(false) {
 		if !isHandler(child) {
@@ -134,6 +138,7 @@ func (s *sourceTableScan) repeatedBlock(body *Expr) {
 		run.created = maps.Clone(start)
 		run.exits = &exits
 		run.stopped = false
+		run.conditional = true
 		run.statement(body)
 		if !run.stopped {
 			exits = append(exits, loopExit{created: run.created})
@@ -196,12 +201,14 @@ func (s *sourceTableScan) branch(stmt *Expr) map[string]bool {
 func (s *sourceTableScan) branchScan(stmt *Expr) sourceTableScan {
 	branch := *s
 	branch.created = maps.Clone(s.created)
+	branch.conditional = true
 	branch.statement(stmt)
 	return branch
 }
 
 type procedure struct {
 	name    []string // Lowercase name, with its qualifiers if any.
+	params  []*Expr  // Parameter types, where procedures can be overloaded.
 	body    *Expr
 	running bool // A procedure can call itself.
 }
@@ -242,7 +249,20 @@ func (s *sourceTableScan) defineProcedure(stmt *Expr) bool {
 	// A quoted BigQuery name can hold all its parts in one identifier.
 	name = strings.Split(strings.ToLower(strings.Join(name, ".")), ".")
 	key := name[len(name)-1]
-	s.procedures[key] = append(s.procedures[key], &procedure{name: name, body: body})
+	proc := &procedure{name: name, body: body}
+	switch s.dialect.Name {
+	case "snowflake", "postgres", "redshift":
+		for _, param := range stmt.This().Expressions() {
+			proc.params = append(proc.params, param.ArgE("kind"))
+		}
+	}
+	if !s.conditional && !stmt.ArgB("exists") {
+		// This definition replaces an earlier one, but not another overload.
+		s.procedures[key] = slices.DeleteFunc(s.procedures[key], func(old *procedure) bool {
+			return slices.Equal(old.name, name) && slices.EqualFunc(old.params, proc.params, (*Expr).Equal)
+		})
+	}
+	s.procedures[key] = append(s.procedures[key], proc)
 	for _, next := range following {
 		s.statement(next)
 	}
@@ -269,34 +289,10 @@ func (s *sourceTableScan) callProcedures(stmt *Expr) {
 	if len(s.procedures) == 0 {
 		return
 	}
-	var call []string
-	switch {
-	case stmt.Is(KCommand):
-		if name := strings.ToUpper(stmt.Text("this")); name != "CALL" && name != "EXEC" && name != "EXECUTE" {
-			return
-		}
-		target := stmt.Text("expression")
-		if strings.EqualFold(stmt.Text("this"), "CALL") {
-			target, _, _ = strings.Cut(target, "(") // Leave out the arguments.
-		}
-		call = append(call, target)
-	case stmt.Is(KExecute) && stmt.This().Is(KTable):
-		call = append(call, sourceTableName(stmt.This(), "", nil))
-	case stmt.IsA(KExecute, KExecuteSql):
-		// Dynamic SQL can hold the call in a string.
-		for node := range stmt.DFS(nil) {
-			call = append(call, node.Text("this"), node.Text("expression"))
-		}
-	default:
-		return
-	}
-	text := strings.NewReplacer(`"`, "", "`", "", "[", "", "]", "").Replace(strings.ToLower(strings.Join(call, " ")))
-	for _, word := range strings.FieldsFunc(text, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_$#.", r)
-	}) {
-		called := strings.Split(word, ".")
+	for _, target := range s.callTargets(stmt) {
+		called := strings.Split(unquoteName.Replace(strings.ToLower(strings.TrimSpace(target))), ".")
 		for _, proc := range s.procedures[called[len(called)-1]] {
-			// Overloads share a name, so scan every definition that can match.
+			// The call doesn't tell overloads apart, so scan every match.
 			if !proc.running && matchesQualifiers(proc.name, called) {
 				proc.running = true
 				s.repeatedBlock(proc.body)
@@ -304,6 +300,43 @@ func (s *sourceTableScan) callProcedures(stmt *Expr) {
 			}
 		}
 	}
+}
+
+var unquoteName = strings.NewReplacer(`"`, "", "`", "", "[", "", "]", "")
+
+// callTargets returns the names of the procedures stmt may call.
+func (s *sourceTableScan) callTargets(stmt *Expr) []string {
+	command := ""
+	if stmt.Is(KCommand) {
+		command = strings.ToUpper(stmt.Text("this"))
+	}
+	switch {
+	case command == "CALL":
+		target, _, _ := strings.Cut(stmt.Text("expression"), "(") // Leave out the arguments.
+		return []string{target}
+	case stmt.Is(KExecute) && stmt.This().Is(KTable) && !strings.EqualFold(stmt.This().Name(), "sp_executesql"):
+		return []string{sourceTableName(stmt.This(), "", nil)}
+	case stmt.IsA(KExecute, KExecuteSql) || command == "EXEC" || command == "EXECUTE":
+		// Dynamic SQL can hold the call in a string.
+		var words []string
+		for node := range stmt.DFS(nil) {
+			words = append(words, strings.FieldsFunc(unquoteName.Replace(node.Text("this")+" "+node.Text("expression")), func(r rune) bool {
+				return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_$#.-", r)
+			})...)
+		}
+		return words
+	case s.dialect.Name == "oracle" && stmt.Is(KTransaction):
+		// BEGIN p; END; calls p, but parses as a transaction without its name.
+		return slices.Sorted(maps.Keys(s.procedures))
+	case stmt.Is(KBlock) || stmt.Is(KIfBlock):
+		return nil // Their statements are visited one by one.
+	}
+	// Snowflake can select from a procedure's result: FROM TABLE(p()).
+	var functions []string
+	for call := range stmt.FindAllDFS(KAnonymous) {
+		functions = append(functions, call.Name())
+	}
+	return functions
 }
 
 // matchesQualifiers compares names from the right, as far as both are
