@@ -797,6 +797,11 @@ func Run(isDebug *bool) *cli.Command {
 		DisableSliceFlagSeparator: true,
 		Action: func(ctx context.Context, c *cli.Command) (runErr error) {
 			defer RecoverFromPanic()
+			// --mask-credentials=false also leaves the errors this run prints unmasked.
+			if !c.Bool("mask-credentials") {
+				mask.SetEnabled(false)
+				defer mask.SetEnabled(true)
+			}
 			// With -o json, logs go to stderr and stdout gets only the run state file.
 			var stateFile string
 			if c.String("output") == "json" {

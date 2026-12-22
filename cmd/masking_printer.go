@@ -29,5 +29,5 @@ func (p maskingPrinter) Println(a ...any) (int, error) {
 }
 
 func (p maskingPrinter) Fprintf(w io.Writer, format string, a ...any) (int, error) {
-	return p.Color.Fprint(w, mask.String(fmt.Sprintf(format, a...)))
+	return p.Fprint(w, mask.String(fmt.Sprintf(format, a...)))
 }

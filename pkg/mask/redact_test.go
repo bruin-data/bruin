@@ -77,3 +77,10 @@ func TestStringMasksRegisteredSecrets(t *testing.T) {
 	Register("p@ss/word-registered")
 	assert.Equal(t, "dsn ?x=****", String("dsn ?x=p%40ss%2Fword-registered"))
 }
+
+func TestStringDisabled(t *testing.T) { //nolint:paralleltest // toggles process-wide state
+	in := "dsn https://u:p4ss@host/db?password=p4ss"
+	SetEnabled(false)
+	defer SetEnabled(true)
+	assert.Equal(t, in, String(in))
+}

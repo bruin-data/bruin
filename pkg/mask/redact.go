@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // registered holds the secrets of every connection the process has configured,
@@ -33,9 +34,21 @@ func Register(values ...string) {
 	registered.masker.Add(fresh...)
 }
 
+// disabled turns String into a no-op, for runs started with
+// `--mask-credentials=false`.
+var disabled atomic.Bool
+
+// SetEnabled turns masking by String on or off for the rest of the process.
+func SetEnabled(enabled bool) {
+	disabled.Store(!enabled)
+}
+
 // String hides every registered secret in s, plus any credential embedded in a
 // connection URI or DSN, which drivers echo verbatim in their errors.
 func String(s string) string {
+	if disabled.Load() {
+		return s
+	}
 	return RedactURICredentials(registered.masker.Mask(s))
 }
 
