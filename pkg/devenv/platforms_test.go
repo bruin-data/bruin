@@ -154,6 +154,8 @@ func TestRewriteAcrossPlatforms(t *testing.T) {
 				).Replace
 				for _, tc := range cases {
 					t.Run(p.name+"/"+tc.name, func(t *testing.T) {
+						t.Parallel()
+
 						want := tc.want
 						if platform.casing == lowercase && tc.wantWhenCaseMatters != "" {
 							want = tc.wantWhenCaseMatters
@@ -172,6 +174,8 @@ func TestRewriteAcrossPlatforms(t *testing.T) {
 				}
 
 				t.Run(p.name+"/self reference before the first run", func(t *testing.T) {
+					t.Parallel()
+
 					// The asset's table is not in the database yet.
 					const sql = "SELECT s.id FROM src.orders s"
 					want := "SELECT s.id FROM " + p.schema + "." + p.table + " AS s"
