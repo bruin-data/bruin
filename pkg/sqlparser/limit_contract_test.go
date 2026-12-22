@@ -59,8 +59,15 @@ func TestAddLimitContract(t *testing.T) {
 		{"clickhouse ties sorted by an expression", "SELECT * FROM t ORDER BY t.id % 3 LIMIT 3 WITH TIES", "clickhouse", "SELECT * FROM (SELECT * FROM t ORDER BY t.id % 3 LIMIT 3 WITH TIES) AS _bruin_limited ORDER BY id % 3 LIMIT 7", 7},
 		{"clickhouse ties with an unnamed column", "SELECT count() FROM t GROUP BY a ORDER BY a LIMIT 3 WITH TIES", "clickhouse", "SELECT * FROM (SELECT count() FROM t GROUP BY a ORDER BY a LIMIT 3 WITH TIES) AS _bruin_limited LIMIT 7", 7},
 		{"duckdb percent of joined columns", "SELECT * FROM a JOIN b ON a.id = b.id ORDER BY a.id LIMIT 10%", "duckdb", "SELECT * FROM (SELECT * FROM a JOIN b ON a.id = b.id ORDER BY a.id LIMIT 10 PERCENT) AS _bruin_limited LIMIT 7", 7},
-		// The columns behind the * may have duplicates, which T-SQL rejects in a subquery.
-		{"tsql percent of joined columns", "SELECT TOP 10 PERCENT * FROM a JOIN b ON a.id = b.id ORDER BY a.id", "tsql", "SELECT TOP 7 * FROM a JOIN b ON a.id = b.id ORDER BY a.id", 7},
+		{"qualifier in another case", "SELECT TOP 10 PERCENT * FROM Orders ORDER BY orders.id", "tsql", "SELECT TOP 7 * FROM (SELECT TOP 10 PERCENT * FROM Orders ORDER BY orders.id) AS _bruin_limited ORDER BY id", 7},
+		// The columns behind the * may have duplicates, which T-SQL rejects in a subquery, so its limit
+		// becomes the number of rows it returns.
+		{"tsql percent of joined columns", "SELECT TOP 10 PERCENT * FROM a JOIN b ON a.id = b.id ORDER BY a.id", "tsql", "SELECT TOP (SELECT COUNT_BIG(*) FROM (SELECT TOP 7 * FROM (SELECT TOP 10 PERCENT 1 AS _bruin_row FROM a JOIN b ON a.id = b.id) AS _bruin_rows) AS _bruin_limited) * FROM a JOIN b ON a.id = b.id ORDER BY a.id", 7},
+		{"tsql ties of joined columns", "SELECT TOP 5 WITH TIES a.*, b.id + 1 AS x FROM a JOIN b ON a.id = b.id ORDER BY x DESC", "tsql", "SELECT TOP (SELECT COUNT_BIG(*) FROM (SELECT TOP 7 * FROM (SELECT TOP 5 WITH TIES 1 AS _bruin_row FROM a JOIN b ON a.id = b.id ORDER BY b.id + 1 DESC) AS _bruin_rows) AS _bruin_limited) a.*, b.id + 1 AS x FROM a JOIN b ON a.id = b.id ORDER BY x DESC", 7},
+		{"tsql parameter", "SELECT TOP (@n) * FROM a JOIN b ON a.id = b.id", "tsql", "SELECT TOP (CASE WHEN @n < 7 THEN @n ELSE 7 END) * FROM a JOIN b ON a.id = b.id", 7},
+		{"tsql subquery", "SELECT TOP (SELECT 1) * FROM t", "tsql", "SELECT TOP (CASE WHEN (SELECT 1) < 7 THEN (SELECT 1) ELSE 7 END) * FROM t", 7},
+		{"tsql fetch parameter", "SELECT id FROM t ORDER BY id OFFSET 5 ROWS FETCH NEXT @n ROWS ONLY", "tsql", "SELECT id FROM t ORDER BY id OFFSET 5 ROWS FETCH NEXT (CASE WHEN @n < 7 THEN @n ELSE 7 END) ROWS ONLY", 7},
+		{"parameter over joined columns", "SELECT * FROM a JOIN b ON a.id = b.a_id ORDER BY a.id LIMIT ?", "mysql", "SELECT * FROM (SELECT * FROM a JOIN b ON a.id = b.a_id ORDER BY a.id LIMIT ?) AS _bruin_limited ORDER BY id LIMIT 7", 7},
 		{"mysql offset comma syntax", "SELECT * FROM t LIMIT 2, 10", "mysql", "SELECT * FROM t LIMIT 7 OFFSET 2", 7},
 		{"mysql subtract negative", "SELECT 1--2 AS x FROM src", "mysql", "SELECT 1 - -2 AS x FROM src LIMIT 10", 10},
 		{"mysql spaced comment", "SELECT 1-- 2 AS x FROM src", "mysql", "SELECT 1 /* 2 AS x FROM src */ LIMIT 10", 10},

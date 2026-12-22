@@ -137,9 +137,6 @@ func (g *Generator) whensSQL(expression *Expr) string {
 	return g.expressions(expression, exprsOpts{sep: strp2(" "), noIndent: true})
 }
 
-// mergeSQL generates MERGE INTO target USING source ON cond WHEN ..., or USING (columns) when
-// there is no ON condition. When the target has a T-SQL table hint, its alias moves after the
-// hint.
 // schemaEvolutionSQL renders the WITH SCHEMA EVOLUTION of a Databricks INSERT or MERGE.
 func schemaEvolutionSQL(expression *Expr) string {
 	if expression.ArgB("schema_evolution") {
@@ -148,6 +145,9 @@ func schemaEvolutionSQL(expression *Expr) string {
 	return ""
 }
 
+// mergeSQL generates MERGE INTO target USING source ON cond WHEN ..., or USING (columns) when
+// there is no ON condition. When the target has a T-SQL table hint, its alias moves after the
+// hint.
 func (g *Generator) mergeSQL(expression *Expr) string {
 	table := expression.This()
 	tableAlias := ""
