@@ -91,29 +91,9 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	}
 
 	// Set the tag before any query runs so setup queries are attributed to the asset too.
-	tagFields := map[string]interface{}{
-		"asset":    t.Name,
-		"type":     "main",
-		"pipeline": p.Name,
-	}
-	for k, v := range t.Meta {
-		tagFields[k] = v
-	}
-	if len(t.Tags) > 0 {
-		tagFields["tags"] = t.Tags
-	}
-	if customTag := strings.TrimSpace(t.Snowflake.QueryTag); customTag != "" {
-		tagFields["query_tag"] = customTag
-	}
-	queryTag, err := ansisql.BuildAnnotationJSON(ctx, tagFields)
+	ctx, err = WithAssetQueryTag(ctx, p, t)
 	if err != nil {
-		return errors.Wrap(err, "failed to build annotation query tag")
-	}
-	if queryTag == "" {
-		queryTag = strings.TrimSpace(t.Snowflake.QueryTag)
-	}
-	if queryTag != "" {
-		ctx = gosnowflake.WithQueryTag(ctx, queryTag)
+		return err
 	}
 
 	q := queries[0]
@@ -213,6 +193,53 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	}
 
 	return nil
+}
+
+// WithAssetQueryTag returns ctx with the Snowflake QUERY_TAG for the asset's queries, if any.
+func WithAssetQueryTag(ctx context.Context, p *pipeline.Pipeline, t *pipeline.Asset) (context.Context, error) {
+	tagFields := map[string]interface{}{
+		"asset":    t.Name,
+		"type":     "main",
+		"pipeline": p.Name,
+	}
+	for k, v := range t.Meta {
+		tagFields[k] = v
+	}
+	if len(t.Tags) > 0 {
+		tagFields["tags"] = t.Tags
+	}
+	if customTag := strings.TrimSpace(t.Snowflake.QueryTag); customTag != "" {
+		tagFields["query_tag"] = customTag
+	}
+	queryTag, err := ansisql.BuildAnnotationJSON(ctx, tagFields)
+	if err != nil {
+		return ctx, errors.Wrap(err, "failed to build annotation query tag")
+	}
+	if queryTag == "" {
+		queryTag = strings.TrimSpace(t.Snowflake.QueryTag)
+	}
+	if queryTag == "" {
+		return ctx, nil
+	}
+	return gosnowflake.WithQueryTag(ctx, queryTag), nil
+}
+
+// QueryTagOperator sets the asset's QUERY_TAG before running inner, so queries a wrapper sends
+// before the asset runs, such as autocreate's table lookup, are attributed to the asset too.
+type QueryTagOperator struct {
+	inner executor.Operator
+}
+
+func NewQueryTagOperator(inner executor.Operator) *QueryTagOperator {
+	return &QueryTagOperator{inner: inner}
+}
+
+func (o *QueryTagOperator) Run(ctx context.Context, ti scheduler.TaskInstance) error {
+	ctx, err := WithAssetQueryTag(ctx, ti.GetPipeline(), ti.GetAsset())
+	if err != nil {
+		return err
+	}
+	return o.inner.Run(ctx, ti)
 }
 
 // connectionForWarehouse returns a Snowflake client bound to the overridden

@@ -1566,6 +1566,7 @@ func Run(isDebug *bool) *cli.Command {
 			// Read the columns of the tables that positional inserts write into, in the background, through the run's own clients.
 			schemaCache := byname.NewTypedCache(tableColumnsFetcher(connectionManager))
 			schemaCache.Describe = queryColumnsDescriber(connectionManager)
+			schemaCache.AssetContext = snowflakeAssetContext
 			exeCtx = byname.WithCache(exeCtx, schemaCache)
 			byname.Prefetch(exeCtx, schemaCache, foundPipeline, pendingAssets)
 
@@ -2443,7 +2444,7 @@ func SetupExecutors(
 
 		sfMetadataPushOperator := snowflake.NewMetadataPushOperator(conn)
 
-		mainExecutors[pipeline.AssetTypeSnowflakeQuery][scheduler.TaskInstanceTypeMain] = autocreate.Wrap(sfOperator, conn)
+		mainExecutors[pipeline.AssetTypeSnowflakeQuery][scheduler.TaskInstanceTypeMain] = snowflake.NewQueryTagOperator(autocreate.Wrap(sfOperator, conn))
 		mainExecutors[pipeline.AssetTypeSnowflakeQuery][scheduler.TaskInstanceTypeColumnCheck] = sfCheckRunner
 		mainExecutors[pipeline.AssetTypeSnowflakeQuery][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 		mainExecutors[pipeline.AssetTypeSnowflakeQuerySensor][scheduler.TaskInstanceTypeMain] = sfQuerySensor

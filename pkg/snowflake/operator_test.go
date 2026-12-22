@@ -5,8 +5,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bruin-data/bruin/pkg/autocreate"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/query"
+	"github.com/bruin-data/bruin/pkg/scheduler"
 	"github.com/pkg/errors"
 	"github.com/snowflakedb/gosnowflake/v2"
 	"github.com/stretchr/testify/assert"
@@ -355,6 +357,45 @@ func TestBasicOperator_RunTask_QueryTagOnSetupQueries(t *testing.T) {
 	}))
 
 	client.AssertExpectations(t)
+}
+
+type tagRecorder struct {
+	tags []any
+}
+
+func (r *tagRecorder) record(ctx context.Context) {
+	r.tags = append(r.tags, ctx.Value(gosnowflake.ContextKey("QUERY_TAG")))
+}
+
+func (r *tagRecorder) RelationExists(ctx context.Context, tableName string) (bool, error) {
+	r.record(ctx)
+	return true, nil
+}
+
+func (r *tagRecorder) Run(ctx context.Context, ti scheduler.TaskInstance) error {
+	r.record(ctx)
+	return nil
+}
+
+func TestQueryTagOperator_TagsAutocreateTableLookup(t *testing.T) {
+	t.Parallel()
+
+	rec := &tagRecorder{}
+	op := NewQueryTagOperator(autocreate.Wrap(rec, staticConnections{"sf": rec}))
+
+	ctx := context.WithValue(t.Context(), pipeline.RunConfigQueryAnnotations, "default")
+	require.NoError(t, op.Run(ctx, &scheduler.AssetInstance{
+		Pipeline: &pipeline.Pipeline{Name: "my_pipeline"},
+		Asset: &pipeline.Asset{
+			Name:            "my.asset",
+			Type:            pipeline.AssetTypeSnowflakeQuery,
+			Connection:      "sf",
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+		},
+	}))
+
+	wantTag := `{"asset":"my.asset","pipeline":"my_pipeline","type":"main"}`
+	assert.Equal(t, []any{wantTag, wantTag}, rec.tags, "the table lookup and the asset run are both tagged")
 }
 
 func TestBasicOperator_RunTask_Iceberg(t *testing.T) {

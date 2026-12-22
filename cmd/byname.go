@@ -5,6 +5,8 @@ import (
 
 	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/config"
+	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/snowflake"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/pkg/errors"
 )
@@ -18,6 +20,18 @@ type tableColumnNamer interface {
 // tableColumnReader is a tableColumnNamer that also gives each column's type, from the same request.
 type tableColumnReader interface {
 	TableColumns(ctx context.Context, table string) ([]sqlparser.Column, error)
+}
+
+// snowflakeAssetContext tags the prefetched read of a Snowflake asset's table with the asset's QUERY_TAG.
+func snowflakeAssetContext(ctx context.Context, p *pipeline.Pipeline, a *pipeline.Asset) context.Context {
+	if a.Type != pipeline.AssetTypeSnowflakeQuery {
+		return ctx
+	}
+	tagged, err := snowflake.WithAssetQueryTag(ctx, p, a)
+	if err != nil {
+		return ctx // the asset's own run reports the invalid annotations
+	}
+	return tagged
 }
 
 // tableColumnsFetcher reads a table's columns through the run's own client for the connection, with their

@@ -97,6 +97,10 @@ func Prefetch(ctx context.Context, c *Cache, p *pipeline.Pipeline, assets []*pip
 		if err != nil {
 			continue
 		}
-		c.Prefetch(ctx, conn, []string{a.Name})
+		assetCtx := ctx
+		if c.AssetContext != nil {
+			assetCtx = c.AssetContext(ctx, p, a)
+		}
+		c.Prefetch(assetCtx, conn, []string{a.Name})
 	}
 }

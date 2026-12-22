@@ -5,7 +5,9 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
+	"github.com/snowflakedb/gosnowflake/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -71,4 +73,18 @@ func TestQueryColumnsDescriber(t *testing.T) {
 	assert.Equal(t, []sqlparser.Column{{Name: "n", Type: "INT64"}}, got)
 	_, err = describe(context.Background(), "pg", "SELECT 1 AS n")
 	require.ErrorContains(t, err, "can't ask connection 'pg' for a query's column types yet")
+}
+
+func TestSnowflakeAssetContextTagsOnlySnowflakeAssets(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.WithValue(t.Context(), pipeline.RunConfigQueryAnnotations, "default")
+	p := &pipeline.Pipeline{Name: "my_pipeline"}
+	tag := func(a *pipeline.Asset) any {
+		return snowflakeAssetContext(ctx, p, a).Value(gosnowflake.ContextKey("QUERY_TAG"))
+	}
+
+	assert.JSONEq(t, `{"asset":"my.sf","pipeline":"my_pipeline","type":"main"}`,
+		tag(&pipeline.Asset{Name: "my.sf", Type: pipeline.AssetTypeSnowflakeQuery}).(string))
+	assert.Nil(t, tag(&pipeline.Asset{Name: "my.bq", Type: pipeline.AssetTypeBigqueryQuery}))
 }
