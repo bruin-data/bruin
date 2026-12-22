@@ -90,6 +90,32 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		return errors.New("cannot enable materialization for tasks with multiple queries")
 	}
 
+	// Set the tag before any query runs so setup queries are attributed to the asset too.
+	tagFields := map[string]interface{}{
+		"asset":    t.Name,
+		"type":     "main",
+		"pipeline": p.Name,
+	}
+	for k, v := range t.Meta {
+		tagFields[k] = v
+	}
+	if len(t.Tags) > 0 {
+		tagFields["tags"] = t.Tags
+	}
+	if customTag := strings.TrimSpace(t.Snowflake.QueryTag); customTag != "" {
+		tagFields["query_tag"] = customTag
+	}
+	queryTag, err := ansisql.BuildAnnotationJSON(ctx, tagFields)
+	if err != nil {
+		return errors.Wrap(err, "failed to build annotation query tag")
+	}
+	if queryTag == "" {
+		queryTag = strings.TrimSpace(t.Snowflake.QueryTag)
+	}
+	if queryTag != "" {
+		ctx = gosnowflake.WithQueryTag(ctx, queryTag)
+	}
+
 	q := queries[0]
 	connName, err := p.GetConnectionNameForAsset(t)
 	if err != nil {
@@ -162,31 +188,6 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		if err = scd2migration.Snowflake(ctx, conn, t.Name); err != nil {
 			return err
 		}
-	}
-
-	tagFields := map[string]interface{}{
-		"asset":    t.Name,
-		"type":     "main",
-		"pipeline": p.Name,
-	}
-	for k, v := range t.Meta {
-		tagFields[k] = v
-	}
-	if len(t.Tags) > 0 {
-		tagFields["tags"] = t.Tags
-	}
-	if customTag := strings.TrimSpace(t.Snowflake.QueryTag); customTag != "" {
-		tagFields["query_tag"] = customTag
-	}
-	queryTag, err := ansisql.BuildAnnotationJSON(ctx, tagFields)
-	if err != nil {
-		return errors.Wrap(err, "failed to build annotation query tag")
-	}
-	if queryTag == "" {
-		queryTag = strings.TrimSpace(t.Snowflake.QueryTag)
-	}
-	if queryTag != "" {
-		ctx = gosnowflake.WithQueryTag(ctx, queryTag)
 	}
 
 	if o.devEnv == nil {
