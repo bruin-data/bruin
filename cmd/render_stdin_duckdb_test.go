@@ -84,16 +84,16 @@ environments:
 			want:  "SELECT * FROM dev_raw.events",
 		},
 		{
-			name:  "quoted name keeps the table quoted",
+			name:  "quoted name stays quoted",
 			env:   "dev",
 			stdin: `SELECT * FROM "raw"."events"`,
-			want:  `SELECT * FROM dev_raw."events"`,
+			want:  `SELECT * FROM "dev_raw"."events"`,
 		},
 		{
-			name:  "differently cased name is left alone",
+			name:  "differently cased name is matched",
 			env:   "dev",
 			stdin: "SELECT * FROM RAW.EVENTS",
-			want:  "SELECT * FROM RAW.EVENTS",
+			want:  "SELECT * FROM dev_raw.events AS EVENTS",
 		},
 		{
 			name:  "DDL without tables to rewrite is unchanged",
