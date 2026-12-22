@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/bruin-data/bruin/pkg/sqlparser"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/pashagolub/pgxmock/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -90,4 +92,44 @@ func TestClient_TableColumnNames(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+func TestClient_QueryColumns(t *testing.T) {
+	t.Parallel()
+	const describe = "SELECT * FROM (\nSELECT id, amount FROM raw.src\n) AS q WHERE 1 = 0"
+	fields := pgxmock.NewRowsWithColumnDefinition(
+		pgconn.FieldDescription{Name: "id", DataTypeOID: 23, TypeModifier: -1},
+		pgconn.FieldDescription{Name: "amount", DataTypeOID: 1700, TypeModifier: 655366},
+	)
+	const formatTypes = "SELECT format_type(23, -1), format_type(1700, 655366)"
+
+	t.Run("each column's type as DDL writes it", func(t *testing.T) {
+		t.Parallel()
+		client, mock := newMockClient(t, Config{Database: "bruin"}, pgxmock.QueryMatcherEqual)
+		mock.ExpectQuery(describe).WillReturnRows(fields)
+		mock.ExpectQuery(formatTypes).WillReturnRows(pgxmock.NewRows([]string{"a", "b"}).AddRow("integer", "numeric(10,2)"))
+		got, err := client.QueryColumns(context.Background(), "SELECT id, amount FROM raw.src")
+		require.NoError(t, err)
+		assert.Equal(t, []sqlparser.Column{{Name: "id", Type: "integer"}, {Name: "amount", Type: "numeric(10,2)"}}, got)
+	})
+
+	t.Run("a failed type read is an error, not an untyped column", func(t *testing.T) {
+		t.Parallel()
+		client, mock := newMockClient(t, Config{Database: "bruin"}, pgxmock.QueryMatcherEqual)
+		mock.ExpectQuery(describe).WillReturnRows(pgxmock.NewRowsWithColumnDefinition(
+			pgconn.FieldDescription{Name: "id", DataTypeOID: 23, TypeModifier: -1},
+			pgconn.FieldDescription{Name: "amount", DataTypeOID: 1700, TypeModifier: 655366},
+		))
+		mock.ExpectQuery(formatTypes).WillReturnError(errors.New("permission denied"))
+		_, err := client.QueryColumns(context.Background(), "SELECT id, amount FROM raw.src")
+		require.ErrorContains(t, err, "failed to read the query's column types: permission denied")
+	})
+
+	t.Run("a query that doesn't compile", func(t *testing.T) {
+		t.Parallel()
+		client, mock := newMockClient(t, Config{Database: "bruin"}, pgxmock.QueryMatcherEqual)
+		mock.ExpectQuery(describe).WillReturnError(errors.New(`column "amount" does not exist`))
+		_, err := client.QueryColumns(context.Background(), "SELECT id, amount FROM raw.src")
+		require.ErrorContains(t, err, `failed to describe the query: column "amount" does not exist`)
+	})
 }

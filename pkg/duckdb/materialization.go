@@ -10,6 +10,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/pkg/errors"
 )
 
@@ -577,7 +578,7 @@ func buildSCD2ByColumnQuery(asset *pipeline.Asset, query string) (string, error)
 	}
 
 	// with schema evolution on, the query's columns, new ones included; SCD2 writes its own columns itself
-	if userCols, err = byname.WriteColumns(asset, "_valid_from", "_valid_until", "_is_current"); err != nil {
+	if userCols, err = byname.WriteColumns(asset, byname.SCD2Columns...); err != nil {
 		return "", err
 	}
 
@@ -714,7 +715,7 @@ func buildSCD2ByTimeQuery(asset *pipeline.Asset, query string) (string, error) {
 	}
 
 	// with schema evolution on, the query's columns, new ones included; SCD2 writes its own columns itself
-	if userCols, err = byname.WriteColumns(asset, "_valid_from", "_valid_until", "_is_current"); err != nil {
+	if userCols, err = byname.WriteColumns(asset, byname.SCD2Columns...); err != nil {
 		return "", err
 	}
 
@@ -880,4 +881,18 @@ func buildSCD2ByColumnfullRefresh(asset *pipeline.Asset, query string) (string, 
 	)
 
 	return strings.TrimSpace(createQuery), nil
+}
+
+// AddColumnSQL adds one column, as ingestr's DuckDB dialect does: one change per ALTER, the table quoted per part.
+// IF NOT EXISTS keeps a concurrent run that found the same column from failing.
+func (c *Client) AddColumnSQL(table string, col sqlparser.Column) (string, error) {
+	name, err := byname.QuoteColumn(col.Name, "duckdb")
+	if err != nil {
+		return "", err
+	}
+	parts := strings.Split(table, ".")
+	for i, p := range parts {
+		parts[i] = `"` + strings.ReplaceAll(p, `"`, `""`) + `"`
+	}
+	return fmt.Sprintf("ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s %s", strings.Join(parts, "."), name, col.Type), nil
 }

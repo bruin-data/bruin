@@ -2,24 +2,40 @@ package byname
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/sqlengine"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
-// addsColumns are the platforms whose new columns are added with ALTER (schema evolution on); elsewhere a new
-// column still fails an insert.
-var addsColumns = map[pipeline.AssetType]bool{
-	pipeline.AssetTypeBigqueryQuery: true,
-	pipeline.AssetTypeDuckDBQuery:   true,
+// ColumnAdder writes the ALTER that adds a new column to a table, as ingestr's destination dialects do. Each
+// platform's client implements it in its own package; a platform whose client doesn't can't add columns yet.
+type ColumnAdder interface {
+	AddColumnSQL(table string, col sqlparser.Column) (string, error)
+}
+
+// BatchColumnAdder is a ColumnAdder that adds several columns in one ALTER.
+type BatchColumnAdder interface {
+	BatchAddColumnsSQL(table string, cols []sqlparser.Column) (string, error)
+}
+
+func (c *Cache) adder(connection string) ColumnAdder {
+	if c == nil || c.Adder == nil {
+		return nil
+	}
+	return c.Adder(connection)
+}
+
+// AddsColumns reports whether the connection's platform adds a query's new columns with ALTER.
+func (c *Cache) AddsColumns(connection string) bool {
+	return c.adder(connection) != nil
 }
 
 // AddColumns returns the ALTER statements that add the new columns the last check found for the asset (none when
 // there are none), or the reason a new column has no type.
 func AddColumns(c *Cache, connection string, a *pipeline.Asset) ([]string, error) {
-	if c == nil || !addsColumns[a.Type] {
+	adder := c.adder(connection)
+	if adder == nil {
 		return nil, nil
 	}
 	cols, untyped := c.NewColumns(connection, a.Name)
@@ -29,28 +45,27 @@ func AddColumns(c *Cache, connection string, a *pipeline.Asset) ([]string, error
 	if untyped != nil {
 		return nil, untyped
 	}
-	dialect, err := sqlparser.AssetTypeToDialect(a.Type)
-	if err != nil {
-		return nil, err
-	}
-	adds := make([]string, len(cols))
-	for i, col := range cols {
-		name, err := quoteColumn(col.Name, dialect)
+	if batch, ok := adder.(BatchColumnAdder); ok {
+		stmt, err := batch.BatchAddColumnsSQL(a.Name, cols)
 		if err != nil {
 			return nil, err
 		}
-		// IF NOT EXISTS: a rerun after a failed insert finds the column already there
-		adds[i] = fmt.Sprintf("ADD COLUMN IF NOT EXISTS %s %s", name, col.Type)
+		return []string{stmt}, nil
 	}
-	if a.Type == pipeline.AssetTypeBigqueryQuery {
-		// one statement: BigQuery allows few metadata updates per table at a time
-		return []string{fmt.Sprintf("ALTER TABLE %s %s", a.Name, strings.Join(adds, ", "))}, nil
-	}
-	stmts := make([]string, len(adds)) // DuckDB takes one change per ALTER
-	for i, add := range adds {
-		stmts[i] = fmt.Sprintf("ALTER TABLE %s %s", a.Name, add)
+	stmts := make([]string, len(cols))
+	for i, col := range cols {
+		stmt, err := adder.AddColumnSQL(a.Name, col)
+		if err != nil {
+			return nil, err
+		}
+		stmts[i] = stmt
 	}
 	return stmts, nil
+}
+
+// QuoteColumn quotes one column name as the by-name insert's column list does: never split on dots.
+func QuoteColumn(name, dialect string) (string, error) {
+	return quoteColumn(name, dialect)
 }
 
 // quoteColumn quotes one column name as the insert's column list does: never split on dots.

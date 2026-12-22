@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/bruin-data/bruin/pkg/postgres"
+	"github.com/bruin-data/bruin/pkg/snowflake"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -71,4 +73,13 @@ func TestQueryColumnsDescriber(t *testing.T) {
 	assert.Equal(t, []sqlparser.Column{{Name: "n", Type: "INT64"}}, got)
 	_, err = describe(context.Background(), "pg", "SELECT 1 AS n")
 	require.ErrorContains(t, err, "can't ask connection 'pg' for a query's column types yet")
+}
+
+func TestColumnAdder(t *testing.T) {
+	t.Parallel()
+	adder := columnAdder(fakeConnections{"sf": &snowflake.DB{}, "pg": &postgres.Client{}, "my": struct{}{}})
+	assert.NotNil(t, adder("sf"), "Snowflake's client writes ADD COLUMN")
+	assert.NotNil(t, adder("pg"), "Postgres's client writes ADD COLUMN")
+	assert.Nil(t, adder("my"), "a client that can't add columns")
+	assert.Nil(t, adder("missing"), "an unknown connection")
 }

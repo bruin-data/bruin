@@ -12,6 +12,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/pkg/errors"
 )
 
@@ -1053,7 +1054,7 @@ func buildSCD2QueryByTime(asset *pipeline.Asset, query string) (string, error) {
 	}
 
 	// with schema evolution on, the query's columns, new ones included; SCD2 writes its own columns itself
-	written, err := byname.WriteColumns(asset, "_valid_from", "_valid_until", "_is_current")
+	written, err := byname.WriteColumns(asset, byname.SCD2Columns...)
 	if err != nil {
 		return "", err
 	}
@@ -1164,7 +1165,7 @@ func buildSCD2ByColumnQuery(asset *pipeline.Asset, query string) (string, error)
 	}
 
 	// with schema evolution on, the query's columns, new ones included; SCD2 writes its own columns itself
-	written, err := byname.WriteColumns(asset, "_valid_from", "_valid_until", "_is_current")
+	written, err := byname.WriteColumns(asset, byname.SCD2Columns...)
 	if err != nil {
 		return "", err
 	}
@@ -1371,4 +1372,23 @@ FROM (
 		return "", err
 	}
 	return appendGrantStatements(strings.TrimSpace(stmt), grantsClause), nil
+}
+
+// AddColumnSQL adds one column, as ingestr's BigQuery dialect does.
+func (d *Client) AddColumnSQL(table string, col sqlparser.Column) (string, error) {
+	return d.BatchAddColumnsSQL(table, []sqlparser.Column{col})
+}
+
+// BatchAddColumnsSQL adds all the new columns in one ALTER, as ingestr does: BigQuery allows few metadata updates
+// per table at a time.
+func (d *Client) BatchAddColumnsSQL(table string, cols []sqlparser.Column) (string, error) {
+	clauses := make([]string, len(cols))
+	for i, col := range cols {
+		name, err := byname.QuoteColumn(col.Name, "bigquery")
+		if err != nil {
+			return "", err
+		}
+		clauses[i] = fmt.Sprintf("ADD COLUMN IF NOT EXISTS %s %s", name, col.Type)
+	}
+	return fmt.Sprintf("ALTER TABLE %s %s", table, strings.Join(clauses, ", ")), nil
 }
