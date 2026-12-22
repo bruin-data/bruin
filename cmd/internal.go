@@ -29,7 +29,6 @@ import (
 	"github.com/bruin-data/bruin/pkg/telemetry"
 	"github.com/bruin-data/bruin/pkg/uv"
 	"github.com/bruin-data/bruin/templates"
-	color2 "github.com/fatih/color"
 	"github.com/jedib0t/go-pretty/v6/table"
 	errors2 "github.com/pkg/errors"
 	"github.com/sourcegraph/conc"
@@ -430,7 +429,7 @@ func printDatabaseSummary(summary *ansisql.DBDatabase) {
 
 type ParseCommand struct {
 	builder      taskCreator
-	errorPrinter *color2.Color
+	errorPrinter printer
 }
 
 // buildAssetDatabaseMap best-effort maps each asset name to its connection's
