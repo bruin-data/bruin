@@ -50,7 +50,8 @@ func splitTablePath(name string) tablePath {
 
 // replaceTableReferences renames the tables in query according to a mapping of old to new
 // (dotted) table names, and drops the db / catalog from column references to mapped tables. A
-// renamed table without an alias keeps its old name as the alias.
+// renamed table without an alias keeps its old name as the alias. Renamed parts and aliases are
+// quoted like the names they replace.
 func replaceTableReferences(query, dialectName string, mappingAny any) (any, error) {
 	d, err := getDialect(dialectName)
 	if err != nil {
@@ -113,19 +114,23 @@ func replaceTableReferences(query, dialectName string, mappingAny any) (any, err
 					// renamed.
 					return nil, &pyError{fmt.Sprintf("'%s' object has no attribute 'set'", pyTypeName(tableNode.Arg("this")))}
 				}
+				alias := tableAliasIdentifier(*src.table, thisNode)
+				if thisNode.IsA(sqlengine.KIdentifier) {
+					thisNode.Set("quoted", renamedIdentifier(*dst.table, thisNode).Arg("quoted"))
+				}
 				thisNode.Set("this", *dst.table)
 				if dst.schema != nil {
-					tableNode.Set("db", *dst.schema)
+					tableNode.Set("db", renamedIdentifier(*dst.schema, tableNode.ArgE("db")))
 				} else {
 					tableNode.Set("db", nil)
 				}
 				if dst.catalog != nil {
-					tableNode.Set("catalog", *dst.catalog)
+					tableNode.Set("catalog", renamedIdentifier(*dst.catalog, tableNode.ArgE("catalog")))
 				} else if dst.schema == nil {
 					tableNode.Set("catalog", nil)
 				}
-				if tableNode.Alias() == "" && *src.table != *dst.table && !tableNode.Parent().IsA(sqlengine.KIn) {
-					tableNode.Set("alias", *src.table)
+				if tableNode.Alias() == "" && *src.table != "" && *src.table != *dst.table && !tableNode.Parent().IsA(sqlengine.KIn) {
+					tableNode.Set("alias", sqlengine.New(sqlengine.KTableAlias, "this", alias))
 				}
 			}
 		}
@@ -174,6 +179,26 @@ func replaceTableReferences(query, dialectName string, mappingAny any) (any, err
 		outs = append(outs, s)
 	}
 	return map[string]any{"query": strings.Join(outs, "; "), "error": nil}, nil
+}
+
+// renamedIdentifier returns the identifier that replaces old, which is nil when the table had no
+// such part. It is quoted when old was, since quoting decides the case and the characters a name
+// may have, or when only the new name needs quotes.
+func renamedIdentifier(name string, old *sqlengine.Expr) *sqlengine.Expr {
+	id := sqlengine.ToIdentifier(name, nil)
+	if old != nil {
+		oldNeedsQuotes := sqlengine.ToIdentifier(old.Name(), nil).ArgB("quoted")
+		id.Set("quoted", old.ArgB("quoted") || (id.ArgB("quoted") && !oldNeedsQuotes))
+	}
+	return id
+}
+
+// tableAliasIdentifier returns the alias that keeps the old name of a renamed table, so column
+// references to it still resolve. BigQuery allows unquoted dashes in table paths, but not in
+// aliases.
+func tableAliasIdentifier(name string, old *sqlengine.Expr) *sqlengine.Expr {
+	quoted := old.ArgB("quoted") || (old.IsA(sqlengine.KIdentifier) && strings.Contains(name, "-"))
+	return sqlengine.ToIdentifier(name, &quoted)
 }
 
 func sortStrings(s []string) {
