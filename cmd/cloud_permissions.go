@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/bruin-data/bruin/pkg/bruincloud"
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/urfave/cli/v3"
 )
+
+var permissionLabelsTimeout = 5 * time.Second
 
 func CloudPermissions() *cli.Command {
 	return &cli.Command{
@@ -85,9 +88,13 @@ func cloudPermissionsCatalog() *cli.Command {
 
 			t := table.NewWriter()
 			t.SetOutputMirror(os.Stdout)
-			t.AppendHeader(table.Row{"Permission", "Allows"})
+			t.AppendHeader(table.Row{"Permission", "Allows", "Note"})
 			for _, p := range catalog {
-				t.AppendRow(table.Row{p.Key, p.Label})
+				hint := ""
+				if p.Hint != nil {
+					hint = *p.Hint
+				}
+				t.AppendRow(table.Row{p.Key, p.Label, hint})
 			}
 			t.Render()
 			return nil
@@ -97,6 +104,8 @@ func cloudPermissionsCatalog() *cli.Command {
 
 // permissionLabels returns nil when the catalog can't be fetched; labels are only decoration.
 func permissionLabels(ctx context.Context, client *bruincloud.APIClient) map[string]string {
+	ctx, cancel := context.WithTimeout(ctx, permissionLabelsTimeout)
+	defer cancel()
 	catalog, err := client.ListPermissions(ctx)
 	if err != nil {
 		return nil

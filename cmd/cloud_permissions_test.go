@@ -2,7 +2,11 @@ package cmd
 
 import (
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -53,6 +57,30 @@ func TestCloudPermissionsStillWorksWithoutTheCatalog(t *testing.T) {
 }
 
 //nolint:paralleltest // CLI runs share process-wide stdout and environment.
+func TestCloudPermissionsDoesNotWaitOnASlowCatalog(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/permissions/catalog" {
+			<-release
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, tokenPermissionsResponse)
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(release) })
+	t.Setenv("BRUIN_CLOUD_BASE_URL", server.URL)
+
+	old := permissionLabelsTimeout
+	permissionLabelsTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { permissionLabelsTimeout = old })
+
+	out, err := runPermissions(t)
+	require.NoError(t, err)
+	assert.Contains(t, out, "dashboard:update")
+}
+
+//nolint:paralleltest // CLI runs share process-wide stdout and environment.
 func TestCloudPermissionsSaysWhenTheTokenCanDoEverything(t *testing.T) {
 	fakeDataAppAPI(t, map[string]string{"GET /permissions": `{"abilities":["*"],"can_all":true,"acting_user":null,"team":{"id":1,"name":"Acme","company_prefix":"acme"},"role":null,"group_roles":[],"role_permissions":null}`})
 
@@ -68,6 +96,7 @@ func TestCloudPermissionsCatalogListsEveryPermission(t *testing.T) {
 	out, err := runPermissions(t, "catalog")
 	require.NoError(t, err)
 	assert.Contains(t, out, "View pipelines")
+	assert.Contains(t, out, "Only dashboards they own or can edit.")
 	assert.Contains(t, out, "dashboard:update")
 
 	out, err = runPermissions(t, "catalog", "--output", "json")
