@@ -236,7 +236,11 @@ func TestSQLParser_HooksAcrossAssetTypes(t *testing.T) {
 				Post: []pipeline.Hook{{Query: "DECLARE last_var INT"}, {Query: "SELECT 42"}},
 			}
 			got := pipeline.WrapHooks("DECLARE first_var INT;\nSELECT 29", hooks, sharedSQLParser, assetType)
-			require.Equal(t, "DECLARE first_var INT;\nDECLARE last_var INT;\nSELECT 17;\nSELECT 29;\nSELECT 42;", got)
+			want := "SELECT 17;\nDECLARE first_var INT;\nSELECT 29;\nDECLARE last_var INT;\nSELECT 42;"
+			if assetTypeDialectMap[assetType] == "bigquery" {
+				want = "DECLARE first_var INT;\nDECLARE last_var INT;\nSELECT 17;\nSELECT 29;\nSELECT 42;"
+			}
+			require.Equal(t, want, got)
 		})
 	}
 }

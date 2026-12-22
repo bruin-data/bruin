@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/sqlengine"
 )
 
@@ -162,6 +163,9 @@ func topLevelSemicolons(query string, d *sqlengine.Dialect) ([]int, error) {
 				beginDepth++
 			}
 		case tok.Type == sqlengine.TK_END:
+			if i+1 < len(tokens) && controlFlowEnds[strings.ToUpper(tokens[i+1].Text)] {
+				continue // END IF closes an IF, which opened no block here
+			}
 			if caseDepth > 0 {
 				caseDepth--
 			} else if beginDepth > 0 {
@@ -173,6 +177,9 @@ func topLevelSemicolons(query string, d *sqlengine.Dialect) ([]int, error) {
 	}
 	return positions, nil
 }
+
+// controlFlowEnds lists the words after END that close a statement other than BEGIN or CASE ... END.
+var controlFlowEnds = map[string]bool{"IF": true, "LOOP": true, "WHILE": true, "FOR": true, "REPEAT": true}
 
 func firstWord(s string) string {
 	f := strings.Fields(strings.ToUpper(s))
@@ -257,7 +264,14 @@ func hoistDeclares(query, dialect string) map[string]any {
 	if len(declares) == 0 || !needsReorder {
 		return map[string]any{"query": query, "error": ""}
 	}
-	return map[string]any{"query": strings.Join(append(declares, rest...), ";\n") + ";", "error": ""}
+	var out strings.Builder
+	for i, stmt := range append(declares, rest...) {
+		if i > 0 {
+			out.WriteByte('\n')
+		}
+		out.WriteString(pipeline.TerminateStatement(stmt))
+	}
+	return map[string]any{"query": out.String(), "error": ""}
 }
 
 // hoistDeclaresList is hoistDeclares for a script that is already split into statements.
@@ -285,13 +299,13 @@ func hoistDeclaresList(queries []string, dialect string) map[string]any {
 
 // extractTables returns the table references in parsed, skipping unqualified references to its
 // CTEs (for CREATE, the CTEs of its query) and the names of its inline functions.
-func extractTables(parsed *sqlengine.Expr) []*sqlengine.Expr {
+func extractTables(parsed *sqlengine.Expr, d *sqlengine.Dialect) []*sqlengine.Expr {
 	if parsed == nil {
 		return nil
 	}
 	var refs []*sqlengine.Expr
 	for table := range parsed.FindAll(sqlengine.KTable) {
-		if isCTEReference(table) {
+		if isCTEReference(table, d) {
 			continue
 		}
 		if isInlineFunctionName(table) || isOpenrowset(table) || isInArrayColumn(table) {
@@ -331,25 +345,64 @@ func isInArrayColumn(table *sqlengine.Expr) bool {
 // isCTEReference reports whether table is an unqualified name of a CTE defined by a query that
 // contains it. A CTE is local to its query, so the same name elsewhere, such as in another
 // statement of a script block or outside a subquery, is a real table.
-func isCTEReference(table *sqlengine.Expr) bool {
+func isCTEReference(table *sqlengine.Expr, d *sqlengine.Dialect) bool {
 	if table.DbName() != "" || table.CatalogName() != "" {
 		return false
 	}
-	name := table.Name()
-	for child, node := table, table.Parent(); node != nil; child, node = node, node.Parent() {
+	name := cteNameKey(table.This(), d)
+	var inner *sqlengine.Expr // the node below child
+	for child, node := table, table.Parent(); node != nil; inner, child, node = child, node, node.Parent() {
 		// A CREATE target is a new table even when a CTE of the statement has its name:
 		// WITH t AS (...) CREATE TABLE t AS SELECT * FROM t. (UPDATE and DELETE may target a
 		// CTE, as T-SQL's updatable CTEs do.)
 		if child.ArgKey() == "this" && node.IsA(sqlengine.KCreate) {
 			return false
 		}
-		for _, cte := range node.ArgE("with_").Expressions() {
-			if cte.AliasOrName() == name {
-				return true
+		with := node.ArgE("with_")
+		visible := true // whether the CTEs that follow can be seen from table
+		for _, cte := range with.Expressions() {
+			own := child == with && inner == cte
+			// A CTE's own query sees the CTE only when it is recursive:
+			// WITH t AS (SELECT * FROM t) reads the table t.
+			if own {
+				visible = with.ArgB("recursive") || implicitlyRecursiveCTEs[d.Name]
 			}
+			if !visible || cte.AliasOrName() == "" || cteNameKey(cte.ArgE("alias").This(), d) != name {
+				if own {
+					visible = forwardCTEs[d.Name] == forwardAlways || forwardCTEs[d.Name] == forwardIfRecursive && with.ArgB("recursive")
+				}
+				continue
+			}
+			return true
 		}
 	}
 	return false
+}
+
+// implicitlyRecursiveCTEs lists the dialects where a CTE can refer to itself without WITH RECURSIVE.
+var implicitlyRecursiveCTEs = map[string]bool{
+	"tsql": true, "synapse": true, "fabric": true, "oracle": true, dialectSnowflake: true,
+}
+
+const (
+	forwardAlways = iota + 1
+	forwardIfRecursive
+)
+
+// forwardCTEs lists the dialects where a CTE can refer to one that is defined after it. Elsewhere
+// WITH a AS (SELECT * FROM b), b AS (...) reads the table b.
+var forwardCTEs = map[string]int{
+	"clickhouse": forwardAlways, "sqlite": forwardAlways,
+	"postgres": forwardIfRecursive, "redshift": forwardIfRecursive, "bigquery": forwardIfRecursive,
+}
+
+// cteNameKey is the name by which d matches a reference to a CTE, folding case as d does.
+func cteNameKey(name *sqlengine.Expr, d *sqlengine.Dialect) string {
+	if !name.IsA(sqlengine.KIdentifier) {
+		return name.Name()
+	}
+	quoted := name.ArgB("quoted")
+	return d.NormalizeIdentifier(sqlengine.ToIdentifier(name.Name(), &quoted)).Name()
 }
 
 // isOpenrowset reports whether table is a T-SQL OPENROWSET(...) call. It reads files (BULK) or
@@ -445,7 +498,7 @@ func sortedUnique(names []string) []string {
 	return out
 }
 
-func getTablesTSQL(parsed []*sqlengine.Expr) []string {
+func getTablesTSQL(parsed []*sqlengine.Expr, d *sqlengine.Dialect) []string {
 	var tables []*sqlengine.Expr
 	currentDatabase := ""
 	for _, stmt := range parsed {
@@ -457,7 +510,7 @@ func getTablesTSQL(parsed []*sqlengine.Expr) []string {
 				currentDatabase = this.Name()
 			}
 		} else {
-			tables = append(tables, extractTables(stmt)...)
+			tables = append(tables, extractTables(stmt, d)...)
 		}
 	}
 	var names []string
@@ -544,14 +597,14 @@ func tablesNamed(query, dialect string, name func(*sqlengine.Expr) string, opts 
 		return nil, err
 	}
 	if dialect == "tsql" || dialect == "synapse" {
-		return getTablesTSQL(parsed), nil
+		return getTablesTSQL(parsed, d), nil
 	}
 	var names []string
 	for _, stmt := range parsed {
 		if stmt == nil {
 			continue
 		}
-		for _, t := range extractTables(stmt) {
+		for _, t := range extractTables(stmt, d) {
 			names = append(names, name(t))
 		}
 	}

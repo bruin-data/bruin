@@ -53,6 +53,8 @@ func TestPrefixStdinQuery(t *testing.T) {
 		this   string
 		sql    string
 		want   string
+		// wantDuckDB is set when DuckDB, which ignores case in names, differs from Postgres.
+		wantDuckDB string
 	}{
 		{
 			name: "table with a prefixed copy is rewritten",
@@ -75,19 +77,21 @@ func TestPrefixStdinQuery(t *testing.T) {
 			want: "SELECT * FROM dev_raw.events",
 		},
 		{
-			name: "quoted name of a prefixed table keeps the table quoted",
+			name: "quoted name of a prefixed table stays quoted",
 			sql:  `SELECT * FROM "raw"."events"`,
-			want: `SELECT * FROM dev_raw."events"`,
+			want: `SELECT * FROM "dev_raw"."events"`,
 		},
 		{
-			name: "quoted name in another case is left alone",
-			sql:  `SELECT * FROM "Raw"."Events"`,
-			want: `SELECT * FROM "Raw"."Events"`,
+			name:       "quoted name in another case matches only where case is ignored",
+			sql:        `SELECT * FROM "Raw"."Events"`,
+			want:       `SELECT * FROM "Raw"."Events"`,
+			wantDuckDB: `SELECT * FROM "dev_raw"."events" AS "Events"`,
 		},
 		{
-			name: "differently cased name is left alone",
-			sql:  "SELECT * FROM RAW.EVENTS",
-			want: "SELECT * FROM RAW.EVENTS",
+			name:       "differently cased name matches only where case is ignored",
+			sql:        "SELECT * FROM RAW.EVENTS",
+			want:       "SELECT * FROM RAW.EVENTS",
+			wantDuckDB: "SELECT * FROM dev_raw.events AS EVENTS",
 		},
 		{
 			name: "statement without tables is unchanged",
@@ -161,7 +165,11 @@ func TestPrefixStdinQuery(t *testing.T) {
 				}
 				got, err := prefixStdinQuery(t.Context(), tt.sql, dialect, prefix, tt.this, "conn", conn)
 				require.NoError(t, err)
-				assert.Equal(t, tt.want, got)
+				want := tt.want
+				if dialect == "duckdb" && tt.wantDuckDB != "" {
+					want = tt.wantDuckDB
+				}
+				assert.Equal(t, want, got)
 			})
 		}
 	}

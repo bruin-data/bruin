@@ -2,6 +2,7 @@ package sqlengine
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -258,6 +259,21 @@ func (st *lineageState) toNode(column string, columnIdx int, isIdx bool, scope *
 		}
 	}
 
+	// The columns of LATERAL (query) and CROSS APPLY (query) come from the query's projections, not
+	// from the columns the query mentions, such as those that correlate it with the outer query.
+	if lateral := scope.Expression; !isIdx && lateral.IsA(KLateral) && lateral.This().Unnest().IsA(KSelect, KSetOperation) && len(scope.SubqueryScopes) > 0 {
+		index := slices.Index(lateral.AliasColumnNames(), column)
+		// A projection can expand to several columns, so an alias need not have its own.
+		if index < len(lateral.This().Unnest().Selects()) {
+			inner := scope.SubqueryScopes[len(scope.SubqueryScopes)-1]
+			result := st.toNode(column, index, index >= 0, inner, scopeName, upstream, sourceName, referenceNodeName)
+			if result != upstream {
+				st.cache[key] = result
+			}
+			return result
+		}
+	}
+
 	if scope.Expression.IsA(KSetOperation) {
 		name := pyUpper(scope.Expression.Kind().Name())
 		createdSetop := upstream == nil
@@ -374,6 +390,9 @@ func (st *lineageState) toNode(column string, columnIdx int, isIdx bool, scope *
 	for _, c := range sourceColumns {
 		table := c.TableName()
 		colSource, hasSource := scope.Sources.Get(table)
+		if !hasSource && table != "" {
+			colSource, hasSource = precedingLateralSource(scope, table)
+		}
 
 		// A column the optimizer could not qualify (e.g. for lack of a schema) is attributed to
 		// the sole named source, so the graph doesn't degrade to a Placeholder leaf. Pseudocolumns
@@ -767,4 +786,17 @@ func exprSQLNoComments(e *Expr) string {
 		panic(err)
 	}
 	return s
+}
+
+// precedingLateralSource finds a source of the outer query that a query inside a LATERAL refers to.
+// Such a query sees the sources written before the LATERAL, but its own scope doesn't list them.
+func precedingLateralSource(scope *Scope, name string) (Source, bool) {
+	for outer := scope.Parent; outer != nil; outer = outer.Parent {
+		if outer.Expression.IsA(KLateral) {
+			if source, ok := outer.Sources.Get(name); ok {
+				return source, true
+			}
+		}
+	}
+	return Source{}, false
 }

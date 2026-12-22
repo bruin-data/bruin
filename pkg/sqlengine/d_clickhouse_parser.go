@@ -147,6 +147,13 @@ func clickhouseAggFuncMappingGet() (map[string]clickhouseAggParts, []string) {
 	return clickhouseAggFuncMapping, clickhouseAggSuffixes
 }
 
+// IsClickHouseAggregate reports whether name is a built-in ClickHouse aggregate function, with any
+// combinator suffixes.
+func IsClickHouseAggregate(name string) bool {
+	_, _, ok := clickhouseResolveAgg(name)
+	return ok
+}
+
 // clickhouseResolveAgg splits an aggregate function name into its base name and its combinator
 // suffixes (outermost last). ok is false when the name is not an aggregate function.
 func clickhouseResolveAgg(name string) (string, []string, bool) {
@@ -231,8 +238,8 @@ func customizeClickHouseParser(d *Dialect) {
 		"ARRAYDISTINCT":     fromArgList(KArrayDistinct),
 		"ARRAYEXCEPT":       fromArgList(KArrayExcept),
 		"ARRAYSUM":          fromArgList(KArraySum),
-		"ARRAYMAX":          fromArgList(KArrayMax),
-		"ARRAYMIN":          fromArgList(KArrayMin),
+		"ARRAYMAX":          clickhouseBuildArrayExtremum(KArrayMax, "arrayMax"),
+		"ARRAYMIN":          clickhouseBuildArrayExtremum(KArrayMin, "arrayMin"),
 		"ARRAYREVERSE":      fromArgList(KArrayReverse),
 		"ARRAYSLICE":        fromArgList(KArraySlice),
 		"ARRAYFILTER":       clickhouseBuildArrayLambdaFunc(KArrayFilter, "arrayFilter"),
@@ -362,6 +369,11 @@ func customizeClickHouseParser(d *Dialect) {
 	s.h.parseTypes = clickhouseParseTypes
 	s.h.parseExtract = clickhouseParseExtract
 	s.h.parseAssignment = clickhouseParseAssignment
+	s.h.parseLambda = clickhouseParseLambda
+	s.LAMBDAS[TK_ARROW] = func(p *Parser, expressions []*Expr) *Expr {
+		this := p.replaceLambda(p.parseAssignment(), expressions) // the body may be a ternary
+		return p.expression(New(KLambda, "this", this, "expressions", expressions))
+	}
 	s.h.parseBracket = clickhouseParseBracket
 	s.h.parseTable = clickhouseParseTable
 	s.h.parsePosition = clickhouseParsePosition
@@ -461,6 +473,27 @@ func clickhouseParseAssignment(p *Parser) *Expr {
 	}
 
 	return this
+}
+
+// clickhouseParseLambda parses a function argument, which may name itself for use elsewhere in the
+// query: sum(1 - x AS y).
+func clickhouseParseLambda(p *Parser, alias bool) *Expr {
+	this := p.baseParseLambda(alias)
+	if this != nil && p.matchNoAdvance(TK_ALIAS) {
+		return p.parseAlias(this, true)
+	}
+	return this
+}
+
+// clickhouseBuildArrayExtremum builds arrayMax / arrayMin, whose first argument may be a lambda.
+func clickhouseBuildArrayExtremum(kind Kind, name string) FuncBuilder {
+	single := fromArgList(kind)
+	return func(args []*Expr, d *Dialect) *Expr {
+		if len(args) > 1 {
+			return New(KAnonymous, "this", name, "expressions", args)
+		}
+		return single(args, d)
+	}
 }
 
 // clickhouseParseQueryParameter parses a query parameter such as SELECT {abc: UInt32} or
@@ -660,6 +693,8 @@ func clickhouseParseJoin(p *Parser, skipJoinToken bool, parseBracket bool, alias
 // suffixes or a parameter list, such as sumIf(x) or quantile(0.9)(x), into the combined and
 // parameterized aggregate kinds.
 func clickhouseParseFunction(p *Parser, functions map[string]FuncBuilder, anonymous bool, optionalParens bool, anyToken bool) *Expr {
+	// INSERT INTO FUNCTION f(...) (a, b) is followed by a column list, not by arguments
+	insertTarget := p.prev.Type == TK_FUNCTION
 	expr := p.baseParseFunction(functions, anonymous, optionalParens, anyToken)
 
 	fn := expr
@@ -671,6 +706,9 @@ func clickhouseParseFunction(p *Parser, functions map[string]FuncBuilder, anonym
 	resolved := false
 	if fn.IsA(KAnonymous) {
 		_, suffixes, resolved = clickhouseResolveAgg(fn.Name())
+		// Of ClickHouse's own functions only aggregates take two argument lists, so f(...)(...) is
+		// parsed as one even if f is unknown. It may also be a user-defined function.
+		resolved = resolved || !insertTarget && expr == fn && p.matchNoAdvance(TK_L_PAREN)
 	}
 
 	if resolved {

@@ -56,8 +56,16 @@ func TestRenameTablesContractPlatformFeatures(t *testing.T) {
 	}{
 		{"in lookup", "clickhouse", "SELECT * FROM src WHERE id IN raw.allowed", map[string]string{"raw.allowed": "test_allowed"}, "SELECT * FROM src WHERE id IN test_allowed"},
 		{"qualified columns collapse to leaf", "postgres", "SELECT prod.raw.orders.amount, raw.orders.id FROM prod.raw.orders", map[string]string{"prod.raw.orders": "fixture"}, "SELECT orders.amount, orders.id FROM fixture AS orders"},
-		{"cte references are not exempt", "postgres", "WITH orders AS (SELECT * FROM raw.orders) SELECT * FROM orders", map[string]string{"orders": "fixture"}, "WITH orders AS (SELECT * FROM fixture AS orders) SELECT * FROM fixture AS orders"},
+		{"cte references are exempt", "postgres", "WITH orders AS (SELECT * FROM raw.orders) SELECT * FROM orders", map[string]string{"orders": "fixture"}, "WITH orders AS (SELECT * FROM fixture AS orders) SELECT * FROM orders"},
+		{"cte named like the table it reads", "postgres", "WITH users AS (SELECT * FROM users) SELECT * FROM users", map[string]string{"users": "fixture"}, "WITH users AS (SELECT * FROM fixture AS users) SELECT * FROM users"},
+		{"cte reference in another case", "snowflake", "WITH Users AS (SELECT * FROM raw.users) SELECT * FROM users", map[string]string{"users": "fixture"}, "WITH Users AS (SELECT * FROM fixture AS users) SELECT * FROM users"},
+		{"recursive cte", "postgres", "WITH RECURSIVE t AS (SELECT id FROM s UNION ALL SELECT id FROM t) SELECT * FROM t", map[string]string{"t": "fixture"}, "WITH RECURSIVE t AS (SELECT id FROM s UNION ALL SELECT id FROM t) SELECT * FROM t"},
 		{"quoted three part path", "bigquery", "SELECT * FROM `proj.raw.orders`", map[string]string{"proj.raw.orders": "dev.backup"}, "SELECT * FROM `proj.dev.backup` AS `orders`"},
+		{"table before a cte of its name", "postgres", "WITH a AS (SELECT * FROM b), b AS (SELECT * FROM raw.c) SELECT * FROM a JOIN b ON a.id = b.id", map[string]string{"b": "dev.b"}, "WITH a AS (SELECT * FROM dev.b), b AS (SELECT * FROM raw.c) SELECT * FROM a JOIN b ON a.id = b.id"},
+		{"forward reference with recursive", "postgres", "WITH RECURSIVE a AS (SELECT * FROM b), b AS (SELECT 1 AS id) SELECT * FROM a", map[string]string{"b": "dev.b"}, "WITH RECURSIVE a AS (SELECT * FROM b), b AS (SELECT 1 AS id) SELECT * FROM a"},
+		{"forward reference", "clickhouse", "WITH a AS (SELECT * FROM b), b AS (SELECT 1 AS id) SELECT * FROM a", map[string]string{"b": "dev.b"}, "WITH a AS (SELECT * FROM b), b AS (SELECT 1 AS id) SELECT * FROM a"},
+		{"table arguments take no alias", "bigquery", "SELECT * FROM d.f(TABLE d.t, x => TABLE d.t)", map[string]string{"d.t": "fixture"}, "SELECT * FROM d.f(TABLE fixture, x => TABLE fixture)"},
+		{"model arguments take no alias", "bigquery", "SELECT * FROM ML.PREDICT(MODEL d.m, TABLE d.t)", map[string]string{"d.t": "fixture", "d.m": "model"}, "SELECT * FROM ML.PREDICT(MODEL model, TABLE fixture)"},
 		{"quoted two part path", "bigquery", "SELECT * FROM `raw.orders` o", map[string]string{"raw.orders": "dev.backup"}, "SELECT * FROM `dev.backup` AS o"},
 		{"separately quoted path", "bigquery", "SELECT * FROM `my-proj`.`raw`.orders", map[string]string{"my-proj.raw.orders": "my-proj.dev.orders"}, "SELECT * FROM `my-proj`.`dev`.orders"},
 		{"unquoted dashed project stays unquoted", "bigquery", "SELECT * FROM my-proj.raw.orders", map[string]string{"my-proj.raw.orders": "my-proj.dev.orders"}, "SELECT * FROM my-proj.dev.orders"},
@@ -71,17 +79,12 @@ func TestRenameTablesContractPlatformFeatures(t *testing.T) {
 		{"merge target", "postgres", "MERGE INTO raw.orders USING src ON orders.id = src.id WHEN MATCHED THEN DELETE", map[string]string{"raw.orders": "raw.dev_orders"}, "MERGE INTO raw.dev_orders AS orders USING src ON orders.id = src.id WHEN MATCHED THEN DELETE"},
 		{"write targets", "postgres", "INSERT INTO output SELECT * FROM input; DELETE FROM output WHERE id=1", map[string]string{"output": "new_output", "input": "fixture"}, "INSERT INTO new_output AS output SELECT * FROM fixture AS input; DELETE FROM new_output AS output WHERE id = 1"},
 		{"literals and comments untouched", "postgres", "SELECT 'orders' AS s /* orders */ FROM orders", map[string]string{"orders": "fixture"}, "SELECT 'orders' AS s /* orders */ FROM fixture AS orders"},
-		// Mapping keys are sorted; mappings are then applied sequentially,
-		// so a -> b -> c is a cascade, not a simultaneous replacement.
-		{"cascading mappings", "postgres", "SELECT * FROM a JOIN b ON a.id=b.id", map[string]string{"a": "b", "b": "c"}, "SELECT * FROM c AS a JOIN c AS b ON a.id = b.id"},
-		{"lexical order masks longest match", "postgres", "SELECT * FROM z.s.t", map[string]string{"t": "leaf", "z.s.t": "catalog"}, "SELECT * FROM leaf AS t"},
-		// Mapping keys are applied in sorted order, so later replacements can
-		// rewrite the output of earlier ones rather than matching the input once.
+		// All entries match the original names, so a new name is not renamed again.
+		{"chained mappings", "postgres", "SELECT * FROM a JOIN b ON a.id=b.id", map[string]string{"a": "b", "b": "c"}, "SELECT * FROM b AS a JOIN c AS b ON a.id = b.id"},
+		{"most qualified entry wins", "postgres", "SELECT * FROM z.s.t", map[string]string{"t": "leaf", "z.s.t": "catalog"}, "SELECT * FROM catalog AS t"},
 		{"overlapping leaf schema catalog priority", "postgres", "SELECT * FROM cat.s.t", map[string]string{"t": "leaf", "s.t": "schema", "cat.s.t": "catalog"}, "SELECT * FROM catalog AS t"},
-		{"reverse cycle cascades", "postgres", "SELECT * FROM a", map[string]string{"a": "b", "b": "a"}, "SELECT * FROM a AS a"},
-		// Although c maps to b and b maps to a, sorted key application visits b
-		// before c, so the newly produced b is not revisited.
-		{"reverse mapping chain follows lexical order", "postgres", "SELECT * FROM c", map[string]string{"b": "a", "c": "b"}, "SELECT * FROM b AS c"},
+		{"swap", "postgres", "SELECT * FROM a JOIN b", map[string]string{"a": "b", "b": "a"}, "SELECT * FROM b AS a CROSS JOIN a AS b"},
+		{"reverse mapping chain", "postgres", "SELECT * FROM c", map[string]string{"b": "a", "c": "b"}, "SELECT * FROM b AS c"},
 		{"same leaf distinct scopes collapse qualifiers", "postgres", "SELECT * FROM s1.t JOIN s2.t ON s1.t.id=s2.t.id", map[string]string{"s1.t": "x", "s2.t": "y"}, "SELECT * FROM x AS t JOIN y AS t ON t.id = t.id"},
 		{"unmatched qualifier is rewritten", "postgres", "SELECT raw.orders.id FROM elsewhere", map[string]string{"raw.orders": "fixture"}, "SELECT orders.id FROM elsewhere"},
 		// Mapped names are plain text: quotes in them are part of the name.
@@ -119,9 +122,6 @@ func TestRenameTablesContractPlatformFeatures(t *testing.T) {
 func TestRenameTablesContractInvalidInputs(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, query, dialect, errorText string }{
-		{"empty", "", "postgres", "'NoneType' object has no attribute 'find_all'"},
-		{"comment only", "-- comment", "postgres", "'NoneType' object has no attribute 'find_all'"},
-		{"extra separator", "SELECT 1;;", "postgres", "'NoneType' object has no attribute 'find_all'"},
 		{"malformed", "SELECT * FROM", "postgres", contractSelectStarFromError},
 		{"unknown dialect", "SELECT 1", "not-a-dialect", "Unknown dialect 'not-a-dialect'."},
 	} {
@@ -130,6 +130,18 @@ func TestRenameTablesContractInvalidInputs(t *testing.T) {
 			got, err := sharedSQLParser.RenameTables(tc.query, tc.dialect, map[string]string{})
 			require.EqualError(t, err, tc.errorText)
 			require.Empty(t, got)
+		})
+	}
+	for _, tc := range []struct{ name, query, want string }{
+		{"empty", "", ""},
+		{"comment only", "-- comment", "-- comment"},
+		{"extra separator", "SELECT * FROM a;;", "SELECT * FROM b AS a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := sharedSQLParser.RenameTables(tc.query, "postgres", map[string]string{"a": "b"})
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
 		})
 	}
 	t.Run("nil mapping with table differs from empty mapping", func(t *testing.T) {

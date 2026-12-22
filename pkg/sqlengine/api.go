@@ -80,20 +80,6 @@ func fmtAny(x any) string {
 	return "panic"
 }
 
-// QueryLimitBuild returns a copy of q with LIMIT n, parsed in dialect d; q is left unchanged.
-func QueryLimitBuild(q *Expr, n int, d *Dialect) (out *Expr, err error) {
-	defer recoverToError(&err)
-	limit := MaybeParse(itoa(n), KLimit, "LIMIT", d)
-	return q.QueryLimit(limit, true), nil
-}
-
-// QueryLimitBuildOwned is QueryLimitBuild for a query the caller does not use afterwards.
-func QueryLimitBuildOwned(q *Expr, n int, d *Dialect) (out *Expr, err error) {
-	defer recoverToError(&err)
-	limit := MaybeParse(itoa(n), KLimit, "LIMIT", d)
-	return q.Own().QueryLimit(limit, false), nil
-}
-
 // QueryWithBuild appends a CTE named name with body sql (both parsed in dialect d) to q, in
 // place.
 func QueryWithBuild(q *Expr, name, sql string, d *Dialect) (out *Expr, err error) {

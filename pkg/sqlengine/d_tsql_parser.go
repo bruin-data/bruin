@@ -1,6 +1,7 @@
 package sqlengine
 
 import (
+	"maps"
 	"math/big"
 	"regexp"
 	"strconv"
@@ -41,8 +42,7 @@ var tsqlDATE_FMT_RE = regexp.MustCompile("([dD]{1,2})|([mM]{1,2})|([yY]{1,4})|([
 // (N = Numeric, C = Currency).
 var tsqlTRANSPILE_SAFE_NUMBER_FMT = newStrSet("N", "C")
 
-// tsqlOPTIONS lists the query hints of an OPTION (...) clause. Not supported:
-// OPTIMIZE FOR ( @variable_name { UNKNOWN | = <literal_constant> } [ , ...n ] ) and TABLE HINT.
+// tsqlOPTIONS lists the query hints of an OPTION (...) clause.
 var tsqlOPTIONS = OptionsType{
 	"DISABLE_OPTIMIZED_PLAN_FORCING":        {},
 	"FAST":                                  {},
@@ -64,11 +64,12 @@ var tsqlOPTIONS = OptionsType{
 	"KEEPFIXED":                             {{"PLAN"}},
 	"LOOP":                                  {{"JOIN"}},
 	"MERGE":                                 {{"JOIN"}, {"UNION"}},
-	"OPTIMIZE":                              {{"FOR", "UNKNOWN"}},
+	"OPTIMIZE":                              {{"FOR", "UNKNOWN"}, {"FOR"}},
 	"ORDER":                                 {{"GROUP"}},
 	"PARAMETERIZATION":                      {{"FORCED"}, {"SIMPLE"}},
 	"ROBUST":                                {{"PLAN"}},
-	"USE":                                   {{"PLAN"}},
+	"USE":                                   {{"PLAN"}, {"HINT"}},
+	"TABLE":                                 {{"HINT"}},
 }
 
 var tsqlFOR_XML_OPTIONS = OptionsType{
@@ -417,6 +418,13 @@ func tsqlBuildDatetrunc(args []*Expr, _ *Dialect) *Expr {
 	return New(KTimestampTrunc, "this", this, "unit", unit)
 }
 
+// tsqlParseCompoundAssignments makes P parse +=, -= and the like, which are tokenized as TK_COLON_EQ,
+// as an EQ whose compound_operator metadata holds the operator.
+func tsqlParseCompoundAssignments(P *ParserSettings) {
+	P.EQUALITY = maps.Clone(P.EQUALITY)
+	P.EQUALITY[TK_COLON_EQ] = KEQ
+}
+
 func customizeTSQLParser(d *Dialect) {
 	P := d.P
 	for _, name := range []string{"WEEKDAY", "DW", "DAYOFWEEK"} {
@@ -490,6 +498,8 @@ func customizeTSQLParser(d *Dialect) {
 
 	P.STATEMENT_PARSERS[TK_DECLARE] = func(p *Parser) *Expr { return p.parseDeclare() }
 	P.STATEMENT_PARSERS[TK_EXECUTE] = tsqlParseExecute
+
+	tsqlParseCompoundAssignments(P)
 
 	P.RANGE_PARSERS[TK_DCOLON] = func(p *Parser, this *Expr) *Expr {
 		expression := p.parseFunction(nil, false, true, false)
@@ -646,11 +656,28 @@ func tsqlParseOptions(p *Parser) any {
 			return nil
 		}
 
+		if option.Name() == "OPTIMIZE FOR" {
+			variables := p.parseWrappedCSV(func() *Expr { return tsqlParseOptimizeForVariable(p) }, TK_COMMA, false)
+			return p.expression(New(KQueryOption, "this", option, "expression", New(KTuple, "expressions", variables)))
+		}
+
 		p.match(TK_EQ)
 		return p.expression(New(KQueryOption, "this", option, "expression", p.parsePrimaryOrVar()))
 	}
 
 	return p.parseWrappedCSV(parseOption, TK_COMMA, false)
+}
+
+// tsqlParseOptimizeForVariable parses @variable UNKNOWN or @variable = constant.
+func tsqlParseOptimizeForVariable(p *Parser) *Expr {
+	variable := p.parseUnary()
+	if p.match(TK_EQ) {
+		return p.expression(New(KEQ, "this", variable, "expression", p.parseUnary()))
+	}
+	if !p.matchTextSeq("UNKNOWN") {
+		p.raiseError("Expected UNKNOWN or a value for the variable", nil)
+	}
+	return p.expression(New(KQueryOption, "this", variable, "expression", VarExpr("UNKNOWN")))
 }
 
 func tsqlParseKeyValueOption(p *Parser) *Expr {
