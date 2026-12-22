@@ -1337,6 +1337,31 @@ func TestManager_AddTaskadeConnectionFromConfig(t *testing.T) {
 	assert.Equal(t, "taskade://?api_key=tsk_abc", uri)
 }
 
+func TestManager_AddIggyConnectionFromConfig(t *testing.T) {
+	t.Parallel()
+
+	m := Manager{
+		AllConnectionDetails: map[string]any{},
+		availableConnections: make(map[string]any),
+	}
+
+	configuration := &config.IggyConnection{
+		ConnectionMetadata: config.ConnectionMetadata{Name: "test"},
+		Host:               "localhost",
+		Username:           "iggy",
+		Password:           "secret",
+		Stream:             "shop",
+	}
+
+	require.NoError(t, m.AddIggyConnectionFromConfig(configuration))
+	assert.Same(t, m.Iggy["test"], m.GetConnection("test"))
+	assert.Same(t, configuration, m.GetConnectionDetails("test"))
+
+	uri, err := m.Iggy["test"].GetIngestrURI()
+	require.NoError(t, err)
+	assert.Equal(t, "iggy://iggy:secret@localhost:8090?stream=shop", uri)
+}
+
 func TestManager_AddVitallyConnectionFromConfig(t *testing.T) {
 	t.Parallel()
 

@@ -197,6 +197,7 @@ type Connections struct {
 	BreezyHR            []BreezyHRConnection            `yaml:"breezyhr,omitempty" json:"breezyhr,omitempty" mapstructure:"breezyhr"`
 	Brevo               []BrevoConnection               `yaml:"brevo,omitempty" json:"brevo,omitempty" mapstructure:"brevo"`
 	Taskade             []TaskadeConnection             `yaml:"taskade,omitempty" json:"taskade,omitempty" mapstructure:"taskade"`
+	Iggy                []IggyConnection                `yaml:"iggy,omitempty" json:"iggy,omitempty" mapstructure:"iggy"`
 	Concur              []ConcurConnection              `yaml:"concur,omitempty" json:"concur,omitempty" mapstructure:"concur"`
 	Vitally             []VitallyConnection             `yaml:"vitally,omitempty" json:"vitally,omitempty" mapstructure:"vitally"`
 	Gong                []GongConnection                `yaml:"gong,omitempty" json:"gong,omitempty" mapstructure:"gong"`
@@ -2185,6 +2186,13 @@ func (c *Config) AddConnection(environmentName, name, connType string, creds map
 		}
 		conn.Name = name
 		env.Connections.Taskade = append(env.Connections.Taskade, conn)
+	case "iggy":
+		var conn IggyConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Iggy = append(env.Connections.Iggy, conn)
 	case "concur":
 		var conn ConcurConnection
 		if err := mapstructure.Decode(creds, &conn); err != nil {
@@ -2703,6 +2711,8 @@ func (c *Config) DeleteConnection(environmentName, connectionName string) error 
 		env.Connections.Brevo = removeConnection(env.Connections.Brevo, connectionName)
 	case "taskade":
 		env.Connections.Taskade = removeConnection(env.Connections.Taskade, connectionName)
+	case "iggy":
+		env.Connections.Iggy = removeConnection(env.Connections.Iggy, connectionName)
 	case "concur":
 		env.Connections.Concur = removeConnection(env.Connections.Concur, connectionName)
 	case "vitally":
@@ -3007,6 +3017,7 @@ func (c *Connections) MergeFrom(source *Connections) error {
 	mergeConnectionList(&c.BreezyHR, source.BreezyHR)
 	mergeConnectionList(&c.Brevo, source.Brevo)
 	mergeConnectionList(&c.Taskade, source.Taskade)
+	mergeConnectionList(&c.Iggy, source.Iggy)
 	mergeConnectionList(&c.Concur, source.Concur)
 	mergeConnectionList(&c.Vitally, source.Vitally)
 	mergeConnectionList(&c.Gong, source.Gong)

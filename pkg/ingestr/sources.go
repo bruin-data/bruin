@@ -867,6 +867,9 @@ var SourceTablesRegistry = map[string][]*SourceTable{
 	// Kafka - Event streaming (user-defined topics)
 	"kafka": {},
 
+	// Apache Iggy - Message streaming (user-defined topics)
+	"iggy": {},
+
 	// RabbitMQ - Message broker (user-defined queues)
 	"rabbitmq": {},
 

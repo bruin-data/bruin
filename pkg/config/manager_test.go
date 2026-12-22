@@ -373,6 +373,17 @@ func TestLoadFromFile(t *testing.T) {
 					APIKey:             "taskade-api-key-123",
 				},
 			},
+			Iggy: []IggyConnection{
+				{
+					ConnectionMetadata: ConnectionMetadata{Name: "iggy-1"},
+					Host:               "localhost",
+					Port:               8090,
+					Username:           "iggy",
+					Password:           "iggy-password",
+					Stream:             "shop",
+					GroupID:            "warehouse",
+				},
+			},
 			Concur: []ConcurConnection{
 				{
 					ConnectionMetadata: ConnectionMetadata{Name: "concur-1"},
@@ -2062,6 +2073,21 @@ func TestConfig_AddConnection(t *testing.T) {
 			expectedErr: false,
 		},
 		{
+			name:     "Add Iggy connection",
+			envName:  "default",
+			connType: "iggy",
+			connName: "iggy-conn",
+			creds: map[string]interface{}{
+				"host":     "localhost",
+				"port":     8090,
+				"username": "iggy",
+				"password": "secret",
+				"stream":   "shop",
+				"group_id": "warehouse",
+			},
+			expectedErr: false,
+		},
+		{
 			name:     "Add Gong connection",
 			envName:  "default",
 			connType: "gong",
@@ -2493,6 +2519,13 @@ func TestConfig_AddConnection(t *testing.T) {
 					assert.Equal(t, tt.creds["refresh_token"], env.Connections.Concur[0].RefreshToken)
 					assert.Equal(t, tt.creds["geolocation"], env.Connections.Concur[0].Geolocation)
 					assert.Equal(t, tt.creds["lang"], env.Connections.Concur[0].Lang)
+				case "iggy":
+					assert.Len(t, env.Connections.Iggy, 1)
+					assert.Equal(t, tt.connName, env.Connections.Iggy[0].Name)
+					assert.Equal(t, tt.creds["host"], env.Connections.Iggy[0].Host)
+					assert.Equal(t, tt.creds["port"], env.Connections.Iggy[0].Port)
+					assert.Equal(t, tt.creds["stream"], env.Connections.Iggy[0].Stream)
+					assert.Equal(t, tt.creds["group_id"], env.Connections.Iggy[0].GroupID)
 				case "gong":
 					assert.Len(t, env.Connections.Gong, 1)
 					assert.Equal(t, tt.connName, env.Connections.Gong[0].Name)

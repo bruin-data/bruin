@@ -386,6 +386,7 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
                                     {text: "HTTP", link: "/ingestion/http"},
                                     {text: "Hubspot", link: "/ingestion/hubspot"},
                                     {text: "Apache Iceberg", link: "/ingestion/iceberg"},
+                                    {text: "Apache Iggy", link: "/ingestion/iggy"},
                                     {text: "Indeed", link: "/ingestion/indeed"},
                                     {text: "Intercom", link: "/ingestion/intercom"},
                                     {text: "InfluxDB", link: "/ingestion/influxdb"},

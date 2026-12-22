@@ -226,6 +226,14 @@ environments:
       taskade:
         - name: "taskade-1"
           api_key: "taskade-api-key-123"
+      iggy:
+        - name: "iggy-1"
+          host: "localhost"
+          port: 8090
+          username: "iggy"
+          password: "iggy-password"
+          stream: "shop"
+          group_id: "warehouse"
       concur:
         - name: "concur-1"
           client_id: "concur-client-id"
