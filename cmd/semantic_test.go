@@ -747,6 +747,45 @@ func TestSemanticAnomalies_DuckDB(t *testing.T) { //nolint:paralleltest // runSe
 		}
 	})
 
+	t.Run("leaves out a week cut off by the start date", func(t *testing.T) { //nolint:paralleltest // runSemanticCommandCapturingStdout swaps the global os.Stdout
+		out, code := runSemanticCommandCapturingStdout(t, "anomalies", "--config-file", filepath.Join(root, ".bruin.yml"), "--model", "orders", "--metric", "revenue", "--time", "order_date:week", "--start-date", "2026-01-14", "--end-date", "2026-04-12", "--output", "json")
+		require.Equal(t, 0, code, out)
+		var report semanticAnomalyReport
+		require.NoError(t, json.Unmarshal([]byte(out), &report))
+		assert.Equal(t, "2026-01-19", report.Series[0].Points[0].Time, "the week of 2026-01-12 has rows only from Wednesday")
+		assert.Equal(t, "2026-04-06", report.LatestBucket)
+	})
+
+	t.Run("last keeps a score when the cycle is too new to score with", func(t *testing.T) { //nolint:paralleltest // runSemanticCommandCapturingStdout swaps the global os.Stdout
+		// The 36 months before the spike establish a yearly cycle, but stl
+		// needs more history than that to score with it.
+		const model = `name: monthly
+source:
+  connection: duckdb-semantic
+  table: |
+    (
+      SELECT DATE '2022-01-01' + to_months(CAST(i AS INTEGER)) AS d,
+             CASE WHEN i = 36 THEN 5000 ELSE 500 + 200 * sin(2 * pi() * i / 12) + (i * 37) % 11 END AS amount
+      FROM range(37) AS r(i)
+    ) AS monthly
+dimensions:
+  - name: d
+    type: time
+    granularities:
+      month: date_trunc('month', d)
+metrics:
+  - name: revenue
+    expression: sum(amount)
+`
+		require.NoError(t, os.WriteFile(filepath.Join(root, "semantic", "monthly.yml"), []byte(model), 0o600))
+		out, code := runSemanticCommandCapturingStdout(t, "anomalies", "--config-file", filepath.Join(root, ".bruin.yml"), "--model", "monthly", "--metric", "revenue", "--time", "d:month", "--method", "stl", "--last", "1", "--output", "json")
+		require.Equal(t, 0, code, out)
+		var report semanticAnomalyReport
+		require.NoError(t, json.Unmarshal([]byte(out), &report))
+		require.Len(t, report.Anomalies, 1)
+		assert.Equal(t, "2025-01-01", report.Anomalies[0].Time)
+	})
+
 	t.Run("skips a segment whose only rows are in a cut-off week", func(t *testing.T) { //nolint:paralleltest // runSemanticCommandCapturingStdout swaps the global os.Stdout
 		// FR has rows only from Monday to Wednesday of the week of 2026-04-13.
 		model := strings.NewReplacer(
@@ -780,6 +819,23 @@ func TestAnomalyTimeAndStep(t *testing.T) {
 	got, err = anomalyTime(civil.DateTime{Date: civil.Date{Year: 2026, Month: 3, Day: 1}, Time: civil.Time{Hour: 6}})
 	require.NoError(t, err)
 	assert.Equal(t, time.Date(2026, 3, 1, 6, 0, 0, 0, time.UTC), got)
+
+	// A plain date means the day in the time zone of the buckets.
+	for _, zone := range []*time.Location{time.UTC, time.FixedZone("", -5*3600), time.FixedZone("", 3*3600)} {
+		day := func(d int) time.Time { return time.Date(2026, 3, d, 0, 0, 0, 0, zone) }
+		w := bucketWindow{
+			start:     time.Date(2026, 3, 4, 0, 0, 0, 0, time.UTC),
+			endBefore: time.Date(2026, 3, 8, 0, 0, 0, 0, time.UTC),
+			now:       time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC),
+		}
+		var complete []int
+		for d := 1; d <= 10; d++ {
+			if w.complete(anomaly.Step{Duration: 24 * time.Hour}, day(d)) {
+				complete = append(complete, d)
+			}
+		}
+		assert.Equal(t, []int{4, 5, 6, 7}, complete, zone)
+	}
 
 	// January and March without February: the missing month counts as zero.
 	months := []fetchedSeries{{times: []time.Time{time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)}}}

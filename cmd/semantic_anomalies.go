@@ -242,9 +242,7 @@ type anomalyRequest struct {
 	opts       anomaly.Options
 	last       int
 	maxSeries  int
-	// endBefore is the exclusive end of --end-date. Series are extended
-	// with zeros up to it, so a latest bucket without rows is still checked.
-	endBefore time.Time
+	window     bucketWindow
 }
 
 func parseAnomalyRequest(c *cli.Command) (*anomalyRequest, error) {
@@ -280,19 +278,22 @@ func parseAnomalyRequest(c *cli.Command) (*anomalyRequest, error) {
 		req.filters = append(req.filters, f)
 	}
 	if v := strings.TrimSpace(c.String("start-date")); v != "" {
+		if req.window.start, err = anomalyTime(v); err != nil {
+			return nil, errors.Wrap(err, "--start-date")
+		}
 		req.filters = append(req.filters, semantic.Filter{Dimension: req.timeRef.Name, Operator: "gte", Value: v})
 	}
 	if v := strings.TrimSpace(c.String("end-date")); v != "" {
 		// A date covers the whole day, including timestamps after midnight.
 		if day, err := time.Parse(time.DateOnly, v); err == nil {
-			req.endBefore = day.AddDate(0, 0, 1)
-			req.filters = append(req.filters, semantic.Filter{Dimension: req.timeRef.Name, Operator: "lt", Value: req.endBefore.Format(time.DateOnly)})
+			req.window.endBefore = day.AddDate(0, 0, 1)
+			req.filters = append(req.filters, semantic.Filter{Dimension: req.timeRef.Name, Operator: "lt", Value: req.window.endBefore.Format(time.DateOnly)})
 		} else {
 			t, err := anomalyTime(v)
 			if err != nil {
 				return nil, errors.Wrap(err, "--end-date")
 			}
-			req.endBefore = t.Add(time.Nanosecond)
+			req.window.endBefore = t.Add(time.Nanosecond)
 			req.filters = append(req.filters, semantic.Filter{Dimension: req.timeRef.Name, Operator: "lte", Value: v})
 		}
 	}
@@ -446,19 +447,19 @@ func runSemanticAnomalies(ctx context.Context, catalog *semanticCommandCatalog, 
 	}
 	report.Step = step.String()
 	req.opts.PeriodCandidates = anomaly.PeriodCandidates(step.Approx())
-	now := time.Now()
-	total, partial := dropPartialBuckets(total, step, req.endBefore, now)
+	req.window.now = time.Now()
+	total, partial := dropPartialBuckets(total, step, req.window)
 	if len(partial) > 0 {
 		times := make([]string, len(partial))
 		for i, t := range partial {
 			times[i] = formatAnomalyTime(t)
 		}
-		report.Warnings = append(report.Warnings, fmt.Sprintf("left out %s, which had not ended by --end-date or by now: %s", pluralize(len(partial), "incomplete bucket", "incomplete buckets"), strings.Join(times, ", ")))
+		report.Warnings = append(report.Warnings, fmt.Sprintf("left out %s, cut off by --start-date or --end-date, or not over yet: %s", pluralize(len(partial), "incomplete bucket", "incomplete buckets"), strings.Join(times, ", ")))
 	}
 	if len(total) == 0 {
 		return nil, errors.New("the semantic query returned no complete time buckets")
 	}
-	end := anomalyGridEnd(total, step, req.endBefore, now)
+	end := anomalyGridEnd(total, step, req.window)
 	report.LatestBucket = formatAnomalyTime(end)
 
 	var segments []fetchedSeries
@@ -478,7 +479,7 @@ func runSemanticAnomalies(ctx context.Context, catalog *semanticCommandCatalog, 
 		if err != nil {
 			return nil, err
 		}
-		segments, _ = dropPartialBuckets(segments, step, req.endBefore, now)
+		segments, _ = dropPartialBuckets(segments, step, req.window)
 		segments, drivers = splitAnomalyWeights(total, segments, weights)
 		segments, report.SkippedSeries = largestSeries(segments, req.metrics[0], req.maxSeries)
 		if report.SkippedSeries > 0 {
@@ -694,24 +695,36 @@ func nextBucket(step anomaly.Step, t time.Time) time.Time {
 	return t.Add(step.Duration)
 }
 
-// bucketComplete reports whether the bucket starting at t ended by --end-date
-// and by now. A bucket still in progress, such as today or a week cut off by
-// --end-date, holds only part of its rows and would look like a drop.
-func bucketComplete(step anomaly.Step, t, endBefore, now time.Time) bool {
-	end := nextBucket(step, t)
-	return !end.After(now) && (endBefore.IsZero() || !end.After(endBefore))
+// bucketWindow is the time range whose rows the query reads: from
+// --start-date up to the exclusive end of --end-date, either of which can be
+// zero, and never past now.
+type bucketWindow struct {
+	start, endBefore, now time.Time
 }
 
-// dropPartialBuckets removes the buckets that have not ended, and the
+// complete reports whether the bucket starting at t lies fully inside the
+// window. A bucket still in progress, such as today, or a week cut off by
+// --start-date or --end-date holds only part of its rows and would look like
+// a drop. The dates have no time zone, so they are compared with the bucket's
+// own wall clock.
+func (w bucketWindow) complete(step anomaly.Step, t time.Time) bool {
+	if nextBucket(step, t).After(w.now) {
+		return false
+	}
+	wall := time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)
+	return !wall.Before(w.start) && (w.endBefore.IsZero() || !nextBucket(step, wall).After(w.endBefore))
+}
+
+// dropPartialBuckets removes the buckets that are not complete, and the
 // series left without any, such as a segment whose first rows are today.
 // It also returns the buckets it removed.
-func dropPartialBuckets(series []fetchedSeries, step anomaly.Step, endBefore, now time.Time) ([]fetchedSeries, []time.Time) {
+func dropPartialBuckets(series []fetchedSeries, step anomaly.Step, window bucketWindow) ([]fetchedSeries, []time.Time) {
 	var dropped []time.Time
 	kept := series[:0]
 	for _, s := range series {
 		times, values := s.times[:0], s.values[:0]
 		for j, t := range s.times {
-			if bucketComplete(step, t, endBefore, now) {
+			if window.complete(step, t) {
 				times, values = append(times, t), append(values, s.values[j])
 			} else if !slices.ContainsFunc(dropped, t.Equal) {
 				dropped = append(dropped, t)
@@ -730,7 +743,7 @@ func dropPartialBuckets(series []fetchedSeries, step anomaly.Step, endBefore, no
 // latest bucket with a row, or with --end-date the last complete bucket
 // before it. Without it, a day with no rows at all would never be checked,
 // and a monitoring job would score the day before instead.
-func anomalyGridEnd(total []fetchedSeries, step anomaly.Step, endBefore, now time.Time) time.Time {
+func anomalyGridEnd(total []fetchedSeries, step anomaly.Step, window bucketWindow) time.Time {
 	var end time.Time
 	for _, s := range total {
 		for _, t := range s.times {
@@ -739,12 +752,12 @@ func anomalyGridEnd(total []fetchedSeries, step anomaly.Step, endBefore, now tim
 			}
 		}
 	}
-	if endBefore.IsZero() {
+	if window.endBefore.IsZero() {
 		return end
 	}
 	for range anomaly.MaxPoints {
 		next := nextBucket(step, end)
-		if !bucketComplete(step, next, endBefore, now) {
+		if !window.complete(step, next) {
 			break
 		}
 		end = next
@@ -783,7 +796,8 @@ func detectSeries(s *fetchedSeries, step anomaly.Step, end time.Time, req *anoma
 	}
 	// Score the reported buckets with the cycle of all the history before
 	// them, so an anomaly in them cannot change how they are scored. Earlier
-	// buckets keep their scores from their own past only.
+	// buckets keep their scores from their own past only, and so do reported
+	// ones that the cycle has too little history to score.
 	if from := len(values) - req.last; req.opts.Period == 0 && req.last > 0 && from > 0 {
 		opts := req.opts
 		opts.Period = anomaly.DetectPeriod(values[:from], opts.PeriodCandidates)
@@ -791,8 +805,12 @@ func detectSeries(s *fetchedSeries, step anomaly.Step, end time.Time, req *anoma
 		if err != nil {
 			return nil, errors.Wrapf(err, "metric %s%s", s.metric, dimensionSuffix(s.dims))
 		}
-		copy(result.Points[from:], recent.Points[from:])
-		result.Period = recent.Period
+		for i := from; i < len(values); i++ {
+			if !recent.Points[i].Warmup {
+				result.Points[i] = recent.Points[i]
+				result.Period = recent.Period
+			}
+		}
 	}
 	d := &detectedSeries{metric: s.metric, dims: s.dims, key: s.key, times: times, filled: filled, result: result, nonneg: true, byTime: make(map[int64]int, len(times))}
 	for i, v := range values {
