@@ -756,22 +756,11 @@ func TestDevEnvQueryModifier_SparkSummaryLookupIsCaseInsensitive(t *testing.T) {
 	sparkModifier := &DevEnvQueryModifier{Dialect: "spark"}
 	postgresModifier := &DevEnvQueryModifier{Dialect: "postgres"}
 
-	require.True(t, sparkModifier.databaseSummaryTableExists(summary, "LOCAL", "DEV_SOURCE", "EVENTS"))
-	require.False(t, postgresModifier.databaseSummaryTableExists(summary, "LOCAL", "DEV_SOURCE", "EVENTS"))
-}
-
-func TestDevEnvQueryModifier_SnowflakeSummaryLookupIsCaseInsensitive(t *testing.T) {
-	t.Parallel()
-
-	// Snowflake stores unquoted names in uppercase, while the prefixes are
-	// usually written in lowercase: RAW + jane_ORDERS must find RAW.JANE_ORDERS.
-	summary := &ansisql.DBDatabase{
-		Name:    "ANALYTICS",
-		Schemas: []*ansisql.DBSchema{{Name: "RAW", Tables: []*ansisql.DBTable{{Name: "JANE_ORDERS"}}}},
-	}
-	d := &DevEnvQueryModifier{Dialect: "snowflake"}
-	require.True(t, d.databaseSummaryTableExists(summary, "", "RAW", "jane_ORDERS"))
-	require.False(t, d.databaseSummaryTableExists(summary, "", "RAW", "jane_CUSTOMERS"))
+	stored, ok := sparkModifier.findTable(summary, "LOCAL", "DEV_SOURCE", "EVENTS")
+	require.True(t, ok)
+	require.Equal(t, "dev_source.events", stored)
+	_, ok = postgresModifier.findTable(summary, "LOCAL", "DEV_SOURCE", "EVENTS")
+	require.False(t, ok)
 }
 
 func TestDevEnvQueryModifier_SparkSummaryLookupKeepsCatalogsSeparate(t *testing.T) {
@@ -786,8 +775,10 @@ func TestDevEnvQueryModifier_SparkSummaryLookupKeepsCatalogsSeparate(t *testing.
 	}
 	modifier := &DevEnvQueryModifier{Dialect: "spark"}
 
-	require.True(t, modifier.databaseSummaryTableExists(summary, "LOCAL", "DEV_SOURCE", "EVENTS"))
-	require.False(t, modifier.databaseSummaryTableExists(summary, "other", "dev_source", "events"))
+	_, ok := modifier.findTable(summary, "LOCAL", "DEV_SOURCE", "EVENTS")
+	require.True(t, ok)
+	_, ok = modifier.findTable(summary, "other", "dev_source", "events")
+	require.False(t, ok)
 }
 
 func TestTableExistsInDatabasePrefersMetadataChecker(t *testing.T) {

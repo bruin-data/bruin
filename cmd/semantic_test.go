@@ -115,6 +115,12 @@ func TestSemanticSchemaPrefixer(t *testing.T) {
 	tableChecks := []semantic.CompiledCheck{{SQL: "SELECT count(*) FROM analytics.orders"}}
 	require.NoError(t, withTable.rewriteChecks(tableChecks, "duckdb"))
 	assert.Contains(t, tableChecks[0].SQL, "dev_analytics.tp_orders")
+
+	// Snowflake stores unquoted names in uppercase, so a quoted uppercase name
+	// needs an uppercase prefix.
+	quoted := []semantic.CompiledCheck{{SQL: `SELECT count(*) FROM "ANALYTICS"."ORDERS"`}}
+	require.NoError(t, withTable.rewriteChecks(quoted, "snowflake"))
+	assert.Contains(t, quoted[0].SQL, `"DEV_ANALYTICS"."TP_ORDERS"`)
 }
 
 func TestSemanticResultLabelAndPluralize(t *testing.T) {

@@ -78,6 +78,47 @@ func TestDeveloperEnvironmentCrossDatabaseReference(t *testing.T) {
 	})
 }
 
+// TestDeveloperEnvironmentPrefixes runs a pipeline whose queries quote names and
+// spell them in another case, and checks which tables SQL Server reads.
+//
+//nolint:paralleltest
+func TestDeveloperEnvironmentPrefixes(t *testing.T) {
+	host, port := startSQLServer(t)
+
+	master := openSQLServer(t, host, port, "master")
+	execSQL(t, master, "CREATE DATABASE [Gold_WH]")
+
+	gold := openSQLServer(t, host, port, "Gold_WH")
+	for _, schema := range []string{"raw", "gold", "dev_raw", "dev_gold"} {
+		execSQL(t, gold, "CREATE SCHEMA "+schema)
+	}
+	execSQL(t, gold, "CREATE TABLE raw.[Order Details] (src nvarchar(100) NOT NULL)")
+	execSQL(t, gold, "INSERT INTO raw.[Order Details] VALUES (N'prod')")
+	execSQL(t, gold, "SELECT src INTO raw.users FROM raw.[Order Details]")
+
+	binary := bruinBinary(t)
+	for _, tt := range []struct {
+		name, prefixes, schema, table string
+	}{
+		{"schema prefix", "schema_prefix: dev_", "dev_raw", "Order Details"},
+		{"table prefix", "table_prefix: jane_", "raw", "jane_Order Details"},
+		{"both prefixes", "schema_prefix: dev_\n    table_prefix: jane_", "dev_raw", "jane_Order Details"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			execSQL(t, gold, fmt.Sprintf("SELECT N'%s' AS src INTO [%s].[%s]", tt.name, tt.schema, tt.table))
+
+			configPath, assetPath := writePipeline(t, host, port, tt.prefixes, `SELECT [Order Details].src + ', ' + u.src AS source_marker
+FROM [RAW].[Order Details]
+CROSS JOIN raw.users AS u`)
+			runBruin(t, binary, configPath, assetPath)
+
+			readerSchema := strings.Replace(tt.schema, "raw", "gold", 1)
+			readerTable := strings.Replace(tt.table, "Order Details", "reader", 1)
+			require.Equal(t, tt.name+", prod", queryString(t, gold, fmt.Sprintf("SELECT source_marker FROM %s.%s", readerSchema, readerTable)))
+		})
+	}
+}
+
 func startSQLServer(t *testing.T) (string, string) {
 	t.Helper()
 
@@ -194,6 +235,13 @@ func seedCrossDatabaseScenario(t *testing.T, silver, gold *sql.DB) {
 func writeTestPipeline(t *testing.T, host, port string) (string, string) {
 	t.Helper()
 
+	return writePipeline(t, host, port, "schema_prefix: dev_", "SELECT source_marker\nFROM Silver_WH.myschema.upstream;")
+}
+
+// writePipeline writes a pipeline with one asset, gold.reader, and an environment with the given prefixes.
+func writePipeline(t *testing.T, host, port, prefixes, query string) (string, string) {
+	t.Helper()
+
 	root := t.TempDir()
 	assetsDir := filepath.Join(root, "assets")
 	require.NoError(t, os.MkdirAll(assetsDir, 0o755))
@@ -201,7 +249,7 @@ func writeTestPipeline(t *testing.T, host, port string) (string, string) {
 	config := fmt.Sprintf(`default_environment: dev
 environments:
   dev:
-    schema_prefix: dev_
+    %s
     connections:
       mssql:
         - name: mssql-gold
@@ -211,7 +259,7 @@ environments:
           port: %s
           database: Gold_WH
           options: "encrypt=disable&TrustServerCertificate=true"
-`, mssqlPassword, host, port)
+`, prefixes, mssqlPassword, host, port)
 	pipeline := `name: issue-2333-mssql
 default_connections:
   mssql: mssql-gold
@@ -224,9 +272,7 @@ materialization:
   type: table
 @bruin */
 
-SELECT source_marker
-FROM Silver_WH.myschema.upstream;
-`
+` + query + "\n"
 
 	configPath := filepath.Join(root, ".bruin.yml")
 	assetPath := filepath.Join(assetsDir, "reader.sql")

@@ -879,6 +879,29 @@ func TestIndividualTasks(t *testing.T) {
 			},
 		},
 		{
+			name: "render-table-prefix-self-reference",
+			task: e2e.Task{
+				Name:    "render-table-prefix-self-reference",
+				Command: binary,
+				Args: []string{
+					"render",
+					"--env", "env-schema-and-table-prefix",
+					"--output", "json",
+					filepath.Join(currentFolder, "test-pipelines/schema-prefix-query-test/assets/report_append.sql"),
+				},
+				Expected: e2e.Output{
+					ExitCode: 0,
+					Contains: []string{
+						`INSERT INTO test_sp_mart.jane_report_append SELECT a.src FROM sp_raw.dev_and_prod AS a WHERE NOT EXISTS(SELECT 1 FROM test_sp_mart.jane_report_append`,
+					},
+				},
+				Asserts: []func(*e2e.Task) error{
+					e2e.AssertByExitCode,
+					e2e.AssertByContains,
+				},
+			},
+		},
+		{
 			name: "render-unknown-environment",
 			task: e2e.Task{
 				Name:    "render-unknown-environment",
@@ -2568,6 +2591,103 @@ func TestWorkflowTasks(t *testing.T) {
 						Expected: e2e.Output{
 							ExitCode: 0,
 							Contains: []string{`"rows":[["prod","prod",""]]`},
+						},
+						Asserts: []func(*e2e.Task) error{e2e.AssertByExitCode, e2e.AssertByContains},
+					},
+				},
+			},
+		},
+		{
+			name: "run_with_table_prefix",
+			workflow: e2e.Workflow{
+				Name: "run_with_table_prefix",
+				Steps: []e2e.Task{
+					{
+						Name:    "run_with_table_prefix: seed prod tables",
+						Command: binary,
+						Args: []string{
+							"query", "--env", "env-table-prefix-seed", "--connection", "duckdb-table-prefix", "--output", "json",
+							"--query", "CREATE SCHEMA IF NOT EXISTS tp_raw; " +
+								"CREATE OR REPLACE TABLE tp_raw.orders AS SELECT 'prod' AS src; " +
+								"CREATE OR REPLACE TABLE tp_raw.users AS SELECT 'prod' AS src;",
+						},
+						Env:      []string{},
+						Expected: e2e.Output{ExitCode: 0},
+						Asserts:  []func(*e2e.Task) error{e2e.AssertByExitCode},
+					},
+					{
+						Name:    "run_with_table_prefix: build with a table prefix",
+						Command: binary,
+						Args: []string{
+							"run", "--env", "env-table-prefix", filepath.Join(currentFolder, "test-pipelines/table-prefix-test"),
+						},
+						Env:      []string{},
+						Expected: e2e.Output{ExitCode: 0},
+						Asserts:  []func(*e2e.Task) error{e2e.AssertByExitCode},
+					},
+					{
+						Name:    "run_with_table_prefix: the report reads the orders table built in the same run",
+						Command: binary,
+						Args: []string{
+							"query", "--env", "env-table-prefix-seed", "--connection", "duckdb-table-prefix", "--output", "json",
+							"--query", "SELECT * FROM tp_mart.jane_report",
+						},
+						Env: []string{},
+						Expected: e2e.Output{
+							ExitCode: 0,
+							Contains: []string{`"rows":[["dev","prod","jane_"]]`},
+						},
+						Asserts: []func(*e2e.Task) error{e2e.AssertByExitCode, e2e.AssertByContains},
+					},
+					{
+						Name:    "run_with_table_prefix: the prod table is unchanged",
+						Command: binary,
+						Args: []string{
+							"query", "--env", "env-table-prefix-seed", "--connection", "duckdb-table-prefix", "--output", "json",
+							"--query", "SELECT src FROM tp_raw.orders",
+						},
+						Env: []string{},
+						Expected: e2e.Output{
+							ExitCode: 0,
+							Contains: []string{`"rows":[["prod"]]`},
+						},
+						Asserts: []func(*e2e.Task) error{e2e.AssertByExitCode, e2e.AssertByContains},
+					},
+					{
+						Name:    "run_with_table_prefix: query reads the prefixed table only where it exists",
+						Command: binary,
+						Args: []string{
+							"query", "--env", "env-table-prefix", "--connection", "duckdb-table-prefix", "--output", "json",
+							"--query", `SELECT "orders".src AS orders_src, u.src AS users_src FROM tp_raw."orders" CROSS JOIN tp_raw.users u`,
+						},
+						Env: []string{},
+						Expected: e2e.Output{
+							ExitCode: 0,
+							Contains: []string{`"rows":[["dev","prod"]]`},
+						},
+						Asserts: []func(*e2e.Task) error{e2e.AssertByExitCode, e2e.AssertByContains},
+					},
+					{
+						Name:    "run_with_table_prefix: build with both prefixes",
+						Command: binary,
+						Args: []string{
+							"run", "--env", "env-schema-and-table-prefix", filepath.Join(currentFolder, "test-pipelines/table-prefix-test"),
+						},
+						Env:      []string{},
+						Expected: e2e.Output{ExitCode: 0},
+						Asserts:  []func(*e2e.Task) error{e2e.AssertByExitCode},
+					},
+					{
+						Name:    "run_with_table_prefix: the report with both prefixes reads the orders table with both",
+						Command: binary,
+						Args: []string{
+							"query", "--env", "env-table-prefix-seed", "--connection", "duckdb-table-prefix", "--output", "json",
+							"--query", "SELECT * FROM test_tp_mart.jane_report",
+						},
+						Env: []string{},
+						Expected: e2e.Output{
+							ExitCode: 0,
+							Contains: []string{`"rows":[["dev","prod","test_jane_"]]`},
 						},
 						Asserts: []func(*e2e.Task) error{e2e.AssertByExitCode, e2e.AssertByContains},
 					},
