@@ -115,6 +115,18 @@ bruin cloud act-as --stop          # use your own login again
 
 The session stays on the team it started on and renews automatically with your own login. When the agent isn't allowed to do something, the error names the missing permission; add it to the agent's Cloud CLI permissions rather than stopping the session, since stopping switches back to your own login. `--api-key` and `BRUIN_CLOUD_API_KEY` still take precedence, and `bruin cloud logout --global` ends the session. Add `--output json` for machine-readable output.
 
+### `permissions`
+
+Show what your token can do on the team: its permissions limited to your current role, plus the team, role and group roles. Use it to find which permission is missing when a command is refused. It needs no particular permission. During an `act-as` session it shows the agent's permissions.
+
+```bash
+bruin cloud permissions
+bruin cloud permissions --output json   # adds role_permissions, the most your role allows
+bruin cloud permissions catalog         # every permission there is, with what it allows
+```
+
+The Bruin Cloud MCP server has the same information in `permission-list-tool`.
+
 ### `teams`
 
 List the teams your token can act on. Run this to discover the company prefix to pass to `--team` (or `BRUIN_CLOUD_TEAM`) — needed when your personal API key belongs to more than one team.

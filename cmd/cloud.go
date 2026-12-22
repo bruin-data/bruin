@@ -42,6 +42,7 @@ func Cloud(isDebug *bool) *cli.Command {
 			CloudLogout(),
 			CloudAuth(),
 			CloudActAs(),
+			CloudPermissions(),
 			CloudTeams(),
 			CloudProjects(),
 			CloudPipelines(),
