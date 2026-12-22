@@ -51,8 +51,16 @@ func TestAddLimitContract(t *testing.T) {
 		{"limit all replaced", "SELECT id FROM t LIMIT ALL", "postgres", "SELECT id FROM t LIMIT 5", 5},
 		{"trailing empty statements", "SELECT id FROM t;; -- done", "postgres", "SELECT id FROM t LIMIT 5", 5},
 		// A limit that can't be compared to the new one stays, under a query with the new one.
-		{"tsql percent", "SELECT TOP 10 PERCENT WITH TIES id FROM t ORDER BY id", "tsql", "SELECT TOP 7 * FROM (SELECT TOP 10 PERCENT WITH TIES id AS id FROM t ORDER BY id) AS _bruin_limited", 7},
-		{"tsql ties that can exceed the limit", "WITH c AS (SELECT 1 AS a) SELECT TOP 5 WITH TIES a FROM c ORDER BY a OPTION (RECOMPILE)", "tsql", "WITH c AS (SELECT 1 AS a) SELECT TOP 9 * FROM (SELECT TOP 5 WITH TIES a AS a FROM c ORDER BY a) AS _bruin_limited OPTION(RECOMPILE)", 9},
+		{"tsql percent", "SELECT TOP 10 PERCENT WITH TIES id FROM t ORDER BY id", "tsql", "SELECT TOP 7 * FROM (SELECT TOP 10 PERCENT WITH TIES id AS id FROM t ORDER BY id) AS _bruin_limited ORDER BY id", 7},
+		{"tsql ties that can exceed the limit", "WITH c AS (SELECT 1 AS a) SELECT TOP 5 WITH TIES a FROM c ORDER BY a OPTION (RECOMPILE)", "tsql", "WITH c AS (SELECT 1 AS a) SELECT TOP 9 * FROM (SELECT TOP 5 WITH TIES a AS a FROM c ORDER BY a) AS _bruin_limited ORDER BY a OPTION(RECOMPILE)", 9},
+		{"tsql percent with duplicate columns", "SELECT TOP 10 PERCENT a.id AS id, b.id AS id FROM a JOIN b ON a.id = b.id ORDER BY a.id DESC", "tsql", "SELECT TOP 7 _bruin_col_1 AS id, _bruin_col_2 AS id FROM (SELECT TOP 10 PERCENT a.id AS _bruin_col_1, b.id AS _bruin_col_2 FROM a JOIN b ON a.id = b.id ORDER BY a.id DESC) AS _bruin_limited ORDER BY _bruin_col_1 DESC", 7},
+		{"tsql percent ordered by a column that is not selected", "SELECT TOP 10 PERCENT name FROM t ORDER BY created_at DESC, name", "tsql", "SELECT TOP 7 name FROM (SELECT TOP 10 PERCENT name AS name, created_at AS _bruin_order_1 FROM t ORDER BY created_at DESC, name) AS _bruin_limited ORDER BY _bruin_order_1 DESC, name", 7},
+		{"tsql percent of all columns", "SELECT TOP 10 PERCENT * FROM t ORDER BY t.id", "tsql", "SELECT TOP 7 * FROM (SELECT TOP 10 PERCENT * FROM t ORDER BY t.id) AS _bruin_limited ORDER BY id", 7},
+		{"clickhouse ties sorted by an expression", "SELECT * FROM t ORDER BY t.id % 3 LIMIT 3 WITH TIES", "clickhouse", "SELECT * FROM (SELECT * FROM t ORDER BY t.id % 3 LIMIT 3 WITH TIES) AS _bruin_limited ORDER BY id % 3 LIMIT 7", 7},
+		{"clickhouse ties with an unnamed column", "SELECT count() FROM t GROUP BY a ORDER BY a LIMIT 3 WITH TIES", "clickhouse", "SELECT * FROM (SELECT count() FROM t GROUP BY a ORDER BY a LIMIT 3 WITH TIES) AS _bruin_limited LIMIT 7", 7},
+		{"duckdb percent of joined columns", "SELECT * FROM a JOIN b ON a.id = b.id ORDER BY a.id LIMIT 10%", "duckdb", "SELECT * FROM (SELECT * FROM a JOIN b ON a.id = b.id ORDER BY a.id LIMIT 10 PERCENT) AS _bruin_limited LIMIT 7", 7},
+		// The columns behind the * may have duplicates, which T-SQL rejects in a subquery.
+		{"tsql percent of joined columns", "SELECT TOP 10 PERCENT * FROM a JOIN b ON a.id = b.id ORDER BY a.id", "tsql", "SELECT TOP 7 * FROM a JOIN b ON a.id = b.id ORDER BY a.id", 7},
 		{"mysql offset comma syntax", "SELECT * FROM t LIMIT 2, 10", "mysql", "SELECT * FROM t LIMIT 7 OFFSET 2", 7},
 		{"mysql subtract negative", "SELECT 1--2 AS x FROM src", "mysql", "SELECT 1 - -2 AS x FROM src LIMIT 10", 10},
 		{"mysql spaced comment", "SELECT 1-- 2 AS x FROM src", "mysql", "SELECT 1 /* 2 AS x FROM src */ LIMIT 10", 10},

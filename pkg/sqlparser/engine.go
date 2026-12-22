@@ -359,13 +359,18 @@ func isCTEReference(table *sqlengine.Expr, d *sqlengine.Dialect) bool {
 			return false
 		}
 		with := node.ArgE("with_")
+		visible := true // whether the CTEs that follow can be seen from table
 		for _, cte := range with.Expressions() {
-			if cte.AliasOrName() == "" || cteNameKey(cte.ArgE("alias").This(), d) != name {
-				continue
-			}
+			own := child == with && inner == cte
 			// A CTE's own query sees the CTE only when it is recursive:
 			// WITH t AS (SELECT * FROM t) reads the table t.
-			if child == with && inner == cte && !with.ArgB("recursive") && !implicitlyRecursiveCTEs[d.Name] {
+			if own {
+				visible = with.ArgB("recursive") || implicitlyRecursiveCTEs[d.Name]
+			}
+			if !visible || cte.AliasOrName() == "" || cteNameKey(cte.ArgE("alias").This(), d) != name {
+				if own {
+					visible = forwardCTEs[d.Name] == forwardAlways || forwardCTEs[d.Name] == forwardIfRecursive && with.ArgB("recursive")
+				}
 				continue
 			}
 			return true
@@ -377,6 +382,18 @@ func isCTEReference(table *sqlengine.Expr, d *sqlengine.Dialect) bool {
 // implicitlyRecursiveCTEs lists the dialects where a CTE can refer to itself without WITH RECURSIVE.
 var implicitlyRecursiveCTEs = map[string]bool{
 	"tsql": true, "synapse": true, "fabric": true, "oracle": true, dialectSnowflake: true,
+}
+
+const (
+	forwardAlways = iota + 1
+	forwardIfRecursive
+)
+
+// forwardCTEs lists the dialects where a CTE can refer to one that is defined after it. Elsewhere
+// WITH a AS (SELECT * FROM b), b AS (...) reads the table b.
+var forwardCTEs = map[string]int{
+	"clickhouse": forwardAlways, "sqlite": forwardAlways,
+	"postgres": forwardIfRecursive, "redshift": forwardIfRecursive, "bigquery": forwardIfRecursive,
 }
 
 // cteNameKey is the name by which d matches a reference to a CTE, folding case as d does.

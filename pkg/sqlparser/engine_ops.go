@@ -106,7 +106,9 @@ func (r tableRename) apply(table *sqlengine.Expr) error {
 	if *r.src.table == *r.dst.table {
 		return nil
 	}
-	if table.Alias() == "" && !table.Parent().IsA(sqlengine.KIn) {
+	// IN t and f(TABLE t) allow no alias.
+	_, isArgument := table.MetaGet("arg_keyword").(string)
+	if table.Alias() == "" && !isArgument && !table.Parent().IsA(sqlengine.KIn, sqlengine.KFunc) {
 		table.Set("alias", sqlengine.New(sqlengine.KTableAlias, "this", tableAliasIdentifier(*r.src.table, this)))
 	}
 	if this.IsA(sqlengine.KIdentifier) {
@@ -318,7 +320,7 @@ func addLimit(query string, limit int, dialectName string) (any, error) {
 	if !parsed.IsA(sqlengine.KQuery) {
 		return nil, attrErr(parsed, "limit")
 	}
-	out, err := d.GenerateOwned(sqlengine.QueryCapRows(parsed, limit), rewriteOptions())
+	out, err := d.GenerateOwned(sqlengine.QueryCapRows(parsed, limit, d), rewriteOptions())
 	if err != nil {
 		return nil, err
 	}
