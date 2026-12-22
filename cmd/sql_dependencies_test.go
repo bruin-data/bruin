@@ -477,27 +477,47 @@ variants:
 		"assets/optout.sql":    "-- @bruin.name: optout\n-- @bruin.depends: []\nSELECT * FROM {{ orders() }}",
 		"macros/orders.sql":    "{% macro orders() %}{{ var.schema }}.orders{% endmacro %}",
 	})
-	// A development run prefixes asset names while the SQL still uses the original schema.
+	// A development run prefixes asset names while the SQL still uses the original ones.
 	builder.AddAssetMutator(func(ctx context.Context, a *pipeline.Asset, p *pipeline.Pipeline) (*pipeline.Asset, error) {
-		a.PrefixSchema("dev_")
-		a.PrefixUpstreams("dev_")
+		prefix := pipeline.NamePrefix{Schema: "dev_", Table: "tp_"}
+		a.PrefixName(prefix)
+		a.PrefixUpstreams(prefix)
 		return a, nil
 	})
 	pl, err := builder.CreatePipelineFromPath(t.Context(), dir, pipeline.WithVariant("preview"), pipeline.WithMutate())
 	require.NoError(t, err)
-	report := pl.GetAssetByName("dev_fact.report")
+	report := pl.GetAssetByName("dev_fact.tp_report")
 	require.NotNil(t, report)
 	require.Len(t, report.Upstreams, 2)
 	require.Equal(t, "upstream-pipeline/gate", report.Upstreams[0].Value)
-	require.Equal(t, "dev_preview.Orders", report.Upstreams[1].Value)
-	require.Equal(t, []*pipeline.Asset{pl.GetAssetByName("dev_preview.Orders")}, report.GetUpstream())
+	require.Equal(t, "dev_preview.tp_Orders", report.Upstreams[1].Value)
+	require.Equal(t, []*pipeline.Asset{pl.GetAssetByName("dev_preview.tp_Orders")}, report.GetUpstream())
 	formatted, err := report.FormatContent()
 	require.NoError(t, err)
 	require.NotContains(t, string(formatted), "depends:")
-	require.Len(t, pl.GetAssetByName("optout").Upstreams, 1)
-	formatted, err = pl.GetAssetByName("optout").FormatContent()
+	require.Len(t, pl.GetAssetByName("tp_optout").Upstreams, 1)
+	formatted, err = pl.GetAssetByName("tp_optout").FormatContent()
 	require.NoError(t, err)
 	require.Contains(t, string(formatted), "depends: []")
+}
+
+// Validation keeps the declared asset names, while the SQL can use either form.
+func TestSQLDependencyInferenceWithValidationPrefix(t *testing.T) {
+	t.Parallel()
+	dir, builder := sqlDependencyPipeline(t, map[string]string{
+		"pipeline.yml":         "name: deps\ndefault: {type: duckdb.sql}",
+		"assets/raw.asset.yml": "name: raw.orders\ntype: empty",
+		"assets/plain.sql":     "-- @bruin.name: mart.plain\nSELECT * FROM raw.orders",
+		"assets/templated.sql": "-- @bruin.name: mart.templated\nSELECT * FROM {{ schema_prefix }}raw.{{ table_prefix }}orders",
+	})
+	for _, prefix := range []pipeline.NamePrefix{{Schema: "dev_"}, {Table: "tp_"}, {Schema: "dev_", Table: "tp_"}} {
+		ctx := context.WithValue(t.Context(), pipeline.RunConfigValidationNamePrefix, prefix)
+		pl, err := builder.CreatePipelineFromPath(ctx, dir, pipeline.WithMutate())
+		require.NoError(t, err)
+		for _, name := range []string{"mart.plain", "mart.templated"} {
+			require.Equal(t, []*pipeline.Asset{pl.GetAssetByName("raw.orders")}, pl.GetAssetByName(name).GetUpstream(), "%s with %+v", name, prefix)
+		}
+	}
 }
 
 func TestSQLDependencyInferenceMatchesCommentRendering(t *testing.T) {

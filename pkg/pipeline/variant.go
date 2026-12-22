@@ -385,11 +385,11 @@ func renderAssetStrings(render RenderFunc, a *Asset) error {
 	if containsTemplate(originalName) {
 		a.nameTemplate = originalName
 	}
-	// In dev environments a templated table name gets its schema prefix once
+	// In dev environments a templated table name gets its prefixes once
 	// its components are known (a dot inside var.schema is not a separator).
 	renderTable := func(template string) (string, error) {
 		name, err := render(template)
-		return prefixSchemaComponent(name, a.schemaPrefix), err
+		return a.namePrefix.Apply(name), err
 	}
 	if err := renderTemplatedBool(render, fmt.Sprintf("asset[%s].enabled", originalName), a.Enabled); err != nil {
 		return err

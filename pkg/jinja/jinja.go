@@ -193,6 +193,7 @@ func defaultContext(startDate, endDate, executionDate *time.Time, pipelineName, 
 		"full_refresh":          fullRefresh,
 		"commit_hash":           "",
 		"schema_prefix":         "",
+		"table_prefix":          "",
 		"bruin":                 BuiltinFunctions(),
 	}
 }
@@ -328,9 +329,9 @@ const RestrictTemplateFilesystemEnv = "BRUIN_RESTRICT_TEMPLATE_FILESYSTEM"
 //
 //nolint:ireturn
 func NewSQLDependencyRenderer(ctx context.Context, p *pipeline.Pipeline, a *pipeline.Asset) (RendererInterface, error) {
-	if prefix, _ := ctx.Value(pipeline.RunConfigValidationSchemaPrefix).(string); prefix != "" {
-		// Validation keeps the logical schema for non-SQL parameters such as input_asset.
-		ctx = context.WithValue(ctx, config.EnvironmentContextKey, &config.Environment{SchemaPrefix: prefix})
+	if prefix, _ := ctx.Value(pipeline.RunConfigValidationNamePrefix).(pipeline.NamePrefix); !prefix.IsZero() {
+		// Validation keeps the logical names for non-SQL parameters such as input_asset.
+		ctx = context.WithValue(ctx, config.EnvironmentContextKey, &config.Environment{SchemaPrefix: prefix.Schema, TablePrefix: prefix.Table})
 	}
 	return (&Renderer{}).cloneForAsset(ctx, p, a, true)
 }
@@ -406,6 +407,7 @@ func (r *Renderer) cloneForAsset(ctx context.Context, pipe *pipeline.Pipeline, a
 	jinjaContext["commit_hash"] = pipe.Commit
 	if env, ok := ctx.Value(config.EnvironmentContextKey).(*config.Environment); ok && env != nil {
 		jinjaContext["schema_prefix"] = env.SchemaPrefix
+		jinjaContext["table_prefix"] = env.TablePrefix
 	}
 
 	// Override built-in functions with platform-specific variants for this asset.

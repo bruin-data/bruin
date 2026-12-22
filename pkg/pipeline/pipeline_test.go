@@ -4139,26 +4139,31 @@ func TestColumn_SQLType(t *testing.T) {
 	}
 }
 
-func TestAsset_PrefixSchema(t *testing.T) {
+func TestAsset_PrefixName(t *testing.T) {
 	t.Parallel()
 
+	schemaOnly := pipeline.NamePrefix{Schema: "dev_"}
+	both := pipeline.NamePrefix{Schema: "dev_", Table: "tp_"}
 	tests := []struct {
 		name   string
 		asset  string
-		prefix string
+		prefix pipeline.NamePrefix
 		want   string
 	}{
-		{name: "empty prefix is a no-op", asset: "schema.table", prefix: "", want: "schema.table"},
-		{name: "two-part prefixes the schema", asset: "analytics.events", prefix: "dev_", want: "dev_analytics.events"},
-		{name: "three-part prefixes the middle (schema), keeps catalog", asset: "raw.analytics.events", prefix: "dev_", want: "raw.dev_analytics.events"},
-		{name: "single component has no schema to prefix", asset: "events", prefix: "dev_", want: "events"},
+		{name: "empty prefix is a no-op", asset: "schema.table", want: "schema.table"},
+		{name: "two-part prefixes the schema", asset: "analytics.events", prefix: schemaOnly, want: "dev_analytics.events"},
+		{name: "three-part prefixes the middle (schema), keeps catalog", asset: "raw.analytics.events", prefix: schemaOnly, want: "raw.dev_analytics.events"},
+		{name: "single component has no schema to prefix", asset: "events", prefix: schemaOnly, want: "events"},
+		{name: "single component gets the table prefix", asset: "events", prefix: both, want: "tp_events"},
+		{name: "table prefix only", asset: "analytics.events", prefix: pipeline.NamePrefix{Table: "tp_"}, want: "analytics.tp_events"},
+		{name: "both prefixes, three-part keeps catalog", asset: "raw.analytics.events", prefix: both, want: "raw.dev_analytics.tp_events"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			a := &pipeline.Asset{Name: tt.asset}
-			a.PrefixSchema(tt.prefix)
+			a.PrefixName(tt.prefix)
 			assert.Equal(t, tt.want, a.Name)
 		})
 	}
@@ -4169,9 +4174,42 @@ func TestAsset_PrefixSchema(t *testing.T) {
 			{Name: "customer_id", ForeignKey: &pipeline.ColumnReference{Table: "analytics.customers", Column: "id"}},
 		},
 	}
-	a.PrefixSchema("dev_")
-	assert.Equal(t, "dev_analytics.orders", a.Name)
-	assert.Equal(t, "dev_analytics.customers", a.Columns[0].ForeignKey.Table)
+	a.PrefixName(both)
+	assert.Equal(t, "dev_analytics.tp_orders", a.Name)
+	assert.Equal(t, "dev_analytics.tp_customers", a.Columns[0].ForeignKey.Table)
+}
+
+func TestNamePrefix_Strip(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		input  string
+		prefix pipeline.NamePrefix
+		want   string
+		wantOK bool
+	}{
+		{name: "schema.table", input: "dev_mart.table1", prefix: pipeline.NamePrefix{Schema: "dev_"}, want: "mart.table1", wantOK: true},
+		{name: "catalog.schema.table", input: "db.dev_mart.table1", prefix: pipeline.NamePrefix{Schema: "dev_"}, want: "db.mart.table1", wantOK: true},
+		{name: "both prefixes", input: "db.dev_mart.tp_table1", prefix: pipeline.NamePrefix{Schema: "dev_", Table: "tp_"}, want: "db.mart.table1", wantOK: true},
+		{name: "table prefix only", input: "mart.tp_table1", prefix: pipeline.NamePrefix{Table: "tp_"}, want: "mart.table1", wantOK: true},
+		{name: "table is not prefixed", input: "dev_mart.table1", prefix: pipeline.NamePrefix{Schema: "dev_", Table: "tp_"}},
+		{name: "schema is not prefixed", input: "mart.table1", prefix: pipeline.NamePrefix{Schema: "dev_"}},
+		{name: "empty prefix", input: "dev_mart.table1"},
+		{name: "no schema", input: "dev_table1", prefix: pipeline.NamePrefix{Schema: "dev_"}},
+		{name: "single component with a table prefix", input: "tp_table1", prefix: pipeline.NamePrefix{Schema: "dev_", Table: "tp_"}, want: "table1", wantOK: true},
+		{name: "single component without the table prefix", input: "table1", prefix: pipeline.NamePrefix{Table: "tp_"}},
+		{name: "empty name", input: "", prefix: pipeline.NamePrefix{Schema: "dev_"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, ok := tt.prefix.Strip(tt.input)
+			assert.Equal(t, tt.wantOK, ok)
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }
 
 func TestAsset_PrefixUpstreams(t *testing.T) {
@@ -4184,10 +4222,10 @@ func TestAsset_PrefixUpstreams(t *testing.T) {
 			{Type: "uri", Value: "raw.analytics.events"}, // non-asset deps are untouched
 		},
 	}
-	a.PrefixUpstreams("dev_")
+	a.PrefixUpstreams(pipeline.NamePrefix{Schema: "dev_", Table: "tp_"})
 
-	assert.Equal(t, "dev_analytics.events", a.Upstreams[0].Value)
-	assert.Equal(t, "raw.dev_analytics.events", a.Upstreams[1].Value)
+	assert.Equal(t, "dev_analytics.tp_events", a.Upstreams[0].Value)
+	assert.Equal(t, "raw.dev_analytics.tp_events", a.Upstreams[1].Value)
 	assert.Equal(t, "raw.analytics.events", a.Upstreams[2].Value)
 }
 

@@ -2283,6 +2283,12 @@
           },
           "type": "array"
         },
+        "iggy": {
+          "items": {
+            "$ref": "#/$defs/IggyConnection"
+          },
+          "type": "array"
+        },
         "concur": {
           "items": {
             "$ref": "#/$defs/ConcurConnection"
@@ -4174,6 +4180,47 @@
       },
       "additionalProperties": false,
       "type": "object"
+    },
+    "IggyConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer",
+          "default": 8090
+        },
+        "username": {
+          "type": "string"
+        },
+        "password": {
+          "type": "string"
+        },
+        "stream": {
+          "type": "string"
+        },
+        "group_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "host",
+        "username",
+        "password",
+        "stream"
+      ]
     },
     "IndeedConnection": {
       "properties": {

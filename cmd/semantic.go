@@ -14,6 +14,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/git"
 	"github.com/bruin-data/bruin/pkg/glossary"
 	"github.com/bruin-data/bruin/pkg/logger"
+	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/semanticcheck"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 	semantic "github.com/bruin-data/bruin/semantic-engine"
@@ -24,14 +25,16 @@ import (
 )
 
 // Semantic groups the commands that operate on the repository-level semantic
-// layer: validating models and running their quality checks.
+// layer: validating models, running their quality checks, and detecting
+// anomalies in their metrics.
 func Semantic(isDebug *bool) *cli.Command {
 	return &cli.Command{
 		Name:  "semantic",
-		Usage: "Validate semantic models and run their quality checks",
+		Usage: "Validate semantic models, run their quality checks, and detect anomalies in their metrics",
 		Commands: []*cli.Command{
 			semanticValidateCommand(isDebug),
 			semanticCheckCommand(isDebug),
+			semanticAnomaliesCommand(isDebug),
 		},
 	}
 }
@@ -241,7 +244,7 @@ func loadSemanticCommandCatalog(ctx context.Context, c *cli.Command, isDebug boo
 			override: c.String("connection"),
 			logger:   makeLogger(isDebug),
 		},
-		Prefixer: &semanticSchemaPrefixer{prefix: cm.SelectedEnvironment.SchemaPrefix},
+		Prefixer: &semanticSchemaPrefixer{prefix: cm.SelectedEnvironment.NamePrefix()},
 	}
 	catalog.Glossary, catalog.GlossaryErr = loadSemanticGlossary(models, glossaryRootDir(semanticPath, configFilePath))
 	return catalog, nil
@@ -434,16 +437,16 @@ func semanticCheckDialect(connectionType string) string {
 }
 
 // semanticSchemaPrefixer rewrites schema.table references to the selected
-// environment's schema_prefix, so checks read the same tables as
+// environment's schema_prefix and table_prefix, so checks read the same tables as
 // `bruin query --semantic-model`. The SQL parser starts on first use.
 type semanticSchemaPrefixer struct {
-	prefix string
+	prefix pipeline.NamePrefix
 	parser *sqlparser.SQLParser
 	err    error
 }
 
 func (p *semanticSchemaPrefixer) rewrite(sql, dialect string) (string, error) {
-	if p == nil || p.prefix == "" || dialect == "" {
+	if p == nil || p.prefix.IsZero() || dialect == "" {
 		return sql, nil
 	}
 	if p.parser == nil && p.err == nil {
@@ -460,7 +463,7 @@ func (p *semanticSchemaPrefixer) rewrite(sql, dialect string) (string, error) {
 	if p.err != nil {
 		return "", p.err
 	}
-	rewritten, err := prefixTableSchemas(sql, dialect, p.prefix, p.parser)
+	rewritten, err := prefixTableNames(sql, dialect, p.prefix, p.parser)
 	if err != nil {
 		return "", errors.Wrap(err, "failed to apply schema prefix")
 	}

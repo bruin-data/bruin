@@ -233,14 +233,14 @@ type sqlAssetIndex struct {
 	byName   map[string]*Asset
 	// Validation indexes physical table names while keeping the logical
 	// asset names used by policies and explicit dependencies.
-	validationPrefix string
+	validationPrefix NamePrefix
 }
 
 func (p *Pipeline) sqlAssetIndex(ctx context.Context) sqlAssetIndex {
-	validationPrefix, _ := ctx.Value(RunConfigValidationSchemaPrefix).(string)
+	validationPrefix, _ := ctx.Value(RunConfigValidationNamePrefix).(NamePrefix)
 	index := make(map[string]*Asset, len(p.Assets))
 	for _, a := range p.Assets {
-		key := strings.ToLower(prefixSchemaComponent(a.Name, validationPrefix))
+		key := strings.ToLower(validationPrefix.Apply(a.Name))
 		if _, exists := index[key]; exists {
 			// Two assets differing only by case cannot be resolved unambiguously.
 			index[key] = nil
@@ -275,10 +275,10 @@ func (idx sqlAssetIndex) sources(a *Asset, query string) ([]string, error) {
 		return nil, err
 	}
 	var result []string
-	prefix := cmp.Or(idx.validationPrefix, a.schemaPrefix)
+	prefix := cmp.Or(idx.validationPrefix, a.namePrefix)
 	for _, name := range names {
-		up := idx.byName[strings.ToLower(prefixSchemaComponent(name, prefix))]
-		if up == nil && prefix != "" {
+		up := idx.byName[strings.ToLower(prefix.Apply(name))]
+		if up == nil && !prefix.IsZero() {
 			up = idx.byName[strings.ToLower(name)]
 		}
 		if up != nil && !strings.EqualFold(up.Name, a.Name) && !idx.pipeline.differentSQLConnections(a, up) {
@@ -309,10 +309,10 @@ func isTemplatedSQL(sql string) bool {
 // that fails to render or parse contributes nothing, so it cannot fail a load.
 func (idx sqlAssetIndex) resolve(ctx context.Context, p *Pipeline, a *Asset, render SQLDependencyRenderer) []string {
 	renderAsset := a
-	if idx.validationPrefix != "" {
+	if !idx.validationPrefix.IsZero() {
 		// The SQL template's "this" value uses the physical table name.
 		physical := *a
-		physical.Name = prefixSchemaComponent(a.Name, idx.validationPrefix)
+		physical.Name = idx.validationPrefix.Apply(a.Name)
 		renderAsset = &physical
 	}
 	deps := idx.customCheckSources(ctx, p, renderAsset, a, render)
