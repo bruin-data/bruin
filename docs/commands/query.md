@@ -27,7 +27,7 @@ You can run it in three modes:
 | `--var`              |       | Set a Jinja template variable for query rendering. Supports flat, dot-notation nested, and JSON values. Can be passed multiple times. See [Template variables](#template-variables). |
 | `--start-date`       |       | Start date for query variables in `YYYY-MM-DD` or `YYYY-MM-DD HH:MM:SS`.    |
 | `--end-date`         |       | End date for query variables in `YYYY-MM-DD` or `YYYY-MM-DD HH:MM:SS`.      |
-| `--limit`            | `-l`  | Limit the number of rows returned.                                         |
+| `--limit`            | `-l`  | Limit the number of rows returned. A smaller limit in the query is kept.   |
 | `--timeout`          | `-t`  | Timeout for query execution in seconds (default: 1000).                    |
 | `--output [format]`  | `-o`  | Output type: `plain`, `json`, `csv`.                                       |
 | `--export`           |       | Export results to a CSV file.                                              |

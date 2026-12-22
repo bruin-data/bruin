@@ -1576,8 +1576,9 @@ func Run(isDebug *bool) *cli.Command {
 			// Read the columns of the tables that positional inserts write into, in the background, through the run's own clients.
 			schemaCache := byname.NewTypedCache(tableColumnsFetcher(connectionManager))
 			schemaCache.Describe = queryColumnsDescriber(connectionManager)
+			schemaCache.AssetContext = snowflakeAssetContext
 			exeCtx = byname.WithCache(exeCtx, schemaCache)
-			byname.Prefetch(exeCtx, schemaCache, foundPipeline, pendingAssets)
+			byname.Prefetch(exeCtx, schemaCache, foundPipeline, getPendingMainAssets(s))
 
 			if useTUI {
 				// === TUI mode ===
@@ -2453,7 +2454,7 @@ func SetupExecutors(
 
 		sfMetadataPushOperator := snowflake.NewMetadataPushOperator(conn)
 
-		mainExecutors[pipeline.AssetTypeSnowflakeQuery][scheduler.TaskInstanceTypeMain] = autocreate.Wrap(sfOperator, conn)
+		mainExecutors[pipeline.AssetTypeSnowflakeQuery][scheduler.TaskInstanceTypeMain] = snowflake.NewQueryTagOperator(autocreate.Wrap(sfOperator, conn))
 		mainExecutors[pipeline.AssetTypeSnowflakeQuery][scheduler.TaskInstanceTypeColumnCheck] = sfCheckRunner
 		mainExecutors[pipeline.AssetTypeSnowflakeQuery][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 		mainExecutors[pipeline.AssetTypeSnowflakeQuerySensor][scheduler.TaskInstanceTypeMain] = sfQuerySensor
@@ -3504,6 +3505,17 @@ func getPendingAssets(s *scheduler.Scheduler) []*pipeline.Asset {
 		assets = append(assets, asset)
 	}
 
+	return assets
+}
+
+// getPendingMainAssets returns the assets whose own query will run; checks and metadata pushes don't load the table.
+func getPendingMainAssets(s *scheduler.Scheduler) []*pipeline.Asset {
+	assets := make([]*pipeline.Asset, 0)
+	for _, instance := range s.GetTaskInstancesByStatus(scheduler.Pending) {
+		if instance.GetType() == scheduler.TaskInstanceTypeMain {
+			assets = append(assets, instance.GetAsset())
+		}
+	}
 	return assets
 }
 

@@ -222,12 +222,21 @@ func (s *SQLParser) RenameTables(sql string, dialect string, tableMapping map[st
 	})
 }
 
+// hoistsDeclares reports whether dialect requires DECLARE statements to come first. Only BigQuery
+// does. Elsewhere moving one changes the script: T-SQL evaluates DECLARE @n INT = (SELECT ...) where
+// it stands, and Snowflake's DECLARE belongs to the BEGIN ... END block after it.
+func hoistsDeclares(dialect string) bool { return dialect == "bigquery" }
+
 // HoistDeclares moves top-level declarations ahead of other statements without
-// regenerating their SQL. On failure it returns the original input.
+// regenerating their SQL, on platforms that require them there. On failure it returns the original
+// input.
 func (s *SQLParser) HoistDeclares(sql string, assetType pipeline.AssetType) (string, error) {
 	dialect, err := AssetTypeToDialect(assetType)
 	if err != nil {
 		return sql, err
+	}
+	if !hoistsDeclares(dialect) {
+		return sql, nil
 	}
 	query, err := s.sendQueryCommand("hoist-declares", map[string]interface{}{
 		"query":   sql,
@@ -245,7 +254,7 @@ func (s *SQLParser) HoistDeclaresList(queries []string, assetType pipeline.Asset
 	if err != nil {
 		return queries, err
 	}
-	if len(queries) == 0 {
+	if len(queries) == 0 || !hoistsDeclares(dialect) {
 		return queries, nil
 	}
 	if err := s.Start(); err != nil {

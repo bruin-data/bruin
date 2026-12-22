@@ -1391,6 +1391,56 @@ func TestBigQueryWorkflows(t *testing.T) {
 	}
 }
 
+// TestBigQueryTablePrefix builds a pipeline without and with a table prefix, and checks
+// that the prefixed report reads the prefixed copy of a quoted source table.
+func TestBigQueryTablePrefix(t *testing.T) {
+	t.Parallel()
+
+	currentFolder, err := os.Getwd()
+	require.NoError(t, err)
+	projectRoot := filepath.Join(currentFolder, "../../../")
+	binary := filepath.Join(projectRoot, "bin/bruin")
+	pipelinePath := filepath.Join(currentFolder, "test-pipelines/table-prefix-pipeline")
+
+	configPath := filepath.Join(projectRoot, "integration-tests/cloud-integration-tests/.bruin.cloud.yml")
+	prefixedConfigPath := filepath.Join(t.TempDir(), ".bruin.yml")
+	require.NoError(t, e2e.WriteTablePrefixConfig(configPath, prefixedConfigPath, "jane_"))
+
+	queryTask := func(name, sql string, contains ...string) e2e.Task {
+		return e2e.Task{
+			Name:     name,
+			Command:  binary,
+			Args:     []string{"query", "--config-file", configPath, "--env", "default", "--connection", "gcp-default", "--output", "json", "--query", sql},
+			Expected: e2e.Output{ExitCode: 0, Contains: contains},
+			Asserts:  []func(*e2e.Task) error{e2e.AssertByExitCode, e2e.AssertByContains},
+		}
+	}
+	runTask := func(env, config string) e2e.Task {
+		return e2e.Task{
+			Name:     "run in the " + env + " environment",
+			Command:  binary,
+			Args:     []string{"run", "--config-file", config, "--env", env, "--full-refresh", pipelinePath},
+			Expected: e2e.Output{ExitCode: 0},
+			Asserts:  []func(*e2e.Task) error{e2e.AssertByExitCode},
+		}
+	}
+
+	workflow := e2e.Workflow{
+		Name: "table-prefix",
+		Steps: []e2e.Task{
+			runTask("default", configPath),
+			runTask("prefixed", prefixedConfigPath),
+			queryTask("the prefixed report reads the prefixed table", "SELECT src FROM cloud_integration_test.jane_prefix_report", `"rows":[["prefix=[jane_]"]]`),
+			queryTask("the original report is unchanged", "SELECT src FROM cloud_integration_test.prefix_report", `"rows":[["prefix=[]"]]`),
+			queryTask("cleanup: drop prefix_orders", "DROP TABLE IF EXISTS cloud_integration_test.prefix_orders"),
+			queryTask("cleanup: drop prefix_report", "DROP TABLE IF EXISTS cloud_integration_test.prefix_report"),
+			queryTask("cleanup: drop jane_prefix_orders", "DROP TABLE IF EXISTS cloud_integration_test.jane_prefix_orders"),
+			queryTask("cleanup: drop jane_prefix_report", "DROP TABLE IF EXISTS cloud_integration_test.jane_prefix_report"),
+		},
+	}
+	require.NoError(t, workflow.Run())
+}
+
 func copyDir(src string, dst string) error {
 	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
 		if err != nil {

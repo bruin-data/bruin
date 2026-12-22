@@ -79,7 +79,7 @@ func TestClassificationContractParserEdges(t *testing.T) {
 	}{
 		{"values", "mysql", "VALUES (1)", false, false, "", ""},
 		{"parenthesized select", "postgres", "(SELECT 1)", true, true, "", ""},
-		{"extra separator", "mysql", "SELECT 1;;", false, true, "", ""},
+		{"extra separator", "mysql", "SELECT 1;;", true, true, "", ""},
 		{"extra comma accepted", "postgres", "SELECT 1,,2", true, true, "", ""},
 		{"versioned executable comment", "mysql", "/*!50000 DROP TABLE t */", false, false, "", ""},
 		{"executable comment", "mysql", "/*! SELECT * FROM src */", true, true, "", ""},

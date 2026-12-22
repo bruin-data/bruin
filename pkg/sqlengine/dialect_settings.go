@@ -1357,7 +1357,7 @@ func dialectSettings_postgres() *DialectSettings {
 		NORMALIZE_FUNCTIONS:                           "upper",
 		NORMALIZE_NOT_NULL:                            false,
 		NULL_ORDERING:                                 "nulls_are_large",
-		NUMBERS_CAN_BE_UNDERSCORE_SEPARATED:           false,
+		NUMBERS_CAN_BE_UNDERSCORE_SEPARATED:           true,
 		ON_CONDITION_EMPTY_BEFORE_ERROR:               true,
 		OUTER_COLUMNS_SHADOW_TABLE_ALIASES:            true,
 		PREFER_CTE_ALIAS_COLUMN:                       false,

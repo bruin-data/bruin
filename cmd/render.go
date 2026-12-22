@@ -97,8 +97,30 @@ func Render() *cli.Command {
 				Aliases: []string{"e", "env"},
 				Usage:   "the environment to render for, which also applies its schema_prefix and table_prefix",
 			},
+			&cli.BoolFlag{
+				Name:  "stdin",
+				Usage: "render the SQL read from standard input instead of an asset file, the way bruin query would run it; requires --connection",
+			},
+			&cli.StringFlag{
+				Name:    "connection",
+				Aliases: []string{"c"},
+				Usage:   "the connection to render --stdin SQL for",
+			},
+			&cli.StringFlag{
+				Name:    "this",
+				Sources: cli.EnvVars("BRUIN_THIS"),
+				Usage:   "with --stdin, the name of the asset the SQL belongs to, as bruin run names it in the environment; references to its unprefixed table are pointed at it",
+			},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
+			if c.Bool("stdin") {
+				return runRenderStdin(ctx, c)
+			}
+			if c.String("connection") != "" {
+				printError(errors.New("--connection is only used with --stdin"), c.String("output"), "Invalid flags")
+				return cli.Exit("", 1)
+			}
+
 			fullRefresh := c.Bool("full-refresh")
 
 			variantName := c.String("variant")
@@ -530,6 +552,24 @@ func (r *RenderCommand) Run(pl *pipeline.Pipeline, task *pipeline.Asset, modifie
 	qq := queries[0]
 	materializer, hasMaterializer := r.materializers[task.Type]
 
+	applyPrefix := func() error {
+		qq.Query, err = r.renameSelfReferences(task, qq.Query)
+		if err != nil {
+			r.printErrorOrJsonf("Failed to apply the schema prefix: %v\n", err.Error())
+			return cli.Exit("", 1)
+		}
+		return nil
+	}
+
+	// Most Oracle strategies wrap the query in a PL/SQL block, which the SQL
+	// parser cannot read, so like `bruin run` this renames before materializing.
+	renameFirst := task.Type == pipeline.AssetTypeOracleQuery
+	if renameFirst {
+		if err := applyPrefix(); err != nil {
+			return err
+		}
+	}
+
 	if !r.rawQuery {
 		if hasMaterializer {
 			materialized, err := materializer.Render(task, qq.Query)
@@ -559,11 +599,9 @@ func (r *RenderCommand) Run(pl *pipeline.Pipeline, task *pipeline.Asset, modifie
 		}
 	}
 
-	if !isQuerySensorAsset(task.Type) {
-		qq.Query, err = r.renameSelfReferences(task, qq.Query)
-		if err != nil {
-			r.printErrorOrJsonf("Failed to apply the schema prefix: %v\n", err.Error())
-			return cli.Exit("", 1)
+	if !renameFirst && !isQuerySensorAsset(task.Type) {
+		if err := applyPrefix(); err != nil {
+			return err
 		}
 	}
 

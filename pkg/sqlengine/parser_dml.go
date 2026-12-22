@@ -118,6 +118,7 @@ func (p *Parser) parseMultitableInserts(comments []string, kind string) *Expr {
 func (p *Parser) parseInsert() *Expr {
 	comments := []string{}
 	hint := p.parseHint()
+	schemaEvolution := p.matchTextSeq("WITH", "SCHEMA", "EVOLUTION")
 	overwrite := p.match(TK_OVERWRITE)
 	ignore := p.match(TK_IGNORE)
 	local := p.matchTextSeq("LOCAL")
@@ -161,7 +162,7 @@ func (p *Parser) parseInsert() *Expr {
 		isFunction = isFn
 
 		if isFn {
-			this = p.parseFunction(nil, false, true, false)
+			this = p.parseSchema(p.parseFunction(nil, false, true, false))
 		} else {
 			this = p.parseInsertTable()
 		}
@@ -231,7 +232,7 @@ func (p *Parser) parseInsert() *Expr {
 		return p.parseTable(false, false, nil, false, false, false, false)
 	})
 
-	return p.expressionC(New(
+	insert := p.expressionC(New(
 		KInsert,
 		"hint", hint,
 		"is_function", isFunction,
@@ -252,6 +253,10 @@ func (p *Parser) parseInsert() *Expr {
 		"ignore", ignore,
 		"source", source,
 	), comments)
+	if schemaEvolution {
+		insert.Set("schema_evolution", true)
+	}
+	return insert
 }
 
 func (p *Parser) baseParseInsertTable() *Expr {
@@ -484,9 +489,13 @@ func (p *Parser) parseDelete() *Expr {
 // as its value, so `a = x OR y` assigns `x OR y` to a.
 func (p *Parser) parseUpdateAssignment() *Expr {
 	this := p.parseComparison(nil)
-	if p.match(TK_EQ) {
+	if p.match(TK_EQ) || p.s.EQUALITY[TK_COLON_EQ] == KEQ && p.match(TK_COLON_EQ) {
+		operator := p.prev
 		comments := p.prevComments
 		this = p.expressionC(New(KEQ, "this", this, "expression", p.parseDisjunction()), comments)
+		if operator.Type == TK_COLON_EQ {
+			this.Meta()["compound_operator"] = operator.Text
+		}
 	}
 	return this
 }

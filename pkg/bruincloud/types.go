@@ -23,6 +23,34 @@ type TeamRole struct {
 	Permissions []string `json:"permissions"`
 }
 
+// TokenPermissions is what the calling token can do on the team, clamped to the user's live role.
+type TokenPermissions struct {
+	Abilities       []string         `json:"abilities"`
+	CanAll          bool             `json:"can_all"`
+	ActingUser      *PermissionsUser `json:"acting_user"`
+	Team            *Team            `json:"team"`
+	Role            *PermissionsRole `json:"role"`
+	GroupRoles      []GroupRoleLine  `json:"group_roles"`
+	RolePermissions []string         `json:"role_permissions"`
+}
+
+type PermissionsUser struct {
+	ID    int    `json:"id"`
+	Email string `json:"email"`
+	Name  string `json:"name"`
+}
+
+type PermissionsRole struct {
+	Key  string `json:"key"`
+	Name string `json:"name"`
+}
+
+type Permission struct {
+	Key   string  `json:"key"`
+	Label string  `json:"label"`
+	Hint  *string `json:"hint"`
+}
+
 // TeamMember is someone in the team and the role they have.
 type TeamMember struct {
 	ID            int     `json:"id"`
