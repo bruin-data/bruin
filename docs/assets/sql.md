@@ -36,6 +36,8 @@ If the query and the upstream asset resolve to different destination connections
 
 Bruin scans pre-hooks, the main query and post-hooks in the order they run. If a pre-hook creates a temporary table from `raw.orders` and the query reads that table, Bruin treats `raw.orders` as the upstream source. A pipeline asset with the same name as the temporary table does not become a dependency.
 
+Tables read by a stored procedure count when the asset calls the procedure, not when it only creates it. BigQuery is the exception: it checks that those tables exist on creation unless `strict_mode` is `FALSE`.
+
 Tables read by the asset's [custom checks](/quality/custom) also become upstreams, since checks run after the asset. Checks that fail to render or parse are skipped.
 
 Bruin renders Jinja before detecting dependencies, so conditional SQL contributes the tables in the rendered branch. For incremental tables that Bruin can create on their first run, it also includes sources from the full-refresh branch because the destination may be missing. If rendering or parsing fails, the pipeline still loads with its configured dependencies. Use an explicit `depends` list for dynamic SQL, cross-pipeline URIs, or dependencies that apply across branches.

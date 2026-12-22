@@ -4,6 +4,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // SourceTables returns the distinct physical table names read by a SQL script,
@@ -19,7 +20,7 @@ func SourceTables(query, dialect string) (tables []string, err error) {
 	if err != nil {
 		return nil, err
 	}
-	scan := sourceTableScan{query: query, dialect: d, found: map[string]bool{}, created: map[string]bool{}}
+	scan := sourceTableScan{query: query, dialect: d, found: map[string]bool{}, created: map[string]bool{}, procedures: map[string]*Expr{}}
 	for _, stmt := range stmts {
 		scan.statement(stmt)
 	}
@@ -31,6 +32,9 @@ type sourceTableScan struct {
 	queryRunes     []rune
 	dialect        *Dialect
 	found, created map[string]bool
+	// procedures holds the bodies of procedures defined in the script. They
+	// only read tables when called.
+	procedures map[string]*Expr
 	// removed records local tables the current block body drops or renames.
 	removed map[string]bool
 	// exits records the local tables at each BREAK or CONTINUE in the
@@ -196,10 +200,91 @@ func (s *sourceTableScan) branchScan(stmt *Expr) sourceTableScan {
 	return branch
 }
 
-func (s *sourceTableScan) statement(stmt *Expr) {
-	if stmt == nil {
+// defineProcedure records a procedure's body instead of scanning it, since
+// creating a procedure doesn't run it. It reports whether stmt was handled.
+func (s *sourceTableScan) defineProcedure(stmt *Expr) bool {
+	if !stmt.Is(KCreate) || (stmt.KindText() != "PROCEDURE" && stmt.KindText() != "PROC") {
+		return false
+	}
+	body, target := stmt.ArgE("expression"), stmt.This()
+	for target.IsA(KStoredProcedure, KUserDefinedFunction) {
+		target = target.This()
+	}
+	if body == nil || target.Name() == "" || (s.dialect.Name == "bigquery" && !disablesStrictMode(stmt)) {
+		return false
+	}
+	// Some dialects parse the statements after the procedure into its body.
+	var following []*Expr
+	if body.Is(KBlock) {
+		statements := body.Expressions()
+		end := slices.IndexFunc(statements, func(e *Expr) bool { return e.Is(KEndStatement) }) + 1
+		if end == 0 && s.dialect.Name == "mysql" {
+			end = 1 // Without BEGIN, the body is a single statement.
+		}
+		if end > 0 && end < len(statements) {
+			following = slices.Clone(statements[end:])
+			body.Set("expressions", slices.Clone(statements[:end]))
+		}
+	}
+	s.procedures[strings.ToLower(target.Name())] = body
+	for _, next := range following {
+		s.statement(next)
+	}
+	return true
+}
+
+// BigQuery requires the tables in a procedure's body to exist when creating it,
+// unless strict mode is off.
+func disablesStrictMode(create *Expr) bool {
+	properties := create.ArgE("properties")
+	if properties == nil {
+		return false
+	}
+	for property := range properties.FindAll(KProperty) {
+		if value := property.ArgE("value"); strings.EqualFold(property.Name(), "strict_mode") && value.Is(KBoolean) {
+			return !value.ArgB("this")
+		}
+	}
+	return false
+}
+
+// callProcedures scans the bodies of the script's own procedures that stmt runs.
+func (s *sourceTableScan) callProcedures(stmt *Expr) {
+	if len(s.procedures) == 0 {
 		return
 	}
+	var call []string
+	switch {
+	case stmt.Is(KCommand):
+		if name := strings.ToUpper(stmt.Text("this")); name != "CALL" && name != "EXEC" && name != "EXECUTE" {
+			return
+		}
+		call = append(call, stmt.Text("expression"))
+	case stmt.IsA(KExecute, KExecuteSql):
+		// Dynamic SQL can hold the call in a string.
+		for node := range stmt.DFS(nil) {
+			call = append(call, node.Name())
+		}
+	default:
+		return
+	}
+	words := strings.FieldsFunc(strings.ToLower(strings.Join(call, " ")), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '$'
+	})
+	for _, name := range slices.Sorted(maps.Keys(s.procedures)) {
+		if body := s.procedures[name]; slices.Contains(words, name) {
+			delete(s.procedures, name) // A procedure can call itself.
+			s.repeatedBlock(body)
+			s.procedures[name] = body
+		}
+	}
+}
+
+func (s *sourceTableScan) statement(stmt *Expr) {
+	if stmt == nil || s.defineProcedure(stmt) {
+		return
+	}
+	s.callProcedures(stmt)
 	if stmt.Is(KIfBlock) {
 		s.statement(stmt.This())
 		// A subsequent read is local only if it is local on every path.

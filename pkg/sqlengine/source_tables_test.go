@@ -197,6 +197,23 @@ func TestSourceTables(t *testing.T) {
 		{"conditional create can read existing table", "postgres", "CREATE TABLE IF NOT EXISTS raw(id int); SELECT * FROM raw", []string{"raw"}},
 		{"conditional temp create shadows a permanent table", "postgres", "CREATE TEMP TABLE IF NOT EXISTS stage AS SELECT 1; SELECT * FROM stage JOIN public.stage ON true", []string{"public.stage"}},
 		{"nested joins", "duckdb", "SELECT * FROM (a JOIN b USING (id))", []string{"a", "b"}},
+		{"uncalled procedure", "tsql", "CREATE PROCEDURE p AS BEGIN SELECT * FROM raw.orders END", nil},
+		{"uncalled procedure without a block", "tsql", "CREATE OR ALTER PROC dbo.p @x INT AS SELECT * FROM raw.orders", nil},
+		{"uncalled procedure in a string", "snowflake", "CREATE PROCEDURE p() RETURNS STRING LANGUAGE SQL AS $$ BEGIN SELECT * FROM raw.orders; END $$; SELECT * FROM raw.b", []string{"raw.b"}},
+		{"statements after a procedure in mysql", "mysql", "CREATE PROCEDURE p() BEGIN SELECT * FROM raw.orders; END; SELECT * FROM raw.b", []string{"raw.b"}},
+		{"statements after a one-statement procedure in mysql", "mysql", "CREATE PROCEDURE p() INSERT INTO a SELECT * FROM raw.orders; SELECT * FROM raw.b", []string{"raw.b"}},
+		{"statements after a procedure in databricks", "databricks", "CREATE PROCEDURE p() LANGUAGE SQL AS BEGIN SELECT * FROM raw.orders; END; CREATE TABLE stage AS SELECT * FROM raw.b; SELECT * FROM stage", []string{"raw.b"}},
+		{"statements after a procedure in oracle", "oracle", "CREATE PROCEDURE p AS BEGIN INSERT INTO a SELECT * FROM raw.orders; END; SELECT * FROM raw.b", []string{"raw.b"}},
+		{"called procedure", "tsql", "CREATE PROCEDURE dbo.p AS BEGIN SELECT * FROM raw.orders END; EXECUTE [dbo].[P] @x = 1", []string{"raw.orders"}},
+		{"called procedure in mysql", "mysql", "CREATE PROCEDURE p() BEGIN SELECT * FROM raw.orders; END; CALL p()", []string{"raw.orders"}},
+		{"called procedure in a string", "snowflake", "CREATE PROCEDURE db.s.p() RETURNS STRING LANGUAGE SQL AS $$ BEGIN SELECT * FROM raw.orders; END $$; CALL db.s.p()", []string{"raw.orders"}},
+		{"procedure called by dynamic SQL", "tsql", "CREATE PROCEDURE p AS BEGIN SELECT * FROM raw.orders END; EXEC sp_executesql N'EXEC p'", []string{"raw.orders"}},
+		{"procedure called by a called procedure", "snowflake", "CREATE PROCEDURE p() RETURNS STRING LANGUAGE SQL AS $$ BEGIN CALL q(); END $$; CREATE PROCEDURE q() RETURNS STRING LANGUAGE SQL AS $$ BEGIN SELECT * FROM raw.orders; CALL p(); END $$; CALL p()", []string{"raw.orders"}},
+		{"another procedure called", "snowflake", "CREATE PROCEDURE p() RETURNS STRING LANGUAGE SQL AS $$ BEGIN SELECT * FROM raw.orders; END $$; CALL pp()", nil},
+		{"called procedure reads a table the script created", "snowflake", "CREATE PROCEDURE p() RETURNS STRING LANGUAGE SQL AS $$ BEGIN SELECT * FROM stage; END $$; CREATE TEMP TABLE stage AS SELECT * FROM raw.orders; CALL p()", []string{"raw.orders"}},
+		{"bigquery validates procedure tables", "bigquery", "CREATE PROCEDURE ds.p() BEGIN SELECT * FROM raw.orders; END", []string{"raw.orders"}},
+		{"bigquery procedure without strict mode", "bigquery", "CREATE PROCEDURE ds.p() OPTIONS(strict_mode=FALSE) BEGIN SELECT * FROM raw.orders; END", nil},
+		{"called bigquery procedure without strict mode", "bigquery", "CREATE PROCEDURE ds.p() OPTIONS(strict_mode=FALSE) BEGIN SELECT * FROM raw.orders; END; CALL `ds.p`()", []string{"raw.orders"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

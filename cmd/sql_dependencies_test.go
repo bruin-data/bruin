@@ -842,3 +842,74 @@ func TestInternalPatchWithoutVariantKeepsTemplates(t *testing.T) { //nolint:para
 		})
 	}
 }
+
+// The payload says which dependencies were inferred, so saving other fields
+// must work with a broken sibling. Changed dependencies still need the whole
+// pipeline, to write templates instead of rendered names.
+func TestInternalPatchInferredUpstreamsWithBrokenSibling(t *testing.T) { //nolint:paralleltest // Writes to the shared process stdout.
+	for name, tc := range map[string]struct { //nolint:paralleltest // Subtests share stdout.
+		args []string
+		gate string
+		edit func(asset map[string]any)
+		err  string
+	}{
+		"metadata":                        {args: []string{"--variant", "two"}, gate: "gate-{{ variant }}"},
+		"metadata without a variant":      {gate: "gate"},
+		"variant-specific, no variant":    {gate: "gate-{{ variant }}", err: "pass --variant"},
+		"added dependency":                {args: []string{"--variant", "two"}, gate: "gate", err: "failed to resolve variant", edit: addUpstream},
+		"added dependency, no variant":    {gate: "gate", err: "failed to resolve variant", edit: addUpstream},
+		"removed dependencies":            {args: []string{"--variant", "two"}, gate: "gate", err: "failed to resolve variant", edit: func(a map[string]any) { a["upstreams"] = []any{} }},
+		"older editor without a snapshot": {args: []string{"--variant", "two"}, gate: "gate", err: "failed to resolve variant", edit: func(a map[string]any) { delete(a, "inferred_upstreams") }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, _ := sqlDependencyPipeline(t, map[string]string{
+				".git/HEAD":         "ref: refs/heads/main",
+				"pipeline.yml":      "name: p\ndefault:\n  type: duckdb.sql\n  depends: [{uri: 'other/" + tc.gate + "'}]\nvariants:\n  one: {}\n  two: {}",
+				"assets/raw.sql":    "-- @bruin.name: {{ variant }}.raw\nSELECT 1",
+				"assets/report.sql": "/* @bruin\nname: '{{ variant }}.report'\n@bruin */\nSELECT * FROM {{ variant }}.raw",
+			})
+			path := filepath.Join(dir, "assets", "report.sql")
+			out, err := captureStdout(t, func() error {
+				return ParseAsset().Run(t.Context(), []string{"parse-asset", "--variant", "two", path})
+			})
+			require.NoError(t, err, out)
+			var parsed struct {
+				Asset map[string]any `json:"asset"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(out), &parsed))
+			require.Equal(t, []any{"two.raw"}, parsed.Asset["inferred_upstreams"])
+			parsed.Asset["description"] = "Edited"
+			if tc.edit != nil {
+				tc.edit(parsed.Asset)
+			}
+			body, err := json.Marshal(parsed.Asset)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "assets", "broken.asset.yml"), []byte("name: ["), 0o644))
+			before, err := os.ReadFile(path)
+			require.NoError(t, err)
+			cmd := PatchAsset()
+			cmd.ExitErrHandler = func(context.Context, *cli.Command, error) {}
+			out, err = captureStdout(t, func() error {
+				return cmd.Run(t.Context(), append(append([]string{"patch-asset"}, tc.args...), "--body", string(body), path))
+			})
+			after, readErr := os.ReadFile(path)
+			require.NoError(t, readErr)
+			if tc.err != "" {
+				require.Error(t, err)
+				require.Contains(t, out, tc.err)
+				require.Equal(t, string(before), string(after))
+				return
+			}
+			require.NoError(t, err, out)
+			require.Contains(t, string(after), "Edited")
+			require.Contains(t, string(after), "{{ variant }}.report")
+			require.NotContains(t, string(after), "depends")
+			require.NotContains(t, string(after), "two.")
+		})
+	}
+}
+
+func addUpstream(asset map[string]any) {
+	upstreams, _ := asset["upstreams"].([]any)
+	asset["upstreams"] = append(upstreams, map[string]any{"type": "asset", "value": "two.extra", "mode": "full"})
+}

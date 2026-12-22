@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1037,13 +1038,25 @@ func applyAssetPatch(ctx context.Context, assetPath string, asset *pipeline.Asse
 		_ = json.Unmarshal(raw, &patchedName) // Applying the patch reports invalid values.
 	}
 
+	// The snapshot tells whether the payload changes the dependencies. If it
+	// doesn't, a broken sibling must not block saving the other fields.
+	hasSnapshot := needsInference && patch["inferred_upstreams"] != nil && string(patch["inferred_upstreams"]) != "null"
+	var unresolved error
+
 	var resolved pipeline.JSONPatchContext
 	var selected *patchVariant
 	variants := make([]*patchVariant, 0, len(variantsToCheck))
 	for _, variant := range variantsToCheck {
 		current, err := loadPatchVariant(ctx, pipelineDefinitionPath, absoluteAssetPath, variant, asset.Name, needsInference)
+		if err == nil && needsInference {
+			err = current.loadErr
+		}
 		if err != nil {
-			return fmt.Errorf("failed to resolve variant %q for asset %q: %w", variant, asset.Name, err)
+			err = fmt.Errorf("failed to resolve variant %q for asset %q: %w", variant, asset.Name, err)
+			if current == nil || !hasSnapshot {
+				return err
+			}
+			unresolved = cmp.Or(unresolved, err)
 		}
 		variants = append(variants, current)
 		currentCtx := fallback
@@ -1071,9 +1084,10 @@ func applyAssetPatch(ctx context.Context, assetPath string, asset *pipeline.Asse
 			resolved.DefaultUpstreams = append(resolved.DefaultUpstreams, currentCtx.DefaultUpstreams...)
 			continue
 		}
-		if !pipeline.UpstreamsMatchSet(resolved.DefaultUpstreams, currentCtx.DefaultUpstreams) ||
-			resolved.HasInferredSet != currentCtx.HasInferredSet ||
-			!pipeline.UpstreamsMatchSet(resolved.InferredUpstreams, currentCtx.InferredUpstreams) {
+		// A broken variant has no inferred set to compare.
+		sameInferred := unresolved != nil || (resolved.HasInferredSet == currentCtx.HasInferredSet &&
+			pipeline.UpstreamsMatchSet(resolved.InferredUpstreams, currentCtx.InferredUpstreams))
+		if !sameInferred || !pipeline.UpstreamsMatchSet(resolved.DefaultUpstreams, currentCtx.DefaultUpstreams) {
 			return fmt.Errorf("pipeline %q has variant-specific dependencies for asset %q; pass --variant to patch upstreams", rawPipe.Name, asset.Name)
 		}
 	}
@@ -1103,6 +1117,9 @@ func applyAssetPatch(ctx context.Context, assetPath string, asset *pipeline.Asse
 	if err := asset.ApplyJSONPatch(body, resolved); err != nil {
 		return err
 	}
+	if unresolved != nil && (asset.OptsOutOfSQLDependencies() || slices.ContainsFunc(asset.Upstreams, func(u pipeline.Upstream) bool { return !u.Implicit })) {
+		return unresolved
+	}
 	if selected.assetName != "" && selected.assetName == asset.Name {
 		asset.Name = originalName
 	}
@@ -1130,6 +1147,7 @@ type patchVariant struct {
 	pipeline  *pipeline.Pipeline
 	render    pipeline.RenderFunc
 	assetName string
+	loadErr   error // Set when an asset in the pipeline is broken.
 }
 
 func loadPatchVariant(ctx context.Context, pipelinePath, assetPath, variant, nameTemplate string, needsInference bool) (*patchVariant, error) {
@@ -1139,12 +1157,9 @@ func loadPatchVariant(ctx context.Context, pipelinePath, assetPath, variant, nam
 		opts = append(opts, pipeline.WithoutSQLDependencyInference())
 	}
 	pl, err := DefaultPipelineBuilder.CreatePipelineFromPath(ctx, pipelinePath, opts...)
-	loaded := err == nil
-	if !loaded {
-		if needsInference {
-			return nil, err
-		}
-		// A broken sibling must not block saving declared dependencies. The
+	loadErr := err
+	if loadErr != nil {
+		// A broken sibling must not block saves that don't need it. The
 		// variant's variables are enough to recognize the asset's own templates.
 		pl, err = pipeline.PipelineFromPath(pipelinePath, afero.NewOsFs())
 		if err != nil {
@@ -1154,8 +1169,8 @@ func loadPatchVariant(ctx context.Context, pipelinePath, assetPath, variant, nam
 			return nil, err
 		}
 	}
-	v := &patchVariant{pipeline: pl, render: jinja.VariantRendererFactory(pl.Variables.Value(), variant)}
-	if !loaded && pl.DefaultValues != nil {
+	v := &patchVariant{pipeline: pl, loadErr: loadErr, render: jinja.VariantRendererFactory(pl.Variables.Value(), variant)}
+	if loadErr != nil && pl.DefaultValues != nil {
 		for i := range pl.DefaultValues.Upstreams {
 			dep := &pl.DefaultValues.Upstreams[i]
 			if rendered, err := v.render(dep.Value); err == nil {
