@@ -913,3 +913,54 @@ func addUpstream(asset map[string]any) {
 	upstreams, _ := asset["upstreams"].([]any)
 	asset["upstreams"] = append(upstreams, map[string]any{"type": "asset", "value": "two.extra", "mode": "full"})
 }
+
+func TestSQLInferenceReadsMaterializationExpressions(t *testing.T) {
+	t.Parallel()
+	const watermark = "target.dt >= (SELECT min(dt) FROM raw.watermark)"
+	asset := func(name, materialization, extra string) string {
+		return "/* @bruin\nname: " + name + "\nmaterialization:\n  type: table\n" + materialization + "\n" + extra + "\n@bruin */\nSELECT 1 AS id, dt FROM raw.events"
+	}
+	predicate := func(sql string) string { return "\n  incremental_predicate: \"" + sql + "\"" }
+	files := map[string]string{
+		"pipeline.yml":         "name: deps\ndefault: {type: duckdb.sql}",
+		"assets/events.sql":    "-- @bruin.name: raw.events\nSELECT 1 AS id",
+		"assets/watermark.sql": "-- @bruin.name: raw.watermark\nSELECT 1 AS dt",
+		"assets/scores.sql":    "-- @bruin.name: raw.scores\nSELECT 1 AS dt",
+		"assets/delete.sql":    asset("delete", "  strategy: delete+insert\n  incremental_key: id"+predicate(watermark), ""),
+		"assets/comment.sql":   asset("comment", "  strategy: delete+insert\n  incremental_key: id"+predicate(watermark+" -- recent"), ""),
+		"assets/templated.sql": asset("templated", "  strategy: delete+insert\n  incremental_key: id"+predicate("dt >= (SELECT min(dt) FROM {{ 'raw.watermark' }})"), ""),
+		"assets/merge.sql": asset("merge", "  strategy: merge"+predicate(watermark),
+			"columns:\n  - {name: id, primary_key: true}\n  - {name: dt, merge_sql: '(SELECT max(dt) FROM raw.scores)'}"),
+		"assets/local.sql": asset("local", "  strategy: delete+insert\n  incremental_key: id"+predicate("dt >= (SELECT min(dt) FROM scores)"),
+			"hooks:\n  pre:\n    - query: CREATE TEMP TABLE scores AS SELECT * FROM raw.watermark"),
+		"assets/shadow.sql": "-- @bruin.name: scores\nSELECT 1 AS dt",
+		"assets/broken.sql": asset("broken", "  strategy: delete+insert\n  incremental_key: id"+predicate("dt >= (SELECT"), ""),
+		"assets/append.sql": asset("append", "  strategy: append"+predicate(watermark), ""),
+	}
+	dir, builder := sqlDependencyPipeline(t, files)
+	upstreams := func(ctx context.Context) map[string][]string {
+		pl, err := builder.CreatePipelineFromPath(ctx, dir, pipeline.WithMutate())
+		require.NoError(t, err)
+		got := map[string][]string{}
+		for _, a := range pl.Assets {
+			for _, up := range a.GetUpstream() {
+				got[a.Name] = append(got[a.Name], up.Name)
+			}
+		}
+		return got
+	}
+	require.Equal(t, map[string][]string{
+		"delete":    {"raw.events", "raw.watermark"},
+		"comment":   {"raw.events", "raw.watermark"},
+		"templated": {"raw.events", "raw.watermark"},
+		"merge":     {"raw.events", "raw.scores", "raw.watermark"},
+		"local":     {"raw.events", "raw.watermark"},
+		"broken":    {"raw.events"},
+		"append":    {"raw.events"},
+	}, upstreams(t.Context()))
+
+	// A full refresh recreates the table without these expressions.
+	fullRefresh := upstreams(context.WithValue(t.Context(), pipeline.RunConfigFullRefresh, true))
+	require.Equal(t, []string{"raw.events"}, fullRefresh["delete"])
+	require.Equal(t, []string{"raw.events"}, fullRefresh["merge"])
+}

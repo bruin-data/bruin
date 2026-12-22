@@ -325,11 +325,12 @@ func (idx sqlAssetIndex) resolve(ctx context.Context, p *Pipeline, a *Asset, ren
 		script, found, _ = idx.scriptSources(ctx, p, &withoutPost, a, render)
 	}
 	deps = append(deps, found...)
-	if render == nil || !isTemplatedSQL(a.ExecutableFile.Content) {
-		return deps
-	}
 	runFullRefresh, _ := ctx.Value(RunConfigFullRefresh).(bool)
 	if a.FullRefreshEnabled(runFullRefresh) || !a.Materialization.LoadsExistingTable() {
+		return deps
+	}
+	deps = append(deps, idx.materializationSources(ctx, p, renderAsset, a, render)...)
+	if render == nil || !isTemplatedSQL(a.ExecutableFile.Content) {
 		return deps
 	}
 	// The runtime can switch to the bootstrap query after scheduling, even
@@ -342,13 +343,41 @@ func (idx sqlAssetIndex) resolve(ctx context.Context, p *Pipeline, a *Asset, ren
 	return deps
 }
 
+// materializationSources analyzes the SQL expressions that the materializer adds
+// to the statements it generates.
+func (idx sqlAssetIndex) materializationSources(ctx context.Context, p *Pipeline, renderAsset, a *Asset, render SQLDependencyRenderer) []string {
+	var expressions []string
+	switch a.Materialization.Strategy { //nolint:exhaustive // Other strategies don't use these expressions.
+	case MaterializationStrategyMerge:
+		for _, column := range a.Columns {
+			expressions = append(expressions, column.MergeSQL)
+		}
+		expressions = append(expressions, a.Materialization.IncrementalPredicate)
+	case MaterializationStrategyDeleteInsert:
+		expressions = append(expressions, a.Materialization.IncrementalPredicate)
+	}
+	var deps []string
+	for _, expression := range expressions {
+		if strings.TrimSpace(expression) == "" {
+			continue
+		}
+		// The new line ends a trailing comment.
+		statement := *renderAsset
+		statement.ExecutableFile.Content = "SELECT 1 WHERE (" + expression + "\n)"
+		statement.Hooks = Hooks{Pre: a.Hooks.Pre}
+		_, found, _ := idx.scriptSources(ctx, p, &statement, a, render)
+		deps = append(deps, found...)
+	}
+	return deps
+}
+
 // scriptSources analyzes the asset's hooks and main query as one script, so
 // that a temporary table created by one statement stays local to the asset.
 func (idx sqlAssetIndex) scriptSources(ctx context.Context, p *Pipeline, renderAsset, a *Asset, render SQLDependencyRenderer) (string, []string, error) {
 	templatedHook := func(h Hook) bool { return isTemplatedSQL(h.Query) }
 	var script string
-	if !isTemplatedSQL(a.ExecutableFile.Content) && !slices.ContainsFunc(renderAsset.Hooks.Pre, templatedHook) && !slices.ContainsFunc(renderAsset.Hooks.Post, templatedHook) {
-		script = WrapHooks(a.ExecutableFile.Content, renderAsset.Hooks, nil, a.Type)
+	if !isTemplatedSQL(renderAsset.ExecutableFile.Content) && !slices.ContainsFunc(renderAsset.Hooks.Pre, templatedHook) && !slices.ContainsFunc(renderAsset.Hooks.Post, templatedHook) {
+		script = WrapHooks(renderAsset.ExecutableFile.Content, renderAsset.Hooks, nil, a.Type)
 	} else {
 		if render == nil {
 			return "", nil, errors.New("no renderer for templated SQL")

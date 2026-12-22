@@ -36,6 +36,8 @@ If the query and the upstream asset resolve to different destination connections
 
 Bruin scans pre-hooks, the main query and post-hooks in the order they run. If a pre-hook creates a temporary table from `raw.orders` and the query reads that table, Bruin treats `raw.orders` as the upstream source. A pipeline asset with the same name as the temporary table does not become a dependency.
 
+Tables read by custom checks, `incremental_predicate` and `merge_sql` count too.
+
 Tables read by a stored procedure count when the asset calls the procedure, not when it only creates it. BigQuery is the exception: it checks that those tables exist on creation unless `strict_mode` is `FALSE`.
 
 Tables read by the asset's [custom checks](/quality/custom) also become upstreams, since checks run after the asset. Checks that fail to render or parse are skipped.
