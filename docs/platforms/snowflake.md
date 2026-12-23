@@ -398,15 +398,30 @@ For more details on how to set up key-pair authentication, see [Snowflake's key-
 
 ## Query Tags
 
-Bruin automatically sets Snowflake's [`QUERY_TAG`](https://docs.snowflake.com/en/sql-reference/parameters#query-tag) on every query it executes when the `--query-annotations` flag is enabled. This makes it easy to trace queries back to their source asset and pipeline in Snowflake's `QUERY_HISTORY`.
+When the `--query-annotations` flag is enabled, Bruin sets Snowflake's [`QUERY_TAG`](https://docs.snowflake.com/en/sql-reference/parameters#query-tag) on the queries it runs for an asset, its quality checks and its sensors. This makes it easy to trace queries back to their source asset and pipeline in Snowflake's `QUERY_HISTORY`.
 
 The tag is a JSON string containing:
 
 | Field      | Description                          |
 |------------|--------------------------------------|
 | `asset`    | The name of the asset being executed |
-| `type`     | The query type, e.g. `main`         |
+| `type`     | The query type (see below)           |
 | `pipeline` | The pipeline the asset belongs to    |
+
+`type` tells what the query was for:
+
+| `type`         | Queries                                                                                  | Extra fields                       |
+|----------------|------------------------------------------------------------------------------------------|------------------------------------|
+| `main`         | The asset's query, and the lookups Bruin runs before it (creating the schema, checking that the table exists, reading its columns) | the asset's `meta` and `tags`      |
+| `column_check` | Column checks such as `not_null` or `unique`                                             | `column_name`, `column_check_type` |
+| `custom_check` | Custom checks                                                                            | `custom_check_name`                |
+| `sensor`       | Table sensors                                                                            | `sensor_type`                      |
+
+Fields passed with `--query-annotations` are added to every tag.
+
+### Long query tags
+
+Snowflake limits `QUERY_TAG` to 2,000 characters. When a tag is longer, Bruin keeps only the fields that identify the query (`asset`, `pipeline`, `type`, the check and sensor fields above, and `project`, `run_id`, `try_number`, `agent_id`, `agent_thread_id`, `agent_message_id`, `source` and `dashboard_id`), and drops the rest, such as `meta`, `tags` and other custom fields. If even those fields don't fit, the query runs without a tag.
 
 ### Adding custom metadata to query tags
 
