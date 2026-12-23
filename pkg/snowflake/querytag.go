@@ -37,7 +37,7 @@ func FitQueryTag(tag string) string {
 		return ""
 	}
 	short, err := json.Marshal(kept)
-	if err != nil || utf8.RuneCountInString(string(short)) > maxQueryTagLength {
+	if err != nil || utf8.RuneCount(short) > maxQueryTagLength {
 		return ""
 	}
 	return string(short)

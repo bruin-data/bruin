@@ -49,5 +49,7 @@ func TestWithAssetQueryTagShortensALongTag(t *testing.T) {
 	tagged, err := WithAssetQueryTag(ctx, &pipeline.Pipeline{Name: "p"}, &pipeline.Asset{Name: "a", Meta: map[string]string{"owner": "data"}})
 	require.NoError(t, err)
 
-	assert.Equal(t, `{"asset":"a","pipeline":"p","project":"pr","type":"main"}`, tagged.Value(gosnowflake.ContextKey("QUERY_TAG")))
+	tag, ok := tagged.Value(gosnowflake.ContextKey("QUERY_TAG")).(string)
+	require.True(t, ok)
+	assert.JSONEq(t, `{"asset":"a","pipeline":"p","project":"pr","type":"main"}`, tag)
 }
