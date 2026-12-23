@@ -321,6 +321,13 @@ func (o *QuerySensor) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pipe
 	if err != nil {
 		return errors.Wrap(err, "failed to render query sensor query")
 	}
+	if len(qry) == 0 {
+		return errors.New("no queries extracted from query sensor query")
+	}
+	sensorQuery, err := ansisql.AddSensorAnnotationComment(ctx, qry[0], t.Name, "query", p.Name)
+	if err != nil {
+		return errors.Wrap(err, "failed to add query sensor annotation comment")
+	}
 
 	connName, err := p.GetConnectionNameForAsset(t)
 	if err != nil {
@@ -344,7 +351,7 @@ func (o *QuerySensor) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pipe
 		case <-timeout:
 			return &helpers.SensorTimeoutError{Timeout: sensorTimeout}
 		default:
-			res, err := conn.SelectOnlyLastResult(ctx, qry[0])
+			res, err := conn.SelectOnlyLastResult(ctx, sensorQuery)
 			if err != nil {
 				return err
 			}

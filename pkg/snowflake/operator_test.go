@@ -511,6 +511,30 @@ func TestBasicOperator_RunTask_Iceberg(t *testing.T) {
 	}
 }
 
+func TestQuerySensorAddsAnnotations(t *testing.T) {
+	t.Parallel()
+
+	client := new(mockQuerierWithResult)
+	extractor := new(mockExtractor)
+	preExtractor := new(mockExtractor)
+	conn := new(mockConnectionFetcher)
+
+	preExtractor.On("CloneForAsset", mock.Anything, mock.Anything, mock.Anything).Return(extractor, nil)
+	extractor.On("ExtractQueriesFromString", "select 1").Return([]*query.Query{{Query: "select 1"}}, nil)
+	conn.On("GetConnection", mock.Anything).Return(client)
+	client.On("SelectOnlyLastResult", mock.Anything, mock.MatchedBy(func(q *query.Query) bool {
+		return q.AnnotationJSON == `{"asset":"my.sensor","pipeline":"my_pipeline","sensor_type":"query","type":"sensor"}`
+	})).Return([][]interface{}{{int64(1)}}, nil)
+
+	ctx := context.WithValue(t.Context(), pipeline.RunConfigQueryAnnotations, "default")
+	require.NoError(t, NewQuerySensor(conn, preExtractor, 0).RunTask(ctx, &pipeline.Pipeline{Name: "my_pipeline"}, &pipeline.Asset{
+		Name:       "my.sensor",
+		Type:       pipeline.AssetTypeSnowflakeQuerySensor,
+		Parameters: pipeline.ParameterMap{"query": "select 1"},
+	}))
+	client.AssertExpectations(t)
+}
+
 func TestQuerySensorTimesOutWhenConfigured(t *testing.T) {
 	t.Parallel()
 

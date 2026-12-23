@@ -415,13 +415,13 @@ The tag is a JSON string containing:
 | `main`         | The asset's query, and the lookups Bruin runs before it (creating the schema, checking that the table exists, reading its columns) | the asset's `meta` and `tags`      |
 | `column_check` | Column checks such as `not_null` or `unique`                                             | `column_name`, `column_check_type` |
 | `custom_check` | Custom checks                                                                            | `custom_check_name`                |
-| `sensor`       | Table sensors                                                                            | `sensor_type`                      |
+| `sensor`       | Table and query sensors                                                                  | `sensor_type` (`table` or `query`) |
 
 Fields passed with `--query-annotations` are added to every tag.
 
 ### Long query tags
 
-Snowflake limits `QUERY_TAG` to 2,000 characters. When a tag is longer, Bruin keeps only the fields that identify the query (`asset`, `pipeline`, `type`, the check and sensor fields above, and `project`, `run_id`, `try_number`, `agent_id`, `agent_thread_id`, `agent_message_id`, `source` and `dashboard_id`), and drops the rest, such as `meta`, `tags` and other custom fields. If even those fields don't fit, the query runs without a tag.
+Snowflake limits `QUERY_TAG` to 2,000 characters. When a tag is longer, Bruin keeps only the fields that identify the query (`asset`, `asset_name`, `pipeline`, `type`, the check and sensor fields above, and `project`, `run_id`, `try_number`, `agent_id`, `agent_thread_id`, `agent_message_id`, `source` and `dashboard_id`), and drops the rest, such as `meta`, `tags` and other custom fields. If even those fields don't fit, the query runs without a tag.
 
 ### Adding custom metadata to query tags
 
