@@ -77,7 +77,7 @@ func TestRenameTablesContractPlatformFeatures(t *testing.T) {
 		{"names that only now need quotes get them", "postgres", "SELECT * FROM raw.orders", map[string]string{"raw.orders": "my-dev.orders"}, `SELECT * FROM "my-dev".orders`},
 		{"unquoted special characters stay unquoted", "oracle", "SELECT * FROM raw.orders$x o", map[string]string{"raw.orders$x": "raw.dev_orders$x"}, "SELECT * FROM raw.dev_orders$x o"},
 		{"merge target", "postgres", "MERGE INTO raw.orders USING src ON orders.id = src.id WHEN MATCHED THEN DELETE", map[string]string{"raw.orders": "raw.dev_orders"}, "MERGE INTO raw.dev_orders AS orders USING src ON orders.id = src.id WHEN MATCHED THEN DELETE"},
-		{"write targets", "postgres", "INSERT INTO output SELECT * FROM input; DELETE FROM output WHERE id=1", map[string]string{"output": "new_output", "input": "fixture"}, "INSERT INTO new_output SELECT * FROM fixture AS input; DELETE FROM new_output AS output WHERE id = 1"},
+		{"write targets", "postgres", "INSERT INTO output SELECT * FROM input; DELETE FROM output WHERE id=1", map[string]string{"output": "new_output", "input": "fixture"}, "INSERT INTO new_output AS output SELECT * FROM fixture AS input; DELETE FROM new_output AS output WHERE id = 1"},
 		{"literals and comments untouched", "postgres", "SELECT 'orders' AS s /* orders */ FROM orders", map[string]string{"orders": "fixture"}, "SELECT 'orders' AS s /* orders */ FROM fixture AS orders"},
 		// All entries match the original names, so a new name is not renamed again.
 		{"chained mappings", "postgres", "SELECT * FROM a JOIN b ON a.id=b.id", map[string]string{"a": "b", "b": "c"}, "SELECT * FROM b AS a JOIN c AS b ON a.id = b.id"},
@@ -124,7 +124,7 @@ func TestRenameTablesContractPlatformFeatures(t *testing.T) {
 func TestRenameTablesWriteTargets(t *testing.T) {
 	t.Parallel()
 	mapping := map[string]string{"s.tgt": "s.p_tgt", "s.src": "s.p_src"}
-	aliasedTargets := map[string]bool{"bigquery": true, "postgres": true}
+	aliasedTargets := map[string]bool{"bigquery": true, "duckdb": true, "postgres": true}
 	withoutAs := strings.NewReplacer(" AS x", " x", " AS tgt", " tgt") // some platforms leave AS out
 	cases := []struct {
 		name, query, want string
@@ -178,6 +178,9 @@ func TestRenameTablesWriteTargets(t *testing.T) {
 					if aliasedTargets[dialect] && tc.wantAliased != "" {
 						want = tc.wantAliased
 					}
+					if dialect == "postgres" && strings.HasPrefix(tc.name, "insert") {
+						want = strings.Replace(want, "INTO s.p_tgt", "INTO s.p_tgt AS tgt", 1)
+					}
 					if dialect == "tsql" && tc.name == "create" {
 						want = "SELECT * INTO s.p_tgt FROM (SELECT * FROM s.p_src AS x) AS temp"
 					}
@@ -196,8 +199,11 @@ func TestRenameTablesWriteTargets(t *testing.T) {
 	}{
 		{"target in another case", "snowflake", "UPDATE s.tgt SET v = 1 WHERE TGT.id = 2", mapping, "UPDATE s.p_tgt SET v = 1 WHERE p_tgt.id = 2"},
 		{"quoted name in another case", "snowflake", `UPDATE s.tgt SET v = 1 WHERE "tgt".id = 2`, mapping, `UPDATE s.p_tgt SET v = 1 WHERE "tgt".id = 2`},
-		{"conflict clause", "postgres", "INSERT INTO s.tgt (id) SELECT id FROM s.src ON CONFLICT (id) DO UPDATE SET v = tgt.v + 1", mapping, "INSERT INTO s.p_tgt (id) SELECT id FROM s.p_src AS src ON CONFLICT(id) DO UPDATE SET v = p_tgt.v + 1"},
-		{"cte reads the target", "duckdb", "WITH c AS (SELECT tgt.id FROM s.tgt) DELETE FROM s.tgt WHERE tgt.id IN (SELECT id FROM c)", mapping, "WITH c AS (SELECT tgt.id FROM s.p_tgt AS tgt) DELETE FROM s.p_tgt WHERE p_tgt.id IN (SELECT id FROM c)"},
+		{"conflict clause", "postgres", "INSERT INTO s.tgt (id) SELECT id FROM s.src ON CONFLICT (id) DO UPDATE SET v = tgt.v + 1", mapping, "INSERT INTO s.p_tgt AS tgt (id) SELECT id FROM s.p_src AS src ON CONFLICT(id) DO UPDATE SET v = tgt.v + 1"},
+		{"conflict clause", "duckdb", "INSERT INTO s.tgt (id) SELECT id FROM s.src ON CONFLICT (id) DO UPDATE SET v = tgt.v + 1", mapping, "INSERT INTO s.p_tgt (id) SELECT id FROM s.p_src AS src ON CONFLICT(id) DO UPDATE SET v = p_tgt.v + 1"},
+		{"insert returns the row", "postgres", "INSERT INTO s.tgt (id) VALUES (1) RETURNING tgt", mapping, "INSERT INTO s.p_tgt AS tgt (id) VALUES (1) RETURNING tgt"},
+		{"update returns the row", "duckdb", "UPDATE s.tgt SET v = 1 RETURNING tgt", mapping, "UPDATE s.p_tgt AS tgt SET v = 1 RETURNING tgt"},
+		{"cte reads the target", "snowflake", "WITH c AS (SELECT tgt.id FROM s.tgt) DELETE FROM s.tgt WHERE tgt.id IN (SELECT id FROM c)", mapping, "WITH c AS (SELECT tgt.id FROM s.p_tgt AS tgt) DELETE FROM s.p_tgt WHERE p_tgt.id IN (SELECT id FROM c)"},
 		{"array of the target", "bigquery", "UPDATE s.tgt SET v = 1 WHERE EXISTS (SELECT 1 FROM tgt.items i WHERE i.x = 1)", mapping, "UPDATE s.p_tgt AS tgt SET v = 1 WHERE EXISTS(SELECT 1 FROM tgt.items AS i WHERE i.x = 1)"},
 		{"delete from joined tables", "mysql", "DELETE tgt FROM s.tgt JOIN s.src x ON tgt.id = x.id", mapping, "DELETE tgt FROM s.p_tgt AS tgt JOIN s.p_src AS x ON tgt.id = x.id"},
 		{"qualified delete from joined tables", "mysql", "DELETE s.tgt FROM s.tgt JOIN s.src x ON tgt.id = x.id", mapping, "DELETE tgt FROM s.p_tgt AS tgt JOIN s.p_src AS x ON tgt.id = x.id"},

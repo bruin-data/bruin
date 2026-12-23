@@ -6,24 +6,29 @@ import "github.com/bruin-data/bruin/pkg/sqlengine"
 // still resolve. Elsewhere, such as in INSERT INTO t, CREATE TABLE t or DROP TABLE t, an alias is
 // invalid on most platforms, so the columns that name the table are renamed instead.
 
-// aliasedTargetDialects lists the platforms that document an alias for the target of UPDATE, DELETE
-// and MERGE. They also let a query use the target as a value or read from its arrays (FROM t.items),
-// which only an alias keeps working.
-var aliasedTargetDialects = map[string]bool{"bigquery": true, "postgres": true}
+// aliasedTargetDialects lists the platforms where the target of UPDATE, DELETE and MERGE can have an
+// alias and a query can use the target as a value (RETURNING t) or read from its arrays (FROM
+// t.items), which only an alias keeps working. Postgres allows both for INSERT too.
+var aliasedTargetDialects = map[string]bool{"bigquery": true, "duckdb": true, "postgres": true}
 
 // takesAlias reports whether table is in a place where its platform allows an alias.
 func takesAlias(table *sqlengine.Expr, d *sqlengine.Dialect) bool {
+	if stmt := writeStatement(table); stmt != nil {
+		switch {
+		case stmt.IsA(sqlengine.KCreate):
+			return false
+		case stmt.IsA(sqlengine.KInsert):
+			return d.Name == "postgres"
+		case stmt.IsA(sqlengine.KDelete) && len(stmt.ArgL("tables")) > 0:
+			return true // DELETE t FROM t JOIN ...: the FROM is a list of sources
+		}
+		return aliasedTargetDialects[d.Name]
+	}
 	parent := table.Parent()
 	switch table.ArgKey() {
 	case "using":
 		return parent.IsA(sqlengine.KMerge, sqlengine.KDelete)
 	case "this":
-		if parent.IsA(sqlengine.KDelete) && len(parent.ArgL("tables")) > 0 {
-			return true // DELETE t FROM t JOIN ...: the FROM is a list of sources
-		}
-		if parent.IsA(sqlengine.KUpdate, sqlengine.KDelete, sqlengine.KMerge) {
-			return aliasedTargetDialects[d.Name]
-		}
 		return parent.IsA(sqlengine.KFrom, sqlengine.KJoin, sqlengine.KSubquery, sqlengine.KFinal, sqlengine.KStream, sqlengine.KPivot)
 	}
 	return false
