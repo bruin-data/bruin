@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/ansisql"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/query"
+	"github.com/bruin-data/bruin/pkg/scheduler"
 	"github.com/jmoiron/sqlx"
 	"github.com/snowflakedb/gosnowflake/v2"
 	"github.com/stretchr/testify/assert"
@@ -1874,4 +1876,82 @@ func TestNewDB_SilencesDriverLogging(t *testing.T) {
 		require.NoError(t, err, "%s", output)
 		assert.Equal(t, wantLogged, strings.Contains(string(output), canary), "mode %s: %s", mode, output)
 	}
+}
+
+func TestCheckQueriesSendTheirAnnotationsAsQueryTag(t *testing.T) {
+	t.Parallel()
+
+	tags := &queryTagRecorder{}
+	db := &DB{conn: sqlx.NewDb(sql.OpenDB(tags), "snowflake"), retryDelay: func(int) time.Duration { return 0 }}
+	asset := &pipeline.Asset{Name: "analytics.orders", Type: pipeline.AssetTypeSnowflakeQuery}
+	assetInstance := &scheduler.AssetInstance{
+		Asset:    asset,
+		Pipeline: &pipeline.Pipeline{Name: "my_pipeline", DefaultConnections: map[string]string{"snowflake": "sf"}},
+	}
+	connections := staticConnections{"sf": db}
+	ctx := context.WithValue(t.Context(), pipeline.RunConfigQueryAnnotations, ansisql.DefaultQueryAnnotations)
+
+	require.NoError(t, ansisql.NewNotNullCheck(connections).Check(ctx, &scheduler.ColumnCheckInstance{
+		AssetInstance: assetInstance,
+		Column:        &pipeline.Column{Name: "id"},
+		Check:         &pipeline.ColumnCheck{Name: "not_null"},
+	}))
+	require.NoError(t, ansisql.NewCustomCheck(connections, nil).Check(ctx, &scheduler.CustomCheckInstance{
+		AssetInstance: assetInstance,
+		Check:         &pipeline.CustomCheck{Name: "no_rows", Query: "SELECT 0"},
+	}))
+	_, err := db.Select(t.Context(), &query.Query{Query: "SELECT 0"})
+	require.NoError(t, err)
+
+	assert.Equal(t, []any{
+		`{"asset":"analytics.orders","asset_name":"analytics.orders","column_check_type":"not_null","column_name":"id","pipeline":"my_pipeline","type":"column_check"}`,
+		`{"asset":"analytics.orders","asset_name":"analytics.orders","custom_check_name":"no_rows","pipeline":"my_pipeline","type":"custom_check"}`,
+		nil,
+	}, tags.get(), "check queries carry their annotations; a query without any gets no tag")
+}
+
+// queryTagRecorder is a database driver that records the QUERY_TAG each query is sent with and returns 0.
+type queryTagRecorder struct {
+	mu   sync.Mutex
+	tags []any
+}
+
+func (r *queryTagRecorder) get() []any {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.tags
+}
+
+func (r *queryTagRecorder) Connect(context.Context) (driver.Conn, error) { return queryTagConn{r}, nil }
+
+func (r *queryTagRecorder) Driver() driver.Driver { return cancelBeforeCloseDriver{} }
+
+type queryTagConn struct{ r *queryTagRecorder }
+
+func (queryTagConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("not supported") }
+
+func (queryTagConn) Begin() (driver.Tx, error) { return nil, errors.New("not supported") }
+
+func (queryTagConn) Close() error { return nil }
+
+func (c queryTagConn) QueryContext(ctx context.Context, _ string, _ []driver.NamedValue) (driver.Rows, error) {
+	c.r.mu.Lock()
+	defer c.r.mu.Unlock()
+	c.r.tags = append(c.r.tags, ctx.Value(gosnowflake.ContextKey("QUERY_TAG")))
+	return &zeroRow{}, nil
+}
+
+type zeroRow struct{ done bool }
+
+func (*zeroRow) Columns() []string { return []string{"count"} }
+
+func (*zeroRow) Close() error { return nil }
+
+func (r *zeroRow) Next(dest []driver.Value) error {
+	if r.done {
+		return io.EOF
+	}
+	r.done = true
+	dest[0] = int64(0)
+	return nil
 }

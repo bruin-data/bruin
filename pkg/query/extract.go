@@ -16,6 +16,8 @@ type Query struct {
 	Query               string
 	Args                []any
 	Annotations         map[string]string `json:"-"`
+	// AnnotationJSON is the same annotations as the JSON object in the SQL comment, for native tags that take JSON.
+	AnnotationJSON string `json:"-"`
 }
 
 type QueryResult struct {

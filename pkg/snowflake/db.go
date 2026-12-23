@@ -195,6 +195,15 @@ func withSnowflakeRequestID(ctx context.Context, requestID *gosnowflake.UUID) co
 	return gosnowflake.WithRequestID(ctx, *requestID)
 }
 
+// withAnnotationQueryTag sends a query's annotations as its QUERY_TAG, because Snowflake drops the
+// leading SQL comment that carries them (column and custom checks, table sensors).
+func withAnnotationQueryTag(ctx context.Context, q *query.Query) context.Context {
+	if q.AnnotationJSON == "" {
+		return ctx
+	}
+	return gosnowflake.WithQueryTag(ctx, q.AnnotationJSON)
+}
+
 func (db *DB) RunQueryWithoutResult(ctx context.Context, query *query.Query) error {
 	_, err := db.selectOnce(ctx, query, nil)
 	return err
@@ -229,6 +238,7 @@ func (db *DB) selectOnce(ctx context.Context, query *query.Query, requestID *gos
 	ctx = withSnowflakeRequestID(ctx, requestID)
 	ctx = gosnowflake.WithQueryIDChan(ctx, qidChan)
 	ctx = gosnowflake.WithMultiStatement(ctx, 0)
+	ctx = withAnnotationQueryTag(ctx, query)
 
 	queryString := query.String()
 	rows, err := db.conn.QueryContext(ctx, queryString)
@@ -301,6 +311,7 @@ func (db *DB) selectOnlyLastResultOnce(ctx context.Context, query *query.Query, 
 	ctx = withSnowflakeRequestID(ctx, requestID)
 	ctx = gosnowflake.WithQueryIDChan(ctx, qidChan)
 	ctx = gosnowflake.WithMultiStatement(ctx, 0)
+	ctx = withAnnotationQueryTag(ctx, query)
 
 	queryString := query.String()
 	rows, err := db.conn.QueryContext(ctx, queryString)
@@ -490,6 +501,7 @@ func (db *DB) streamWithSchemaOnce(ctx context.Context, queryObj *query.Query, h
 	ctx = withSnowflakeRequestID(ctx, requestID)
 	ctx = gosnowflake.WithQueryIDChan(ctx, qidChan)
 	ctx = gosnowflake.WithMultiStatement(ctx, 0)
+	ctx = withAnnotationQueryTag(ctx, queryObj)
 
 	// Convert query object to string and execute it
 	queryString := queryObj.String()
