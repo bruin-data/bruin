@@ -8,7 +8,7 @@ import "github.com/bruin-data/bruin/pkg/sqlengine"
 
 // aliasedTargetDialects lists the platforms where the target of UPDATE, DELETE and MERGE can have an
 // alias and a query can use the target as a value (RETURNING t) or read from its arrays (FROM
-// t.items), which only an alias keeps working. Postgres allows both for INSERT too.
+// t.items), which only an alias keeps working. DuckDB and Postgres also allow an alias for INSERT.
 var aliasedTargetDialects = map[string]bool{"bigquery": true, "duckdb": true, "postgres": true}
 
 // takesAlias reports whether table is in a place where its platform allows an alias.
@@ -18,7 +18,7 @@ func takesAlias(table *sqlengine.Expr, d *sqlengine.Dialect) bool {
 		case stmt.IsA(sqlengine.KCreate):
 			return false
 		case stmt.IsA(sqlengine.KInsert):
-			return d.Name == "postgres"
+			return d.Name == "duckdb" || d.Name == "postgres"
 		case stmt.IsA(sqlengine.KDelete) && len(stmt.ArgL("tables")) > 0:
 			return true // DELETE t FROM t JOIN ...: the FROM is a list of sources
 		}

@@ -178,7 +178,7 @@ func TestRenameTablesWriteTargets(t *testing.T) {
 					if aliasedTargets[dialect] && tc.wantAliased != "" {
 						want = tc.wantAliased
 					}
-					if dialect == "postgres" && strings.HasPrefix(tc.name, "insert") {
+					if (dialect == "duckdb" || dialect == "postgres") && strings.HasPrefix(tc.name, "insert") {
 						want = strings.Replace(want, "INTO s.p_tgt", "INTO s.p_tgt AS tgt", 1)
 					}
 					if dialect == "tsql" && tc.name == "create" {
@@ -200,7 +200,8 @@ func TestRenameTablesWriteTargets(t *testing.T) {
 		{"target in another case", "snowflake", "UPDATE s.tgt SET v = 1 WHERE TGT.id = 2", mapping, "UPDATE s.p_tgt SET v = 1 WHERE p_tgt.id = 2"},
 		{"quoted name in another case", "snowflake", `UPDATE s.tgt SET v = 1 WHERE "tgt".id = 2`, mapping, `UPDATE s.p_tgt SET v = 1 WHERE "tgt".id = 2`},
 		{"conflict clause", "postgres", "INSERT INTO s.tgt (id) SELECT id FROM s.src ON CONFLICT (id) DO UPDATE SET v = tgt.v + 1", mapping, "INSERT INTO s.p_tgt AS tgt (id) SELECT id FROM s.p_src AS src ON CONFLICT(id) DO UPDATE SET v = tgt.v + 1"},
-		{"conflict clause", "duckdb", "INSERT INTO s.tgt (id) SELECT id FROM s.src ON CONFLICT (id) DO UPDATE SET v = tgt.v + 1", mapping, "INSERT INTO s.p_tgt (id) SELECT id FROM s.p_src AS src ON CONFLICT(id) DO UPDATE SET v = p_tgt.v + 1"},
+		{"conflict clause", "mysql", "INSERT INTO s.tgt (id) SELECT id FROM s.src ON DUPLICATE KEY UPDATE v = tgt.v + 1", mapping, "INSERT INTO s.p_tgt (id) SELECT id FROM s.p_src AS src ON DUPLICATE KEY UPDATE v = p_tgt.v + 1"},
+		{"insert returns the row", "duckdb", "INSERT INTO s.tgt (id) VALUES (1) RETURNING tgt", mapping, "INSERT INTO s.p_tgt AS tgt (id) VALUES (1) RETURNING tgt"},
 		{"insert returns the row", "postgres", "INSERT INTO s.tgt (id) VALUES (1) RETURNING tgt", mapping, "INSERT INTO s.p_tgt AS tgt (id) VALUES (1) RETURNING tgt"},
 		{"update returns the row", "duckdb", "UPDATE s.tgt SET v = 1 RETURNING tgt", mapping, "UPDATE s.p_tgt AS tgt SET v = 1 RETURNING tgt"},
 		{"cte reads the target", "snowflake", "WITH c AS (SELECT tgt.id FROM s.tgt) DELETE FROM s.tgt WHERE tgt.id IN (SELECT id FROM c)", mapping, "WITH c AS (SELECT tgt.id FROM s.p_tgt AS tgt) DELETE FROM s.p_tgt WHERE p_tgt.id IN (SELECT id FROM c)"},
