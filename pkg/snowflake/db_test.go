@@ -1910,6 +1910,21 @@ func TestCheckQueriesSendTheirAnnotationsAsQueryTag(t *testing.T) {
 	}, tags.get(), "check queries carry their annotations; a query without any gets no tag")
 }
 
+func TestQueryTagOverSnowflakesLimitIsLeftOut(t *testing.T) {
+	t.Parallel()
+
+	tags := &queryTagRecorder{}
+	db := &DB{conn: sqlx.NewDb(sql.OpenDB(tags), "snowflake"), retryDelay: func(int) time.Duration { return 0 }}
+	tag := func(n int) string { return `{"a":"` + strings.Repeat("x", n-8) + `"}` }
+
+	for _, annotation := range []string{tag(maxQueryTagLength), tag(maxQueryTagLength + 1)} {
+		_, err := db.Select(t.Context(), &query.Query{Query: "SELECT 0", AnnotationJSON: annotation})
+		require.NoError(t, err)
+	}
+
+	assert.Equal(t, []any{tag(maxQueryTagLength), nil}, tags.get(), "a tag at the limit is sent; one over it is left out")
+}
+
 // queryTagRecorder is a database driver that records the QUERY_TAG each query is sent with and returns 0.
 type queryTagRecorder struct {
 	mu   sync.Mutex

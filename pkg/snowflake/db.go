@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
 	"github.com/bruin-data/bruin/pkg/diff"
@@ -195,10 +196,14 @@ func withSnowflakeRequestID(ctx context.Context, requestID *gosnowflake.UUID) co
 	return gosnowflake.WithRequestID(ctx, *requestID)
 }
 
+// maxQueryTagLength is Snowflake's limit on QUERY_TAG, in characters.
+const maxQueryTagLength = 2000
+
 // withAnnotationQueryTag sends a query's annotations as its QUERY_TAG, because Snowflake drops the
-// leading SQL comment that carries them (column and custom checks, table sensors).
+// leading SQL comment that carries them (column and custom checks, table sensors). A tag over
+// Snowflake's limit is left out, so long annotations can't fail the query.
 func withAnnotationQueryTag(ctx context.Context, q *query.Query) context.Context {
-	if q.AnnotationJSON == "" {
+	if q.AnnotationJSON == "" || utf8.RuneCountInString(q.AnnotationJSON) > maxQueryTagLength {
 		return ctx
 	}
 	return gosnowflake.WithQueryTag(ctx, q.AnnotationJSON)
