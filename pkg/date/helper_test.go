@@ -78,8 +78,9 @@ func Test_parseTime(t *testing.T) {
 	}
 }
 
-func TestConvertPythonDateFormat(t *testing.T) {
+func TestFormatTimeWithPythonFormat(t *testing.T) {
 	t.Parallel()
+	reference := time.Date(2006, 1, 2, 15, 4, 5, 0, time.UTC)
 	tests := []struct {
 		input    string
 		expected string
@@ -96,12 +97,16 @@ func TestConvertPythonDateFormat(t *testing.T) {
 			input:    "%a, %d %b %Y %H:%M:%S %z",
 			expected: "Mon, 02 Jan 2006 15:04:05 Z",
 		},
+		{
+			input:    "%I:%M %p",
+			expected: "03:04 PM",
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {
 			t.Parallel()
-			actual := ConvertPythonDateFormatToGolang(tt.input)
+			actual := FormatTimeWithPythonFormat(reference, tt.input)
 			assert.Equal(t, tt.expected, actual)
 		})
 	}

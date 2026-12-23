@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const literalFormatDate = "2026-12-21"
+
 func TestJinjaRenderer_RenderQuery(t *testing.T) {
 	t.Parallel()
 
@@ -48,6 +50,70 @@ func TestJinjaRenderer_RenderQuery(t *testing.T) {
 				"start_datetime": "2022-02-03T04:00:00",
 			},
 			want: "2022/02/03 05:12:05",
+		},
+		{
+			name:  "date_format with literal day in format",
+			query: "{{ date | date_format('%Y-%m-01') }}",
+			args: Context{
+				"date": literalFormatDate,
+			},
+			want: "2026-12-01",
+		},
+		{
+			name:  "date_format with literal year and month in format",
+			query: "{{ date | date_format('%Y-01-01') }}",
+			args: Context{
+				"date": literalFormatDate,
+			},
+			want: "2026-01-01",
+		},
+		{
+			name:  "date_format with literal time in format",
+			query: "{{ date | date_format('%Y-%m-%d 23:59:59') }}",
+			args: Context{
+				"date": "2026-12-21 21:10:09",
+			},
+			want: "2026-12-21 23:59:59",
+		},
+		{
+			name:  "date_format with literal digits in format",
+			query: "{{ date | date_format('v2/%Y/%m') }}",
+			args: Context{
+				"date": literalFormatDate,
+			},
+			want: "v2/2026/12",
+		},
+		{
+			name:  "date_format with literal layout-like text in format",
+			query: "{{ date | date_format('%Y 2006 Jan') }}",
+			args: Context{
+				"date": literalFormatDate,
+			},
+			want: "2026 2006 Jan",
+		},
+		{
+			name:  "date_format day of year",
+			query: "{{ date | date_format('%Y-%j') }}",
+			args: Context{
+				"date": literalFormatDate,
+			},
+			want: "2026-355",
+		},
+		{
+			name:  "date_format 12-hour clock",
+			query: "{{ date | date_format('%I:%M %p') }}",
+			args: Context{
+				"date": "2026-12-21 21:10:09",
+			},
+			want: "09:10 PM",
+		},
+		{
+			name:  "date_format literal percent",
+			query: "{{ date | date_format('%Y%%') }}",
+			args: Context{
+				"date": literalFormatDate,
+			},
+			want: "2026%",
 		},
 		{
 			name:  "multiple variables",
