@@ -168,7 +168,7 @@ bruin semantic anomalies --model orders --metric revenue --metric order_count \
   --time order_date:day --dimension country --last 1 --fail-on-anomaly \
   --end-date "$(date -u -d yesterday +%F)"
 
-# US signups since 2026-09-01 with a stricter threshold
+# US signups since 2026-09-01 with a lower threshold
 bruin semantic anomalies --model users --metric signups --time created_at:day \
   --filter '{"dimension":"country","operator":"equals","value":"US"}' \
   --start-date 2026-09-01 --threshold 3
