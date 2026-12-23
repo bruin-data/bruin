@@ -5,11 +5,13 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/bruin-data/bruin/pkg/dac"
 	"github.com/bruin-data/bruin/pkg/telemetry"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -62,6 +64,7 @@ func TestDac_PassesArgumentsUnparsed(t *testing.T) { //nolint:paralleltest // us
 		{"--help"},
 		{"help"},
 		{"-c", ".bruin.yml", "check", "--", "--not-a-bruin-flag"},
+		{"serve", "install"},
 	} {
 		stdout, stderr, err := runBruinDac(t, args...)
 		require.NoError(t, err)
@@ -123,4 +126,54 @@ func TestDac_ReportsMissingBinary(t *testing.T) {
 	assert.Equal(t, 1, exitCoder.ExitCode())
 	assert.Empty(t, stdout)
 	assert.Contains(t, stderr, "failed to run dac at ")
+}
+
+// useTempBruinHome points Bruin's home directory at an empty temp directory and
+// returns where `bruin dac` keeps the managed dac there.
+func useTempBruinHome(t *testing.T) (string, string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("BRUIN_HOME", home)
+	installer, err := dac.NewInstaller(home, io.Discard)
+	require.NoError(t, err)
+	return home, installer.BinaryPath()
+}
+
+func TestDacInstall_ReusesManagedBinaryWithoutRunningIt(t *testing.T) { //nolint:paralleltest // uses t.Setenv
+	// The override must not be used or run: install always manages its own copy.
+	useFakeDac(t)
+	_, binaryPath := useTempBruinHome(t)
+	marker := filepath.Join(t.TempDir(), "ran")
+	require.NoError(t, os.MkdirAll(filepath.Dir(binaryPath), 0o755))
+	require.NoError(t, os.WriteFile(binaryPath, []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o755)) //nolint:gosec
+
+	stdout, stderr, err := runBruinDac(t, "install")
+	require.NoError(t, err)
+	assert.Equal(t, binaryPath+"\n", stdout)
+	assert.Empty(t, stderr, "an installed dac is reused without downloading")
+	assert.NoFileExists(t, marker, "install must not start dac")
+}
+
+func TestDacInstall_Help(t *testing.T) { //nolint:paralleltest // uses t.Setenv
+	home, _ := useTempBruinHome(t)
+
+	for _, flag := range []string{"--help", "-h"} {
+		stdout, _, err := runBruinDac(t, "install", flag)
+		require.NoError(t, err)
+		assert.Contains(t, stdout, "Usage: bruin dac install\n")
+	}
+	assert.NoDirExists(t, filepath.Join(home, "dac"), "help must not install dac")
+}
+
+func TestDacInstall_RejectsArguments(t *testing.T) { //nolint:paralleltest // uses t.Setenv
+	home, _ := useTempBruinHome(t)
+
+	stdout, stderr, err := runBruinDac(t, "install", "--force")
+	var exitCoder cli.ExitCoder
+	require.ErrorAs(t, err, &exitCoder)
+	assert.Equal(t, 1, exitCoder.ExitCode())
+	assert.Empty(t, stdout)
+	assert.Contains(t, stderr, "`bruin dac install` takes no arguments")
+	assert.NoDirExists(t, filepath.Join(home, "dac"))
 }

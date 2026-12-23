@@ -64,7 +64,7 @@ ENV LDFLAGS="-L/usr/lib"
 RUN /home/bruin/.local/bin/bruin internal install-duckdb-drivers
 
 # Install the pinned dac release so `bruin dac` does not download it at runtime
-RUN /home/bruin/.local/bin/bruin internal install-dac
+RUN /home/bruin/.local/bin/bruin dac install
 
 # Bootstrap the legacy and current ingestr installations
 RUN cd /tmp && /home/bruin/.local/bin/bruin init bootstrap --in-place && /home/bruin/.local/bin/bruin run bootstrap

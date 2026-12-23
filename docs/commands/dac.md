@@ -9,7 +9,7 @@ bruin dac check --dir my-dashboards
 bruin dac serve --dir my-dashboards --open
 ```
 
-Every argument after `dac` goes to dac unchanged, including `--help`. Run `bruin dac --help` for dac's commands and flags, and see the [dac documentation](https://getbruin.com/docs/dac/) for how to write dashboards.
+Every argument after `dac` goes to dac unchanged, including `--help`. The one exception is `bruin dac install`, which [installs dac without running it](#where-dac-is-installed). Run `bruin dac --help` for dac's commands and flags, and see the [dac documentation](https://getbruin.com/docs/dac/) for how to write dashboards.
 
 ## How it works
 
@@ -22,6 +22,14 @@ Every argument after `dac` goes to dac unchanged, including `--help`. Run `bruin
 ## Where dac is installed
 
 The pinned release goes into `~/.bruin/dac/<version>/dac` (`dac.exe` on Windows), or under `$BRUIN_HOME/dac/` when `BRUIN_HOME` is set. Bruin's Docker image ships with it preinstalled.
+
+To install it ahead of time, for example while building an image or before going offline, run:
+
+```bash
+bruin dac install
+```
+
+It downloads and verifies the pinned release if it isn't installed yet, then prints the binary's path. It doesn't start dac.
 
 Release archives exist for macOS (Apple Silicon and Intel), Linux (x86_64 and arm64) and Windows (x86_64). On other platforms `bruin dac` exits with an error.
 
