@@ -1548,6 +1548,20 @@ bruin cloud tasks delete --task-id 42 --yes
 
 Choose a future `dtstart` in the specified time zone. For a one-time task, use an empty `rule` object (`{}`). An update changes only the supplied fields. Sending `rules` replaces the entire rule list.
 
+Put the SQL a task should run in `verified_sqls`, and the output format in `instructions`. Each query has a `sql` and an optional `description`. Sending `verified_sqls` replaces the entire list, and `[]` removes every query. Save the JSON in a file when the SQL contains quotes:
+
+```json
+{
+  "verified_sqls": [
+    {"sql": "SELECT count(*) FROM orders WHERE status = 'paid'", "description": "Paid orders"}
+  ]
+}
+```
+
+```bash
+bruin cloud tasks update --task-id 42 --data "$(cat queries.json)"
+```
+
 Existing `scheduled-agents` commands remain callable by name when `tasks` appears in help. Use them for existing scheduled agents and pipeline triggers.
 
 ### `scheduled-agents`

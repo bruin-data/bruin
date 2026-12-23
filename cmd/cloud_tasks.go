@@ -33,7 +33,7 @@ func cloudTasks() *cli.Command {
 	}
 	page := &cli.IntFlag{Name: "page", Usage: "page number", Validator: positive}
 	data := func() cli.Flag {
-		return &cli.StringFlag{Name: "data", Required: true, Usage: "JSON object of task fields, including rules for creation"}
+		return &cli.StringFlag{Name: "data", Required: true, Usage: "JSON object of task fields, including rules for creation. Put SQL in verified_sqls: [{\"sql\", \"description\"}]"}
 	}
 	return &cli.Command{
 		Name: "tasks", Usage: "Manage one-time and recurring tasks in the current scope",
