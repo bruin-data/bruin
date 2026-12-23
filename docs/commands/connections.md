@@ -35,7 +35,7 @@ Environment: someother
 
 ### Listing from a secrets backend
 
-With `--secrets-backend vault`, `aws`, `azure` or `gcp`, connections are listed directly from the secrets backend instead of `.bruin.yml`, so no local config file or git repository is required:
+With `--secrets-backend vault`, `aws`, `azure`, `gcp` or `keeper`, connections are listed directly from the secrets backend instead of `.bruin.yml`, so no local config file or git repository is required:
 
 ```bash
 bruin connections list --secrets-backend vault
@@ -47,8 +47,9 @@ This uses the same settings as `bruin run` for that backend, and the credentials
 - [AWS Secrets Manager](../secrets/aws-secrets-manager.md#listing-connections): `secretsmanager:ListSecrets`. Only secrets under `BRUIN_AWS_SECRET_PREFIX` are listed, if set.
 - [Azure Key Vault](../secrets/azure-key-vault.md#listing-connections): the **List** secret permission (included in **Key Vault Secrets User**). Only secrets under `BRUIN_AZURE_SECRET_PREFIX` are listed, if set.
 - [GCP Secret Manager](../secrets/gcp-secret-manager.md#listing-connections): `secretmanager.secrets.list` on the project (included in `roles/secretmanager.viewer`, not in `roles/secretmanager.secretAccessor`). Only secrets under `BRUIN_GCP_SECRET_PREFIX` are listed, if set.
+- [Keeper](../secrets/keeper.md#listing-connections): no extra permission. Every connection shared with the application is listed.
 
-For AWS, Azure and GCP, secrets that aren't in the Bruin secret format are skipped.
+For AWS, Azure, GCP and Keeper, secrets that aren't in the Bruin secret format are skipped.
 
 > [!NOTE]
 > The `doppler` backend doesn't support listing and returns an "unsupported" error for `connections list`.
@@ -60,7 +61,7 @@ For AWS, Azure and GCP, secrets that aren't in the Bruin secret format are skipp
 | `--output`, `-o` | str | `plain` | Output format: `plain`. |
 | `--environment`, `-e`, `--env` | str | - | The environment to list connections for. |
 | `--config-file` | str | - | The path to the .bruin.yml file. |
-| `--secrets-backend` | str | - | List connections from a secrets backend instead of `.bruin.yml`. Supported: `vault`, `aws`, `azure`, `gcp`. |
+| `--secrets-backend` | str | - | List connections from a secrets backend instead of `.bruin.yml`. Supported: `vault`, `aws`, `azure`, `gcp`, `keeper`. |
 
 ## Add Connection
 
