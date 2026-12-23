@@ -36,6 +36,7 @@ func TestCloudTasks(t *testing.T) {
 	t.Setenv("BRUIN_SCHEDULED_TASKS_ENABLED", "true")
 	const create = `{"title":"Daily","instructions":"Report","timezone":"UTC","rules":[{"dtstart":"2027-01-01T09:00","rule":{"freq":"DAILY"}}]}`
 	const patch = `{"status":"paused","max_runs":null}`
+	const queries = `{"verified_sqls":[{"sql":"SELECT * FROM orders\nWHERE status = 'paid' AND total > 5","description":"Paid orders"}]}`
 	for _, tt := range []struct {
 		name               string
 		args               []string
@@ -46,6 +47,7 @@ func TestCloudTasks(t *testing.T) {
 		{"get", []string{"get", "--task-id", "42"}, "GET", "/tasks/42", ""},
 		{"create", []string{"create", "--data", create}, "POST", "/tasks", create},
 		{"update", []string{"update", "--task-id", "42", "--data", patch}, "PATCH", "/tasks/42", patch},
+		{"update SQL queries", []string{"update", "--task-id", "42", "--data", queries}, "PATCH", "/tasks/42", queries},
 		{"delete", []string{"delete", "--task-id", "42", "--yes"}, "DELETE", "/tasks/42", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
