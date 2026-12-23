@@ -218,6 +218,7 @@ func WithAssetQueryTag(ctx context.Context, p *pipeline.Pipeline, t *pipeline.As
 	if queryTag == "" {
 		queryTag = strings.TrimSpace(t.Snowflake.QueryTag)
 	}
+	queryTag = FitQueryTag(queryTag)
 	if queryTag == "" {
 		return ctx, nil
 	}

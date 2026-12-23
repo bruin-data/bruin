@@ -317,7 +317,9 @@ func Query() *cli.Command {
 				if tag != "" {
 					if _, isSnowflake := conn.(snowflake.SfClient); isSnowflake {
 						// Snowflake strips leading SQL comments, so use QUERY_TAG instead.
-						timeoutCtx = gosnowflake.WithQueryTag(timeoutCtx, tag)
+						if sfTag := snowflake.FitQueryTag(tag); sfTag != "" {
+							timeoutCtx = gosnowflake.WithQueryTag(timeoutCtx, sfTag)
+						}
 					} else {
 						annotatedQuery, err := ansisql.AddAnnotationJSONComment(&q, tag)
 						if err != nil {
