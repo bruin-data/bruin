@@ -91,6 +91,7 @@ func AddAnnotationJSONComment(q *query.Query, annotationJSON string) (*query.Que
 	annotatedQuery := *q
 	annotatedQuery.Query = AnnotationCommentPrefix + annotationJSON + "\n" + q.Query
 	annotatedQuery.Annotations = annotationTags
+	annotatedQuery.AnnotationJSON = annotationJSON
 	return &annotatedQuery, nil
 }
 
