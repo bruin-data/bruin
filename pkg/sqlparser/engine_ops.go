@@ -84,9 +84,9 @@ func tableRenames(mapping map[string]string) []tableRename {
 	return renames
 }
 
-// apply renames table. A table whose own name changes keeps the old one as its alias, unless it has
-// an alias already.
-func (r tableRename) apply(table *sqlengine.Expr) error {
+// apply renames table. A table whose own name changes keeps the old one as its alias where an alias
+// is allowed, unless it has one already.
+func (r tableRename) apply(table *sqlengine.Expr, d *sqlengine.Dialect) error {
 	this, ok := table.Arg("this").(*sqlengine.Expr)
 	if !ok || this == nil {
 		// The table's name is not an expression (nil or a raw string), so it can't be renamed.
@@ -106,9 +106,7 @@ func (r tableRename) apply(table *sqlengine.Expr) error {
 	if *r.src.table == *r.dst.table {
 		return nil
 	}
-	// IN t and f(TABLE t) allow no alias.
-	_, isArgument := table.MetaGet("arg_keyword").(string)
-	if table.Alias() == "" && !isArgument && !table.Parent().IsA(sqlengine.KIn, sqlengine.KFunc) {
+	if table.Alias() == "" && takesAlias(table, d) {
 		table.Set("alias", sqlengine.New(sqlengine.KTableAlias, "this", tableAliasIdentifier(*r.src.table, this)))
 	}
 	if this.IsA(sqlengine.KIdentifier) {
@@ -154,24 +152,47 @@ func replaceTableReferences(query, dialectName string, mappingAny any) (any, err
 	renames := tableRenames(mapping)
 
 	for _, pq := range parsed {
-		var tables []*sqlengine.Expr
+		var tables, sourceNames, sources []*sqlengine.Expr // sourceNames[i] refers to sources[i]
 		for table := range pq.FindAll(sqlengine.KTable) {
-			if !isInArrayColumn(table) && !isCTEReference(table, d) {
+			if isInArrayColumn(table) || isCTEReference(table, d) {
+				continue
+			}
+			if source := namedSource(table, d); source != nil {
+				sourceNames, sources = append(sourceNames, table), append(sources, source)
+			} else {
 				tables = append(tables, table)
 			}
 		}
 		if mapping == nil && len(tables) > 0 {
 			return nil, &pyError{"'NoneType' object has no attribute 'items'"}
 		}
+		type renamedTarget struct{ stmt, table, oldName *sqlengine.Expr }
+		var targets []renamedTarget
 		for _, table := range tables {
 			for _, r := range renames {
 				if r.matches(table) {
-					if err := r.apply(table); err != nil {
+					oldName := table.This().Copy()
+					if err := r.apply(table, d); err != nil {
 						return nil, err
+					}
+					if stmt := writeStatement(table); stmt != nil && table.Alias() == "" && table.Name() != oldName.Name() {
+						targets = append(targets, renamedTarget{stmt, table, oldName})
 					}
 					break
 				}
 			}
+		}
+		for i, table := range sourceNames {
+			if table.DbName() == "" {
+				continue
+			}
+			// A table with an alias, such as the old name it may have now, has no other name.
+			var db, catalog *sqlengine.Expr
+			if sources[i].Alias() == "" {
+				db, catalog = sources[i].ArgE("db").Copy(), sources[i].ArgE("catalog").Copy()
+			}
+			table.Set("db", db)
+			table.Set("catalog", catalog)
 		}
 
 		for columnNode := range pq.FindAll(sqlengine.KColumn) {
@@ -201,6 +222,10 @@ func replaceTableReferences(query, dialectName string, mappingAny any) (any, err
 				columnNode.Set("catalog", nil)
 				break
 			}
+		}
+
+		for _, t := range targets {
+			renameTargetColumns(t.stmt, t.table, t.oldName, d)
 		}
 
 		if dialectName == "tsql" || dialectName == "synapse" {
