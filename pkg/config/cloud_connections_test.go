@@ -23,7 +23,7 @@ func TestSaveCloudConnectionPreservesConfig(t *testing.T) {
 	assert.NotContains(t, string(data), "old-token")
 	loaded, err := LoadFromFileOrEnv(files, "/repo/.bruin.yml")
 	require.NoError(t, err)
-	selected, err := loaded.ResolveCloudConnection()
+	selected, err := loaded.ResolveCloudConnection("")
 	require.NoError(t, err)
 	assert.Equal(t, "new-token", selected.Connection.APIToken)
 	assert.Equal(t, "acme", loaded.GetDefaultTeam())
@@ -42,13 +42,46 @@ func TestResolveCloudConnection(t *testing.T) {
 		"dev":  {Connections: &Connections{BruinCloud: []BruinCloudConnection{{ConnectionMetadata: ConnectionMetadata{Name: "one"}, APIToken: "read"}}}},
 		"prod": {Connections: &Connections{BruinCloud: []BruinCloudConnection{{ConnectionMetadata: ConnectionMetadata{Name: "two"}, APIToken: "write"}}}},
 	}}
-	_, err := cm.ResolveCloudConnection()
-	require.ErrorContains(t, err, "multiple")
-	delete(cm.Environments, "prod")
-	ref, err := cm.ResolveCloudConnection()
+	_, err := cm.ResolveCloudConnection("")
+	require.EqualError(t, err, `no Bruin Cloud connection in environment ""; use --environment with one of: dev, prod`)
+	_, err = cm.ResolveCloudConnection("staging")
+	require.EqualError(t, err, `no Bruin Cloud connection in environment "staging"; use --environment with one of: dev, prod`)
+	ref, err := cm.ResolveCloudConnection("prod")
+	require.NoError(t, err)
+	assert.Equal(t, "write", ref.Connection.APIToken)
+	cm.DefaultEnvironmentName = "dev"
+	ref, err = cm.ResolveCloudConnection("")
 	require.NoError(t, err)
 	assert.Equal(t, "read", ref.Connection.APIToken)
-	cm.Environments["dev"].Connections.BruinCloud[0].APIToken = ""
-	_, err = cm.ResolveCloudConnection()
+	cm.Environments["dev"].Connections.BruinCloud = append(cm.Environments["dev"].Connections.BruinCloud, BruinCloudConnection{ConnectionMetadata: ConnectionMetadata{Name: "three"}, APIToken: "other"})
+	_, err = cm.ResolveCloudConnection("")
+	require.ErrorContains(t, err, `multiple Bruin Cloud connections found in environment "dev"`)
+	delete(cm.Environments, "dev")
+	ref, err = cm.ResolveCloudConnection("dev")
+	require.NoError(t, err)
+	assert.Equal(t, "write", ref.Connection.APIToken)
+	cm.Environments["prod"].Connections.BruinCloud[0].APIToken = ""
+	_, err = cm.ResolveCloudConnection("")
 	require.ErrorContains(t, err, "no API token")
+}
+
+func TestRemoveCloudConnectionKeepsTeamForAliasedLogins(t *testing.T) {
+	t.Parallel()
+	for name, prod := range map[string]string{
+		"alias":     "    connections: *shared\n",
+		"merge key": "    connections:\n      <<: *shared\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			files := afero.NewMemMapFs()
+			original := []byte("x-shared: &shared\n  bruin:\n    - name: cloud\n      api_token: prod-token\nenvironments:\n  default:\n    connections:\n      bruin:\n        - name: cloud\n          api_token: default-token\n  prod:\n" + prod + "cloud:\n  default_team: acme\n")
+			require.NoError(t, afero.WriteFile(files, "/repo/.bruin.yml", original, 0o600))
+			ref := CloudConnectionRef{Environment: "default", Connection: BruinCloudConnection{ConnectionMetadata: ConnectionMetadata{Name: "cloud"}}}
+			require.NoError(t, RemoveCloudConnection(files, "/repo/.bruin.yml", original, ref))
+			data, err := afero.ReadFile(files, "/repo/.bruin.yml")
+			require.NoError(t, err)
+			assert.Contains(t, string(data), "default_team: acme")
+			assert.NotContains(t, string(data), "default-token")
+		})
+	}
 }

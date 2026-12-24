@@ -10,6 +10,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/athena"
 	"github.com/bruin-data/bruin/pkg/bigquery"
 	"github.com/bruin-data/bruin/pkg/clickhouse"
+	"github.com/bruin-data/bruin/pkg/config"
 	"github.com/bruin-data/bruin/pkg/databricks"
 	"github.com/bruin-data/bruin/pkg/date"
 	"github.com/bruin-data/bruin/pkg/doris"
@@ -181,9 +182,9 @@ func RenderDDL() *cli.Command {
 					return cli.Exit("", 1)
 				}
 
-				for _, conn := range cm.SelectedEnvironment.Connections.AthenaConnection {
+				for i, conn := range cm.SelectedEnvironment.Connections.AthenaConnection {
 					if conn.Name == connName {
-						resultsLocation = conn.QueryResultsPath
+						resultsLocation = cm.PreviewOf(&cm.SelectedEnvironment.Connections.AthenaConnection[i]).(*config.AthenaConnection).QueryResultsPath
 						break
 					}
 				}

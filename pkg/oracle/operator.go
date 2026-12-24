@@ -107,7 +107,22 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, asset 
 
 	var lastQuery *query.Query
 	for _, q := range queries {
-		materialized, err := o.materializer.Render(asset, q.String())
+		insertNames, err := query.CheckByName(ctx, writer, o.extractor, o.devEnv, p, asset, connName, q.String())
+		if err != nil {
+			return err
+		}
+
+		// Most strategies wrap the query in a PL/SQL block, which the SQL parser
+		// cannot read, so its tables are renamed before it is wrapped. The ddl
+		// strategy builds the table from its columns and usually has no query.
+		if o.devEnv != nil && asset.Materialization.Strategy != pipeline.MaterializationStrategyDDL {
+			q, err = o.devEnv.Modify(ctx, p, asset, q)
+			if err != nil {
+				return err
+			}
+		}
+
+		materialized, err := o.materializer.Render(asset.WithInsertColumns(insertNames), q.String())
 		if err != nil {
 			return err
 		}
@@ -125,19 +140,11 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, asset 
 			q.Query = renderedQueries[0].Query
 		}
 
-		queryToRun := q
-		if o.devEnv != nil {
-			queryToRun, err = o.devEnv.Modify(ctx, p, asset, q)
-			if err != nil {
-				return err
-			}
-		}
-
-		ansisql.LogQueryIfVerbose(ctx, writer, queryToRun.Query)
-		if err := conn.RunQueryWithoutResult(ctx, queryToRun); err != nil {
+		ansisql.LogQueryIfVerbose(ctx, writer, q.Query)
+		if err := conn.RunQueryWithoutResult(ctx, q); err != nil {
 			return err
 		}
-		lastQuery = queryToRun
+		lastQuery = q
 	}
 
 	if o.devEnv == nil || lastQuery == nil {

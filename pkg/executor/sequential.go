@@ -6,6 +6,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/scheduler"
 	"github.com/pkg/errors"
@@ -49,6 +50,10 @@ func (s Sequential) RunSingleTask(ctx context.Context, instance scheduler.TaskIn
 				_, _ = fmt.Fprintf(printer, "Warning: full refresh is restricted for asset %q; running incrementally.\n", task.Name)
 			}
 		}
+	}
+
+	if instance.GetType() == scheduler.TaskInstanceTypeMain {
+		defer byname.Forget(ctx, task.Name)
 	}
 
 	// check if task type exists in map

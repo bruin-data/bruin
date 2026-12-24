@@ -3,7 +3,6 @@ package sqlparser
 import (
 	"encoding/json"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -24,9 +23,6 @@ func hoistSkeleton(s string) string {
 	return string(runes)
 }
 
-// lineCommentAbsorbsSemicolon matches a line whose trailing ';' may sit inside a line comment (-- or #).
-var lineCommentAbsorbsSemicolon = regexp.MustCompile(`(?m)(--|#)[^\n]*;[ \t\r]*$`)
-
 func checkHoistDeclaresInvariants(t *testing.T, query, dialect string) {
 	t.Helper()
 	res := hoistDeclares(query, dialect)
@@ -39,11 +35,6 @@ func checkHoistDeclaresInvariants(t *testing.T, query, dialect string) {
 		return
 	}
 	require.Equal(t, hoistSkeleton(query), hoistSkeleton(got), "hoisting changed more than whitespace and separators:\n%q\n%q", query, got)
-	if lineCommentAbsorbsSemicolon.MatchString(got) {
-		// Known issue: a statement ending in a line comment absorbs the ';' that hoisting appends,
-		// so its output can split differently the second time.
-		return
-	}
 	again := hoistDeclares(got, dialect)
 	require.Equal(t, got, again["query"], "hoisting is not idempotent for %q", query)
 }
@@ -56,7 +47,7 @@ func checkHoistDeclaresListInvariants(t *testing.T, queries []string, dialect st
 	// A stable partition: declarations first, each group in its original order.
 	var declares, rest []string
 	for _, q := range queries {
-		if isDeclareStatement(pyStrip(q), normalizeDialect(dialect)) {
+		if isDeclareStatement(pyStrip(q), dialect) {
 			declares = append(declares, q)
 		} else {
 			rest = append(rest, q)
@@ -68,7 +59,7 @@ func checkHoistDeclaresListInvariants(t *testing.T, queries []string, dialect st
 }
 
 // TestHoistInvariantsOnGoldenCorpus checks properties every hoist must satisfy on the composed
-// scripts of testdata/golden/hoist.json.gz, independently of the recorded Python answers.
+// scripts of testdata/golden/hoist.json.gz, independently of the recorded answers.
 func TestHoistInvariantsOnGoldenCorpus(t *testing.T) {
 	t.Parallel()
 	recs := readGolden(t, filepath.Join("testdata", "golden", "hoist.json.gz"))

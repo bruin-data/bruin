@@ -489,7 +489,7 @@ func TestGitHubSourceTables(t *testing.T) {
 	for _, table := range source.Tables {
 		byName[table.Name] = table
 	}
-	for _, name := range []string{"commits", "commits:<repo>,<owner>/<repo>,<owner>/*", "repositories"} {
+	for _, name := range []string{"commits", "commits:<repo>,<owner>/<repo>,<owner>/*", "pull_requests", "pull_requests:<repo>,<owner>/<repo>,<owner>/*", "repositories"} {
 		require.Contains(t, byName, name)
 	}
 
@@ -498,6 +498,11 @@ func TestGitHubSourceTables(t *testing.T) {
 	require.Equal(t, "committed_at", byName["commits:<repo>,<owner>/<repo>,<owner>/*"].IncKey)
 	require.Equal(t, "id", byName["repositories"].PrimaryKey)
 	require.Equal(t, "replace", byName["repositories"].IncStrategy)
+	for _, name := range []string{"pull_requests", "pull_requests:<repo>,<owner>/<repo>,<owner>/*"} {
+		require.Equal(t, "url", byName[name].PrimaryKey)
+		require.Equal(t, "updated_at", byName[name].IncKey)
+		require.Equal(t, "merge", byName[name].IncStrategy)
+	}
 }
 
 func TestOdooSourceTables(t *testing.T) {
@@ -519,5 +524,112 @@ func TestOdooSourceTables(t *testing.T) {
 
 	for _, name := range []string{"partners", "sale_orders", "account_move_lines", "stock_quants", "messages", "<model_name>"} {
 		require.Contains(t, names, name)
+	}
+}
+
+func TestBreezyHRAndPrivatusSourceTables(t *testing.T) {
+	t.Parallel()
+
+	breezy, err := GetSourceTables("breezyhr")
+	require.NoError(t, err)
+	require.Len(t, breezy.Tables, 13)
+	for _, table := range breezy.Tables {
+		if table.Name == "position_stream" {
+			require.Equal(t, "timestamp", table.IncKey)
+			require.Equal(t, "delete+insert", table.IncStrategy)
+			continue
+		}
+		require.Equal(t, "replace", table.IncStrategy, table.Name)
+	}
+
+	privatus, err := GetSourceTables("privatus")
+	require.NoError(t, err)
+	require.Len(t, privatus.Tables, 9)
+	byName := map[string]*SourceTable{}
+	for _, table := range privatus.Tables {
+		byName[table.Name] = table
+	}
+	require.Equal(t, "site_id,date,goal_id", byName["goal_conversions"].PrimaryKey)
+	require.Equal(t, "date", byName["breakdown:<dimension>"].IncKey)
+	require.Equal(t, "replace", byName["sites"].IncStrategy)
+}
+
+func TestPeeringDBSourceTables(t *testing.T) {
+	t.Parallel()
+
+	source, err := GetSourceTables("peeringdb")
+	require.NoError(t, err)
+	require.Len(t, source.Tables, 13)
+	for _, table := range source.Tables {
+		require.Equal(t, "id", table.PrimaryKey, table.Name)
+		require.Equal(t, "updated", table.IncKey, table.Name)
+		require.Equal(t, "merge", table.IncStrategy, table.Name)
+	}
+}
+
+func TestBrevoSourceTables(t *testing.T) {
+	t.Parallel()
+
+	brevo, err := GetSourceTables("brevo")
+	require.NoError(t, err)
+	require.Len(t, brevo.Tables, 22)
+
+	byName := map[string]*SourceTable{}
+	for _, table := range brevo.Tables {
+		byName[table.Name] = table
+	}
+	require.Equal(t, "category,name", byName["contact_attributes"].PrimaryKey)
+	require.Equal(t, "email", byName["blocked_contacts"].PrimaryKey)
+	require.Equal(t, "updatedAt", byName["orders"].IncKey)
+	require.Equal(t, "merge", byName["contacts"].IncStrategy)
+	require.Equal(t, "date", byName["transactional_email_reports"].IncKey)
+	require.Empty(t, byName["custom_events"].PrimaryKey)
+	require.Equal(t, "delete+insert", byName["whatsapp_events"].IncStrategy)
+	require.Equal(t, "replace", byName["whatsapp_campaigns"].IncStrategy)
+}
+
+func TestNewIngestrSourceTables(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		source      string
+		tableCount  int
+		table       string
+		primaryKey  string
+		incKey      string
+		incStrategy string
+	}{
+		{"gong", 7, "stats_interaction", "userId,date", "date", "delete+insert"},
+		{"outreach", 12, "prospects", "id", "updatedAt", "merge"},
+		{"confluence", 7, "page_versions", "page_id,number", "createdAt", "merge"},
+		{"sageintacct", 21, "gl_account_activity", "", "entryDate", "delete+insert"},
+		{"avalara", 5, "transactions", "id", "modifiedDate", "merge"},
+		{"11x", 6, "outcomes", "agentId,outcomeDefinitionId", "", "replace"},
+		{"pitchapi", 17, "match_stats", "match_id,period,group_name,key", "date", "delete+insert"},
+		{"vitally", 14, "custom_fields", "", "", "replace"},
+		{"jira", 12, "worklogs", "id", "updated", "merge"},
+		{"taskade", 4, "tasks", "projectId,id", "", "replace"},
+		{"concur", 7, "purchase_order_receipts", "PurchaseOrderNumber,LineItemExternalID,GoodsReceiptNumber", "", "replace"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.source, func(t *testing.T) {
+			t.Parallel()
+
+			source, err := GetSourceTables(tt.source)
+			require.NoError(t, err)
+			require.Len(t, source.Tables, tt.tableCount)
+
+			var found *SourceTable
+			for _, table := range source.Tables {
+				if table.Name == tt.table {
+					found = table
+				}
+			}
+			require.NotNil(t, found)
+			require.Equal(t, tt.primaryKey, found.PrimaryKey)
+			require.Equal(t, tt.incKey, found.IncKey)
+			require.Equal(t, tt.incStrategy, found.IncStrategy)
+		})
 	}
 }

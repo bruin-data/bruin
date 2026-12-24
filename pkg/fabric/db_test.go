@@ -2,13 +2,16 @@ package fabric
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/bruin-data/bruin/pkg/ansisql"
 	"github.com/bruin-data/bruin/pkg/diff"
+	"github.com/bruin-data/bruin/pkg/query"
 	"github.com/jmoiron/sqlx"
+	mssqldriver "github.com/microsoft/go-mssqldb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -267,6 +270,37 @@ func TestDB_BuildTableExistsQuery(t *testing.T) {
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestDB_SelectInvalidObjectNameHint(t *testing.T) {
+	t.Parallel()
+
+	const hint = "The table or view may not exist, or it exists but the connection's login has no permission to read it, so check the name or that login's access to the lakehouse or warehouse"
+	tests := []struct {
+		name     string
+		err      error
+		wantHint bool
+	}{
+		{name: "invalid object name", err: mssqldriver.Error{Number: 208, Message: "Invalid object name 'lh_bronze.raw'."}, wantHint: true},
+		{name: "invalid column name", err: mssqldriver.Error{Number: 207, Message: "Invalid column name 'x'."}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			mockDB, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer mockDB.Close()
+			mock.ExpectQuery("SELECT").WillReturnError(tt.err)
+
+			db := &DB{conn: sqlx.NewDb(mockDB, "sqlmock")}
+			_, err = db.Select(t.Context(), &query.Query{Query: "SELECT * FROM lh_bronze.raw"})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.err.Error())
+			assert.Equal(t, tt.wantHint, strings.Contains(err.Error(), hint))
 		})
 	}
 }

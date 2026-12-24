@@ -1,10 +1,9 @@
 package sqlengine
 
-import "sync"
-
-// Port of sqlglot/dialects/presto.py and sqlglot/parsers/presto.py (sqlglot v30.13.0).
-// The generator (sqlglot/generators/presto.py) lives in d_presto_generator.go.
-// Data-only class attributes live in the generated zz_*_settings.go files.
+import (
+	"strings"
+	"sync"
+)
 
 func init() { registerCustomizer("presto", customizePresto) }
 
@@ -13,11 +12,8 @@ func customizePresto(d *Dialect) {
 	customizePrestoGenerator(d)
 }
 
-// ---------------------------------------------------------------------------------------------
-// Module-level builders of sqlglot/parsers/presto.py
-// ---------------------------------------------------------------------------------------------
-
-// prestoBuildApproxPercentile mirrors parsers.presto._build_approx_percentile.
+// prestoBuildApproxPercentile builds APPROX_PERCENTILE(x[, weight], quantile[, accuracy]) as an
+// ApproxQuantile node.
 func prestoBuildApproxPercentile(args []*Expr, _ *Dialect) *Expr {
 	if len(args) == 4 {
 		return New(
@@ -37,7 +33,8 @@ func prestoBuildApproxPercentile(args []*Expr, _ *Dialect) *Expr {
 	return FromArgList(KApproxQuantile, args)
 }
 
-// prestoBuildFromUnixtime mirrors parsers.presto._build_from_unixtime.
+// prestoBuildFromUnixtime builds FROM_UNIXTIME(x[, zone]) or FROM_UNIXTIME(x, hours, minutes) as a
+// UnixToTime node.
 func prestoBuildFromUnixtime(args []*Expr, _ *Dialect) *Expr {
 	if len(args) == 3 {
 		return New(
@@ -54,8 +51,8 @@ func prestoBuildFromUnixtime(args []*Expr, _ *Dialect) *Expr {
 	return FromArgList(KUnixToTime, args)
 }
 
-// prestoTeradataTimeMapping mirrors Teradata.TIME_MAPPING (the Teradata dialect is not ported;
-// _build_to_char formats with it on purpose).
+// prestoTeradataTimeMapping is the Teradata time format mapping. There is no Teradata dialect
+// here; prestoBuildToChar formats with this mapping on purpose.
 var prestoTeradataTimeMapping = map[string]string{
 	"YY": "%y", "Y4": "%Y", "YYYY": "%Y", "M4": "%B", "M3": "%b", "M": "%-M", "MI": "%M", "MM": "%m",
 	"MMM": "%b", "MMMM": "%B", "D": "%-d", "DD": "%d", "D3": "%j", "DDD": "%j", "H": "%-H", "HH": "%H",
@@ -68,7 +65,6 @@ var (
 	prestoTeradataTimeTrie     *trie
 )
 
-// prestoBuildToChar mirrors parsers.presto._build_to_char.
 func prestoBuildToChar(args []*Expr, _ *Dialect) *Expr {
 	fmt := seqGet(args, 1)
 	if fmt.IsA(KLiteral) {
@@ -78,7 +74,6 @@ func prestoBuildToChar(args []*Expr, _ *Dialect) *Expr {
 
 	// We use "teradata" on purpose here, because the time formats are different in Presto.
 	// See https://prestodb.io/docs/current/functions/teradata.html?highlight=to_char#to_char
-	// (build_formatted_time(exp.TimeToStr, "teradata") -> Teradata.format_time(fmt))
 	prestoTeradataTimeTrieOnce.Do(func() {
 		prestoTeradataTimeTrie = newTrieFromStrings(mapKeys(prestoTeradataTimeMapping)...)
 	})
@@ -91,14 +86,73 @@ func prestoBuildToChar(args []*Expr, _ *Dialect) *Expr {
 	return New(KTimeToStr, "this", seqGet(args, 0), "format", format)
 }
 
-// ---------------------------------------------------------------------------------------------
-// PrestoParser
-// ---------------------------------------------------------------------------------------------
+// prestoJodaTimeMapping maps the Joda fields of FORMAT_DATETIME that other dialects can write
+// the same way. Left out: unpadded fields such as y, d and h (BigQuery and Snowflake have no
+// unpadded codes), fractions of a second, and zones.
+// https://www.joda.org/joda-time/apidocs/org/joda/time/format/DateTimeFormat.html
+var prestoJodaTimeMapping = map[string]string{
+	"yyyy": "%Y", "yy": "%y", "MMMM": "%B", "MMM": "%b", "MM": "%m", "dd": "%d", "DDD": "%j",
+	"EEEE": "%A", "EEE": "%a", "a": "%p", "HH": "%H", "hh": "%I", "mm": "%M", "ss": "%S",
+}
+
+var (
+	prestoJodaTimeTrie           = newTrieFromStrings(mapKeys(prestoJodaTimeMapping)...)
+	prestoInverseJodaTimeMapping = invertStringMap(prestoJodaTimeMapping)
+	prestoInverseJodaTimeTrie    = newTrieFromStrings(mapKeys(prestoInverseJodaTimeMapping)...)
+)
+
+func invertStringMap(m map[string]string) map[string]string {
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[v] = k
+	}
+	return out
+}
+
+// prestoJodaFieldsMapped reports whether every field of a Joda format, a run of one letter, has
+// a mapping.
+func prestoJodaFieldsMapped(format string) bool {
+	for i := 0; i < len(format); {
+		c := format[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') {
+			i++
+			continue
+		}
+		j := i
+		for j < len(format) && format[j] == c {
+			j++
+		}
+		if _, ok := prestoJodaTimeMapping[format[i:j]]; !ok {
+			return false
+		}
+		i = j
+	}
+	return true
+}
+
+// prestoBuildFormatDatetime parses FORMAT_DATETIME, whose format uses Joda fields. A format with
+// quoted text, a literal %, or a field with no mapping stays a FORMAT_DATETIME call.
+func prestoBuildFormatDatetime(args []*Expr, _ *Dialect) *Expr {
+	format := seqGet(args, 1)
+	if len(args) != 2 || !format.IsString() || format.ThisS() == "" ||
+		strings.ContainsAny(format.ThisS(), "'%") || !prestoJodaFieldsMapped(format.ThisS()) {
+		return New(KAnonymous, "this", "FORMAT_DATETIME", "expressions", args)
+	}
+	return New(
+		KTimeToStr,
+		"this", args[0],
+		"format", dhFormatTimeLiteral(formatTime(format.ThisS(), prestoJodaTimeMapping, prestoJodaTimeTrie)),
+		"joda", true,
+	)
+}
 
 func customizePrestoParser(d *Dialect) {
 	P := d.P
 
 	F := P.FUNCTIONS
+	// DOW and DAY_OF_WEEK are ISO days of the week.
+	P.EXTRACT_FUNCTIONS["DAY_OF_WEEK"] = fromArgList(KDayOfWeekIso)
+	P.EXTRACT_FUNCTIONS["DOW"] = fromArgList(KDayOfWeekIso)
 	F["ARBITRARY"] = fromArgList(KAnyValue)
 	F["APPROX_DISTINCT"] = fromArgList(KApproxDistinct)
 	F["APPROX_PERCENTILE"] = prestoBuildApproxPercentile
@@ -117,6 +171,7 @@ func customizePrestoParser(d *Dialect) {
 		return New(KDateDiff, "this", seqGet(args, 2), "expression", seqGet(args, 1), "unit", seqGet(args, 0))
 	}
 	F["DATE_FORMAT"] = buildFormattedTime(KTimeToStr, "", nil)
+	F["FORMAT_DATETIME"] = prestoBuildFormatDatetime
 	F["DATE_PARSE"] = buildFormattedTime(KStrToTime, "", nil)
 	F["DATE_TRUNC"] = dateTruncToTime
 	F["DAY_OF_WEEK"] = fromArgList(KDayOfWeekIso)
@@ -181,6 +236,5 @@ func customizePrestoParser(d *Dialect) {
 	}
 	F["WEEK"] = fromArgList(KWeekOfYear)
 
-	// FUNCTION_PARSERS = {k: v for k, v in parser.Parser.FUNCTION_PARSERS.items() if k != "TRIM"}
 	delete(P.FUNCTION_PARSERS, "TRIM")
 }

@@ -2,14 +2,22 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/bruin-data/bruin/pkg/athena"
+	"github.com/bruin-data/bruin/pkg/databricks"
+	duck "github.com/bruin-data/bruin/pkg/duckdb"
+	"github.com/bruin-data/bruin/pkg/jinja"
+	"github.com/bruin-data/bruin/pkg/oracle"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/query"
 	"github.com/bruin-data/bruin/pkg/spark"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
+	"github.com/bruin-data/bruin/pkg/starrocks"
 	"github.com/spf13/afero"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -364,20 +372,20 @@ func TestRenderCommandRenamesSelfReferencesForSchemaPrefix(t *testing.T) {
 	const selfReferencing = "SELECT * FROM raw.events WHERE id > (SELECT max(id) FROM mart.events)"
 
 	tests := []struct {
-		name         string
-		assetName    string
-		assetType    pipeline.AssetType
-		schemaPrefix string
-		query        string
-		setup        func(r *mockTableRenamer)
-		want         string
+		name       string
+		assetName  string
+		assetType  pipeline.AssetType
+		namePrefix pipeline.NamePrefix
+		query      string
+		setup      func(r *mockTableRenamer)
+		want       string
 	}{
 		{
-			name:         "self reference is pointed at the prefixed table",
-			assetName:    "dev_mart.events",
-			assetType:    pipeline.AssetTypeBigqueryQuery,
-			schemaPrefix: "dev_",
-			query:        selfReferencing,
+			name:       "self reference is pointed at the prefixed table",
+			assetName:  "dev_mart.events",
+			assetType:  pipeline.AssetTypeBigqueryQuery,
+			namePrefix: pipeline.NamePrefix{Schema: "dev_"},
+			query:      selfReferencing,
 			setup: func(r *mockTableRenamer) {
 				r.On("UsedTables", selfReferencing, "bigquery").Return([]string{"raw.events", "mart.events"}, nil)
 				r.On("RenameTables", selfReferencing, "bigquery", map[string]string{"mart.events": "dev_mart.events"}).
@@ -386,22 +394,22 @@ func TestRenderCommandRenamesSelfReferencesForSchemaPrefix(t *testing.T) {
 			want: "SELECT * FROM raw.events WHERE id > (SELECT MAX(id) FROM dev_mart.events)",
 		},
 		{
-			name:         "query without a self reference is left untouched",
-			assetName:    "dev_mart.events",
-			assetType:    pipeline.AssetTypeBigqueryQuery,
-			schemaPrefix: "dev_",
-			query:        "SELECT * FROM raw.events",
+			name:       "query without a self reference is left untouched",
+			assetName:  "dev_mart.events",
+			assetType:  pipeline.AssetTypeBigqueryQuery,
+			namePrefix: pipeline.NamePrefix{Schema: "dev_"},
+			query:      "SELECT * FROM raw.events",
 			setup: func(r *mockTableRenamer) {
 				r.On("UsedTables", "SELECT * FROM raw.events", "bigquery").Return([]string{"raw.events"}, nil)
 			},
 			want: "SELECT * FROM raw.events",
 		},
 		{
-			name:         "differently cased self reference is left as is, like bruin run",
-			assetName:    "dev_mart.events",
-			assetType:    pipeline.AssetTypeBigqueryQuery,
-			schemaPrefix: "dev_",
-			query:        "SELECT * FROM MART.events",
+			name:       "differently cased self reference is left as is, like bruin run",
+			assetName:  "dev_mart.events",
+			assetType:  pipeline.AssetTypeBigqueryQuery,
+			namePrefix: pipeline.NamePrefix{Schema: "dev_"},
+			query:      "SELECT * FROM MART.events",
 			setup: func(r *mockTableRenamer) {
 				r.On("UsedTables", "SELECT * FROM MART.events", "bigquery").Return([]string{"MART.events"}, nil)
 			},
@@ -415,12 +423,12 @@ func TestRenderCommandRenamesSelfReferencesForSchemaPrefix(t *testing.T) {
 			want:      selfReferencing,
 		},
 		{
-			name:         "query sensors are left untouched",
-			assetName:    "dev_mart.events",
-			assetType:    pipeline.AssetTypeBigqueryQuerySensor,
-			schemaPrefix: "dev_",
-			query:        selfReferencing,
-			want:         selfReferencing,
+			name:       "query sensors are left untouched",
+			assetName:  "dev_mart.events",
+			assetType:  pipeline.AssetTypeBigqueryQuerySensor,
+			namePrefix: pipeline.NamePrefix{Schema: "dev_"},
+			query:      selfReferencing,
+			want:       selfReferencing,
 		},
 	}
 
@@ -444,7 +452,7 @@ func TestRenderCommandRenamesSelfReferencesForSchemaPrefix(t *testing.T) {
 			render := &RenderCommand{
 				extractor:    extractor,
 				tableRenamer: renamer,
-				schemaPrefix: tt.schemaPrefix,
+				namePrefix:   tt.namePrefix,
 				writer:       writer,
 				output:       "json",
 			}
@@ -455,6 +463,47 @@ func TestRenderCommandRenamesSelfReferencesForSchemaPrefix(t *testing.T) {
 			assert.Equal(t, tt.want, payload["query"])
 			renamer.AssertExpectations(t)
 		})
+	}
+}
+
+// Oracle strategies wrap the query in a PL/SQL block, which the SQL parser cannot read.
+func TestRenderCommandRenamesSelfReferencesInsideOraclePLSQL(t *testing.T) {
+	t.Parallel()
+
+	parser, err := sqlparser.NewSQLParser(false)
+	require.NoError(t, err)
+	defer parser.Close()
+	require.NoError(t, parser.Start())
+
+	for strategy, tt := range map[pipeline.MaterializationStrategy]struct{ query, want string }{
+		pipeline.MaterializationStrategyTruncateInsert: {
+			"SELECT 1 AS id FROM dual WHERE NOT EXISTS (SELECT 1 FROM mart.events e)",
+			"BEGIN\n   EXECUTE IMMEDIATE 'TRUNCATE TABLE dev_mart.jane_events';\n   INSERT INTO dev_mart.jane_events SELECT 1 AS id FROM dual WHERE NOT EXISTS(SELECT 1 FROM dev_mart.jane_events e)\n;\nEND;",
+		},
+		pipeline.MaterializationStrategyDDL: {"", "CREATE TABLE dev_mart.jane_events ("},
+	} {
+		extractor := new(mockExtractor)
+		extractor.On("ExtractQueriesFromString", tt.query).Return([]*query.Query{{Query: tt.query}}, nil)
+		writer := new(bytes.Buffer)
+		render := &RenderCommand{
+			extractor:     extractor,
+			materializers: map[pipeline.AssetType]queryMaterializer{pipeline.AssetTypeOracleQuery: oracle.NewMaterializer(false)},
+			tableRenamer:  parser,
+			namePrefix:    pipeline.NamePrefix{Schema: "dev_", Table: "jane_"},
+			writer:        writer,
+			output:        "json",
+		}
+		require.NoError(t, render.Run(&pipeline.Pipeline{}, &pipeline.Asset{
+			Name:            "dev_mart.jane_events",
+			Type:            pipeline.AssetTypeOracleQuery,
+			ExecutableFile:  pipeline.ExecutableFile{Content: tt.query},
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: strategy},
+			Columns:         []pipeline.Column{{Name: "id", Type: "NUMBER"}},
+		}, ModifierInfo{}), writer.String())
+
+		var payload map[string]string
+		require.NoError(t, json.Unmarshal(writer.Bytes(), &payload))
+		assert.Contains(t, payload["query"], tt.want)
 	}
 }
 
@@ -830,4 +879,157 @@ func TestModifyExtractor(t *testing.T) {
 			assert.Equal(t, tt.wantQuery, qry[0].Query)
 		})
 	}
+}
+
+func TestRenderPlatformSettingsForRenderResolvesDatabricksTemplates(t *testing.T) {
+	t.Parallel()
+
+	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
+	pl := &pipeline.Pipeline{
+		Name: "pipe",
+		Variables: pipeline.Variables{
+			"format": map[string]any{"type": "string", "default": "delta"},
+			"bucket": map[string]any{"type": "string", "default": "lake"},
+		},
+	}
+	asset := &pipeline.Asset{
+		Name: "analytics.orders",
+		Type: pipeline.AssetTypeDatabricksQuery,
+		Materialization: pipeline.Materialization{
+			Type:     pipeline.MaterializationTypeTable,
+			Strategy: pipeline.MaterializationStrategyCreateReplace,
+		},
+		Databricks: pipeline.DatabricksConfig{
+			FileFormat:   "{{ var.format }}",
+			LocationRoot: "s3://{{ var.bucket }}/root",
+		},
+	}
+
+	renderer := jinja.NewRendererWithStartEndDatesAndMacros(&start, &end, &start, pl.Name, "your-run-id", pl.Variables.Value(), "")
+	forAsset, err := renderer.CloneForAsset(context.Background(), pl, asset)
+	require.NoError(t, err)
+	require.NoError(t, renderPlatformSettingsForRender(asset, forAsset))
+
+	assert.Equal(t, "delta", asset.Databricks.FileFormat)
+	assert.Equal(t, "s3://lake/root", asset.Databricks.LocationRoot)
+
+	got, err := databricks.NewMaterializer(false).Render(asset, "SELECT 1")
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Contains(t, got[0], "USING DELTA")
+	assert.Contains(t, got[0], "LOCATION 's3://lake/root/orders'")
+}
+
+func TestRenderPlatformSettingsForRenderResolvesStarRocksTemplates(t *testing.T) {
+	t.Parallel()
+
+	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
+	pl := &pipeline.Pipeline{
+		Name: "pipe",
+		Variables: pipeline.Variables{
+			"hours":    map[string]any{"type": "string", "default": "2"},
+			"dist_col": map[string]any{"type": "string", "default": "account_id"},
+			"role":     map[string]any{"type": "string", "default": "analyst"},
+		},
+	}
+	asset := &pipeline.Asset{
+		Name: "analytics.mv_orders",
+		Type: pipeline.AssetTypeStarRocksQuery,
+		Materialization: pipeline.Materialization{
+			Type: pipeline.MaterializationTypeMaterializedView,
+		},
+		StarRocks: pipeline.StarRocksConfig{
+			DistributedBy: []string{"{{ var.dist_col }}"},
+			RefreshMethod: "ASYNC EVERY (INTERVAL {{ var.hours }} HOUR)",
+			Grants:        map[string][]string{"SELECT": {"{{ var.role }}"}},
+		},
+	}
+
+	renderer := jinja.NewRendererWithStartEndDatesAndMacros(&start, &end, &start, pl.Name, "your-run-id", pl.Variables.Value(), "")
+	forAsset, err := renderer.CloneForAsset(context.Background(), pl, asset)
+	require.NoError(t, err)
+	require.NoError(t, renderPlatformSettingsForRender(asset, forAsset))
+
+	assert.Equal(t, []string{"account_id"}, asset.StarRocks.DistributedBy)
+	assert.Equal(t, "ASYNC EVERY (INTERVAL 2 HOUR)", asset.StarRocks.RefreshMethod)
+
+	got, err := starrocks.NewMaterializer(false).Render(asset, "SELECT 1")
+	require.NoError(t, err)
+	assert.Contains(t, got, "DISTRIBUTED BY HASH(`account_id`)")
+	assert.Contains(t, got, "REFRESH ASYNC EVERY (INTERVAL 2 HOUR)")
+	assert.Contains(t, got, "TO ROLE analyst;")
+}
+
+func TestRenderPlatformSettingsForRenderResolvesDuckDBTemplates(t *testing.T) {
+	t.Parallel()
+
+	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
+	pl := &pipeline.Pipeline{
+		Name: "pipe",
+		Variables: pipeline.Variables{
+			"env":    map[string]any{"type": "string", "default": "prod"},
+			"region": map[string]any{"type": "string", "default": "eu-west-1"},
+		},
+	}
+	asset := &pipeline.Asset{
+		Name:            "exports.orders",
+		Type:            pipeline.AssetTypeDuckDBQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeExternal},
+		DuckDB: pipeline.DuckDBConfig{
+			Location: "s3://bucket/{{ var.env }}/orders.parquet",
+			Settings: map[string]string{"s3_region": "{{ var.region }}"},
+		},
+	}
+
+	renderer := jinja.NewRendererWithStartEndDatesAndMacros(&start, &end, &start, pl.Name, "your-run-id", pl.Variables.Value(), "")
+	forAsset, err := renderer.CloneForAsset(context.Background(), pl, asset)
+	require.NoError(t, err)
+	require.NoError(t, renderPlatformSettingsForRender(asset, forAsset))
+
+	got, err := duck.NewMaterializer(false).Render(asset, "SELECT 1")
+	require.NoError(t, err)
+	assert.Contains(t, got, "SET s3_region = 'eu-west-1';")
+	assert.Contains(t, got, "TO 's3://bucket/prod/orders.parquet'")
+}
+
+func TestRenderPlatformSettingsForRenderResolvesAthenaTemplates(t *testing.T) {
+	t.Parallel()
+
+	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
+	pl := &pipeline.Pipeline{
+		Name: "pipe",
+		Variables: pipeline.Variables{
+			"env":    map[string]any{"type": "string", "default": "prod"},
+			"format": map[string]any{"type": "string", "default": "orc"},
+		},
+	}
+	asset := &pipeline.Asset{
+		Name: "analytics.orders",
+		Type: pipeline.AssetTypeAthenaQuery,
+		Materialization: pipeline.Materialization{
+			Type:        pipeline.MaterializationTypeTable,
+			Strategy:    pipeline.MaterializationStrategyCreateReplace,
+			PartitionBy: "region",
+		},
+		Athena: pipeline.AthenaConfig{
+			Location: "s3://lake/{{ var.env }}/orders",
+			Format:   "{{ var.format }}",
+		},
+	}
+
+	renderer := jinja.NewRendererWithStartEndDatesAndMacros(&start, &end, &start, pl.Name, "your-run-id", pl.Variables.Value(), "")
+	forAsset, err := renderer.CloneForAsset(context.Background(), pl, asset)
+	require.NoError(t, err)
+	require.NoError(t, renderPlatformSettingsForRender(asset, forAsset))
+
+	got, err := athena.NewMaterializer(false).Render(asset, "SELECT 1", "s3://default")
+	require.NoError(t, err)
+	require.NotEmpty(t, got)
+	assert.Contains(t, got[0], "location='s3://lake/prod/orders/__bruin_tmp_")
+	assert.Contains(t, got[0], "format='ORC'")
+	assert.Contains(t, got[0], "partitioning = ARRAY['region']")
 }

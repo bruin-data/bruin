@@ -22,7 +22,7 @@ func TestOAuthLogin(t *testing.T) {
 	t.Parallel()
 	var challenge, redirect string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/cli/oauth/token", r.URL.Path)
+		assert.Equal(t, "/oauth/token", r.URL.Path)
 		if !assert.NoError(t, r.ParseForm()) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -30,6 +30,7 @@ func TestOAuthLogin(t *testing.T) {
 		assert.Equal(t, ClientID, r.Form.Get("client_id"))
 		assert.Equal(t, redirect, r.Form.Get("redirect_uri"))
 		assert.Equal(t, "test-code", r.Form.Get("code"))
+		assert.Equal(t, "repo", r.Form.Get("storage"))
 		digest := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
 		assert.Equal(t, challenge, base64.RawURLEncoding.EncodeToString(digest[:]))
 		assert.NoError(t, json.NewEncoder(w).Encode(Credential{Token: "secret", TokenType: "Bearer", TokenID: "123", Account: "person@example.com", ExpiresAt: time.Now().Add(time.Hour)}))
@@ -39,10 +40,10 @@ func TestOAuthLogin(t *testing.T) {
 	flow := OAuth{APIURL: server.URL + "/api/v1", Writer: &output, OpenBrowser: func(ctx context.Context, link string) error {
 		authorize, err := url.Parse(link)
 		require.NoError(t, err)
-		assert.Equal(t, "/cli/oauth/authorize", authorize.Path)
+		assert.Equal(t, "/oauth/authorize", authorize.Path)
 		query := authorize.Query()
 		assert.Equal(t, "S256", query.Get("code_challenge_method"))
-		assert.Equal(t, "repo", query.Get("storage"))
+		assert.Empty(t, query.Get("storage"))
 		challenge = query.Get("code_challenge")
 		redirect = query.Get("redirect_uri")
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, redirect+"?state=wrong&code=attacker", nil)
@@ -123,7 +124,7 @@ func TestExchangeRejectsRedirectAndRedactsResponse(t *testing.T) {
 				_, _ = io.WriteString(w, "secret-code-verifier")
 			}))
 			defer server.Close()
-			_, err := exchangeCode(t.Context(), server.URL, "http://127.0.0.1/callback", "verifier", "code")
+			_, err := exchangeCode(t.Context(), server.URL, "http://127.0.0.1/callback", "verifier", "code", "global")
 			require.Error(t, err)
 			assert.NotContains(t, err.Error(), "secret-code-verifier")
 		})
@@ -139,4 +140,18 @@ func TestOAuthOriginValidation(t *testing.T) {
 	origin, err := oauthOrigin(DefaultAPIURL)
 	require.NoError(t, err)
 	assert.Equal(t, strings.TrimSuffix(DefaultAPIURL, "/api/v1"), origin)
+}
+
+func TestRepoNameFromRemote(t *testing.T) {
+	t.Parallel()
+	for remote, want := range map[string]string{
+		"git@github.com:bruin-data/cloud.git\n":    "bruin-data/cloud",
+		"https://github.com/bruin-data/bruin":      "bruin-data/bruin",
+		"https://gitlab.com/group/sub/project.git": "sub/project",
+		"ssh://git@github.com/acme/data.git":       "acme/data",
+		"not-a-remote":                             "",
+		"https://github.com/acme/<script>":         "",
+	} {
+		assert.Equal(t, want, repoNameFromRemote(remote), remote)
+	}
 }

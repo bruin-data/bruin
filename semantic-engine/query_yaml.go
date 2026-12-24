@@ -1,6 +1,7 @@
 package semantic
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -56,6 +57,45 @@ func (s *SortSpec) UnmarshalYAML(node *yaml.Node) error {
 	}
 	*s = SortSpec(decoded)
 	return nil
+}
+
+// UnmarshalJSON accepts the same two forms as UnmarshalYAML, so models that
+// were converted from YAML to JSON keep their shorthand references.
+func (d *DimensionRef) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '"' {
+		var raw string
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return err
+		}
+		ref, err := ParseDimensionRef(raw)
+		if err != nil {
+			return err
+		}
+		*d = ref
+		return nil
+	}
+
+	type plain DimensionRef
+	return json.Unmarshal(data, (*plain)(d))
+}
+
+// UnmarshalJSON accepts the same two forms as UnmarshalYAML.
+func (s *SortSpec) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '"' {
+		var raw string
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return err
+		}
+		spec, err := ParseSortSpec(raw)
+		if err != nil {
+			return err
+		}
+		*s = spec
+		return nil
+	}
+
+	type plain SortSpec
+	return json.Unmarshal(data, (*plain)(s))
 }
 
 // UnmarshalYAML records whether `value` was written as an explicit null, so

@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/bruin-data/bruin/pkg/bigquery"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/config"
+	duck "github.com/bruin-data/bruin/pkg/duckdb"
 	"github.com/bruin-data/bruin/pkg/git"
 	"github.com/bruin-data/bruin/pkg/jinja"
 	"github.com/bruin-data/bruin/pkg/lint"
@@ -95,7 +97,7 @@ func Lint(isDebug *bool) *cli.Command {
 			},
 			&cli.BoolFlag{
 				Name:  "fast",
-				Usage: "run only fast validation rules, excludes some important rules such as query validation",
+				Usage: "run fast checks including local SQL validation, skipping warehouse dry runs and agent policies",
 			},
 			&cli.StringSliceFlag{
 				Name:  "exclude-paths",
@@ -128,6 +130,9 @@ func Lint(isDebug *bool) *cli.Command {
 
 			fullRefresh := c.Bool("full-refresh")
 			lintCtx := context.WithValue(ctx, pipeline.RunConfigFullRefresh, fullRefresh)
+			// Keep each DuckDB file open across checks, as a run does, instead of reopening it per query.
+			lintCtx, closeDuckDB := duck.WithConnectionReuse(lintCtx)
+			defer closeDuckDB()
 
 			renderer := jinja.NewRendererWithStartEndDates(&defaultStartDate, &defaultEndDate, &defaultExecutionDate, "<bruin-validation>", runID, nil)
 			DefaultPipelineBuilder.AddAssetMutator(renderAssetParamsMutator(renderer))
@@ -178,6 +183,8 @@ func Lint(isDebug *bool) *cli.Command {
 			}
 
 			logger.Debugf("switched to the environment '%s'", cm.SelectedEnvironmentName)
+			// Validation keeps the declared asset names, while the SQL may use the prefixed ones.
+			lintCtx = context.WithValue(lintCtx, pipeline.RunConfigValidationNamePrefix, cm.SelectedEnvironment.NamePrefix())
 
 			ctx = context.WithValue(ctx, config.ConfigFilePathContextKey, configFilePath)
 			ctx = context.WithValue(ctx, config.EnvironmentNameContextKey, cm.SelectedEnvironmentName)
@@ -207,7 +214,7 @@ func Lint(isDebug *bool) *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			rules = append(rules, queryValidatorRules(logger, cm, connectionManager, fullRefresh, hookHoister)...)
+			rules = append(rules, queryValidatorRules(logger, cm, connectionManager, fullRefresh, hookHoister, c.Bool("exclude-warnings"))...)
 			rules = append(rules, lint.GetCustomCheckQueryDryRunRule(connectionManager, renderer))
 			rules = append(rules, lint.GetHookQueryDryRunRule(connectionManager))
 			rules = append(rules, lint.GetSemanticQueryDryRunRule(fs, &git.RepoFinder{}, connectionManager))
@@ -218,6 +225,7 @@ func Lint(isDebug *bool) *cli.Command {
 				rules = lint.FilterRulesBySpeed(rules, true)
 				logger.Debugf("filtered to %d fast rules", len(rules))
 			} else {
+				lintCtx = lint.WithAgentPolicies(lintCtx, connectionManager)
 				logger.Debugf("successfully loaded %d rules", len(rules))
 			}
 
@@ -225,6 +233,10 @@ func Lint(isDebug *bool) *cli.Command {
 			lintCtx = context.WithValue(lintCtx, pipeline.RunConfigEndDate, defaultEndDate)
 			lintCtx = context.WithValue(lintCtx, pipeline.RunConfigExecutionDate, defaultExecutionDate)
 			lintCtx = context.WithValue(lintCtx, pipeline.RunConfigRunID, runID)
+			bynameCache := byname.NewTypedCache(tableColumnsFetcher(connectionManager))
+			bynameCache.Describe = queryColumnsDescriber(connectionManager)
+			bynameCache.Validating = true
+			lintCtx = byname.WithCache(lintCtx, bynameCache)
 
 			// Create a pipeline finder that respects exclude paths
 			excludePaths := c.StringSlice("exclude-paths")
@@ -481,7 +493,7 @@ func flattenErrors(err error) []string {
 	return foundErrors
 }
 
-func queryValidatorRules(logger logger.Logger, cfg *config.Config, connectionManager config.ConnectionGetter, fullRefresh bool, hookHoister pipeline.DeclareHoister) []lint.Rule {
+func queryValidatorRules(logger logger.Logger, cfg *config.Config, connectionManager config.ConnectionGetter, fullRefresh bool, hookHoister pipeline.DeclareHoister, excludeWarnings bool) []lint.Rule {
 	rules := []lint.Rule{}
 	renderer := jinja.NewRendererWithYesterday("your-pipeline-name", "your-run-id")
 	if len(cfg.SelectedEnvironment.Connections.GoogleCloudPlatform) > 0 {
@@ -522,6 +534,176 @@ func queryValidatorRules(logger logger.Logger, cfg *config.Config, connectionMan
 		logger.Debug("no Snowflake connections found, skipping Snowflake validation")
 	}
 
+	if len(cfg.SelectedEnvironment.Connections.Databricks) > 0 {
+		rules = append(rules, &lint.QueryValidatorRule{
+			Identifier:  "databricks-validator",
+			TaskType:    pipeline.AssetTypeDatabricksQuery,
+			Connections: connectionManager,
+			Extractor: &query.WholeFileExtractor{
+				Fs:       fs,
+				Renderer: renderer,
+			},
+			ByNameOnly:  true,
+			WorkerCount: 32,
+			Logger:      logger,
+		})
+	}
+
+	if len(cfg.SelectedEnvironment.Connections.ClickHouse) > 0 {
+		rules = append(rules, &lint.QueryValidatorRule{
+			Identifier:  "clickhouse-validator",
+			TaskType:    pipeline.AssetTypeClickHouse,
+			Connections: connectionManager,
+			Extractor: &query.WholeFileExtractor{
+				Fs:       fs,
+				Renderer: renderer,
+			},
+			ByNameOnly:  true,
+			WorkerCount: 32,
+			Logger:      logger,
+		})
+	}
+
+	if len(cfg.SelectedEnvironment.Connections.AthenaConnection) > 0 {
+		rules = append(rules, &lint.QueryValidatorRule{
+			Identifier:  "athena-validator",
+			TaskType:    pipeline.AssetTypeAthenaQuery,
+			Connections: connectionManager,
+			Extractor: &query.WholeFileExtractor{
+				Fs:       fs,
+				Renderer: renderer,
+			},
+			ByNameOnly:  true,
+			WorkerCount: 32,
+			Logger:      logger,
+		})
+	}
+
+	if len(cfg.SelectedEnvironment.Connections.Oracle) > 0 {
+		rules = append(rules, &lint.QueryValidatorRule{
+			Identifier:  "oracle-validator",
+			TaskType:    pipeline.AssetTypeOracleQuery,
+			Connections: connectionManager,
+			Extractor: &query.OracleScriptExtractor{
+				Fs:       fs,
+				Renderer: renderer,
+			},
+			ByNameOnly:  true,
+			WorkerCount: 32,
+			Logger:      logger,
+		})
+	}
+
+	// Trino and Dremio clients have no IsValid: only the by-name check, as the run does it.
+	for _, platform := range []struct {
+		configured bool
+		identifier string
+		taskType   pipeline.AssetType
+	}{
+		{len(cfg.SelectedEnvironment.Connections.Trino) > 0, "trino-validator", pipeline.AssetTypeTrinoQuery},
+		{len(cfg.SelectedEnvironment.Connections.Dremio) > 0, "dremio-validator", pipeline.AssetTypeDremioQuery},
+	} {
+		if !platform.configured {
+			continue
+		}
+		rules = append(rules, &lint.QueryValidatorRule{
+			Identifier:  platform.identifier,
+			TaskType:    platform.taskType,
+			Connections: connectionManager,
+			Extractor: &query.FileQuerySplitterExtractor{
+				Fs:       fs,
+				Renderer: renderer,
+			},
+			ByNameOnly:  true,
+			WorkerCount: 32,
+			Logger:      logger,
+		})
+	}
+
+	if len(cfg.SelectedEnvironment.Connections.Vertica) > 0 {
+		rules = append(rules, &lint.QueryValidatorRule{
+			Identifier:  "vertica-validator",
+			TaskType:    pipeline.AssetTypeVerticaQuery,
+			Connections: connectionManager,
+			Extractor: &query.WholeFileExtractor{
+				Fs:       fs,
+				Renderer: renderer,
+			},
+			ByNameOnly:  true,
+			WorkerCount: 32,
+			Logger:      logger,
+		})
+	}
+
+	if len(cfg.SelectedEnvironment.Connections.Spark) > 0 {
+		rules = append(rules, &lint.QueryValidatorRule{
+			Identifier:  "spark-validator",
+			TaskType:    pipeline.AssetTypeSparkQuery,
+			Connections: connectionManager,
+			Extractor: &query.FileQuerySplitterExtractor{
+				Fs:                        fs,
+				Renderer:                  renderer,
+				PreserveSessionStatements: true,
+				BackslashEscapes:          true,
+			},
+			ByNameOnly:  true,
+			WorkerCount: 32,
+			Logger:      logger,
+		})
+	}
+
+	if len(cfg.SelectedEnvironment.Connections.Sail) > 0 {
+		rules = append(rules, &lint.QueryValidatorRule{
+			Identifier:  "sail-validator",
+			TaskType:    pipeline.AssetTypeSailQuery,
+			Connections: connectionManager,
+			Extractor: &query.FileQuerySplitterExtractor{
+				Fs:               fs,
+				Renderer:         renderer,
+				BackslashEscapes: true,
+			},
+			ByNameOnly:  true,
+			WorkerCount: 32,
+			Logger:      logger,
+		})
+	}
+
+	for _, platform := range []struct {
+		id    string
+		typ   pipeline.AssetType
+		found bool
+	}{
+		{"starrocks-validator", pipeline.AssetTypeStarRocksQuery, len(cfg.SelectedEnvironment.Connections.StarRocks) > 0},
+		{"doris-validator", pipeline.AssetTypeDorisQuery, len(cfg.SelectedEnvironment.Connections.Doris) > 0},
+	} {
+		if platform.found {
+			rules = append(rules, &lint.QueryValidatorRule{
+				Identifier:  platform.id,
+				TaskType:    platform.typ,
+				Connections: connectionManager,
+				Extractor:   &query.WholeFileExtractor{Fs: fs, Renderer: renderer},
+				ByNameOnly:  true,
+				WorkerCount: 32,
+				Logger:      logger,
+			})
+		}
+	}
+
+	if len(cfg.SelectedEnvironment.Connections.MySQL) > 0 {
+		rules = append(rules, &lint.QueryValidatorRule{
+			Identifier:  "mysql-validator",
+			TaskType:    pipeline.AssetTypeMySQLQuery,
+			Connections: connectionManager,
+			Extractor: &query.WholeFileExtractor{
+				Fs:       fs,
+				Renderer: renderer,
+			},
+			ByNameOnly:  true,
+			WorkerCount: 32,
+			Logger:      logger,
+		})
+	}
+
 	if len(cfg.SelectedEnvironment.Connections.RedShift) > 0 {
 		rules = append(rules, &lint.QueryValidatorRule{
 			Identifier:  "redshift-validator",
@@ -555,5 +737,66 @@ func queryValidatorRules(logger logger.Logger, cfg *config.Config, connectionMan
 		logger.Debug("no Postgres connections found, skipping Postgres validation")
 	}
 
+	// T-SQL clients have no dry run: these rules only run the by-name check, as the run does
+	tsqlRules := []struct {
+		identifier  string
+		taskType    pipeline.AssetType
+		connections int
+	}{
+		{"mssql-validator", pipeline.AssetTypeMsSQLQuery, len(cfg.SelectedEnvironment.Connections.MsSQL)},
+		{"synapse-validator", pipeline.AssetTypeSynapseQuery, len(cfg.SelectedEnvironment.Connections.Synapse)},
+		{"fabric-validator", pipeline.AssetTypeFabricQuery, len(cfg.SelectedEnvironment.Connections.Fabric)},
+		{"fabric-legacy-validator", pipeline.AssetTypeFabricQueryLegacy, len(cfg.SelectedEnvironment.Connections.Fabric)},
+	}
+	for _, r := range tsqlRules {
+		if r.connections == 0 {
+			continue
+		}
+		rules = append(rules, &lint.QueryValidatorRule{
+			Identifier:  r.identifier,
+			TaskType:    r.taskType,
+			Connections: connectionManager,
+			Extractor: &query.WholeFileExtractor{
+				Fs:       fs,
+				Renderer: renderer,
+			},
+			ByNameOnly:  true,
+			WorkerCount: 32,
+			Logger:      logger,
+		})
+	}
+
+	duckDBRules := []struct {
+		identifier  string
+		taskType    pipeline.AssetType
+		connections int
+	}{
+		{"duckdb-validator", pipeline.AssetTypeDuckDBQuery, len(cfg.SelectedEnvironment.Connections.DuckDB)},
+		{"motherduck-validator", pipeline.AssetTypeMotherduckQuery, len(cfg.SelectedEnvironment.Connections.MotherDuck)},
+	}
+	for _, r := range duckDBRules {
+		if r.connections == 0 {
+			logger.Debugf("no connections found, skipping %s", r.identifier)
+			continue
+		}
+		rules = append(rules, &lint.QueryValidatorRule{
+			Identifier:  r.identifier,
+			TaskType:    r.taskType,
+			Connections: connectionManager,
+			// Whole file, like a run: the client skips scripts whose USE or SET it cannot apply.
+			Extractor: &query.WholeFileExtractor{
+				Fs:       fs,
+				Renderer: renderer,
+			},
+			WorkerCount: 32,
+			Logger:      logger,
+		})
+	}
+
+	for _, r := range rules {
+		if q, ok := r.(*lint.QueryValidatorRule); ok {
+			q.ExcludeWarnings = excludeWarnings
+		}
+	}
 	return rules
 }

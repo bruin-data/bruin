@@ -670,6 +670,18 @@
       },
       "schema_prefix": ""
     },
+    "env-schema-and-table-prefix": {
+      "connections": {
+        "duckdb": [
+          {
+            "name": "duckdb-table-prefix",
+            "path": "duckdb-files/table-prefix.db"
+          }
+        ]
+      },
+      "schema_prefix": "test",
+      "table_prefix": "jane"
+    },
     "env-schema-prefix": {
       "connections": {
         "duckdb": [
@@ -753,6 +765,29 @@
           {
             "name": "duckdb-start-date-flags",
             "path": "duckdb-files/start-date-flags.db"
+          }
+        ]
+      },
+      "schema_prefix": ""
+    },
+    "env-table-prefix": {
+      "connections": {
+        "duckdb": [
+          {
+            "name": "duckdb-table-prefix",
+            "path": "duckdb-files/table-prefix.db"
+          }
+        ]
+      },
+      "schema_prefix": "",
+      "table_prefix": "jane"
+    },
+    "env-table-prefix-seed": {
+      "connections": {
+        "duckdb": [
+          {
+            "name": "duckdb-table-prefix",
+            "path": "duckdb-files/table-prefix.db"
           }
         ]
       },

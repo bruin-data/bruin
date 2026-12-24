@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -9,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/99designs/keyring"
 	"github.com/bruin-data/bruin/pkg/cloudauth"
 	"github.com/bruin-data/bruin/pkg/config"
 	"github.com/spf13/afero"
@@ -54,8 +54,9 @@ func TestLogoutDestination(t *testing.T) {
 			revocations := make(chan string, 4)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, http.MethodPost, r.Method)
-				assert.Equal(t, "/cli/oauth/revoke", r.URL.Path)
-				revocations <- r.Header.Get("Authorization")
+				assert.Equal(t, "/oauth/revoke", r.URL.Path)
+				assert.Equal(t, cloudauth.ClientID, r.PostFormValue("client_id"))
+				revocations <- r.PostFormValue("token")
 				status := tc.revokeStatus
 				if status == 0 {
 					status = http.StatusNoContent
@@ -67,8 +68,7 @@ func TestLogoutDestination(t *testing.T) {
 			if tc.noGit {
 				require.NoError(t, os.RemoveAll(filepath.Join(dir, ".git")))
 			}
-			secrets := keyring.NewArrayKeyring(nil)
-			store := cloudauth.Store{Path: filepath.Join(t.TempDir(), "cloud.yml"), Open: func() (cloudauth.SecretStore, error) { return secrets, nil }}
+			store := cloudauth.Store{Path: filepath.Join(t.TempDir(), "cloud.yml")}
 			require.NoError(t, store.Save(cloudauth.Credential{Token: "global-token", TokenID: "1", APIURL: server.URL}, nil))
 			globalBefore, err := os.ReadFile(store.Path)
 			require.NoError(t, err)
@@ -109,16 +109,12 @@ func TestLogoutDestination(t *testing.T) {
 			}
 			credential, err := store.Read(server.URL)
 			require.NoError(t, err)
-			keys, err := secrets.Keys()
-			require.NoError(t, err)
 			if tc.target == "global" && tc.wantError == "" {
 				assert.Nil(t, credential)
-				assert.Empty(t, keys)
 				assert.Contains(t, output.String(), "Global login removed")
 			} else {
 				require.NotNil(t, credential)
 				assert.Equal(t, "global-token", credential.Token)
-				assert.Len(t, keys, 1)
 				data, err := os.ReadFile(store.Path)
 				require.NoError(t, err)
 				assert.Equal(t, globalBefore, data)
@@ -131,7 +127,7 @@ func TestLogoutDestination(t *testing.T) {
 				if tc.target == "global" {
 					token = "global-token"
 				}
-				assert.Equal(t, "Bearer "+token, <-revocations)
+				assert.Equal(t, token, <-revocations)
 			} else {
 				assert.Empty(t, revocations)
 			}
@@ -144,8 +140,9 @@ func TestLogoutRemovesRepositoryConnection(t *testing.T) { //nolint:paralleltest
 	revocations := make(chan string, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodPost, r.Method)
-		assert.Equal(t, "/cli/oauth/revoke", r.URL.Path)
-		revocations <- r.Header.Get("Authorization")
+		assert.Equal(t, "/oauth/revoke", r.URL.Path)
+		assert.Equal(t, cloudauth.ClientID, r.PostFormValue("client_id"))
+		revocations <- r.PostFormValue("token")
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer server.Close()
@@ -155,11 +152,34 @@ func TestLogoutRemovesRepositoryConnection(t *testing.T) { //nolint:paralleltest
 	command := &cli.Command{Name: "bruin", Writer: &output, Commands: []*cli.Command{Cloud(&isDebug)}}
 	require.NoError(t, command.Run(t.Context(), []string{"bruin", "cloud", "logout", "--repo", "--revoke"}))
 	require.Len(t, revocations, 1)
-	assert.Equal(t, "Bearer original-token", <-revocations)
+	assert.Equal(t, "original-token", <-revocations)
 	cm, err := config.LoadFromFileOrEnv(afero.NewOsFs(), filepath.Join(dir, ".bruin.yml"))
 	require.NoError(t, err)
 	assert.Empty(t, cm.CloudConnections())
 	assert.Contains(t, output.String(), "Token revoked in Bruin Cloud")
 	assert.Contains(t, output.String(), "Repository login removed")
 	assert.NotContains(t, output.String(), "original-token")
+}
+
+func TestLogoutRepositoryEnvironment(t *testing.T) { //nolint:paralleltest
+	dir := loginTestRepo(t, loginExistingConfig+"  prod:\n    connections:\n      generic:\n        - name: unrelated\n          value: x\n")
+	isDebug := false
+	run := func(args ...string) error {
+		command := &cli.Command{Name: "bruin", Writer: io.Discard, Commands: []*cli.Command{Cloud(&isDebug)}}
+		return command.Run(t.Context(), append([]string{"bruin", "cloud", "logout"}, args...))
+	}
+	require.ErrorContains(t, run("--global", "--environment", "prod"), "requires repo logout")
+	require.ErrorContains(t, run("--repo", "--environment", "prod"), "no repository login found")
+	cm, err := config.LoadFromFileOrEnv(afero.NewOsFs(), filepath.Join(dir, ".bruin.yml"))
+	require.NoError(t, err)
+	assert.Len(t, cm.CloudConnections(), 1)
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".bruin.yml"), []byte(loginExistingConfig+"  prod:\n    connections:\n      bruin:\n        - name: cloud\n          api_token: prod-token\n      postgres:\n        - name: pg\n          host: localhost\n          port: ${POSTGRES_PORT}\n          username: u\n          database: d\ncloud:\n  default_team: acme\n"), 0o600))
+	t.Setenv("POSTGRES_PORT", "5432")
+	require.NoError(t, run("--repo", "--environment", "prod"))
+	cm, err = config.LoadFromFileOrEnv(afero.NewOsFs(), filepath.Join(dir, ".bruin.yml"))
+	require.NoError(t, err)
+	require.Len(t, cm.CloudConnections(), 1)
+	assert.Equal(t, "default", cm.CloudConnections()[0].Environment)
+	assert.Equal(t, "acme", cm.GetDefaultTeam())
 }

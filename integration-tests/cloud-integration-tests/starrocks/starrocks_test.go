@@ -128,6 +128,31 @@ environments:
 		}
 	}
 
+	execQuery := func(name, query string) e2e.Task {
+		return e2e.Task{
+			Name:    name,
+			Command: binary,
+			Args:    append(append([]string{"query"}, configFlags...), "--connection", connectionName, "--output", "csv", "--query", query),
+			Env:     []string{},
+			Expected: e2e.Output{
+				ExitCode: 0,
+			},
+			Asserts: []func(*e2e.Task) error{
+				e2e.AssertByExitCode,
+			},
+		}
+	}
+
+	// layoutQuery reads the table model, distribution, partitioning and the
+	// compression property, which the fixtures set to a non-default value.
+	layoutQuery := func(table string) string {
+		return "SELECT CONCAT(TABLE_MODEL, ':', DISTRIBUTE_TYPE, ':', DISTRIBUTE_KEY, ':', DISTRIBUTE_BUCKET, ':', PARTITION_KEY, ':', get_json_string(PROPERTIES, '$.compression')) AS layout " +
+			"FROM information_schema.tables_config WHERE TABLE_SCHEMA = 'bruin_test' AND TABLE_NAME = '" + table + "'"
+	}
+	commentQuery := func(table string) string {
+		return "SELECT TABLE_COMMENT FROM information_schema.tables WHERE TABLE_SCHEMA = 'bruin_test' AND TABLE_NAME = '" + table + "'"
+	}
+
 	tests := []struct {
 		name     string
 		workflow e2e.Workflow
@@ -232,6 +257,10 @@ environments:
 				Name: "delete-insert-materialization",
 				Steps: []e2e.Task{
 					runAsset("delete+insert: create initial table with full refresh", "delete-insert-initial-pipeline/assets/orders.sql"),
+					execQuery(
+						"delete+insert: change the table outside Bruin",
+						"ALTER TABLE `bruin_test`.`delete_insert_orders` COMMENT = 'changed-outside-bruin'",
+					),
 					runAssetWithArgs("delete+insert: run incremental replacement", "delete-insert-updated-pipeline/assets/orders.sql"),
 					queryContains(
 						"delete+insert: query final row count",
@@ -247,6 +276,16 @@ environments:
 						"delete+insert: verify old row was deleted",
 						"SELECT COUNT(*) AS old_status_count FROM `bruin_test`.`delete_insert_orders` WHERE order_status = 'will-update'",
 						"0",
+					),
+					queryContains(
+						"delete+insert: verify the table layout was kept",
+						layoutQuery("delete_insert_orders"),
+						"DUP_KEYS:HASH:`order_id`:3:`order_id`:ZSTD",
+					),
+					queryContains(
+						"delete+insert: verify the change made outside Bruin was kept",
+						commentQuery("delete_insert_orders"),
+						"changed-outside-bruin",
 					),
 				},
 			},
@@ -291,7 +330,7 @@ environments:
 			workflow: e2e.Workflow{
 				Name: "truncate-insert-missing-target-materialization",
 				Steps: []e2e.Task{
-					runAssetWithArgs("truncate+insert: create missing target from staged replacement", "truncate-insert-updated-pipeline/assets/snapshots.sql"),
+					runAssetWithArgs("truncate+insert: create missing target on the first run", "truncate-insert-updated-pipeline/assets/snapshots.sql"),
 					queryContains(
 						"truncate+insert missing target: query final row count",
 						"SELECT COUNT(*) AS row_count FROM `bruin_test`.`truncate_insert_snapshots`",
@@ -302,6 +341,11 @@ environments:
 						"SELECT snapshot_name FROM `bruin_test`.`truncate_insert_snapshots` ORDER BY snapshot_id",
 						"replacement-one", "replacement-two",
 					),
+					queryContains(
+						"truncate+insert missing target: verify the table layout was kept",
+						layoutQuery("truncate_insert_snapshots"),
+						"DUP_KEYS:HASH:`snapshot_id`:3:`snapshot_id`:ZSTD",
+					),
 				},
 			},
 		},
@@ -311,6 +355,10 @@ environments:
 				Name: "truncate-insert-materialization",
 				Steps: []e2e.Task{
 					runAsset("truncate+insert: create initial table with full refresh", "truncate-insert-initial-pipeline/assets/snapshots.sql"),
+					execQuery(
+						"truncate+insert: change the table outside Bruin",
+						"ALTER TABLE `bruin_test`.`truncate_insert_snapshots` COMMENT = 'changed-outside-bruin'",
+					),
 					runAssetWithArgs("truncate+insert: replace table contents", "truncate-insert-updated-pipeline/assets/snapshots.sql"),
 					queryContains(
 						"truncate+insert: query final row count",
@@ -326,6 +374,16 @@ environments:
 						"truncate+insert: verify replacement rows were inserted",
 						"SELECT snapshot_name FROM `bruin_test`.`truncate_insert_snapshots` ORDER BY snapshot_id",
 						"replacement-one", "replacement-two",
+					),
+					queryContains(
+						"truncate+insert: verify the table layout was kept",
+						layoutQuery("truncate_insert_snapshots"),
+						"DUP_KEYS:HASH:`snapshot_id`:3:`snapshot_id`:ZSTD",
+					),
+					queryContains(
+						"truncate+insert: verify the change made outside Bruin was kept",
+						commentQuery("truncate_insert_snapshots"),
+						"changed-outside-bruin",
 					),
 				},
 			},

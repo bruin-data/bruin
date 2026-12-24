@@ -478,7 +478,7 @@ func mergeTemplateConfigIntoProject(pipelinePath string, templateBruinContent []
 		return initConfigSummary{}, err
 	}
 
-	configBytes, err := yaml.Marshal(centralConfig)
+	configBytes, err := centralConfig.ToYAML()
 	if err != nil {
 		return initConfigSummary{}, fmt.Errorf("could not marshal .bruin.yml: %w", err)
 	}
@@ -940,7 +940,7 @@ func Init() *cli.Command {
 					return cli.Exit("", 1)
 				}
 
-				configBytes, err := yaml.Marshal(centralConfig)
+				configBytes, err := centralConfig.ToYAML()
 				if err != nil {
 					errorPrinter.Printf("Could not marshal .bruin.yml: %v\n", err)
 					return cli.Exit("", 1)
@@ -992,7 +992,7 @@ func Init() *cli.Command {
 				}
 
 				// Write back the updated config
-				configBytes, err := yaml.Marshal(centralConfig)
+				configBytes, err := centralConfig.ToYAML()
 				if err != nil {
 					errorPrinter.Printf("Could not marshal .bruin.yml: %v\n", err)
 					return err

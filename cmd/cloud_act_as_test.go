@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/99designs/keyring"
 	"github.com/bruin-data/bruin/pkg/bruincloud"
 	"github.com/bruin-data/bruin/pkg/cloudauth"
 	"github.com/fatih/color"
@@ -83,9 +82,8 @@ func newActAsEnv(t *testing.T) (*actAsStub, cloudauth.Store) {
 	}))
 	t.Cleanup(server.Close)
 	t.Setenv("BRUIN_CLOUD_BASE_URL", server.URL)
-	secrets := keyring.NewArrayKeyring(nil)
 	// Same path as DefaultStore, so commands that open the default store see the session.
-	store := cloudauth.Store{Path: filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "bruin", "cloud.yml"), Open: func() (cloudauth.SecretStore, error) { return secrets, nil }}
+	store := cloudauth.Store{Path: filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "bruin", "cloud.yml")}
 	require.NoError(t, store.Save(cloudauth.Credential{Token: "person-token", TokenID: "1", APIURL: server.URL, DefaultTeam: "acme"}, nil))
 	return stub, store
 }
@@ -94,14 +92,18 @@ func captureStdout(t *testing.T, run func() error) (string, error) {
 	t.Helper()
 	reader, writer, err := os.Pipe()
 	require.NoError(t, err)
+	// Drain while run writes, or output larger than the pipe buffer blocks it.
+	read := make(chan []byte)
+	go func() {
+		data, _ := io.ReadAll(reader)
+		read <- data
+	}()
 	originalStdout, originalColor := os.Stdout, color.Output
 	os.Stdout, color.Output = writer, writer
 	runErr := run()
 	os.Stdout, color.Output = originalStdout, originalColor
 	require.NoError(t, writer.Close())
-	data, err := io.ReadAll(reader)
-	require.NoError(t, err)
-	return string(data), runErr
+	return string(<-read), runErr
 }
 
 func runActAsCLI(t *testing.T, store cloudauth.Store, args ...string) (string, error) {
@@ -112,7 +114,7 @@ func runActAsCLI(t *testing.T, store cloudauth.Store, args ...string) (string, e
 func runActAsCLIWith(t *testing.T, store cloudauth.Store, relogin func(context.Context) error, args ...string) (string, error) {
 	t.Helper()
 	cloud := &cli.Command{Name: "cloud", Commands: []*cli.Command{actAsCommand(func() (cloudauth.Store, error) { return store, nil }, relogin)}}
-	addTeamFlag(cloud)
+	addSharedFlags(cloud)
 	root := &cli.Command{Name: "bruin", Commands: []*cli.Command{cloud}, ExitErrHandler: func(context.Context, *cli.Command, error) {}}
 	return captureStdout(t, func() error {
 		return root.Run(t.Context(), append([]string{"bruin", "cloud", "act-as"}, args...))

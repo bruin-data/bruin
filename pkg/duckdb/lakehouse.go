@@ -423,6 +423,10 @@ func (l *LakehouseAttacher) generateIcebergAttach(lh config.LakehouseConfig, ali
 
 func buildIcebergGlueAttach(catalog config.CatalogConfig, alias string) (string, error) {
 	options := []string{"TYPE 'iceberg'", "ENDPOINT_TYPE 'glue'"}
+	// Name the Glue secret: storage also uses TYPE s3, so DuckDB could otherwise pick it for Glue calls.
+	if catalog.Auth.IsAWS() {
+		options = append(options, "SECRET "+quoteSQLStringLiteral(defaultSecretName(alias, "catalog")))
+	}
 	return "ATTACH " + quoteSQLStringLiteral(catalog.CatalogID) + " AS " + alias + " (" + strings.Join(options, ", ") + ")", nil
 }
 

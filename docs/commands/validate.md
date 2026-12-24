@@ -27,9 +27,17 @@ Defaults to the current directory (".") if not provided.
 | `--config-file`          |            | The path to the `.bruin.yml` file.                                           |
 | `--exclude-tag`          |            | Excludes assets with the given tag from validation.                          |
 | `--var`                  |            | Override pipeline variables with custom values.                              |
-| `--fast`                 |            | Runs only fast validation rules, excludes some important rules such as query validation. |
+| `--fast`                 |            | Checks SQL locally and skips warehouse dry runs and [agent rules](../getting-started/policies.md#agent-rules). |
 | `--exclude-paths`        |            | Excludes the given paths from the folders that are searched during validation. |
 | `--full-refresh`         |            | Validate with full refresh mode enabled.                                     |
+
+For supported SQL assets, template rendering failures and SQL syntax errors fail validation even with `--fast --exclude-warnings`. Missing dependencies and syntax the parser cannot classify remain warnings. Use `bruin render` to inspect the rendered SQL before fixing it.
+
+SQL syntax diagnostics show the asset file range followed by the rendered range, for example `orders.sql:9:16-9:21 (rendered 8:16-8:21)`. Lines and columns start at 1 and the end is exclusive. Generated SQL points to the Jinja expression that produced it. If the source is unavailable, only the rendered location is shown.
+
+For CI that checks the exit code, use plain output. With `--output json`, validation reports critical issues as `"severity": "critical"` and exits 0 if it successfully produced the report. Check the JSON for critical issues before continuing.
+
+Local SQL validation reports up to three parser errors per asset, including errors in later statements. A later syntax error can fail validation even when the first statement only uses unrecognized syntax. Query execution still stops at the first parse error.
 
 ### Variable Schema Warnings
 
@@ -37,11 +45,15 @@ Pipeline validation checks [custom variable schemas and values](../variables/cus
 
 Legacy `int` types and unquoted YAML `null` types are normalized only for this check; runtime values and exported schemas are unchanged. Variables with `$ref` schemas are skipped with a warning, without resolving local, file, or network references. Use `--exclude-warnings` to skip these checks.
 
+### SQL diagnostic codes
+
+`SQL001` means `WHERE` needs a condition. `SQL003` means a table name is missing. For tokenizer errors, `SQL002` identifies an unterminated string, `SQL005` an unterminated quoted identifier, and `SQL004` an invalid token. For an unclosed quote, the position points to the opening delimiter.
+
 ### Dry-run Validation
 
 One of the beneficial features of the `validate` command is the ability to perform a dry-run validation on the destination data platform. This means, effectively Bruin runs a dry-run version of the query to ensure that the query is valid and can be executed on the destination data platform. This gives a very strong peace of mind in terms of the accuracy of the queries from a syntactical and semantical perspective, and also ensures that the query can be executed on the destination data platform.
 
-Dry-run is automatically enabled for BigQuery and Snowflake.
+Dry-run is automatically enabled for BigQuery and Snowflake. DuckDB assets and their custom checks are checked with `EXPLAIN`, which catches syntax errors and misspelled tables and columns without running the query; a table that another asset in the pipeline builds is not reported as missing before its first run.
 
 Semantic models in the repository-level `semantic/` directory are also validated. Model structure is checked on every run, including `--fast` and asset-scoped validation. Dedicated `source.query` values and parenthesized `source.table` subqueries are dry-run against a pipeline SQL connection when one is available.
 

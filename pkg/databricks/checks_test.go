@@ -271,7 +271,7 @@ func TestCustomCheck(t *testing.T) {
 				},
 				Check: &pipeline.CustomCheck{
 					Name:  "check1",
-					Value: 5,
+					Value: "5",
 					Query: expectedQueryString,
 				},
 			}
@@ -322,6 +322,7 @@ SELECT count(*) FROM catalog.schema.asset WHERE id IS NULL`,
 			"pipeline":          "test_pipeline",
 			"type":              "column_check",
 		},
+		AnnotationJSON: `{"asset":"catalog.schema.asset","asset_name":"catalog.schema.asset","column_check_type":"not_null","column_name":"id","pipeline":"test_pipeline","type":"column_check"}`,
 	}
 	client.On("Select", mock.Anything, expectedQuery).Return([][]interface{}{{int64(0)}}, nil).Once()
 
@@ -364,6 +365,7 @@ SELECT 1`,
 			"pipeline":          "test_pipeline",
 			"type":              "custom_check",
 		},
+		AnnotationJSON: `{"asset":"catalog.schema.asset","asset_name":"catalog.schema.asset","custom_check_name":"row_count","pipeline":"test_pipeline","type":"custom_check"}`,
 	}
 	client.On("Select", mock.Anything, expectedQuery).Return([][]interface{}{{int64(1)}}, nil).Once()
 
@@ -380,7 +382,7 @@ SELECT 1`,
 		},
 		Check: &pipeline.CustomCheck{
 			Name:  "row_count",
-			Value: 1,
+			Value: "1",
 			Query: "SELECT 1",
 		},
 	}

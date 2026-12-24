@@ -46,7 +46,8 @@ type logoutDependencies struct {
 func logoutCommand(deps logoutDependencies) *cli.Command {
 	return &cli.Command{Name: "logout", Usage: "Remove a repository or global Bruin Cloud login", Flags: []cli.Flag{
 		&cli.BoolFlag{Name: "repo", Usage: "Remove the selected repository bruin connection"},
-		&cli.BoolFlag{Name: cloudAuthGlobal, Usage: "Remove the global login and its OS credential-store token"},
+		&cli.BoolFlag{Name: cloudAuthGlobal, Usage: "Remove the global login"},
+		&cli.StringFlag{Name: "environment", Usage: "Environment containing the bruin connection to remove (repo only)"},
 		&cli.BoolFlag{Name: "revoke", Usage: "Also revoke the token in Bruin Cloud"},
 	}, Action: func(ctx context.Context, c *cli.Command) error {
 		if c.Bool("repo") && c.Bool(cloudAuthGlobal) {
@@ -83,6 +84,9 @@ func logoutCommand(deps logoutDependencies) *cli.Command {
 			}
 			repository = path != "" && choice == 0
 		}
+		if !repository && c.String("environment") != "" {
+			return errors.New("--environment requires repo logout")
+		}
 		if repository {
 			if os.Getenv("BRUIN_CONFIG_FILE_CONTENT") != "" {
 				return errors.New("unset BRUIN_CONFIG_FILE_CONTENT before removing a repository login")
@@ -105,11 +109,11 @@ func logoutCommand(deps logoutDependencies) *cli.Command {
 			if err != nil {
 				return err
 			}
-			ref, err := cm.ResolveCloudConnection()
+			ref, err := cm.ResolveCloudConnection(c.String("environment"))
 			if err != nil {
 				return err
 			}
-			if ref == nil {
+			if ref == nil || (c.String("environment") != "" && ref.Environment != c.String("environment")) {
 				return errors.New("no repository login found")
 			}
 			if c.Bool("revoke") {

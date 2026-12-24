@@ -109,7 +109,7 @@ Once the Bruin Cloud MCP server is connected, you can ask in natural language, f
 - "Get the logs for asset Y from run Z."
 - "Show me validation errors."
 - "Cancel the currently running instance of pipeline X."
-- "Mark external dependencies in run id X as success."
+- "Start asset Y in run X without waiting for its external dependencies."
 - "List all connections."
 - "Create a new generic connection called my-secret with value X."
 - "Delete the connection named my-secret."
@@ -148,10 +148,9 @@ Each tool checks its concrete permission. A personal token must contain that per
 | `backfill-trigger-tool` | write | `pipeline:run:trigger` | Trigger a backfill over a date range. |
 | `backfill-delete-tool` | write | `pipeline:run:delete` | Delete a backfill. |
 | `backfill-mark-tool` | write | `pipeline:run:mark-as` | Mark backfill runs with a status. |
-| `backfill-skip-assets-tool` | write | `pipeline:run:mark-as` | Skip selected assets in a backfill. |
 | `mark-pipeline-run-tool` | write | `pipeline:run:mark-as` | Mark a pipeline run's status. |
 | `mark-asset-run-tool` | write | `pipeline:run:asset-instance:mark-as` | Mark an asset run's status. |
-| `mark-external-dependency-tool` | write | `pipeline:run:asset-instance:mark-as` | Mark an external dependency's status. |
+| `skip-external-dependencies-tool` | write | `pipeline:run:asset-instance:mark-as` | Start an asset in a run without waiting for its external dependencies. |
 | `asset-health-manual-entry-create-tool` | write | `pipeline:run:asset-instance:mark-as` | Create a manual asset-health entry. |
 | `asset-health-manual-entry-delete-tool` | write | `pipeline:run:asset-instance:mark-as` | Delete a manual asset-health entry. |
 | `run-note-tool` | write | `pipeline:run:update` | Set or clear a pipeline-run note. |

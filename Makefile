@@ -15,7 +15,7 @@ LINT_MERGE_BASE ?= origin/main
 GCI_VERSION ?= v0.14.0
 GOFUMPT_VERSION ?= v0.10.0
 RUFF_VERSION ?= 0.15.4
-PY_FORMAT_PATHS := pkg/sqlengine/codegen pkg/sqlparser/codegen
+PY_FORMAT_PATHS := pkg/sqlengine/testdata/golden
 # Pinned, not @latest. v2.12.x made its cache checkout-independent, but cached
 # diagnostics still contain absolute paths from the checkout that produced
 # them. That makes shared-cache results unsafe across worktrees. Re-test before
@@ -51,6 +51,12 @@ all: clean deps test build
 deps: ingestr-hashes
 	@printf "$(OK_COLOR)==> Installing dependencies$(NO_COLOR)\n"
 	@go mod tidy
+
+.PHONY: dac-pins
+# Pin a new dac release for `bruin dac`: make dac-pins DAC_VERSION=0.33.0
+dac-pins:
+	@test -n "$(DAC_VERSION)" || { echo "usage: make dac-pins DAC_VERSION=x.y.z" >&2; exit 1; }
+	@python3 scripts/update_dac_pins.py "$(DAC_VERSION)"
 
 .PHONY: ingestr-hashes
 ingestr-hashes:
@@ -151,6 +157,7 @@ test-unit: ingestr-hashes
 	@echo "$(OK_COLOR)==> Running the unit tests (fast)$(NO_COLOR)"
 	@python3 -m unittest discover -s scripts -p 'test_generate_ingestr_hashes.py'
 	@python3 -m unittest discover -s scripts -p 'test_check_ingestr_cdc_parity.py'
+	@python3 -m unittest discover -s scripts -p 'test_update_dac_pins.py'
 	@env SF_DISABLE_MINICORE=true go test -tags="no_duckdb_arrow" -p "$(TEST_CONCURRENCY)" -vet=off -timeout 10m ./cmd/... ./pkg/... ./templates/... ./docs/...
 	@echo "$(OK_COLOR)==> Running the semantic-engine module tests$(NO_COLOR)"
 	@cd semantic-engine && env SF_DISABLE_MINICORE=true go test -p "$(TEST_CONCURRENCY)" -timeout 10m ./...
@@ -159,6 +166,7 @@ test-full: ingestr-hashes
 	@echo "$(OK_COLOR)==> Running the unit tests (full)$(NO_COLOR)"
 	@python3 -m unittest discover -s scripts -p 'test_generate_ingestr_hashes.py'
 	@python3 -m unittest discover -s scripts -p 'test_check_ingestr_cdc_parity.py'
+	@python3 -m unittest discover -s scripts -p 'test_update_dac_pins.py'
 	@env SF_DISABLE_MINICORE=true go test -tags="no_duckdb_arrow" -race -p "$(TEST_CONCURRENCY)" -vet=off -timeout 10m ./cmd/... ./pkg/... ./templates/... ./docs/...
 	@echo "$(OK_COLOR)==> Running the semantic-engine module tests with race detection$(NO_COLOR)"
 	@cd semantic-engine && env SF_DISABLE_MINICORE=true go test -race -p "$(TEST_CONCURRENCY)" -timeout 10m ./...
@@ -216,7 +224,7 @@ tools-update:
 	$(GOLANGCI_LINT_INSTALL)
 	@go mod tidy
 
-# Formats and lints the Python codegen scripts (they record the parser test fixtures).
+# Formats and lints the Python script that records the pkg/sqlengine golden tests.
 lint-python:
 	@echo "$(OK_COLOR)==> Running Python formatting with ruff...$(NO_COLOR)"
 	@uvx ruff@$(RUFF_VERSION) format $(PY_FORMAT_PATHS)
@@ -248,7 +256,7 @@ refresh-integration-expectations: build
 	@cd integration-tests && ../bin/bruin internal parse-asset test-pipelines/run-seed-data/assets/seed.asset.yml | $(JQ_REL_PATH) > test-pipelines/run-seed-data/expectations/seed.asset.yml.json
 	@echo "$(OK_COLOR)==> Updating connection expectations...$(NO_COLOR)"
 	@cd integration-tests && ../bin/bruin internal connections | $(JQ_REL_PATH) > expectations/expected_connections_schema.json
-	@cd integration-tests && ../bin/bruin connections list -o json . | $(JQ_REL_PATH) > expectations/expected_connections.json
+	@cd integration-tests && ../bin/bruin connections list --dangerously-output-json . | $(JQ_REL_PATH) > expectations/expected_connections.json
 	@echo "$(OK_COLOR)==> Integration expectations refreshed successfully!$(NO_COLOR)"
 
 validate-links:

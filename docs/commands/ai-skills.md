@@ -20,6 +20,7 @@ Existing bundled skills are updated when their installed files differ from the b
 ```bash
 bruin ai skills
 bruin ai skills bruin-semantic-layer
+bruin ai skills move-secrets-to-1password
 bruin ai skills agents-md
 bruin ai skills all
 ```
@@ -39,6 +40,10 @@ The skill points agents to the local source of truth:
 - `docs/core-concepts/semantic-layer.md`
 - `docs/commands/query.md`
 - `pkg/semantic/`
+
+### `move-secrets-to-1password`
+
+Installs guidance for moving connection secrets out of `.bruin.yml` into [1Password](../secrets/1password.md) with `bruin connections move-to-vault`. The agent picks or creates a vault, shows the dry-run plan and waits for approval, moves every connection in one command so 1Password asks once, and tests the moved connections. It never calls `op` itself, edits `.bruin.yml` by hand or prints secret values, and it leaves what Bruin keeps in the file as it is. Needs Bruin CLI 0.11.850 or newer.
 
 ### Self-healing Skills
 

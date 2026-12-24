@@ -1,16 +1,20 @@
 package lint
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/jinja"
 	"github.com/bruin-data/bruin/pkg/logger"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/query"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
 type queryValidator interface {
@@ -41,6 +45,10 @@ type QueryValidatorRule struct {
 	HookHoister  pipeline.DeclareHoister
 	WorkerCount  int
 	Logger       logger.Logger
+	// ExcludeWarnings drops the by-name check's warnings, as --exclude-warnings drops warning rules.
+	ExcludeWarnings bool
+	// ByNameOnly: the platform can't check a query without running it (ClickHouse), so only the by-name check runs.
+	ByNameOnly bool
 }
 
 func (q *QueryValidatorRule) Name() string {
@@ -134,7 +142,14 @@ func (q *QueryValidatorRule) ValidateAsset(ctx context.Context, p *pipeline.Pipe
 		return issues, nil //nolint:nilerr
 	}
 
+	if main, ok := query.MainQueryWithUse(queries); ok && q.ByNameOnly && len(queries) > 1 {
+		queries = []*query.Query{{Query: main}} // SET/USE kept for the session (Spark): check the main query after its USE
+	}
+
 	if len(queries) == 0 {
+		if q.ByNameOnly {
+			return issues, nil // nothing to insert by name, e.g. a ddl asset built from its columns
+		}
 		issues = append(issues, &Issue{
 			Task:        asset,
 			Description: fmt.Sprintf("No queries found in executable file '%s'", asset.ExecutableFile.Path),
@@ -160,14 +175,32 @@ func (q *QueryValidatorRule) ValidateAsset(ctx context.Context, p *pipeline.Pipe
 			})
 			return issues, nil
 		}
-		materialized, err := q.Materializer.Render(q.assetForRender(p, materializedAsset), foundQuery.Query)
+		renderAsset, issue, plain := q.byName(ctx, p, asset, q.assetForRender(p, materializedAsset), foundQuery.Query)
+		if issue != nil {
+			issues = append(issues, issue)
+			if issue.warning == nil {
+				return issues, nil
+			}
+		}
+		materialized, err := q.Materializer.Render(renderAsset, foundQuery.Query)
 		if err != nil {
 			issues = append(issues, &Issue{
 				Task:        asset,
 				Description: fmt.Sprintf("Failed to materialize query: %s", err),
 			})
 		}
-		foundQuery.Query = materialized
+		if !plain { // plain: the run adds columns first, so the dry run checks the query alone
+			foundQuery.Query = materialized
+		}
+	} else if _, issue, _ := q.byName(ctx, p, asset, asset, foundQuery.Query); issue != nil {
+		// no materializer (DuckDB, Snowflake): the dry run checks the plain query, the run's by-name check still applies
+		issues = append(issues, issue)
+		if issue.warning == nil {
+			return issues, nil
+		}
+	}
+	if q.ByNameOnly {
+		return issues, nil
 	}
 
 	queryWithHooks, err := q.wrapRenderedHooks(ctx, p, asset, foundQuery.Query)
@@ -203,6 +236,9 @@ func (q *QueryValidatorRule) ValidateAsset(ctx context.Context, p *pipeline.Pipe
 		return issues, nil
 	}
 	valid, err := validatorInstance.IsValid(query.WithQueryType(ctx, query.QueryTypeDryRun), foundQuery)
+	if tableNotBuiltYet(err, p, asset, renderWith(extractor)) {
+		return issues, nil
+	}
 	if err != nil {
 		issues = append(issues, &Issue{
 			Task:        asset,
@@ -235,6 +271,97 @@ func (q *QueryValidatorRule) assetForRender(p *pipeline.Pipeline, asset *pipelin
 		return asset
 	}
 	return preparer.PrepareAssetForRender(asset)
+}
+
+// insertByNameWarning groups the by-name check's warnings (flag off) apart from the dry-run errors.
+var insertByNameWarning = &SimpleRule{Identifier: "insert-by-name", Severity: ValidatorSeverityWarning}
+
+// byName runs the run's by-name check. Flag on: the asset gets the names to insert by, so the dry run checks the
+// same INSERT, and a failing check is the run's error. Flag off: the run's warning, and the INSERT stays positional.
+func (q *QueryValidatorRule) byName(ctx context.Context, p *pipeline.Pipeline, asset, renderAsset *pipeline.Asset, rawQuery string) (*pipeline.Asset, *Issue, bool) {
+	if !byname.Switches(asset.Type) || !byname.AppliesTo(asset) && !byname.Evolving(ctx, asset) {
+		return renderAsset, nil, false
+	}
+	if !asset.SchemaEvolution.IsEnabled() {
+		if q.ExcludeWarnings {
+			return renderAsset, nil, false // flag off, the check only warns
+		}
+		// a column without a name or a name twice: already reported by insert-by-name-columns
+		if dialect, err := sqlparser.AssetTypeToDialect(asset.Type); err != nil || byname.NameProblem(rawQuery, dialect) != nil {
+			return renderAsset, nil, false
+		}
+	}
+	connName, err := p.GetConnectionNameForAsset(asset)
+	if err != nil {
+		return renderAsset, nil, false
+	}
+	var warning bytes.Buffer
+	names, err := query.CheckByName(ctx, &warning, q.Extractor, nil, p, asset, connName, rawQuery)
+	if err != nil {
+		return nil, &Issue{Task: asset, Description: err.Error()}, false
+	}
+	if warning.Len() > 0 {
+		text := oneLine(strings.TrimPrefix(strings.TrimSpace(warning.String()), "warning: "))
+		return renderAsset, &Issue{Task: asset, Description: text, warning: insertByNameWarning}, false
+	}
+	if report, issue := newColumns(ctx, asset, connName); report || issue != nil {
+		// still rendered, for its errors; the table has the columns only once the run adds them, so the dry run
+		// checks the query alone
+		if issue != nil && issue.warning != nil && q.ExcludeWarnings {
+			issue = nil
+		}
+		return renderAsset.WithInsertColumns(names), issue, true
+	}
+	return renderAsset.WithInsertColumns(names), nil, false
+}
+
+// newColumnsReport lists the columns a run adds to the table (schema evolution on); validate never adds them.
+var newColumnsReport = &SimpleRule{Identifier: "schema-evolution-new-columns", Severity: ValidatorSeverityWarning}
+
+// newColumns reports the query's columns the run would add to the asset's table, or why it can't (no type).
+func newColumns(ctx context.Context, asset *pipeline.Asset, connName string) (bool, *Issue) {
+	if !asset.SchemaEvolution.IsEnabled() {
+		return false, nil // the check keeps new columns only with the setting on
+	}
+	c := byname.CacheFromContext(ctx)
+	stmts, err := byname.AddColumns(c, connName, asset)
+	if err != nil {
+		return true, &Issue{Task: asset, Description: err.Error()}
+	}
+	if len(stmts) == 0 {
+		return false, nil
+	}
+	cols, _ := c.NewColumns(connName, asset.Name)
+	list := make([]string, len(cols))
+	for i, col := range cols {
+		list[i] = fmt.Sprintf("%q %s", col.Name, col.Type)
+	}
+	return true, &Issue{
+		Task:        asset,
+		Description: "The run will add the query's new columns to the table (schema evolution): " + strings.Join(list, ", ") + ".",
+		warning:     newColumnsReport,
+	}
+}
+
+// oneLine fits a run warning in one validate line; its "  - " list becomes a comma-separated one.
+func oneLine(text string) string {
+	var parts, list []string
+	flush := func() {
+		if len(list) > 0 && len(parts) > 0 {
+			parts[len(parts)-1] += " " + strings.Join(list, ", ") + "."
+		}
+		list = nil
+	}
+	for _, l := range strings.Split(text, "\n") {
+		if item, ok := strings.CutPrefix(l, "  - "); ok {
+			list = append(list, item)
+			continue
+		}
+		flush()
+		parts = append(parts, l)
+	}
+	flush()
+	return strings.Join(parts, " ")
 }
 
 func (q *QueryValidatorRule) validateTask(ctx context.Context, p *pipeline.Pipeline, task *pipeline.Asset, done chan<- []*Issue) {
@@ -273,7 +400,15 @@ func (q *QueryValidatorRule) validateTask(ctx context.Context, p *pipeline.Pipel
 
 	q.Logger.Debugf("Found %d queries in file '%s'", len(queries), task.ExecutableFile.Path)
 
+	if main, ok := query.MainQueryWithUse(queries); ok && q.ByNameOnly && len(queries) > 1 {
+		queries = []*query.Query{{Query: main}} // SET/USE kept for the session (Spark): check the main query after its USE
+	}
+
 	if len(queries) == 0 {
+		if q.ByNameOnly {
+			done <- issues // nothing to insert by name, e.g. a ddl asset built from its columns
+			return
+		}
 		issues = append(issues, &Issue{
 			Task:        task,
 			Description: fmt.Sprintf("No queries found in executable file '%s'", task.ExecutableFile.Path),
@@ -315,14 +450,35 @@ func (q *QueryValidatorRule) validateTask(ctx context.Context, p *pipeline.Pipel
 			start := time.Now()
 
 			if q.Materializer != nil {
-				materialized, err := q.Materializer.Render(q.assetForRender(p, materializedTask), foundQuery.Query)
+				renderAsset, issue, plain := q.byName(ctx, p, task, q.assetForRender(p, materializedTask), foundQuery.Query)
+				if issue != nil {
+					mu.Lock()
+					issues = append(issues, issue)
+					mu.Unlock()
+					if issue.warning == nil {
+						return
+					}
+				}
+				materialized, err := q.Materializer.Render(renderAsset, foundQuery.Query)
 				if err != nil {
 					issues = append(issues, &Issue{
 						Task:        task,
 						Description: fmt.Sprintf("Failed to materialize query: %s", err),
 					})
 				}
-				foundQuery.Query = materialized
+				if !plain { // plain: the run adds columns first, so the dry run checks the query alone
+					foundQuery.Query = materialized
+				}
+			} else if _, issue, _ := q.byName(ctx, p, task, task, foundQuery.Query); issue != nil {
+				mu.Lock()
+				issues = append(issues, issue)
+				mu.Unlock()
+				if issue.warning == nil {
+					return
+				}
+			}
+			if q.ByNameOnly {
+				return
 			}
 
 			queryWithHooks, err := q.wrapRenderedHooks(ctx, p, task, foundQuery.Query)
@@ -362,6 +518,10 @@ func (q *QueryValidatorRule) validateTask(ctx context.Context, p *pipeline.Pipel
 				return
 			}
 			valid, err := valll.IsValid(query.WithQueryType(ctx, query.QueryTypeDryRun), foundQuery)
+			if tableNotBuiltYet(err, p, task, renderWith(extractor)) {
+				q.Logger.Debugf("skipping query validation for asset '%s', it reads a table that has not been built yet", task.Name)
+				return
+			}
 			if err != nil {
 				mu.Lock()
 				issues = append(issues, &Issue{
@@ -387,6 +547,63 @@ func (q *QueryValidatorRule) validateTask(ctx context.Context, p *pipeline.Pipel
 	q.Logger.Debugf("Workers finished for task '%s'", task.Name)
 	done <- issues
 	q.Logger.Debugf("Pushed issues to the done channel for task '%s'", task.Name)
+}
+
+// missingTableError matches DuckDB's error for a table that does not exist.
+var missingTableError = regexp.MustCompile(`Table with name (.+?) does not exist`)
+
+// tableNotBuiltYet reports whether err is about a missing table that the pipeline creates before
+// this asset runs, as opposed to a misspelled name: another asset that builds it on the same
+// connection, or a pre-hook of this asset that creates it.
+// render resolves the Jinja in a hook with the asset's context, as a run does.
+func tableNotBuiltYet(err error, p *pipeline.Pipeline, asset *pipeline.Asset, render func(string) (string, error)) bool {
+	if err == nil {
+		return false
+	}
+	match := missingTableError.FindStringSubmatch(err.Error())
+	if match == nil {
+		return false
+	}
+	missing := strings.ToLower(strings.Trim(match[1], `"`))
+	createsMissing := regexp.MustCompile(`(?is)\bcreate\b[^;]*\b` + regexp.QuoteMeta(missing) + `\b`)
+	for _, hook := range asset.Hooks.Pre {
+		hookQuery, renderErr := render(hook.Query)
+		if renderErr != nil {
+			hookQuery = hook.Query
+		}
+		if createsMissing.MatchString(hookQuery) {
+			return true
+		}
+	}
+	connName, connErr := p.GetConnectionNameForAsset(asset)
+	if connErr != nil {
+		return false
+	}
+	for _, builder := range p.Assets {
+		name := strings.ToLower(builder.Name)
+		if name != missing && !strings.HasSuffix(name, "."+missing) {
+			continue
+		}
+		// Source assets describe tables that already exist; they do not build them.
+		if strings.HasSuffix(string(builder.Type), ".source") {
+			continue
+		}
+		if builderConn, err := p.GetConnectionNameForAsset(builder); err == nil && builderConn == connName {
+			return true
+		}
+	}
+	return false
+}
+
+// renderWith renders text through an asset's query extractor, which applies its Jinja context.
+func renderWith(extractor query.QueryExtractor) func(string) (string, error) {
+	return func(text string) (string, error) {
+		queries, err := extractor.ExtractQueriesFromString(text)
+		if err != nil || len(queries) == 0 {
+			return text, err
+		}
+		return queries[0].Query, nil
+	}
 }
 
 func (q *QueryValidatorRule) bufferSize() int {

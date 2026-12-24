@@ -24,7 +24,7 @@ export BRUIN_CLOUD_API_KEY="your-api-key-here"
 bruin cloud projects list
 ```
 
-Authentication priority is `--api-key` → `BRUIN_CLOUD_API_KEY` → [act-as session](#act-as) → repository login → global login. Run `bruin cloud auth status` to check which one you are using. If your repository has multiple `bruin` connections, specify the token with `--api-key` or `BRUIN_CLOUD_API_KEY`.
+Authentication priority is `--api-key` → `BRUIN_CLOUD_API_KEY` → [act-as session](#act-as) → repository login → global login. Run `bruin cloud auth status` to check which one you are using. If several environments have a `bruin` connection, Cloud commands use the one in `default_environment`; pick another with `--environment`.
 
 To save an existing token for a repository, add a `bruin` connection to its `.bruin.yml`:
 
@@ -36,7 +36,10 @@ environments:
       bruin:
         - name: "cloud"
           api_token: "your-api-key-here"
+          team: "acme" # optional: the team (company prefix) this connection acts on
 ```
+
+`team` is optional. Set it when the token belongs to more than one team and this repository should always act on one of them. A `--team` flag still overrides it. See [how the team is resolved](#config).
 
 Then run Cloud commands from that repository:
 
@@ -51,7 +54,8 @@ These flags are available on Cloud API subcommands. `cloud login` and `cloud log
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `--api-key` | str | - | Bruin Cloud API key. Also reads from `BRUIN_CLOUD_API_KEY` env var or `.bruin.yml`. |
-| `--team` | str | - | Act on this team (company prefix) instead of your current team. Also reads from `BRUIN_CLOUD_TEAM`. Only applies to personal API keys, and only for teams you belong to. Omit it to fall back to the default set with [`cloud config set-team`](#config). |
+| `--team` | str | - | Act on this team (company prefix) instead of your current team. Also reads from `BRUIN_CLOUD_TEAM`. Only applies to personal API keys, and only for teams you belong to. Omit it to fall back to the `team` on the repository's `bruin` connection, then the default set with [`cloud config set-team`](#config). |
+| `--environment` | str | `default_environment` | The `.bruin.yml` environment whose `bruin` connection to use when several environments have one. |
 | `--output`, `-o` | str | `plain` | Output format: `plain` or `json`. Use `json` for scripting. |
 
 ## Subcommands
@@ -101,7 +105,7 @@ Use `--api-key` or `--team` to inspect an explicit override. This checks local c
 
 ### `act-as`
 
-Run cloud commands as one of your team's agents, with its permissions instead of your login's; Cloud logs the actions as the agent. Needs a global login with "Allow acting as agents" ticked on the login page; in a terminal, `act-as` opens that login page for you when your login lacks it.
+Run cloud commands as one of your team's agents, with its permissions instead of your login's; Cloud logs the actions as the agent. Needs a global login with the `agent:act-as` permission (choose Full access, or Custom with `agent:act-as` ticked, on the login page); in a terminal, `act-as` opens that login page for you when your login lacks it.
 
 ```bash
 bruin cloud act-as --agent-id 12   # start
@@ -110,6 +114,18 @@ bruin cloud act-as --stop          # use your own login again
 ```
 
 The session stays on the team it started on and renews automatically with your own login. When the agent isn't allowed to do something, the error names the missing permission; add it to the agent's Cloud CLI permissions rather than stopping the session, since stopping switches back to your own login. `--api-key` and `BRUIN_CLOUD_API_KEY` still take precedence, and `bruin cloud logout --global` ends the session. Add `--output json` for machine-readable output.
+
+### `permissions`
+
+Show what your token can do on the team: its permissions limited to your current role, plus the team, role and group roles. Use it to find which permission is missing when a command is refused. It needs no particular permission. During an `act-as` session it shows the agent's permissions.
+
+```bash
+bruin cloud permissions
+bruin cloud permissions --output json   # adds role_permissions, the most your role allows
+bruin cloud permissions catalog         # every permission there is, with what it allows
+```
+
+The Bruin Cloud MCP server has the same information in `permission-list-tool`.
 
 ### `teams`
 
@@ -128,6 +144,39 @@ bruin cloud teams list
 | 2  | Globex | globex         |
 +----+--------+----------------+
 ```
+
+See the team's roles (built-in and custom, with their permissions) and who has which. Both need **View team settings**; `members` also needs a personal API key, since it shows email addresses. Create roles in Team Settings.
+
+```bash
+bruin cloud teams roles
+bruin cloud teams members
+bruin cloud teams roles --output json   # each role's full permission list
+```
+
+`members` also shows the roles someone gets through groups, e.g. `Operator (Finance)`.
+
+Add people with `members add`, the same as Team Settings → Members → Add. It needs the same personal API key as `teams groups` below, and you can only give roles whose permissions you have yourself. People without a Bruin account get an email to set their password. It exits with an error if anyone wasn't added, or was added but not put into the groups.
+
+```bash
+bruin cloud teams members add --email alex@example.com --email sam@example.com --role viewer
+bruin cloud teams members add --email alex@example.com --role viewer --group-id 4 --expires-in-days 30
+```
+
+#### `teams groups`
+
+Manage the team's groups, the same as Team Settings → Groups. A group can carry a team role that everyone in it gets on top of their own role. Needs a personal API key with **Add, remove and change team members**: it comes with **Full access** (including at `bruin login`), or tick it under **Custom**. **Edit, no delete** doesn't include it.
+
+```bash
+bruin cloud teams groups list
+bruin cloud teams groups create --name Finance --member alex@example.com --member sam@example.com --role operator
+bruin cloud teams groups update --group-id 4 --name "Finance team"        # only what you pass changes
+bruin cloud teams groups update --group-id 4 --member alex@example.com    # replaces the member list
+bruin cloud teams groups update --group-id 4 --add-member sam@example.com --remove-member alex@example.com   # keeps everyone else
+bruin cloud teams groups update --group-id 4 --no-role                    # take the team role away
+bruin cloud teams groups delete --group-id 4
+```
+
+The same rules as the web app apply: a group can't have a role that manages members or tokens, and you can only give a group (or someone joining it) a role whose permissions you have yourself.
 
 > [!TIP]
 > If your token belongs to more than one team, set a default once with
@@ -176,11 +225,12 @@ bruin cloud config unset-team
 
 **How the team is resolved.** For every command that targets a team, Bruin picks, in order:
 
-1. the `--team` flag (or `BRUIN_CLOUD_TEAM`) — always wins
-2. the `cloud.default_team` from `.bruin.yml`
-3. nothing — the API infers the team from your token
+1. the `--team` flag (or `BRUIN_CLOUD_TEAM`), which always wins
+2. the `team` on the repository's `bruin` connection, when the command uses that connection's token
+3. the `cloud.default_team` from `.bruin.yml`
+4. nothing, in which case the API infers the team from your token
 
-So a single-team token needs no default at all; a multi-team token can either pass `--team` each time or set a default once and forget it.
+So a single-team token needs no default at all. A multi-team token can pass `--team` each time, pin a team on the `bruin` connection, or set a default once and forget it. An [act-as](#act-as) session always stays on the team it started on.
 
 ---
 
@@ -302,7 +352,7 @@ List recent runs for a pipeline:
 bruin cloud runs list --project-id <project-id> --pipeline <pipeline-name>
 ```
 
-You can filter by status to quickly find failures:
+Status filtering happens on the server before `--limit` and `--offset`, so `--status failed --limit 3` returns the three most recent failed runs:
 
 ```bash
 bruin cloud runs list --project-id <project-id> --pipeline <pipeline-name> --status failed
@@ -312,7 +362,7 @@ bruin cloud runs list --project-id <project-id> --pipeline <pipeline-name> --sta
 |------|------|---------|-------------|
 | `--project-id`, `-p` | str | - | Project ID (required) |
 | `--pipeline` | str | - | Pipeline name (required) |
-| `--status` | str | - | Filter by status: `running`, `succeeded`, `failed` |
+| `--status` | str | - | Filter by status: `queued`, `running`, `success`, `failed` |
 | `--limit` | int | `20` | Maximum number of results |
 | `--offset` | int | `0` | Number of results to skip |
 
@@ -605,6 +655,16 @@ Get details for a specific asset:
 bruin cloud assets get --project-id <project-id> --pipeline <pipeline-name> --asset <asset-name>
 ```
 
+#### `skip-external-dependencies`
+
+Start an asset in a running run without waiting for its external dependencies (upstream assets from other pipelines). This applies only to that run. The asset's upstreams in the same pipeline must have succeeded, and the asset must not have started yet. Requires `--yes`:
+
+```bash
+bruin cloud assets skip-external-dependencies \
+  --project-id <project-id> --pipeline <pipeline-name> \
+  --run-id <run-id> --asset <asset-name> --yes
+```
+
 ---
 
 ### `instances`
@@ -655,6 +715,8 @@ bruin cloud instances logs \
 #### `failed-logs`
 
 A shortcut to get logs for all failed assets in a run — no need to figure out which assets failed first:
+
+Log lines within each returned page are printed oldest first.
 
 ```bash
 bruin cloud instances failed-logs --project-id <project-id> --run-id <run-id>
@@ -883,6 +945,18 @@ bruin cloud agents export-thread \
   --file thread.json
 ```
 
+### `queries`
+
+Read the queries your team's agents ran: the agents' own query log, kept for 30 days (not the warehouse's query history). Each query is labeled with its agent, where it ran (the scout or routine, else the thread) and who started the thread. It needs the `agent:query:list` permission, which only Organization Admins and AI Admins have, and shows everyone's threads on the agents you can reach. Agents can't read it.
+
+```bash
+bruin cloud queries list
+bruin cloud queries list --agent-id 3 --since 2026-11-01
+bruin cloud queries list --thread-id 812 --output json
+```
+
+`--limit` counts messages (default 20, max 100), and a message can hold several queries. When there are more, the table ends with `More: --before <id>`; pass that to get the next page (in JSON, it's `next_before`). With `--output json` each query also has its `columns`, up to 50 `rows` and the full `row_count`.
+
 ### `connections`
 
 Manage the connections stored in Bruin Cloud. Connections live in your team's vault and are shared by your cloud pipelines.
@@ -936,7 +1010,7 @@ bruin cloud connections delete --name my_pg
 
 ### `connection-sets`
 
-Manage connection **sets** — named bundles of connections an agent runs against (assigned to an agent via its connection set). Distinct from individual connections. Credentials are write-only: reads never return config values, and create/update always send a full config per connection (read from the local `.bruin.yml`).
+Manage connection **sets** — named bundles of connections an agent runs against (assigned to an agent via its connection set). Distinct from individual connections. Credentials are write-only: reads never return config values, and the connections you pass to create/update are sent with their full config (read from the local `.bruin.yml`).
 
 #### `list`
 
@@ -967,11 +1041,13 @@ Use `--skip-validation` to skip the live connection test, and `--environment` / 
 
 #### `update`
 
-Replace a set's connections — the set becomes exactly the connections you pass:
+Add connections to a set, or update ones already in it, from the local `.bruin.yml`. The set's other connections keep their stored credentials:
 
 ```bash
 bruin cloud connection-sets update --set-id 7 --connection my_pg
 ```
+
+Pass `--replace` to drop the other connections, so the set becomes exactly the ones you pass.
 
 #### `delete`
 
@@ -1010,6 +1086,12 @@ List the team's dashboards (id, title, visibility, last updated):
 ```bash
 bruin cloud dashboards list
 bruin cloud dashboards list --output json
+```
+
+In an agent's run, the list shows only that agent's dashboards. Pass `--all` to list every dashboard the person the run is for can view (`dashboards folders --all` counts the same set):
+
+```bash
+bruin cloud dashboards list --all --output json
 ```
 
 #### `folders`
@@ -1353,6 +1435,8 @@ bruin cloud data-apps push --data-app-id 42 --html report.html --queries queries
 
 After a `pull`, the push sends the version it was based on: if someone saved the app since, it fails instead of overwriting their change. Pull again, re-apply your change and push — or pass `--force` to overwrite.
 
+A push is published. Pass `--draft` to save it as a draft instead and publish it from Bruin Cloud.
+
 #### `update`
 
 Rename an app or set its agent. Changing the agent is limited to the app's creator and team admins, and an agent can be changed but not removed.
@@ -1419,6 +1503,69 @@ bruin cloud semantic-layers delete --semantic-layer-id 3
 ```
 
 ---
+
+### `semantic-models`
+
+Manage the semantic models synced from your repositories.
+
+#### `prune`
+
+A sync keeps a semantic model in Bruin Cloud after its file is removed from the repo. `prune` lists those removed models with what still uses each one, and deletes the ones nothing uses.
+
+A model is still used when a dashboard uses it, live or in a draft, or when a model that stays joins it. Used models are never deleted.
+
+```bash
+# Preview: list removed models and what uses them, without deleting
+bruin cloud semantic-models prune --dry-run
+
+# Delete the removed models nothing uses
+bruin cloud semantic-models prune --yes
+```
+
+| Flag | Description |
+|------|-------------|
+| `--dry-run` | List removed models and what still uses them, without deleting. Wins when passed with `--yes`. |
+| `--yes` | Delete the removed models nothing uses. |
+
+One of the two flags is required; a bare `prune` changes nothing and exits with an error. The API key needs the `semantic:list` and `semantic:delete` permissions. If a dashboard or model can't be read, nothing is deleted.
+
+---
+
+### `tasks`
+
+Manage one-time and recurring tasks in Bruin Cloud. The CLI registers these commands when `BRUIN_SCHEDULED_TASKS_ENABLED=true`. Cloud separately checks team availability and permissions. Enabling the commands locally does not grant access.
+
+Use `bruin cloud login` for personal tasks. In an enabled agent conversation, the current run's credentials scope commands to that conversation. Reading tasks requires `scheduled-agent:list`. Creating, updating, running and deleting require `scheduled-agent:manage`.
+
+```bash
+bruin cloud tasks list --page 1 --output json
+bruin cloud tasks get --task-id 42
+bruin cloud tasks create --data '{"title":"Daily check","instructions":"Summarize yesterday’s sales","timezone":"Europe/Istanbul","rules":[{"dtstart":"2030-01-01T09:00","rule":{"freq":"DAILY"}}]}'
+bruin cloud tasks update --task-id 42 --data '{"status":"paused"}'
+bruin cloud tasks update --task-id 42 --data '{"status":"active"}'
+bruin cloud tasks trigger --task-id 42
+bruin cloud tasks delete --task-id 42 --yes
+```
+
+`trigger` runs a task once now. It does not move the schedule or count toward `max_runs`, and it works on a paused task. Only the person who created the task can run it, because a run uses their connections. Cloud answers 409 while a run is due or in progress, and for a task that has ended or has no instructions.
+
+Choose a future `dtstart` in the specified time zone. For a one-time task, use an empty `rule` object (`{}`). An update changes only the supplied fields. Sending `rules` replaces the entire rule list.
+
+Put the SQL a task should run in `verified_sqls`, and the output format in `instructions`. Each query has a `sql` and an optional `description`. Sending `verified_sqls` replaces the entire list, and `[]` removes every query. Save the JSON in a file when the SQL contains quotes:
+
+```json
+{
+  "verified_sqls": [
+    {"sql": "SELECT count(*) FROM orders WHERE status = 'paid'", "description": "Paid orders"}
+  ]
+}
+```
+
+```bash
+bruin cloud tasks update --task-id 42 --data "$(cat queries.json)"
+```
+
+Existing `scheduled-agents` commands remain callable by name when `tasks` appears in help. Use them for existing scheduled agents and pipeline triggers.
 
 ### `scheduled-agents`
 

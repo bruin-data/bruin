@@ -51,6 +51,8 @@ func fakeDataAppAPI(t *testing.T, responses map[string]string) *[]dataAppRequest
 			switch resp[:3] {
 			case "201":
 				status = http.StatusCreated
+			case "403":
+				status = http.StatusForbidden
 			case "409":
 				status = http.StatusConflict
 			case "422":
@@ -220,6 +222,30 @@ func TestCloudDataAppsPushForceSkipsTheVersionCheck(t *testing.T) {
 	_, err := runDataApps(t, "push", "--data-app-id", "42", "--dir", dir, "--force", "--output", "plain")
 	require.NoError(t, err)
 	assert.NotContains(t, (*seen)[0].Body, "expected_version")
+}
+
+//nolint:paralleltest // CLI runs share process-wide stdout and environment.
+func TestCloudDataAppsPushPublishesByDefault(t *testing.T) {
+	seen := fakeDataAppAPI(t, map[string]string{"POST /data-apps/42": `{"id":42,"version":"v2","has_draft":false}`})
+	html := filepath.Join(t.TempDir(), "app.html")
+	require.NoError(t, os.WriteFile(html, []byte("<html>new</html>"), 0o600))
+
+	out, err := runDataApps(t, "push", "--data-app-id", "42", "--html", html, "--output", "plain")
+	require.NoError(t, err)
+	assert.NotContains(t, (*seen)[0].Body, "draft")
+	assert.Contains(t, out, "Pushed data app 42")
+}
+
+//nolint:paralleltest // CLI runs share process-wide stdout and environment.
+func TestCloudDataAppsPushDraft(t *testing.T) {
+	seen := fakeDataAppAPI(t, map[string]string{"POST /data-apps/42": `{"id":42,"version":"v2","has_draft":true}`})
+	html := filepath.Join(t.TempDir(), "app.html")
+	require.NoError(t, os.WriteFile(html, []byte("<html>new</html>"), 0o600))
+
+	out, err := runDataApps(t, "push", "--data-app-id", "42", "--html", html, "--draft", "--output", "plain")
+	require.NoError(t, err)
+	assert.Equal(t, true, (*seen)[0].Body["draft"])
+	assert.Contains(t, out, "Saved data app 42 as a draft")
 }
 
 //nolint:paralleltest // CLI runs share process-wide stdout and environment.

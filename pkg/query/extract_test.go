@@ -981,3 +981,43 @@ select * from users;`,
 		})
 	}
 }
+
+func TestMainQuery(t *testing.T) {
+	t.Parallel()
+	split := SplitQueriesPreservingSessionStatements
+	tests := []struct {
+		name string
+		in   []*Query
+		want string
+		ok   bool
+	}{
+		{"one query", split("SELECT 1"), "SELECT 1", true},
+		{"set and use before it", split("SET a = 1; USE lake.ds; SELECT 1 AS id"), "SELECT 1 AS id", true},
+		{"a script", split("SELECT 1; SELECT 2"), "", false},
+		{"only session statements", split("SET a = 1; USE lake"), "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, ok := MainQuery(tt.in)
+			require.Equal(t, tt.ok, ok)
+			if ok {
+				assert.Equal(t, tt.want, got.Query)
+			}
+		})
+	}
+}
+
+// A Spark upstream keeps its SET for the session; a downstream * reads its main query.
+func TestAssetRendererReadsMainQueryAfterSessionStatements(t *testing.T) {
+	t.Parallel()
+	a := &pipeline.Asset{Name: "lake.ds.up", ExecutableFile: pipeline.ExecutableFile{Content: "SET spark.sql.ansi.enabled = true;\nSELECT 1 AS id, 'Rome' AS city"}}
+	ex := &FileQuerySplitterExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run"), PreserveSessionStatements: true, BackslashEscapes: true}
+	got, err := AssetRenderer(ex, &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{a}})(context.Background(), a)
+	require.NoError(t, err)
+	assert.Equal(t, "SELECT 1 AS id, 'Rome' AS city", got)
+
+	a.ExecutableFile.Content = "SELECT 1; SELECT 2"
+	_, err = AssetRenderer(ex, &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{a}})(context.Background(), a)
+	require.Error(t, err, "a script still has no single query")
+}

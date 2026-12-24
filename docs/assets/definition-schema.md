@@ -236,6 +236,8 @@ Additional metadata for the asset stored as key-value pairs. This can be used to
 
 ## `depends`
 
+SQL assets can omit this field to infer dependencies from the query, or use `depends: []` to opt out. [SQL asset dependencies](./sql.md#dependencies)
+
 The list of assets this asset depends on. This list determines the execution order. In other words, the asset will be executed only when all of the assets in the `depends` list have succeeded. The items of this list can be just a `String` with the name of the asset in the same pipeline or an `Object` which can contain the following attributes
 
 - `asset` : The name of the asset. Must be on the same pipeline
@@ -296,6 +298,22 @@ retries: 3
 The asset-level value is, in turn, the default for the asset's [quality checks](../quality/overview.md#retries), following the resolution chain **check → asset → pipeline**.
 
 - **Type:** `Integer`
+
+## `smart_retries`
+
+Retry the asset based on why it failed. See [Smart Retries](../pipelines/definition.md#smart-retries) for how each kind of failure is retried. Bruin Cloud only.
+
+```yaml
+smart_retries:
+  enabled: true
+```
+
+In a SQL or Python asset's comment header: `@bruin.smart_retries.enabled: true`.
+
+If not set, the asset inherits `smart_retries` from the pipeline's `default`. Set `enabled: false` to keep one asset on regular retries.
+
+- **Type:** `Object`
+- **Fields:** `enabled` (`Boolean`)
 
 ## `timeout`
 
@@ -436,4 +454,4 @@ custom_checks:
 | `description` | str | `""` | A human-readable description of what the check validates. |
 | `query` | str | - | The SQL query to execute. |
 | `value` | int | `0` | The expected integer value the query should return to pass. |
-| `blocking` | bool | `false` | Whether a failure of this check should block downstream assets. |
+| `blocking` | bool | `true` | Whether a failure of this check should block downstream assets. |

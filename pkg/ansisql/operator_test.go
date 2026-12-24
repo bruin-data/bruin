@@ -307,8 +307,9 @@ func TestQuerySensorAddsAnnotations(t *testing.T) {
 		},
 	}
 	expectedQuery := &query.Query{
-		Query:       "-- @bruin.config: {\"asset\":\"query_sensor_asset\",\"pipeline\":\"sensor_pipeline\",\"sensor_type\":\"query\",\"type\":\"sensor\"}\nSELECT 1",
-		Annotations: map[string]string{"asset": "query_sensor_asset", "pipeline": "sensor_pipeline", "sensor_type": "query", "type": "sensor"},
+		Query:          "-- @bruin.config: {\"asset\":\"query_sensor_asset\",\"pipeline\":\"sensor_pipeline\",\"sensor_type\":\"query\",\"type\":\"sensor\"}\nSELECT 1",
+		Annotations:    map[string]string{"asset": "query_sensor_asset", "pipeline": "sensor_pipeline", "sensor_type": "query", "type": "sensor"},
+		AnnotationJSON: "{\"asset\":\"query_sensor_asset\",\"pipeline\":\"sensor_pipeline\",\"sensor_type\":\"query\",\"type\":\"sensor\"}",
 	}
 
 	mockExtractor.On("CloneForAsset", mock.Anything, p, asset).Return(mockExtractor, nil)
@@ -338,8 +339,9 @@ func TestTableSensorAddsAnnotations(t *testing.T) {
 		},
 	}
 	expectedQuery := &query.Query{
-		Query:       "-- @bruin.config: {\"asset\":\"table_sensor_asset\",\"pipeline\":\"sensor_pipeline\",\"sensor_type\":\"table\",\"type\":\"sensor\"}\nSELECT 1",
-		Annotations: map[string]string{"asset": "table_sensor_asset", "pipeline": "sensor_pipeline", "sensor_type": "table", "type": "sensor"},
+		Query:          "-- @bruin.config: {\"asset\":\"table_sensor_asset\",\"pipeline\":\"sensor_pipeline\",\"sensor_type\":\"table\",\"type\":\"sensor\"}\nSELECT 1",
+		Annotations:    map[string]string{"asset": "table_sensor_asset", "pipeline": "sensor_pipeline", "sensor_type": "table", "type": "sensor"},
+		AnnotationJSON: "{\"asset\":\"table_sensor_asset\",\"pipeline\":\"sensor_pipeline\",\"sensor_type\":\"table\",\"type\":\"sensor\"}",
 	}
 
 	mockConn.On("GetConnection", "databricks-default").Return(mockDB)

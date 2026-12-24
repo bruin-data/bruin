@@ -24,6 +24,7 @@ type Renderer struct {
 	queryRenderLock *sync.Mutex
 	macroContent    string
 	repositoryRoot  string
+	sourceMap       *SourceMap
 }
 
 func init() { //nolint: gochecknoinits
@@ -33,6 +34,8 @@ func init() { //nolint: gochecknoinits
 var (
 	missingVariableRegex = regexp.MustCompile(`name\s+"([^"]+)"`)
 	locationRegex        = regexp.MustCompile(`\(Line: \d+ Col: \d+, near ".*?"\)`)
+	notCallableRegex     = regexp.MustCompile(`^(\S+) is not callable$`)
+	unknownMethodRegex   = regexp.MustCompile(`^unknown method '[^']+' for .+$`)
 )
 
 const macroOutputBoundary = "__BRUIN_INTERNAL_MACRO_OUTPUT_BOUNDARY__"
@@ -138,10 +141,25 @@ func (r *Renderer) SetContextValue(key string, value any) {
 	r.context.Set(key, value)
 }
 
+// CloneForWorker keeps the template inputs but gives each worker its own render lock.
+func (r *Renderer) CloneForWorker() *Renderer {
+	clone := *r
+	clone.context = exec.EmptyContext().Update(r.context)
+	clone.queryRenderLock = &sync.Mutex{}
+	return &clone
+}
+
 // WithRepositoryRoot returns a copy scoped to a trusted checkout root; without one, template file access is denied.
 func (r *Renderer) WithRepositoryRoot(root string) *Renderer {
 	clone := *r
 	clone.repositoryRoot = root
+	return &clone
+}
+
+// WithPipelineMacros loads the macro preamble for analysis outside a pipeline run.
+func (r *Renderer) WithPipelineMacros(pipe *pipeline.Pipeline) *Renderer {
+	clone := *r
+	clone.macroContent = pipelineMacroContent(pipe)
 	return &clone
 }
 
@@ -175,6 +193,7 @@ func defaultContext(startDate, endDate, executionDate *time.Time, pipelineName, 
 		"full_refresh":          fullRefresh,
 		"commit_hash":           "",
 		"schema_prefix":         "",
+		"table_prefix":          "",
 		"bruin":                 BuiltinFunctions(),
 	}
 }
@@ -237,8 +256,10 @@ func (r *Renderer) Render(query string) (string, error) {
 	}
 	r.queryRenderLock.Unlock()
 
-	// Now you can render the template with the given
-	// gonja.context how often you want to.
+	if r.sourceMap != nil {
+		*r.sourceMap = SourceMap{preamble: len(fullQuery) - len(query)}
+		r.sourceMap.trace(tpl.Root().Nodes)
+	}
 	out, err := tpl.ExecuteToString(r.context)
 	if err != nil {
 		customError := findRenderErrorType(err)
@@ -255,9 +276,15 @@ func (r *Renderer) Render(query string) (string, error) {
 			return "", errors.New("failed to isolate the rendered query from the macro output, please ensure every block opened in your macros is also closed there")
 		}
 
+		if r.sourceMap != nil {
+			r.sourceMap.skipped = len(out) - len(renderedQuery)
+		}
 		out = renderedQuery
 	}
 
+	if r.sourceMap != nil {
+		r.sourceMap.Rendered = out
+	}
 	return out, nil
 }
 
@@ -297,8 +324,25 @@ func hideMacroOutputMarker(err error, marker string) error {
 // Deprecated: template file access is always repository-scoped, regardless of this environment variable.
 const RestrictTemplateFilesystemEnv = "BRUIN_RESTRICT_TEMPLATE_FILESYSTEM"
 
+// NewSQLDependencyRenderer uses the asset's run variables when available.
+// Commands that inspect a pipeline without a run use yesterday's interval.
+//
+//nolint:ireturn
+func NewSQLDependencyRenderer(ctx context.Context, p *pipeline.Pipeline, a *pipeline.Asset) (RendererInterface, error) {
+	if prefix, _ := ctx.Value(pipeline.RunConfigValidationNamePrefix).(pipeline.NamePrefix); !prefix.IsZero() {
+		// Validation keeps the logical names for non-SQL parameters such as input_asset.
+		ctx = context.WithValue(ctx, config.EnvironmentContextKey, &config.Environment{SchemaPrefix: prefix.Schema, TablePrefix: prefix.Table})
+	}
+	return (&Renderer{}).cloneForAsset(ctx, p, a, true)
+}
+
 //nolint:ireturn
 func (r *Renderer) CloneForAsset(ctx context.Context, pipe *pipeline.Pipeline, asset *pipeline.Asset) (RendererInterface, error) {
+	return r.cloneForAsset(ctx, pipe, asset, false)
+}
+
+//nolint:ireturn
+func (r *Renderer) cloneForAsset(ctx context.Context, pipe *pipeline.Pipeline, asset *pipeline.Asset, defaultInterval bool) (RendererInterface, error) {
 	// Only the current pipeline grants file access, never a reused clone's prior repository.
 	repositoryRoot := ""
 	if pipe.DefinitionFile.Path != "" {
@@ -307,21 +351,18 @@ func (r *Renderer) CloneForAsset(ctx context.Context, pipe *pipeline.Pipeline, a
 		}
 	}
 
-	startDate, ok := ctx.Value(pipeline.RunConfigStartDate).(time.Time)
-	if !ok {
-		return r.WithRepositoryRoot(repositoryRoot), nil
+	startDate, hasStart := ctx.Value(pipeline.RunConfigStartDate).(time.Time)
+	endDate, hasEnd := ctx.Value(pipeline.RunConfigEndDate).(time.Time)
+	executionDate, hasExecution := ctx.Value(pipeline.RunConfigExecutionDate).(time.Time)
+	if !hasStart || !hasEnd || !hasExecution {
+		if !defaultInterval {
+			return r.WithRepositoryRoot(repositoryRoot), nil
+		}
+		executionDate = time.Now().UTC()
+		startDate = date.StartOfYesterdayUTC(executionDate)
+		endDate = startDate.Add(24*time.Hour - time.Nanosecond)
 	}
-
-	endDate, ok := ctx.Value(pipeline.RunConfigEndDate).(time.Time)
-	if !ok {
-		return r.WithRepositoryRoot(repositoryRoot), nil
-	}
-
-	executionDate, ok := ctx.Value(pipeline.RunConfigExecutionDate).(time.Time)
-	if !ok {
-		return r.WithRepositoryRoot(repositoryRoot), nil
-	}
-
+	runID, _ := ctx.Value(pipeline.RunConfigRunID).(string)
 	runFullRefresh, _ := ctx.Value(pipeline.RunConfigFullRefresh).(bool)
 	fullRefresh := asset.FullRefreshEnabled(runFullRefresh)
 	macroContent := r.macroContent
@@ -331,7 +372,7 @@ func (r *Renderer) CloneForAsset(ctx context.Context, pipe *pipeline.Pipeline, a
 
 	applyModifiers, ok := ctx.Value(pipeline.RunConfigApplyIntervalModifiers).(bool)
 	if ok && applyModifiers {
-		tempContext := defaultContext(&startDate, &endDate, &executionDate, pipe.Name, ctx.Value(pipeline.RunConfigRunID).(string), fullRefresh)
+		tempContext := defaultContext(&startDate, &endDate, &executionDate, pipe.Name, runID, fullRefresh)
 		tempContext["this"] = asset.Name
 		tempContext["var"] = pipe.Variables.Value()
 		if pipe.SelectedVariant != "" {
@@ -357,7 +398,7 @@ func (r *Renderer) CloneForAsset(ctx context.Context, pipe *pipeline.Pipeline, a
 		endDate = pipeline.ModifyDate(endDate, resolvedEndModifier)
 	}
 
-	jinjaContext := defaultContext(&startDate, &endDate, &executionDate, pipe.Name, ctx.Value(pipeline.RunConfigRunID).(string), fullRefresh)
+	jinjaContext := defaultContext(&startDate, &endDate, &executionDate, pipe.Name, runID, fullRefresh)
 	jinjaContext["this"] = asset.Name
 	jinjaContext["var"] = pipe.Variables.Value()
 	if pipe.SelectedVariant != "" {
@@ -366,6 +407,7 @@ func (r *Renderer) CloneForAsset(ctx context.Context, pipe *pipeline.Pipeline, a
 	jinjaContext["commit_hash"] = pipe.Commit
 	if env, ok := ctx.Value(config.EnvironmentContextKey).(*config.Environment); ok && env != nil {
 		jinjaContext["schema_prefix"] = env.SchemaPrefix
+		jinjaContext["table_prefix"] = env.TablePrefix
 	}
 
 	// Override built-in functions with platform-specific variants for this asset.
@@ -392,6 +434,11 @@ func findRenderErrorType(err error) string {
 			return "missing variable '" + match[1] + "'"
 		}
 
+		return innermostErr
+	} else if match := notCallableRegex.FindStringSubmatch(innermostErr); match != nil {
+		// Gonja reports both undefined names and defined non-callable values this way.
+		return "'" + match[1] + "' is not callable, make sure it is a defined macro or function"
+	} else if unknownMethodRegex.MatchString(innermostErr) {
 		return innermostErr
 	}
 

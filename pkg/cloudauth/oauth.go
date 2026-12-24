@@ -14,6 +14,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os/exec"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -93,9 +95,9 @@ func (o OAuth) Login(ctx context.Context, target string) (*Credential, error) {
 	query := url.Values{
 		"client_id": {ClientID}, "response_type": {"code"}, "redirect_uri": {redirect},
 		"state": {state}, "code_challenge": {base64.RawURLEncoding.EncodeToString(challenge[:])},
-		"code_challenge_method": {"S256"}, "storage": {target},
+		"code_challenge_method": {"S256"},
 	}
-	authorizeURL := issuer + "/cli/oauth/authorize?" + query.Encode()
+	authorizeURL := issuer + "/oauth/authorize?" + query.Encode()
 	type result struct {
 		code string
 		err  error
@@ -155,7 +157,7 @@ func (o OAuth) Login(ctx context.Context, target string) (*Credential, error) {
 		if response.err != nil {
 			return nil, response.err
 		}
-		credential, err := exchangeCode(ctx, issuer, redirect, verifier, response.code)
+		credential, err := exchangeCode(ctx, issuer, redirect, verifier, response.code, target)
 		if err != nil {
 			return nil, err
 		}
@@ -184,9 +186,13 @@ func randomSecret() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(value), nil
 }
 
-func exchangeCode(ctx context.Context, issuer, redirect, verifier, code string) (*Credential, error) {
-	form := url.Values{"grant_type": {"authorization_code"}, "client_id": {ClientID}, "redirect_uri": {redirect}, "code_verifier": {verifier}, "code": {code}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, issuer+"/cli/oauth/token", strings.NewReader(form.Encode()))
+func exchangeCode(ctx context.Context, issuer, redirect, verifier, code, target string) (*Credential, error) {
+	// storage and repo name the token in Bruin Cloud: "Bruin CLI (bruin-data/cloud)", or "Bruin CLI (global)".
+	form := url.Values{"grant_type": {"authorization_code"}, "client_id": {ClientID}, "redirect_uri": {redirect}, "code_verifier": {verifier}, "code": {code}, "storage": {target}}
+	if repo := repoName(ctx); target == "repo" && repo != "" {
+		form.Set("repo", repo)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, issuer+"/oauth/token", strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, errors.New("could not create token exchange request")
 	}
@@ -219,11 +225,12 @@ func Revoke(ctx context.Context, credential *Credential) error {
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, issuer+"/cli/oauth/revoke", nil)
+	form := url.Values{"client_id": {ClientID}, "token": {credential.Token}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, issuer+"/oauth/revoke", strings.NewReader(form.Encode()))
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+credential.Token)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	client := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -234,4 +241,30 @@ func Revoke(ctx context.Context, credential *Credential) error {
 		return fmt.Errorf("token revocation failed (HTTP %d)", resp.StatusCode)
 	}
 	return nil
+}
+
+var repoNamePattern = regexp.MustCompile(`\A[A-Za-z0-9._/-]{1,100}\z`)
+
+// repoName is the current Git repository's origin as owner/name (bruin-data/cloud), or "" without one.
+func repoName(ctx context.Context) string {
+	out, err := exec.CommandContext(ctx, "git", "remote", "get-url", "origin").Output()
+	if err != nil {
+		return ""
+	}
+	return repoNameFromRemote(string(out))
+}
+
+// repoNameFromRemote reads owner/name from a remote URL: git@github.com:owner/name.git, https://github.com/owner/name.
+func repoNameFromRemote(remoteURL string) string {
+	remote := strings.TrimSuffix(strings.TrimSpace(remoteURL), ".git")
+	remote = strings.ReplaceAll(remote, ":", "/")
+	parts := strings.Split(strings.TrimRight(remote, "/"), "/")
+	if len(parts) < 2 {
+		return ""
+	}
+	name := parts[len(parts)-2] + "/" + parts[len(parts)-1]
+	if !repoNamePattern.MatchString(name) {
+		return ""
+	}
+	return name
 }

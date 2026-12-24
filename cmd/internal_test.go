@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bruin-data/bruin/pkg/config"
+	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/uv"
 	"github.com/spf13/afero"
 	"github.com/stretchr/testify/require"
@@ -431,4 +432,28 @@ func TestInstallDuckDBDriversCommand(t *testing.T) {
 		require.Equal(t, 1, exitErr.ExitCode())
 		require.ErrorContains(t, err, "download failed")
 	})
+}
+
+func TestConfigSchemaCommand(t *testing.T) { //nolint:paralleltest // captureStdout swaps os.Stdout
+	root := &cli.Command{Name: "bruin", Commands: []*cli.Command{Internal()}}
+	out, err := captureStdout(t, func() error {
+		return root.Run(t.Context(), []string{"bruin", "internal", "config-schema"})
+	})
+	require.NoError(t, err)
+
+	expected, err := config.GetConfigSchema()
+	require.NoError(t, err)
+	require.JSONEq(t, expected, out)
+}
+
+func TestPipelineSchemaCommand(t *testing.T) { //nolint:paralleltest // captureStdout swaps os.Stdout
+	root := &cli.Command{Name: "bruin", Commands: []*cli.Command{Internal()}}
+	out, err := captureStdout(t, func() error {
+		return root.Run(t.Context(), []string{"bruin", "internal", "pipeline-schema"})
+	})
+	require.NoError(t, err)
+
+	expected, err := pipeline.GetPipelineSchema()
+	require.NoError(t, err)
+	require.JSONEq(t, expected, out)
 }

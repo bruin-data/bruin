@@ -83,11 +83,21 @@ var (
 type (
 	queryLimitsCheckedContextKey struct{}
 	softQueryLimitsContextKey    struct{}
+	jobOptionsContextKey         struct{}
 )
 
 // WithSoftQueryLimits enables BigQuery soft-limit checks for query execution paths.
 func WithSoftQueryLimits(ctx context.Context) context.Context {
 	return context.WithValue(ctx, softQueryLimitsContextKey{}, true)
+}
+
+// WithJobOptions attaches per-asset BigQuery job execution options (priority, maximum_bytes_billed,
+// job_labels) to ctx so queryForExecution applies them to the underlying BigQuery job.
+func WithJobOptions(ctx context.Context, cfg pipeline.BigQueryConfig) context.Context {
+	if cfg.MaximumBytesBilled == nil && strings.TrimSpace(cfg.Priority) == "" && len(cfg.JobLabels) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, jobOptionsContextKey{}, cfg)
 }
 
 type Client struct {
@@ -345,7 +355,7 @@ func (d *Client) Select(ctx context.Context, q *query.Query) ([][]interface{}, e
 	bqQuery := d.queryForExecution(ctx, q.String())
 	job, rows, err := d.startQuery(ctx, bqQuery)
 	if err != nil {
-		return nil, formatError(err)
+		return nil, queryError(err)
 	}
 	defer cancelJobOnContextCancellation(ctx, job)
 	if job != nil {
@@ -355,7 +365,7 @@ func (d *Client) Select(ctx context.Context, q *query.Query) ([][]interface{}, e
 		rows, err = job.Read(ctx)
 	}
 	if err != nil {
-		return nil, formatError(err)
+		return nil, queryError(err)
 	}
 
 	result := make([][]interface{}, 0)
@@ -366,6 +376,9 @@ func (d *Client) Select(ctx context.Context, q *query.Query) ([][]interface{}, e
 			break
 		}
 		if err != nil {
+			if hasTransientReason(err) {
+				return nil, &transientError{err: err}
+			}
 			return nil, err
 		}
 
@@ -566,6 +579,27 @@ func (d *Client) queryForExecution(ctx context.Context, queryString string) *big
 	if d.config != nil {
 		if limit := d.config.bytesBilledLimit(); limit != nil {
 			bqQuery.MaxBytesBilled = *limit
+		}
+	}
+	if opts, ok := ctx.Value(jobOptionsContextKey{}).(pipeline.BigQueryConfig); ok {
+		if opts.MaximumBytesBilled != nil && *opts.MaximumBytesBilled > 0 {
+			if bqQuery.MaxBytesBilled == 0 || *opts.MaximumBytesBilled < bqQuery.MaxBytesBilled {
+				bqQuery.MaxBytesBilled = *opts.MaximumBytesBilled
+			}
+		}
+		switch strings.ToLower(strings.TrimSpace(opts.Priority)) {
+		case "batch":
+			bqQuery.Priority = bigquery.BatchPriority
+		case "interactive":
+			bqQuery.Priority = bigquery.InteractivePriority
+		}
+		if len(opts.JobLabels) > 0 {
+			if bqQuery.Labels == nil {
+				bqQuery.Labels = make(map[string]string, len(opts.JobLabels))
+			}
+			for k, v := range opts.JobLabels {
+				bqQuery.Labels[k] = v
+			}
 		}
 	}
 	if d.isReadOnly() {
@@ -799,11 +833,22 @@ func formatError(err error) error {
 	}
 
 	if googleError.Code == 404 || googleError.Code == 400 {
-		return fmt.Errorf("%s", googleError.Message)
+		return &formattedError{msg: googleError.Message, err: err}
 	}
 
 	return googleError
 }
+
+// formattedError shows only BigQuery's message, while keeping the error it came from reachable,
+// e.g. for its reason.
+type formattedError struct {
+	msg string
+	err error
+}
+
+func (e *formattedError) Error() string { return e.msg }
+
+func (e *formattedError) Unwrap() error { return e.err }
 
 // Test runs a simple query (SELECT 1) to validate the connection.
 func (d *Client) Ping(ctx context.Context) error {

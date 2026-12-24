@@ -60,7 +60,7 @@ Each source asset uses ingestr's [incremental Stripe mode](https://getbruin.com/
 
 The `stripe_stage` dataset exposes typed customer, product, price, subscription, subscription-item, invoice, and invoice-line-item models. It also builds daily snapshots of subscription items and customer MRR by native currency, stamped with the pipeline end date.
 
-Most stage and report assets are materialized as a `CREATE OR REPLACE TABLE`, so each run rebuilds its table from the current raw data. That keeps the pipeline idempotent and easy to reason about. The two daily snapshot assets are the exception; see [Snapshot & backfill mechanics](#snapshot-backfill-mechanics) for how they accumulate history and why the first load needs `--full-refresh`.
+Most stage and report assets are materialized as a `CREATE OR REPLACE TABLE`, so each run rebuilds its table from the current raw data. That keeps the pipeline idempotent and easy to reason about. The two daily snapshot assets are the exception; see [Snapshot & backfill mechanics](#snapshot-backfill-mechanics) for how they accumulate history.
 
 ### Billing reports
 
@@ -162,20 +162,20 @@ Set `start_date` in `pipeline.yml` to the earliest Stripe history you need, then
 bruin validate --fast my-stripe-pipeline
 ```
 
-On a new BigQuery destination, load every table before running query validation. The raw assets load only their run window, so pass an explicit range to pull your Stripe history in the first load. Use `--full-refresh` on this first run: the two daily snapshot assets use `delete+insert`, which writes into an existing table, so their tables have to be created before a normal run can add days to them.
+On a new BigQuery destination, load every table before running query validation. The raw assets load only their run window, so pass an explicit range to pull your Stripe history in the first load. Bruin creates the two daily snapshot tables on this first run.
 
 ```bash
-bruin run --full-refresh --start-date 2023-01-01 --end-date $(date -u +%F) \
+bruin run --start-date 2023-01-01 --end-date $(date -u +%F) \
   --no-validation my-stripe-pipeline
 ```
 
-After the initial load, run `bruin validate my-stripe-pipeline` and schedule the pipeline daily without `--full-refresh`:
+After the initial load, run `bruin validate my-stripe-pipeline` and schedule the pipeline daily:
 
 ```bash
 bruin run --start-date $(date -u +%F) --end-date $(date -u +%F) my-stripe-pipeline
 ```
 
-Any run is safe to repeat. The raw assets upsert on `id`, the other stage and report assets are rebuilt with create+replace, and the two snapshot assets replace only the `snapshot_date` they observe, so re-running a date does not duplicate rows or drop the days around it. Avoid `--full-refresh` after the initial load: it rebuilds the snapshot tables from scratch and discards the accumulated history.
+Any run is safe to repeat. The raw assets upsert on `id`, the other stage and report assets are rebuilt with create+replace, and the two snapshot assets replace only the `snapshot_date` they observe, so re-running a date does not duplicate rows or drop the days around it. Avoid `--full-refresh`: it rebuilds the snapshot tables from scratch and discards the accumulated history.
 
 ## Customize it
 
@@ -223,7 +223,7 @@ Each raw asset also declares its full column schema, which pins those columns in
 
 ### Snapshot & backfill mechanics
 
-The two daily snapshot assets are the exception. They use `delete+insert` on `snapshot_date`, so each run replaces only the day it observes and leaves earlier days in place. That accumulates the daily observation history the reports layer needs for month-over-month movement and retention, while keeping a re-run of any single date idempotent. Because `delete+insert` writes into an existing table, the first load has to create these two tables with `--full-refresh`; see [Run the pipeline](#run-the-pipeline).
+The two daily snapshot assets are the exception. They use `delete+insert` on `snapshot_date`, so each run replaces only the day it observes and leaves earlier days in place. That accumulates the daily observation history the reports layer needs for month-over-month movement and retention, while keeping a re-run of any single date idempotent. Bruin creates both tables on the first run; see [Run the pipeline](#run-the-pipeline).
 
 The snapshots record the Stripe state visible when the pipeline runs, so history builds up from the first run forward and cannot be backfilled from current Stripe records.
 

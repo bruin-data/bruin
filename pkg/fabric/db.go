@@ -9,14 +9,26 @@ import (
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
 	"github.com/bruin-data/bruin/pkg/diff"
+	"github.com/bruin-data/bruin/pkg/mssql"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/query"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/bruin-data/bruin/pkg/tablename"
 	"github.com/jmoiron/sqlx"
-	_ "github.com/microsoft/go-mssqldb"
+	mssqldriver "github.com/microsoft/go-mssqldb"
 	"github.com/pkg/errors"
 )
+
+// queryError flattens a driver error onto one line. Fabric reports tables the
+// login can't read as missing, so "Invalid object name" also hints at permissions.
+func queryError(err error) error {
+	message := strings.ReplaceAll(err.Error(), "\n", "  -  ")
+	var sqlErr mssqldriver.Error
+	if errors.As(err, &sqlErr) && sqlErr.Number == 208 {
+		message += " The table or view may not exist, or it exists but the connection's login has no permission to read it, so check the name or that login's access to the lakehouse or warehouse"
+	}
+	return errors.New(message)
+}
 
 type DB struct {
 	conn          *sqlx.DB
@@ -105,8 +117,7 @@ func (db *DB) Select(ctx context.Context, q *query.Query) ([][]interface{}, erro
 	}
 
 	if err != nil {
-		errorMessage := err.Error()
-		err = errors.New(strings.ReplaceAll(errorMessage, "\n", "  -  "))
+		err = queryError(err)
 	}
 
 	if rows != nil {
@@ -145,8 +156,7 @@ func (db *DB) SelectWithSchema(ctx context.Context, queryObj *query.Query) (*que
 	queryString := queryObj.String()
 	rows, err := db.conn.QueryContext(ctx, queryString)
 	if err != nil {
-		errorMessage := err.Error()
-		return nil, errors.Wrap(errors.New(strings.ReplaceAll(errorMessage, "\n", "  -  ")), "failed to execute query")
+		return nil, errors.Wrap(queryError(err), "failed to execute query")
 	}
 	defer rows.Close()
 
@@ -486,6 +496,15 @@ WHERE t.TABLE_SCHEMA NOT IN ('sys', 'INFORMATION_SCHEMA')
 	}
 
 	return summary, nil
+}
+
+// RelationExists reports whether a table, view or any other object is named
+// tableName in the warehouse, so an incremental asset can create its table on
+// the first run. Like the materialized statements, OBJECT_ID compares names
+// with the warehouse's collation, which is case-sensitive by default. See
+// mssql.ObjectExists for how the name is resolved.
+func (db *DB) RelationExists(ctx context.Context, tableName string) (bool, error) {
+	return mssql.ObjectExists(ctx, db.conn, tableName)
 }
 
 func (db *DB) BuildTableExistsQuery(tableName string) (string, error) {

@@ -226,7 +226,7 @@ where event_name = "install"
 
 #### BigQuery table options
 
-The top-level `bigquery` block configures BigQuery-specific table options and partition-scoped merge behavior. Table options are applied when Bruin creates a table with a `create+replace` or `ddl` materialization. Partition expiration is also supported during an SCD2 full refresh.
+The top-level `bigquery` block configures BigQuery-specific table options and partition-scoped merge behavior. Table options are applied when Bruin creates a table with a `create+replace` or `ddl` materialization, or on the [first run](../assets/materialization.md#first-run) of an incremental asset. Partition expiration is also supported during an SCD2 full refresh.
 
 ```bruin-sql
 /* @bruin
@@ -250,6 +250,42 @@ where event_name = "install"
 | `require_partition_filter` | Boolean | `false` | Requires queries to filter the table's partitioning column. |
 | `partition_expiration_days` | Number | unset | Expires each partition after this many days. Must be positive; fractional days are supported. Set `0` to disable an inherited pipeline default. |
 | `partition_key_immutable` | Boolean | `false` | Declares that a row's partition value cannot change for the same merge primary key. Used only by partition-scoped `merge` materializations. |
+| `hours_to_expiration` | Number | unset | Sets the table, view, or materialized view `expiration_timestamp` to this many hours after creation. Set `0` to disable an inherited pipeline default. |
+| `kms_key_name` | String | unset | Cloud KMS encryption key path (`kms_key_name`) for tables and materialized views. |
+| `labels` | Map | unset | Key-value BigQuery resource labels attached via `OPTIONS (labels = [...])` on tables, views, and materialized views. |
+| `friendly_name` | String | unset | Human-readable display name (`friendly_name`) for tables, views, and materialized views. |
+| `max_staleness` | String | unset | Maximum staleness interval (e.g. `1 HOUR` or `INTERVAL 30 MINUTE`) for tables and materialized views. |
+| `enable_refresh` | Boolean | unset | Enables or disables automatic refresh on `materialized_view` assets. |
+| `refresh_interval_minutes` | Number | unset | Background refresh interval in minutes for `materialized_view` assets. |
+| `allow_non_incremental_definition` | Boolean | unset | Allows non-incremental query definitions on `materialized_view` assets. |
+| `maximum_bytes_billed` | Integer | unset | Per-asset job bytes-billed limit (cannot exceed a stricter connection-level limit). |
+| `priority` | String | unset | BigQuery job priority: `interactive` or `batch`. |
+| `job_labels` | Map | unset | Key-value labels attached to the BigQuery query job. |
+| `grants` | Map | unset | Map of IAM role to list of principals (e.g. `roles/bigquery.dataViewer: ["group:analysts@example.com"]`) emitted as `GRANT` statements after object creation. |
+
+BigQuery also supports `materialization.type: materialized_view` with optional `partition_by`, `cluster_by`, and materialized-view options under `bigquery:`:
+
+```bruin-sql
+/* @bruin
+name: analytics.daily_installs_mv
+type: bq.sql
+materialization:
+  type: materialized_view
+  partition_by: dt
+  cluster_by:
+    - country
+bigquery:
+  enable_refresh: true
+  refresh_interval_minutes: 30
+  max_staleness: 1 HOUR
+  labels:
+    team: analytics
+@bruin */
+
+select DATE(ts) as dt, country, count(*) as installs
+from events.install
+group by 1, 2
+```
 
 Enabling `require_partition_filter` or setting a positive `partition_expiration_days` requires `materialization.partition_by`. SCD2 materializations satisfy this requirement for partition expiration with their default `DATE(_valid_from)` partition when `partition_by` is omitted. Partition expiration is not supported for integer-range partitions.
 
@@ -345,7 +381,7 @@ join marketing.attribution as a
 
 Sensors are a special type of assets that are used to wait on certain external signals.
 
-Checks if a table exists in BigQuery, runs by default every 30 seconds until this table is available.
+Checks if a table exists in BigQuery, runs by default every 30 seconds until this table is available. If a check fails with a temporary BigQuery error, such as an internal error or a rate limit, the sensor checks again after `poke_interval` instead of failing, up to 10 times in a row; `timeout` still applies.
 
 ```yaml
 name: string
@@ -374,7 +410,7 @@ parameters:
 
 ### `bq.sensor.query`
 
-Checks if a query returns any results in BigQuery, runs by default every 30 seconds until this query returns any results.
+Checks if a query returns any results in BigQuery, runs by default every 30 seconds until this query returns any results. If a check fails with a temporary BigQuery error, such as an internal error or a rate limit, the sensor checks again after `poke_interval` instead of failing, up to 10 times in a row; `timeout` still applies.
 
 ```yaml
 name: string
@@ -456,7 +492,7 @@ B,LinkedIn,SDE 2,2024-01-01
 
 ### `bq.source`
 
-Defines BigQuery source assets for documenting existing tables and views in your BigQuery database. These assets are no-op (they don't execute), but are useful for:
+Defines BigQuery source assets for documenting existing tables and views in your BigQuery database. These assets don't execute, but their quality checks do. They are useful for:
 
 - Documenting existing BigQuery tables and views
 - Adding column descriptions and metadata

@@ -16,8 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// sharedSQLParser is initialized once in TestMain and reused across all tests
-// to avoid the ~3.5s startup cost of spawning a Python subprocess per test.
+// sharedSQLParser is initialized once in TestMain and reused across all tests.
 var sharedSQLParser *SQLParser
 
 func TestMain(m *testing.M) {
@@ -685,6 +684,40 @@ GROUP BY 1`,
 				},
 			},
 		},
+		{
+			name: "using column from the one joined table with unknown columns",
+			sql: `
+			WITH latest AS (
+				SELECT p.updated_at, asset, m.model_name, p.value, LAG(p.value) OVER (PARTITION BY asset ORDER BY p.updated_at) AS lag
+				FROM predictions p
+				JOIN runs r ON r.run_id = p.run_id
+				JOIN models m USING (model_id)
+			)
+			SELECT * FROM latest
+			`,
+			dialect: "bigquery",
+			schema: Schema{
+				"predictions": {"updated_at": "timestamp", "asset": "str", "value": "float64", "run_id": "str"},
+				"models":      {"model_id": "str", "model_name": "str"},
+			},
+			want: &Lineage{
+				Columns: []ColumnLineage{
+					{Name: "asset", Upstream: []UpstreamColumn{{Column: "asset", Table: "predictions"}}, Type: "TEXT"},
+					{Name: "lag", Upstream: []UpstreamColumn{
+						{Column: "asset", Table: "predictions"},
+						{Column: "updated_at", Table: "predictions"},
+						{Column: "value", Table: "predictions"},
+					}, Type: "DOUBLE"},
+					{Name: "model_name", Upstream: []UpstreamColumn{{Column: "model_name", Table: "models"}}, Type: "TEXT"},
+					{Name: "updated_at", Upstream: []UpstreamColumn{{Column: "updated_at", Table: "predictions"}}, Type: "TIMESTAMPTZ"},
+					{Name: "value", Upstream: []UpstreamColumn{{Column: "value", Table: "predictions"}}, Type: "DOUBLE"},
+				},
+				NonSelectedColumns: []ColumnLineage{
+					{Name: "model_id", Upstream: []UpstreamColumn{{Column: "model_id", Table: "models"}, {Column: "model_id", Table: "runs"}}, Type: ""},
+					{Name: "run_id", Upstream: []UpstreamColumn{{Column: "run_id", Table: "predictions"}, {Column: "run_id", Table: "runs"}}, Type: ""},
+				},
+			},
+		},
 	}
 
 	for _, tt := range tests { //nolint
@@ -859,7 +892,7 @@ func TestSqlParser_RenameTables(t *testing.T) {
 			want: "SELECT * FROM raw_dev.items",
 		},
 		{
-			name:  "python parity simple single table select",
+			name:  "simple single table select",
 			query: `SELECT * FROM items`,
 			tableMappings: map[string]string{
 				"items": "t1",
@@ -867,7 +900,7 @@ func TestSqlParser_RenameTables(t *testing.T) {
 			want: "SELECT * FROM t1 AS items",
 		},
 		{
-			name:  "python parity multi table with schemas",
+			name:  "multi table with schemas",
 			query: `SELECT * FROM raw.items join raw.orders on items.item_id = orders.item_id`,
 			tableMappings: map[string]string{
 				"raw.items": "t1",
@@ -876,7 +909,7 @@ func TestSqlParser_RenameTables(t *testing.T) {
 			want: "SELECT * FROM t1 AS items JOIN raw_dev.t2 AS orders ON items.item_id = orders.item_id",
 		},
 		{
-			name:  "python parity multiple queries",
+			name:  "multiple queries",
 			query: `DELETE FROM raw.items WHERE item_id = 1; SELECT * FROM raw.items join raw.orders on items.item_id = orders.item_id`,
 			tableMappings: map[string]string{
 				"raw.items": "t1",
@@ -885,7 +918,7 @@ func TestSqlParser_RenameTables(t *testing.T) {
 			want: "DELETE FROM t1 AS items WHERE item_id = 1; SELECT * FROM t1 AS items JOIN raw_dev.t2 AS orders ON items.item_id = orders.item_id",
 		},
 		{
-			name: "python parity table name in select",
+			name: "table name in select",
 			query: `
              SELECT
                  items.item_id as item_id,
@@ -905,7 +938,7 @@ func TestSqlParser_RenameTables(t *testing.T) {
 			want: "SELECT items.item_id AS item_id, CASE WHEN price > 1000 AND t2.somecol < 250 THEN 'high' WHEN price > 100 THEN 'medium' ELSE 'low' END AS price_category FROM t1 AS items JOIN raw_dev.orders AS t2 ON items.item_id = t2.item_id WHERE in_stock = TRUE",
 		},
 		{
-			name: "python parity subquery",
+			name: "subquery",
 			query: `
              SELECT
                  emp_id,
@@ -919,7 +952,7 @@ func TestSqlParser_RenameTables(t *testing.T) {
 			want: "SELECT emp_id, (SELECT AVG(salary) FROM raw_dev.salaries WHERE salaries.emp_id = employees.emp_id) AS avg_salary FROM raw_dev.employees",
 		},
 		{
-			name: "python parity complex ctes",
+			name: "complex ctes",
 			query: `
 WITH ufd AS (
     SELECT
@@ -955,7 +988,7 @@ GROUP BY 1`,
 			want: "WITH ufd AS (SELECT user_id, MIN(date_utc) AS my_date_col FROM fact_dev.some_other_table GROUP BY 1), user_retention AS (SELECT d.user_id, MAX(CASE WHEN DATE_DIFF(day, f.my_date_col, d.date_utc) = 1 THEN 1 ELSE 0 END) AS some_day1_metric FROM fact_dev.some_daily_metrics AS d INNER JOIN ufd AS f ON d.user_id = f.user_id GROUP BY 1) SELECT d.user_id, DATE_DIFF(day, MAX(d.date_utc)) AS recency, COUNT(DISTINCT d.date_utc) AS active_days, MIN_BY(d.first_device_type, d.first_activity_timestamp) AS first_device_type, AVG(NULLIF(d.estimated_session_duration, 0)) AS avg_session_duration, SUM(d.event_start) AS total_event_start, MAX(r.some_day1_metric) AS some_day1_metric, CASE WHEN sum(d.event_start) > 0 THEN 'Player' ELSE 'Visitor' END AS user_type FROM fact_dev.some_daily_metrics AS d LEFT JOIN user_retention AS r ON d.user_id = r.user_id GROUP BY 1",
 		},
 		{
-			name: "python parity cte with similar names",
+			name: "cte with similar names",
 			query: `
 with
 t1 as
@@ -989,7 +1022,7 @@ join t2
 			tableMappings: map[string]string{
 				"raw.mytable": "raw_dev.mytable",
 			},
-			want: "SELECT d FROM `mytable`, UNNEST(JSON_EXTRACT_ARRAY(values.domains, '$')) AS d",
+			want: "SELECT d FROM `raw_dev.mytable` CROSS JOIN UNNEST(JSON_EXTRACT_ARRAY(values.domains, '$')) AS d",
 		},
 	}
 
@@ -1383,6 +1416,28 @@ func TestSqlParser_RenameTablesClearsStaleCatalog(t *testing.T) { //nolint
 	}
 }
 
+// A Dremio dev rename keeps the branch the query reads.
+func TestDremioRenameKeepsBranch(t *testing.T) {
+	t.Parallel()
+
+	dialect, err := AssetTypeToDialect(pipeline.AssetTypeDremioQuery)
+	require.NoError(t, err)
+	renamed, err := sharedSQLParser.RenameTables("SELECT * FROM nessie.sch.t AT BRANCH main LIMIT 7 OFFSET 2", dialect, map[string]string{"nessie.sch.t": "nessie.dev_sch.t"})
+	require.NoError(t, err)
+	require.Equal(t, "SELECT * FROM nessie.dev_sch.t AT BRANCH main LIMIT 7 OFFSET 2", renamed)
+}
+
+// A Vertica dev rename keeps the CTAS layout clauses and Vertica's DATEDIFF.
+func TestVerticaRenameKeepsLayout(t *testing.T) {
+	t.Parallel()
+
+	dialect, err := AssetTypeToDialect(pipeline.AssetTypeVerticaQuery)
+	require.NoError(t, err)
+	renamed, err := sharedSQLParser.RenameTables("CREATE TABLE s.t AS SELECT a, DATEDIFF('day', b, c) AS d FROM s.src SEGMENTED BY HASH(a) ALL NODES", dialect, map[string]string{"s.src": "dev_s.src"})
+	require.NoError(t, err)
+	require.Equal(t, "CREATE TABLE s.t AS SELECT a, DATEDIFF(DAY, b, c) AS d FROM dev_s.src SEGMENTED BY HASH(a) ALL NODES", renamed)
+}
+
 func TestAssetTypeToDialect(t *testing.T) {
 	t.Parallel()
 
@@ -1393,7 +1448,7 @@ func TestAssetTypeToDialect(t *testing.T) {
 		pipeline.AssetTypeDatabricksQuery:   "databricks",
 		pipeline.AssetTypeDorisQuery:        "doris",
 		pipeline.AssetTypeStarRocksQuery:    "starrocks",
-		pipeline.AssetTypeDremioQuery:       "trino",
+		pipeline.AssetTypeDremioQuery:       "dremio",
 		pipeline.AssetTypeDuckDBQuery:       "duckdb",
 		pipeline.AssetTypeFabricQuery:       "fabric",
 		pipeline.AssetTypeFabricSparkQuery:  "spark",
@@ -1404,12 +1459,12 @@ func TestAssetTypeToDialect(t *testing.T) {
 		pipeline.AssetTypeOracleQuery:       "oracle",
 		pipeline.AssetTypePostgresQuery:     "postgres",
 		pipeline.AssetTypeRedshiftQuery:     "redshift",
-		pipeline.AssetTypeSailQuery:         "trino",
+		pipeline.AssetTypeSailQuery:         "spark",
 		pipeline.AssetTypeSparkQuery:        "spark",
 		pipeline.AssetTypeSnowflakeQuery:    "snowflake",
-		pipeline.AssetTypeSynapseQuery:      "tsql",
+		pipeline.AssetTypeSynapseQuery:      "synapse",
 		pipeline.AssetTypeTrinoQuery:        "trino",
-		pipeline.AssetTypeVerticaQuery:      "postgres",
+		pipeline.AssetTypeVerticaQuery:      "vertica",
 	}
 	require.Equal(t, tests, assetTypeDialectMap, "every registered asset must have an explicit dialect expectation")
 
@@ -1436,7 +1491,7 @@ func TestConnectionTypeToDialect(t *testing.T) {
 		"athena":                "athena",
 		"clickhouse":            "clickhouse",
 		"databricks":            "databricks",
-		"dremio":                "trino",
+		"dremio":                "dremio",
 		"duckdb":                "duckdb",
 		"fabric":                "fabric",
 		"doris":                 "doris",
@@ -1448,12 +1503,12 @@ func TestConnectionTypeToDialect(t *testing.T) {
 		"oracle":                "oracle",
 		"postgres":              "postgres",
 		"redshift":              "redshift",
-		"sail":                  "trino",
+		"sail":                  "spark",
 		"spark":                 "spark",
 		"snowflake":             "snowflake",
-		"synapse":               "tsql",
+		"synapse":               "synapse",
 		"trino":                 "trino",
-		"vertica":               "postgres",
+		"vertica":               "vertica",
 	}
 	require.Equal(t, tests, connectionTypeDialectMap, "every registered connection must have an explicit dialect expectation")
 
@@ -1472,6 +1527,32 @@ func TestDorisDialectUsedTables(t *testing.T) {
 	got, err := sharedSQLParser.UsedTables("SELECT * FROM `bruin_test`.`orders` WHERE order_id > 0", "doris")
 	require.NoError(t, err)
 	require.Equal(t, []string{"bruin_test.orders"}, got)
+}
+
+// Sail speaks Spark SQL: backticks quote identifiers and double quotes are strings.
+func TestSailDialectUsedTables(t *testing.T) {
+	t.Parallel()
+
+	dialect, err := AssetTypeToDialect(pipeline.AssetTypeSailQuery)
+	require.NoError(t, err)
+	got, err := sharedSQLParser.UsedTables("SELECT `a` FROM `db`.`orders` o JOIN db.users u ON o.id = u.id WHERE name = \"bob\"", dialect)
+	require.NoError(t, err)
+	require.Equal(t, []string{"db.orders", "db.users"}, got)
+
+	renamed, err := sharedSQLParser.RenameTables("SELECT `a` FROM `db`.`orders` WHERE name = \"bob\"", dialect, map[string]string{"db.orders": "dev_db.orders"})
+	require.NoError(t, err)
+	require.Equal(t, "SELECT `a` FROM `dev_db`.`orders` WHERE name = 'bob'", renamed)
+}
+
+// A Synapse dev rename keeps the CTAS and its options; T-SQL rewrote it to SELECT ... INTO.
+func TestSynapseRenameKeepsCTAS(t *testing.T) {
+	t.Parallel()
+
+	dialect, err := AssetTypeToDialect(pipeline.AssetTypeSynapseQuery)
+	require.NoError(t, err)
+	renamed, err := sharedSQLParser.RenameTables("CREATE TABLE dbo.t WITH (DISTRIBUTION = ROUND_ROBIN, HEAP) AS SELECT a FROM dbo.s", dialect, map[string]string{"dbo.s": "dev_dbo.s"})
+	require.NoError(t, err)
+	require.Equal(t, "CREATE TABLE dbo.t WITH (DISTRIBUTION=ROUND_ROBIN, HEAP) AS SELECT a FROM dev_dbo.s", renamed)
 }
 
 func TestGetMissingDependenciesForAsset(t *testing.T) {
@@ -1815,7 +1896,7 @@ func TestSqlParser_IsSingleSelectQuery(t *testing.T) {
 	}
 }
 
-type pythonMainLineageCase struct {
+type fixtureLineageCase struct {
 	Name                string                 `json:"name"`
 	Dialect             string                 `json:"dialect"`
 	Query               string                 `json:"query"`
@@ -1825,7 +1906,7 @@ type pythonMainLineageCase struct {
 	ExpectedErrors      []string               `json:"expected_errors"`
 }
 
-type pythonMainNonSelectedCase struct {
+type fixtureNonSelectedCase struct {
 	Name             string                 `json:"name"`
 	Dialect          string                 `json:"dialect"`
 	Query            string                 `json:"query"`
@@ -1863,7 +1944,7 @@ func loadFixture[T any](t *testing.T, filename string) []T {
 func startParsersForParity(t *testing.T) []startedParser {
 	t.Helper()
 
-	return []startedParser{{name: "sqlglot", parser: sharedSQLParser}}
+	return []startedParser{{name: "sqlparser", parser: sharedSQLParser}}
 }
 
 func getLineageWithRawSchema(t *testing.T, parser Parser, query, dialect string, schema map[string]any) *Lineage {
@@ -1885,8 +1966,8 @@ func getLineageWithRawSchema(t *testing.T, parser Parser, query, dialect string,
 	return &result
 }
 
-func TestGetLineageForRunner_PythonMainCases(t *testing.T) {
-	cases := loadFixture[pythonMainLineageCase](t, "python_main_lineage_cases.json")
+func TestGetLineageForRunner_FixtureCases(t *testing.T) {
+	cases := loadFixture[fixtureLineageCase](t, "lineage_cases.json")
 
 	for _, parser := range startParsersForParity(t) { //nolint:paralleltest
 		t.Run(parser.name, func(t *testing.T) {
@@ -1902,8 +1983,8 @@ func TestGetLineageForRunner_PythonMainCases(t *testing.T) {
 	}
 }
 
-func TestExtractNonSelectColumn_PythonMainCases(t *testing.T) {
-	cases := loadFixture[pythonMainNonSelectedCase](t, "python_main_non_selected_cases.json")
+func TestExtractNonSelectColumn_FixtureCases(t *testing.T) {
+	cases := loadFixture[fixtureNonSelectedCase](t, "non_selected_cases.json")
 
 	for _, parser := range startParsersForParity(t) { //nolint:paralleltest
 		t.Run(parser.name, func(t *testing.T) {
@@ -1920,7 +2001,7 @@ func TestExtractNonSelectColumn_PythonMainCases(t *testing.T) {
 	}
 }
 
-func TestSqlParser_GetTables_PythonMainParity(t *testing.T) {
+func TestSqlParser_GetTables_Cases(t *testing.T) {
 	tests := []struct {
 		name    string
 		dialect string
@@ -2089,7 +2170,7 @@ SELECT * FROM
 	}
 }
 
-func TestSqlParser_AddLimit_PythonMainParity(t *testing.T) {
+func TestSqlParser_AddLimit_Cases(t *testing.T) {
 	tests := []struct {
 		name          string
 		dialect       string

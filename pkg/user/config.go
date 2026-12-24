@@ -164,6 +164,15 @@ func (c *ConfigManager) ensureHomeDirSet() error {
 	return nil
 }
 
+// HomeDir returns Bruin's home folder, BRUIN_HOME or ~/.bruin, without creating it.
+func HomeDir() (string, error) {
+	c := NewConfigManager(nil)
+	if err := c.ensureHomeDirSet(); err != nil {
+		return "", err
+	}
+	return c.bruinHomeDir, nil
+}
+
 func (c *ConfigManager) makePathUnderConfig(dirName string) string {
 	return filepath.Join(c.bruinHomeDir, dirName)
 }

@@ -1,0 +1,5 @@
+{
+  "Replace": {
+    "pkg/anomaly/eval/realdata_bridge.go": "pkg/anomaly/eval/stress/realdata/_bridge.go"
+  }
+}

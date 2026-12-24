@@ -97,11 +97,12 @@ func normalizeTypeName(arrowType string) string {
 }
 
 type Client struct {
-	connection    connection
-	config        DuckDBConfig
-	readOnly      bool
-	schemaCreator *DuckDBSchemaCreator
-	typeMapper    *diff.DatabaseTypeMapper
+	connection         connection
+	config             DuckDBConfig
+	readOnly           bool
+	preserveExactTypes bool
+	schemaCreator      *DuckDBSchemaCreator
+	typeMapper         *diff.DatabaseTypeMapper
 }
 
 type DuckDBConfig interface {
@@ -204,7 +205,16 @@ func (w *sqlxWrapper) QueryRowContext(ctx context.Context, query string, args ..
 	return w.db.QueryRowContext(ctx, query, args...)
 }
 
+//nolint:ireturn // returns the caller's config, dereferenced when it is a pointer
+func unwrapConfig(c DuckDBConfig) DuckDBConfig {
+	if cfgPtr, ok := c.(*Config); ok && cfgPtr != nil {
+		return *cfgPtr
+	}
+	return c
+}
+
 func NewClient(c DuckDBConfig) (*Client, error) {
+	c = unwrapConfig(c)
 	readOnly := isReadOnlyMotherDuck(c)
 	if cfg, ok := c.(Config); ok {
 		readOnly = cfg.ReadOnly
@@ -222,6 +232,21 @@ func NewClient(c DuckDBConfig) (*Client, error) {
 		schemaCreator: NewDuckDBSchemaCreator(),
 		typeMapper:    diff.NewDuckDBTypeMapper(),
 	}, nil
+}
+
+// NewUnitTestClient creates an isolated in-memory UTC DuckDB client with external
+// access disabled and exact decimal/temporal string formatting for unit tests.
+func NewUnitTestClient() (*Client, error) {
+	client, err := NewClient(Config{
+		Path:                  ":memory:",
+		TimeZone:              "UTC",
+		DisableExternalAccess: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	client.preserveExactTypes = true
+	return client, nil
 }
 
 func (c *Client) RunQueryWithoutResult(ctx context.Context, query *query.Query) error {
@@ -245,8 +270,23 @@ func (c *Client) GetDBConnectionURI() (string, error) {
 }
 
 // Select runs a query and returns the results.
+// setupQueryConnection runs session setup statements before a query on the same session.
+type setupQueryConnection interface {
+	QueryContextWithSetup(ctx context.Context, setup, query string, args ...any) (Rows, error)
+}
+
 func (c *Client) Select(ctx context.Context, query *query.Query) ([][]interface{}, error) {
-	rows, err := c.connection.QueryContext(ctx, query.String())
+	var rows Rows
+	var err error
+	if setup := sessionSetupFromContext(ctx); setup != "" {
+		conn, ok := c.connection.(setupQueryConnection)
+		if !ok {
+			return nil, errors.New("this DuckDB connection cannot apply the asset's duckdb session setup")
+		}
+		rows, err = conn.QueryContextWithSetup(ctx, setup, query.String())
+	} else {
+		rows, err = c.connection.QueryContext(ctx, query.String())
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -290,6 +330,17 @@ func (c *Client) Select(ctx context.Context, query *query.Query) ([][]interface{
 	}
 
 	return result, nil
+}
+
+// IsValid binds the query with EXPLAIN, which checks syntax, tables, and columns without running it.
+// A script with several statements is reported valid unchecked: EXPLAIN covers only its first
+// statement, DuckDB would run the rest, and later statements may depend on earlier ones (USE, SET).
+func (c *Client) IsValid(ctx context.Context, q *query.Query) (bool, error) {
+	if statements, err := splitStatements(q.String()); err == nil && len(statements) > 1 {
+		return true, nil
+	}
+	_, err := c.DryRunQuery(ctx, q)
+	return err == nil, err
 }
 
 func (c *Client) DryRunQuery(ctx context.Context, q *query.Query) (*query.DryRunResult, error) {
@@ -418,19 +469,34 @@ func (c *Client) convertValueWithType(val interface{}, colType *ColumnType) inte
 		copy(cp, v)
 		return cp
 	case decimal128.Num:
+		if c.preserveExactTypes {
+			return formatDecimal128(v, colType)
+		}
 		// sqldriver returns decimal128.Num directly; convert to float64 with proper scale
 		return convertDecimal128(v, colType)
 	case time.Time:
+		if c.preserveExactTypes {
+			if colType != nil && strings.EqualFold(colType.DatabaseTypeName(), "TIME") {
+				return v.Format("15:04:05.999999999")
+			}
+			return v.Format(time.RFC3339Nano)
+		}
 		// Format to RFC3339 for consistent JSON serialization
 		return v.Format(time.RFC3339)
 	default:
-		// The sqldriver may return decimal128.Num as a struct that doesn't match the type assertion
-		// Try to handle it via reflection
-		if converted := tryConvertDecimal(val, colType); converted != nil {
-			return converted
-		}
 		return val
 	}
+}
+
+// formatDecimal128 formats a decimal128.Num as an exact decimal string without float64 rounding.
+func formatDecimal128(v decimal128.Num, colType *ColumnType) string {
+	var scale int64
+	if colType != nil {
+		if _, s, ok := colType.DecimalSize(); ok {
+			scale = s
+		}
+	}
+	return v.ToString(int32(scale))
 }
 
 // convertDecimal128 converts a decimal128.Num to float64 with proper scale.
@@ -456,15 +522,6 @@ func roundToScale(value float64, scale int64) float64 {
 	return value
 }
 
-// tryConvertDecimal attempts to convert a value to float64 if it's a decimal struct.
-func tryConvertDecimal(val interface{}, colType *ColumnType) interface{} {
-	// Check if the value is a decimal128.Num type
-	if d, ok := val.(decimal128.Num); ok {
-		return convertDecimal128(d, colType)
-	}
-	return nil
-}
-
 // copyString creates a copy of a string to avoid ADBC memory issues.
 // The ADBC driver uses Arrow buffers that may be freed after rows are closed,
 // so we need to copy string data to ensure we own the memory.
@@ -478,7 +535,9 @@ func (c *Client) CreateSchemaIfNotExist(ctx context.Context, asset *pipeline.Ass
 	lock := databaseLockFor(c.config.ToDBConnectionURI())
 	lock.schema.Lock()
 	defer lock.schema.Unlock()
-	return c.schemaCreator.CreateSchemaIfNotExist(ctx, c, asset)
+	// Run the asset's session setup (e.g. ATTACH) in the same session, so
+	// schemas inside attached catalogs can be created.
+	return c.schemaCreator.CreateSchemaIfNotExistWithSetup(ctx, c, asset, SessionPreamble(asset.DuckDB))
 }
 
 func (c *Client) GetTableSummary(ctx context.Context, tableName string, schemaOnly bool) (*diff.TableSummaryResult, error) {
@@ -832,6 +891,56 @@ ORDER BY table_name;
 	}
 
 	return tables, nil
+}
+
+// RelationExists reports whether a table or view named tableName exists, so an
+// incremental asset can create its table on the first run. DuckDB compares
+// identifiers case-insensitively. A one-part name resolves through the search
+// path, and a two-part name to either schema.table in the current database or
+// database.table, so every relation the name could resolve to counts.
+func (c *Client) RelationExists(ctx context.Context, tableName string) (bool, error) {
+	parts := strings.Split(tableName, ".")
+	for _, part := range parts {
+		if strings.TrimSpace(part) == "" {
+			return false, fmt.Errorf("table name %q contains an empty component", tableName)
+		}
+	}
+
+	var scope string
+	args := []any{parts[len(parts)-1]}
+	switch len(parts) {
+	case 1:
+		// An unqualified name resolves through the search path, so only the
+		// schemas on it count. Their catalog is not compared, which can only
+		// report more relations as existing.
+		scope = "lower(table_schema) IN (SELECT lower(unnest(current_schemas(true))))"
+	case 2:
+		scope = "((lower(table_catalog) = lower(current_database()) AND lower(table_schema) = lower(?)) OR lower(table_catalog) = lower(?))"
+		args = append(args, parts[0], parts[0])
+	case 3:
+		scope = "lower(table_catalog) = lower(?) AND lower(table_schema) = lower(?)"
+		args = append(args, parts[0], parts[1])
+	default:
+		return false, fmt.Errorf("table name must be in format `table`, `schema.table`, or `catalog.schema.table`, %q given", tableName)
+	}
+
+	rows, err := c.connection.QueryContext(ctx, "SELECT COUNT(*) FROM information_schema.tables WHERE lower(table_name) = lower(?) AND "+scope, args...)
+	if err != nil {
+		return false, fmt.Errorf("failed to check whether table '%s' exists: %w", tableName, err)
+	}
+	defer rows.Close()
+
+	var count int64
+	if rows.Next() {
+		if err := rows.Scan(&count); err != nil {
+			return false, fmt.Errorf("failed to check whether table '%s' exists: %w", tableName, err)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("failed to check whether table '%s' exists: %w", tableName, err)
+	}
+
+	return count > 0, nil
 }
 
 func (c *Client) GetColumns(ctx context.Context, databaseName, tableName string) ([]*ansisql.DBColumn, error) {

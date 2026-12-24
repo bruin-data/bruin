@@ -11,6 +11,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "account_name": {
           "type": "string"
         },
@@ -48,6 +51,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         },
@@ -79,6 +85,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         }
@@ -97,6 +106,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "host": {
           "type": "string"
@@ -144,6 +156,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         },
@@ -169,6 +184,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         }
@@ -187,6 +205,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "base_id": {
           "type": "string"
@@ -211,6 +232,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         }
@@ -229,6 +253,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "api_key": {
           "type": "string"
@@ -254,6 +281,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         }
@@ -273,6 +303,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         }
@@ -291,6 +324,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "key_id": {
           "type": "string"
@@ -322,6 +358,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "client_id": {
           "type": "string"
@@ -362,6 +401,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         }
@@ -381,6 +423,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         }
@@ -399,6 +444,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "access_token": {
           "type": "string"
@@ -436,6 +484,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "use_cloud": {
           "type": "boolean"
         },
@@ -455,6 +506,9 @@
           "type": "string"
         },
         "database": {
+          "type": "string"
+        },
+        "workgroup": {
           "type": "string"
         },
         "profile": {
@@ -479,6 +533,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         }
@@ -490,6 +547,41 @@
         "api_key"
       ]
     },
+    "AvalaraConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
+        },
+        "account_id": {
+          "type": "string"
+        },
+        "license_key": {
+          "type": "string"
+        },
+        "environment": {
+          "type": "string"
+        },
+        "history_start": {
+          "type": "string"
+        },
+        "base_url": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "account_id",
+        "license_key"
+      ]
+    },
     "AwsConnection": {
       "properties": {
         "name": {
@@ -497,6 +589,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "access_key": {
           "type": "string"
@@ -524,6 +619,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "account_name": {
           "type": "string"
@@ -570,6 +668,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         },
@@ -594,6 +695,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "company_domain": {
           "type": "string"
@@ -623,6 +727,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         },
@@ -638,6 +745,54 @@
         "endpoint"
       ]
     },
+    "BreezyHRConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
+        },
+        "api_key": {
+          "type": "string"
+        },
+        "company_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "api_key",
+        "company_id"
+      ]
+    },
+    "BrevoConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
+        },
+        "api_key": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "api_key"
+      ]
+    },
     "BruinCloudConnection": {
       "properties": {
         "name": {
@@ -646,10 +801,16 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_token": {
           "type": "string"
         },
         "api_url": {
+          "type": "string"
+        },
+        "team": {
           "type": "string"
         }
       },
@@ -667,6 +828,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "path": {
           "type": "string"
@@ -692,6 +856,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "username": {
           "type": "string"
@@ -805,6 +972,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "site": {
           "type": "string"
         },
@@ -827,6 +997,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "players": {
           "items": {
@@ -862,6 +1035,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "account_id": {
           "type": "string"
         },
@@ -890,6 +1066,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "use_cloud": {
           "type": "boolean"
@@ -957,6 +1136,31 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
+        "api_token": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "api_token"
+      ]
+    },
+    "CloudflareConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_token": {
           "type": "string"
         }
@@ -976,6 +1180,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_token": {
           "type": "string"
         }
@@ -984,6 +1191,83 @@
       "type": "object",
       "required": [
         "name",
+        "api_token"
+      ]
+    },
+    "ConcurConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
+        },
+        "client_id": {
+          "type": "string"
+        },
+        "client_secret": {
+          "type": "string"
+        },
+        "refresh_token": {
+          "type": "string"
+        },
+        "access_token": {
+          "type": "string"
+        },
+        "geolocation": {
+          "type": "string"
+        },
+        "lang": {
+          "type": "string"
+        },
+        "base_url": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name"
+      ]
+    },
+    "ConfluenceConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
+        },
+        "domain": {
+          "type": "string"
+        },
+        "email": {
+          "type": "string"
+        },
+        "api_token": {
+          "type": "string"
+        },
+        "body_format": {
+          "type": "string"
+        },
+        "cloud_id": {
+          "type": "string"
+        },
+        "base_url": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "email",
         "api_token"
       ]
     },
@@ -1448,6 +1732,12 @@
         "reddit_ads": {
           "items": {
             "$ref": "#/$defs/RedditAdsConnection"
+          },
+          "type": "array"
+        },
+        "cloudflare": {
+          "items": {
+            "$ref": "#/$defs/CloudflareConnection"
           },
           "type": "array"
         },
@@ -1990,6 +2280,96 @@
             "$ref": "#/$defs/OdooConnection"
           },
           "type": "array"
+        },
+        "privatus": {
+          "items": {
+            "$ref": "#/$defs/PrivatusConnection"
+          },
+          "type": "array"
+        },
+        "peeringdb": {
+          "items": {
+            "$ref": "#/$defs/PeeringDBConnection"
+          },
+          "type": "array"
+        },
+        "breezyhr": {
+          "items": {
+            "$ref": "#/$defs/BreezyHRConnection"
+          },
+          "type": "array"
+        },
+        "brevo": {
+          "items": {
+            "$ref": "#/$defs/BrevoConnection"
+          },
+          "type": "array"
+        },
+        "taskade": {
+          "items": {
+            "$ref": "#/$defs/TaskadeConnection"
+          },
+          "type": "array"
+        },
+        "iggy": {
+          "items": {
+            "$ref": "#/$defs/IggyConnection"
+          },
+          "type": "array"
+        },
+        "concur": {
+          "items": {
+            "$ref": "#/$defs/ConcurConnection"
+          },
+          "type": "array"
+        },
+        "vitally": {
+          "items": {
+            "$ref": "#/$defs/VitallyConnection"
+          },
+          "type": "array"
+        },
+        "gong": {
+          "items": {
+            "$ref": "#/$defs/GongConnection"
+          },
+          "type": "array"
+        },
+        "outreach": {
+          "items": {
+            "$ref": "#/$defs/OutreachConnection"
+          },
+          "type": "array"
+        },
+        "confluence": {
+          "items": {
+            "$ref": "#/$defs/ConfluenceConnection"
+          },
+          "type": "array"
+        },
+        "sageintacct": {
+          "items": {
+            "$ref": "#/$defs/SageIntacctConnection"
+          },
+          "type": "array"
+        },
+        "avalara": {
+          "items": {
+            "$ref": "#/$defs/AvalaraConnection"
+          },
+          "type": "array"
+        },
+        "11x": {
+          "items": {
+            "$ref": "#/$defs/ElevenXConnection"
+          },
+          "type": "array"
+        },
+        "pitchapi": {
+          "items": {
+            "$ref": "#/$defs/PitchAPIConnection"
+          },
+          "type": "array"
         }
       },
       "additionalProperties": false,
@@ -2002,6 +2382,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "username": {
           "type": "string"
@@ -2033,6 +2416,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "username": {
           "type": "string"
@@ -2066,6 +2452,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "use_cloud": {
           "type": "boolean"
@@ -2104,6 +2493,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         }
@@ -2122,6 +2514,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "api_key": {
           "type": "string"
@@ -2145,6 +2540,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "use_cloud": {
           "type": "boolean"
         },
@@ -2158,7 +2556,14 @@
           "type": "string"
         },
         "port": {
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            }
+          ]
         },
         "database": {
           "type": "string"
@@ -2197,6 +2602,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "use_cloud": {
           "type": "boolean"
@@ -2245,6 +2653,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "service_account_json": {
           "type": "string"
@@ -2304,6 +2715,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         },
@@ -2325,6 +2739,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "base_url": {
           "type": "string"
@@ -2360,6 +2777,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "use_cloud": {
           "type": "boolean"
@@ -2411,6 +2831,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "use_cloud": {
           "type": "boolean"
@@ -2470,6 +2893,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "use_cloud": {
           "type": "boolean"
         },
@@ -2527,6 +2953,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         }
@@ -2545,6 +2974,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "access_key_id": {
           "type": "string"
@@ -2572,6 +3004,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "access_key": {
           "type": "string"
@@ -2611,6 +3046,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "username": {
           "type": "string"
         },
@@ -2642,6 +3080,34 @@
         "verify_certs"
       ]
     },
+    "ElevenXConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
+        },
+        "api_key": {
+          "type": "string"
+        },
+        "org_id": {
+          "type": "string"
+        },
+        "base_url": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "api_key"
+      ]
+    },
     "EspnConnection": {
       "properties": {
         "name": {
@@ -2649,6 +3115,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "sport": {
           "type": "string"
@@ -2680,6 +3149,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "access_key": {
           "type": "string"
         },
@@ -2701,6 +3173,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "use_cloud": {
           "type": "boolean"
@@ -2773,6 +3248,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "access_token": {
           "type": "string"
         },
@@ -2795,6 +3273,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "client_id": {
           "type": "string"
@@ -2830,6 +3311,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "username": {
           "type": "string"
         },
@@ -2853,6 +3337,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         }
@@ -2871,6 +3358,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "instance": {
           "type": "string"
@@ -2898,6 +3388,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "api_key": {
           "type": "string"
@@ -2950,6 +3443,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         }
       },
       "additionalProperties": false,
@@ -2965,6 +3461,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "domain": {
           "type": "string"
@@ -2989,6 +3488,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         }
@@ -3007,6 +3509,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "api_token": {
           "type": "string"
@@ -3047,6 +3552,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "service_account_file": {
           "type": "string"
         },
@@ -3077,6 +3585,9 @@
         "name": {
           "type": "string"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "service_account_file": {
           "type": "string"
         },
@@ -3102,6 +3613,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "value": {
           "type": "string"
         }
@@ -3120,6 +3634,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "access_token": {
           "type": "string"
@@ -3145,6 +3662,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "access_token": {
           "type": "string"
         },
@@ -3159,6 +3679,36 @@
         "access_token"
       ]
     },
+    "GongConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
+        },
+        "access_key": {
+          "type": "string"
+        },
+        "access_key_secret": {
+          "type": "string"
+        },
+        "access_token": {
+          "type": "string"
+        },
+        "base_url": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name"
+      ]
+    },
     "GoogleAdsConnection": {
       "properties": {
         "name": {
@@ -3166,6 +3716,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "customer_id": {
           "type": "string"
@@ -3213,6 +3766,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "service_account_file": {
           "type": "string"
         },
@@ -3237,6 +3793,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "use_cloud": {
           "type": "boolean"
@@ -3296,6 +3855,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "service_account_json": {
           "type": "string"
         },
@@ -3316,6 +3878,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "domain": {
           "type": "string"
@@ -3344,6 +3909,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         }
@@ -3362,6 +3930,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "use_cloud": {
           "type": "boolean"
@@ -3401,6 +3972,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "url": {
           "type": "string"
         }
@@ -3419,6 +3993,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "api_key": {
           "type": "string"
@@ -3439,6 +4016,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         }
@@ -3457,6 +4037,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "token": {
           "type": "string"
@@ -3549,6 +4132,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "catalog_name": {
           "type": "string"
         },
@@ -3623,6 +4209,47 @@
       "additionalProperties": false,
       "type": "object"
     },
+    "IggyConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer",
+          "default": 8090
+        },
+        "username": {
+          "type": "string"
+        },
+        "password": {
+          "type": "string"
+        },
+        "stream": {
+          "type": "string"
+        },
+        "group_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "host",
+        "username",
+        "password",
+        "stream"
+      ]
+    },
     "IndeedConnection": {
       "properties": {
         "name": {
@@ -3630,6 +4257,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "client_id": {
           "type": "string"
@@ -3657,6 +4287,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "host": {
           "type": "string"
@@ -3695,6 +4328,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "access_token": {
           "type": "string"
         },
@@ -3718,6 +4354,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "domain": {
           "type": "string"
         },
@@ -3728,6 +4367,9 @@
           "type": "string"
         },
         "cloud_id": {
+          "type": "string"
+        },
+        "base_url": {
           "type": "string"
         }
       },
@@ -3747,6 +4389,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "grant_key": {
           "type": "string"
@@ -3770,6 +4415,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "bootstrap_servers": {
           "type": "string"
@@ -3812,6 +4460,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "query_params": {
           "additionalProperties": {
             "type": "string"
@@ -3832,6 +4483,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "access_key_id": {
           "type": "string"
@@ -3859,6 +4513,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "api_key": {
           "type": "string"
@@ -3897,6 +4554,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         }
@@ -3915,6 +4575,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "access_token": {
           "type": "string"
@@ -3938,6 +4601,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "api_key": {
           "type": "string"
@@ -3967,6 +4633,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         },
@@ -3989,6 +4658,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "query_params": {
           "additionalProperties": {
@@ -4020,6 +4692,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "username": {
           "type": "string"
         },
@@ -4050,6 +4725,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_token": {
           "type": "string"
         }
@@ -4068,6 +4746,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "username": {
           "type": "string"
@@ -4099,6 +4780,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "username": {
           "type": "string"
@@ -4136,6 +4820,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "use_cloud": {
           "type": "boolean"
         },
@@ -4163,6 +4850,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "use_cloud": {
           "type": "boolean"
@@ -4205,6 +4895,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "use_cloud": {
           "type": "boolean"
@@ -4260,6 +4953,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         }
@@ -4279,8 +4975,14 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "host": {
           "type": "string"
+        },
+        "port": {
+          "type": "integer"
         },
         "api_key": {
           "type": "string"
@@ -4320,6 +5022,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "domain": {
           "type": "string"
         },
@@ -4342,6 +5047,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "workspace_name": {
           "type": "string"
@@ -4374,12 +5082,27 @@
       ]
     },
     "OracleConnection": {
+      "anyOf": [
+        {
+          "required": [
+            "service_name"
+          ]
+        },
+        {
+          "required": [
+            "sid"
+          ]
+        }
+      ],
       "properties": {
         "name": {
           "type": "string"
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "use_cloud": {
           "type": "boolean"
@@ -4394,7 +5117,14 @@
           "type": "string"
         },
         "port": {
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            }
+          ]
         },
         "service_name": {
           "type": "string"
@@ -4427,16 +5157,52 @@
         "name",
         "username",
         "password",
-        "host",
-        "port",
-        "service_name",
-        "sid",
-        "role",
-        "ssl",
-        "ssl_verify",
-        "prefetch_rows",
-        "trace_file",
-        "wallet"
+        "host"
+      ]
+    },
+    "OutreachConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
+        },
+        "s2s_app_id": {
+          "type": "string"
+        },
+        "install_id": {
+          "type": "string"
+        },
+        "private_key": {
+          "type": "string"
+        },
+        "client_id": {
+          "type": "string"
+        },
+        "client_secret": {
+          "type": "string"
+        },
+        "refresh_token": {
+          "type": "string"
+        },
+        "access_token": {
+          "type": "string"
+        },
+        "base_url": {
+          "type": "string"
+        },
+        "token_url": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name"
       ]
     },
     "PaddleConnection": {
@@ -4446,6 +5212,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "api_key": {
           "type": "string"
@@ -4465,6 +5234,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "client_id": {
           "type": "string"
@@ -4499,6 +5271,28 @@
         "client_secret"
       ]
     },
+    "PeeringDBConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
+        },
+        "api_key": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "api_key"
+      ]
+    },
     "PersonioConnection": {
       "properties": {
         "name": {
@@ -4506,6 +5300,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "client_id": {
           "type": "string"
@@ -4530,6 +5327,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         }
@@ -4548,6 +5348,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "access_token": {
           "type": "string"
@@ -4568,6 +5371,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_token": {
           "type": "string"
         }
@@ -4579,9 +5385,46 @@
         "api_token"
       ]
     },
+    "PitchAPIConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
+        },
+        "api_key": {
+          "type": "string"
+        },
+        "days": {
+          "type": "integer"
+        },
+        "league": {
+          "type": "string"
+        },
+        "season": {
+          "type": "string"
+        },
+        "base_url": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "api_key"
+      ]
+    },
     "PlanetScaleConnection": {
       "properties": {
         "name": {
+          "type": "string"
+        },
+        "bruin_external_vault": {
           "type": "string"
         },
         "username": {
@@ -4620,6 +5463,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         },
@@ -4642,6 +5488,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "order": {
           "type": "string"
@@ -4772,6 +5621,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "use_cloud": {
           "type": "boolean"
         },
@@ -4823,6 +5675,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "personal_api_key": {
           "type": "string"
         },
@@ -4849,8 +5704,39 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "api_key"
+      ]
+    },
+    "PrivatusConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
+        },
+        "api_key": {
+          "type": "string"
+        },
+        "site_ids": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "additionalProperties": false,
@@ -4867,6 +5753,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "company_id": {
           "type": "string"
@@ -4905,6 +5794,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "aws_access_key_id": {
           "type": "string"
         },
@@ -4939,6 +5831,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "host": {
           "type": "string"
@@ -4976,6 +5871,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         },
@@ -4997,6 +5895,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "access_token": {
           "type": "string"
@@ -5024,6 +5925,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "use_cloud": {
           "type": "boolean"
@@ -5074,6 +5978,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         },
@@ -5096,6 +6003,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "bucket_name": {
           "type": "string"
@@ -5145,6 +6055,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "host": {
           "type": "string"
         },
@@ -5176,6 +6089,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "use_cloud": {
           "type": "boolean"
         },
@@ -5190,6 +6106,48 @@
         "path"
       ]
     },
+    "SageIntacctConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
+        },
+        "client_id": {
+          "type": "string"
+        },
+        "client_secret": {
+          "type": "string"
+        },
+        "username": {
+          "type": "string"
+        },
+        "refresh_token": {
+          "type": "string"
+        },
+        "access_token": {
+          "type": "string"
+        },
+        "entity": {
+          "type": "string"
+        },
+        "base_url": {
+          "type": "string"
+        },
+        "token_url": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name"
+      ]
+    },
     "SailConnection": {
       "properties": {
         "name": {
@@ -5197,6 +6155,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "host": {
           "type": "string"
@@ -5239,6 +6200,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "username": {
           "type": "string"
         },
@@ -5276,6 +6240,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         },
@@ -5299,6 +6266,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         },
@@ -5320,6 +6290,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "tenant_id": {
           "type": "string"
@@ -5368,6 +6341,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "url": {
           "type": "string"
         },
@@ -5397,6 +6373,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "token": {
           "type": "string"
         },
@@ -5419,6 +6398,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         }
@@ -5437,6 +6419,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "access_token": {
           "type": "string"
@@ -5459,6 +6444,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "refresh_token": {
           "type": "string"
@@ -5515,6 +6503,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "use_cloud": {
           "type": "boolean"
@@ -5577,6 +6568,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "domain": {
           "type": "string"
         },
@@ -5606,6 +6600,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "public_key": {
           "type": "string"
         },
@@ -5628,6 +6625,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "use_cloud": {
           "type": "boolean"
@@ -5665,6 +6665,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "uri": {
           "type": "string"
         },
@@ -5699,6 +6702,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "access_token": {
           "type": "string"
         },
@@ -5720,6 +6726,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "use_cloud": {
           "type": "boolean"
@@ -5822,6 +6831,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         }
@@ -5841,6 +6853,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         }
@@ -5859,6 +6874,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "access_token": {
           "type": "string"
@@ -5881,6 +6899,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "use_cloud": {
           "type": "boolean"
@@ -5940,6 +6961,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "host": {
           "type": "string"
         },
@@ -5970,6 +6994,28 @@
         "site_id"
       ]
     },
+    "TaskadeConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
+        },
+        "api_key": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "api_key"
+      ]
+    },
     "TikTokAdsConnection": {
       "properties": {
         "name": {
@@ -5977,6 +7023,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "access_token": {
           "type": "string"
@@ -6004,6 +7053,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         },
@@ -6026,6 +7078,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "use_cloud": {
           "type": "boolean"
@@ -6068,6 +7123,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "business_unit_id": {
           "type": "string"
         },
@@ -6090,6 +7148,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "host": {
           "type": "string"
@@ -6129,6 +7190,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "account_sid": {
           "type": "string"
         },
@@ -6157,6 +7221,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "merchant_code": {
           "type": "string"
         },
@@ -6183,6 +7250,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "token": {
           "type": "string"
         },
@@ -6204,6 +7274,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "use_cloud": {
           "type": "boolean"
@@ -6248,9 +7321,40 @@
         "database"
       ]
     },
+    "VitallyConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
+        },
+        "api_key": {
+          "type": "string"
+        },
+        "subdomain": {
+          "type": "string"
+        },
+        "region": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "api_key"
+      ]
+    },
     "VitessConnection": {
       "properties": {
         "name": {
+          "type": "string"
+        },
+        "bruin_external_vault": {
           "type": "string"
         },
         "username": {
@@ -6307,6 +7411,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_key": {
           "type": "string"
         }
@@ -6325,6 +7432,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "access_token": {
           "type": "string"
@@ -6357,6 +7467,9 @@
         "max_concurrent_assets": {
           "type": "integer"
         },
+        "bruin_external_vault": {
+          "type": "string"
+        },
         "api_token": {
           "type": "string"
         },
@@ -6387,6 +7500,9 @@
         },
         "max_concurrent_assets": {
           "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
         },
         "client_id": {
           "type": "string"

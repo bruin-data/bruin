@@ -94,11 +94,13 @@ func TestMaterializer_Render(t *testing.T) {
 					ClusterBy: []string{"event_type"},
 				},
 			},
-			query:   "SELECT 1",
-			wantErr: true,
+			query: "SELECT 1",
+			want: []string{
+				"^CREATE OR REPLACE TABLE my\\.asset\nCLUSTER BY \\(event_type\\) AS\nSELECT 1$",
+			},
 		},
 		{
-			name: "materialize to a table with cluster is unsupported",
+			name: "materialize to a table with cluster, multiple fields to cluster",
 			task: &pipeline.Asset{
 				Name: "my.asset",
 				Materialization: pipeline.Materialization{
@@ -107,8 +109,10 @@ func TestMaterializer_Render(t *testing.T) {
 					ClusterBy: []string{"event_type", "event_name"},
 				},
 			},
-			query:   "SELECT 1",
-			wantErr: true,
+			query: "SELECT 1",
+			want: []string{
+				"^CREATE OR REPLACE TABLE my\\.asset\nCLUSTER BY \\(event_type, event_name\\) AS\nSELECT 1$",
+			},
 		},
 		{
 			name: "materialize to a table with append",

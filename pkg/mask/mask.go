@@ -39,25 +39,33 @@ func forms(secret string) []string {
 		seen[s] = struct{}{}
 		out = append(out, s)
 	}
-	b64 := base64.StdEncoding.EncodeToString([]byte(secret))
-	// The full matrix of {raw, base64} x {plain, query-, path-, userinfo-escaped},
-	// so a secret is masked in any URI position whether or not it was base64'd.
-	add(secret)
-	add(url.QueryEscape(secret))
-	add(url.PathEscape(secret))
-	add(strings.TrimPrefix(url.UserPassword("", secret).String(), ":"))
-	add(b64)
-	add(url.QueryEscape(b64))
-	add(url.PathEscape(b64))
-	add(strings.TrimPrefix(url.UserPassword("", b64).String(), ":"))
-	// Escaped inside quoted strings: Go/Python JSON, Go %q, Python repr.
-	add(jsonEscape(secret, true))
-	add(jsonEscape(secret, false))
-	add(unquote(strconv.Quote(secret)))
-	add(pythonJSONEscape(secret))
-	add(strings.ReplaceAll(secret, `\`, `\\`))
-	// SQL string literal: single quotes doubled, as in DuckDB secret statements.
-	add(strings.ReplaceAll(secret, `'`, `''`))
+	addAll := func(secret string) {
+		b64 := base64.StdEncoding.EncodeToString([]byte(secret))
+		// The full matrix of {raw, base64} x {plain, query-, path-, userinfo-escaped},
+		// so a secret is masked in any URI position whether or not it was base64'd.
+		add(secret)
+		add(url.QueryEscape(secret))
+		add(url.PathEscape(secret))
+		add(strings.TrimPrefix(url.UserPassword("", secret).String(), ":"))
+		add(b64)
+		add(url.QueryEscape(b64))
+		add(url.PathEscape(b64))
+		add(strings.TrimPrefix(url.UserPassword("", b64).String(), ":"))
+		// Escaped inside quoted strings: Go/Python JSON, Go %q, Python repr.
+		add(jsonEscape(secret, true))
+		add(jsonEscape(secret, false))
+		add(unquote(strconv.Quote(secret)))
+		add(pythonJSONEscape(secret))
+		add(strings.ReplaceAll(secret, `\`, `\\`))
+		// SQL string literal: single quotes doubled, as in DuckDB secret statements.
+		add(strings.ReplaceAll(secret, `'`, `''`))
+	}
+	addAll(secret)
+	// Connection URI builders strings.TrimSpace secrets, so a value padded with
+	// whitespace (e.g. a trailing newline from an env var) is logged trimmed.
+	if trimmed := strings.TrimSpace(secret); trimmed != "" && trimmed != secret {
+		addAll(trimmed)
+	}
 	return out
 }
 
@@ -238,8 +246,14 @@ func (c *collector) readSecretFile(path string) {
 	}
 }
 
-// Masker masks a fixed set of secret forms in arbitrary text.
+// Masker masks a set of secret forms in arbitrary text. Add can grow the set while it is in use.
 type Masker struct {
+	mu     sync.RWMutex
+	values []string
+	forms  maskForms
+}
+
+type maskForms struct {
 	ordered []string // all secret forms, longest-first
 	maxLen  int      // length of the longest form
 	// Forms indexed by first byte, plus the same membership test as a 256-bit
@@ -251,6 +265,22 @@ type Masker struct {
 // New builds a Masker from raw secret values, expanding each into the forms
 // it can appear as (raw, query/path/userinfo-escaped, base64).
 func New(values []string) *Masker {
+	values = slices.Clone(values)
+	return &Masker{values: values, forms: compileForms(values)}
+}
+
+// Add masks more values from now on, such as secrets read after the run started.
+func (r *Masker) Add(values ...string) {
+	if len(values) == 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.values = append(r.values, values...)
+	r.forms = compileForms(r.values)
+}
+
+func compileForms(values []string) maskForms {
 	// Snowflake re-encodes PKCS#1 keys as PKCS#8 before use, which changes every
 	// byte of the PEM, so the converted key is masked alongside the configured one.
 	all := slices.Clone(values)
@@ -277,7 +307,7 @@ func New(values []string) *Masker {
 	if len(ordered) > 0 {
 		maxLen = len(ordered[0])
 	}
-	m := &Masker{ordered: ordered, maxLen: maxLen}
+	m := maskForms{ordered: ordered, maxLen: maxLen}
 	for _, f := range ordered {
 		m.byFirstByte[f[0]] = append(m.byFirstByte[f[0]], []byte(f))
 		m.firstByteSet[f[0]>>6] |= 1 << (f[0] & 63)
@@ -305,14 +335,27 @@ func pkcs1ToPKCS8(secret string) string {
 }
 
 // Empty reports whether there is nothing to mask.
-func (r *Masker) Empty() bool { return r == nil || len(r.ordered) == 0 }
+func (r *Masker) Empty() bool {
+	if r == nil {
+		return true
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return len(r.forms.ordered) == 0
+}
 
 // Mask replaces every known secret form found in s with the placeholder.
 func (r *Masker) Mask(s string) string {
-	if r.Empty() || s == "" {
+	if r == nil || s == "" {
 		return s
 	}
-	for _, f := range r.ordered {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.forms.mask(s)
+}
+
+func (m *maskForms) mask(s string) string {
+	for _, f := range m.ordered {
 		if strings.Contains(s, f) {
 			s = strings.ReplaceAll(s, f, Mask)
 		}
@@ -322,17 +365,17 @@ func (r *Masker) Mask(s string) string {
 
 // pendingPrefix returns how many trailing bytes of s must be held back: the
 // longest suffix that is a proper prefix of a form, i.e. a half-arrived secret.
-func (r *Masker) pendingPrefix(s []byte) int {
+func (m *maskForms) pendingPrefix(s []byte) int {
 	start := 0
-	if len(s) > r.maxLen-1 {
-		start = len(s) - (r.maxLen - 1)
+	if len(s) > m.maxLen-1 {
+		start = len(s) - (m.maxLen - 1)
 	}
 	for i := start; i < len(s); i++ {
-		if c := s[i]; r.firstByteSet[c>>6]&(1<<(c&63)) == 0 {
+		if c := s[i]; m.firstByteSet[c>>6]&(1<<(c&63)) == 0 {
 			continue
 		}
 		suffix := s[i:]
-		for _, f := range r.byFirstByte[s[i]] {
+		for _, f := range m.byFirstByte[s[i]] {
 			// A suffix equal to a whole form was already replaced by Mask.
 			if len(f) > len(suffix) && bytes.HasPrefix(f, suffix) {
 				return len(suffix)
@@ -361,10 +404,13 @@ func (lw *LineWriter) Write(p []byte) (int, error) {
 	lw.mu.Lock()
 	defer lw.mu.Unlock()
 	lw.buf = append(lw.buf, p...)
+	// Both steps use the same forms, so a value added in between can't slip out unmasked.
+	lw.r.mu.RLock()
 	// Mask first: a split point chosen on raw bytes can fall inside a finished
 	// secret and emit its leading half. Retained bytes are masked; Mask is idempotent.
-	masked := []byte(lw.r.Mask(string(lw.buf)))
-	keep := lw.r.pendingPrefix(masked)
+	masked := []byte(lw.r.forms.mask(string(lw.buf)))
+	keep := lw.r.forms.pendingPrefix(masked)
+	lw.r.mu.RUnlock()
 	if len(masked) > keep {
 		if _, err := lw.w.Write(masked[:len(masked)-keep]); err != nil {
 			return 0, err

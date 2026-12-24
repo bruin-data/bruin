@@ -15,6 +15,10 @@ func TestHoistDeclaresContractAcrossMappedDialects(t *testing.T) {
 			in := "SELECT 'é;DECLARE fake INT' AS café;\n/* setup ; */ DECLARE first_value INT;\nDECLARE second_value STRING;\nSELECT 2;"
 			got, err := sharedSQLParser.HoistDeclares(in, asset)
 			require.NoError(t, err)
+			if assetTypeDialectMap[asset] != "bigquery" {
+				require.Equal(t, in, got, "only BigQuery needs its declarations first")
+				return
+			}
 			require.Equal(t, "/* setup ; */ DECLARE first_value INT;\nDECLARE second_value STRING;\nSELECT 'é;DECLARE fake INT' AS café;\nSELECT 2;", got)
 		})
 	}
@@ -29,8 +33,8 @@ func TestHoistDeclaresContractBlocksAndPreservation(t *testing.T) {
 		{"declaration remains attached to initial IF slice", "SELECT 1; IF TRUE THEN DECLARE x INT64; END IF; DECLARE y INT64;", "DECLARE y INT64;\nSELECT 1;\nIF TRUE THEN DECLARE x INT64;\nEND IF;"},
 		{"declaration remains attached to initial LOOP slice", "SELECT 1; LOOP DECLARE x INT64; END LOOP; DECLARE y INT64;", "DECLARE y INT64;\nSELECT 1;\nLOOP DECLARE x INT64;\nEND LOOP;"},
 		{"dollar quotes are not native bigquery strings", "SELECT $$DECLARE fake INT;$$; DECLARE real INT;", "DECLARE real INT;\nSELECT $$DECLARE fake INT;\n$$;"},
-		// END IF decrements BEGIN nesting even though IF did not increment it.
-		{"end if incorrectly exposes inner declaration", "SELECT 1; BEGIN IF TRUE THEN SELECT 2; END IF; DECLARE inner_x INT64; END; DECLARE outer_x INT64;", "DECLARE inner_x INT64;\nDECLARE outer_x INT64;\nSELECT 1;\nBEGIN IF TRUE THEN SELECT 2; END IF;\nEND;"},
+		{"end if does not end the block", "SELECT 1; BEGIN IF TRUE THEN SELECT 2; END IF; DECLARE inner_x INT64; END; DECLARE outer_x INT64;", "DECLARE outer_x INT64;\nSELECT 1;\nBEGIN IF TRUE THEN SELECT 2; END IF; DECLARE inner_x INT64; END;"},
+		{"trailing line comment does not swallow the separator", "SELECT 1 -- one\n;\nDECLARE x INT64 # x\n;\nSELECT 2 -- two", "DECLARE x INT64 # x\n;\nSELECT 1 -- one\n;\nSELECT 2 -- two\n;"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -42,7 +46,7 @@ func TestHoistDeclaresContractBlocksAndPreservation(t *testing.T) {
 	}
 	bad := "SELECT 1; DECLARE x STRING; SELECT 'unterminated"
 	got, err := sharedSQLParser.HoistDeclares(bad, pipeline.AssetTypeBigqueryQuery)
-	require.EqualError(t, err, "Error tokenizing 'SELECT 1; DECLARE x STRING; SELECT 'unterminate'")
+	require.EqualError(t, err, "[SQL002] Unterminated string. Line 1, Col: 36.\n  SELECT 1; DECLARE x STRING; SELECT 'unterminated")
 	require.Equal(t, bad, got)
 	got, err = sharedSQLParser.HoistDeclares("SELECT 1; DECLARE x INT", pipeline.AssetTypePython)
 	require.EqualError(t, err, "unsupported asset type python")
@@ -60,9 +64,7 @@ func TestHoistDeclaresContractNativeDialectTokens(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := sharedSQLParser.HoistDeclares(tc.query, tc.assetType)
-			require.NoError(t, err)
-			require.Equal(t, tc.want, got)
+			require.Equal(t, tc.want, hoistDeclares(tc.query, assetTypeDialectMap[tc.assetType])["query"])
 		})
 	}
 }
@@ -78,6 +80,10 @@ func TestHoistDeclaresListContractAcrossMappedDialects(t *testing.T) {
 			original := append([]string(nil), in...)
 			got, err := sharedSQLParser.HoistDeclaresList(in, asset)
 			require.NoError(t, err)
+			if assetTypeDialectMap[asset] != "bigquery" {
+				require.Equal(t, original, got, "only BigQuery needs its declarations first")
+				return
+			}
 			require.Equal(t, []string{"  DECLARE α STRING  ", "-- lead\nDECLARE beta INT", "SELECT 1; DECLARE embedded INT", "SELECT ';'"}, got)
 			require.Equal(t, original, in)
 		})
@@ -107,7 +113,8 @@ func TestHoistDeclaresListContractInputsAndErrors(t *testing.T) {
 	require.Equal(t, []string{"DECLARE a INT, b STRING", "SELECT 1", "DECLARE c INT; SELECT 2"}, got)
 }
 
-// The expected values below were recorded from the Python reference (codegen/pythonsrc).
+// TestHoistDeclaresContractScripts pins hoisting results for whole scripts; the expected values
+// are recorded outputs, not computed by the code under test.
 func TestHoistDeclaresContractScripts(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -132,9 +139,7 @@ func TestHoistDeclaresContractScripts(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := sharedSQLParser.HoistDeclares(tc.in, tc.assetType)
-			require.NoError(t, err)
-			require.Equal(t, tc.want, got)
+			require.Equal(t, tc.want, hoistDeclares(tc.in, assetTypeDialectMap[tc.assetType])["query"])
 		})
 	}
 }
@@ -154,9 +159,7 @@ func TestHoistDeclaresListContractPartition(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := sharedSQLParser.HoistDeclaresList(tc.in, tc.assetType)
-			require.NoError(t, err)
-			require.Equal(t, tc.want, got)
+			require.Equal(t, tc.want, hoistDeclaresList(tc.in, assetTypeDialectMap[tc.assetType])["queries"])
 		})
 	}
 }
@@ -167,7 +170,7 @@ func TestHoistDeclaresContractDialectNames(t *testing.T) {
 	require.Equal(t, map[string]any{"query": "SELECT 1; DECLARE x INT;", "error": "Unknown dialect 'not_a_dialect'."}, hoistDeclares("SELECT 1; DECLARE x INT;", "not_a_dialect"))
 	// The list operation falls back to BigQuery's DECLARE grammar for each entry.
 	require.Equal(t, map[string]any{"queries": []string{"DECLARE x INT64", "SELECT 1"}, "error": ""}, hoistDeclaresList([]string{"SELECT 1", "DECLARE x INT64"}, "not_a_dialect"))
-	// vertica is read as postgres, so dollar quotes are strings; bigquery has no dollar quotes.
+	// Vertica, like Postgres, has dollar-quoted strings; bigquery has no dollar quotes.
 	require.Equal(t, "DECLARE x INT;\nSELECT $$a;b$$;", hoistDeclares("SELECT $$a;b$$;\nDECLARE x INT;", "vertica")["query"])
 	require.Equal(t, "DECLARE x INT;\nSELECT $$a;\nb$$;", hoistDeclares("SELECT $$a;b$$;\nDECLARE x INT;", "bigquery")["query"])
 }

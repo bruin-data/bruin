@@ -64,3 +64,36 @@ func TestDuckDBSchemaCreator_DoesNotDedupeAcrossCatalogs(t *testing.T) {
 	qr.AssertExpectations(t)
 	qr.AssertNumberOfCalls(t, "RunQueryWithoutResult", 2)
 }
+
+func TestDuckDBSchemaCreator_RunsSetupInSameScript(t *testing.T) {
+	t.Parallel()
+
+	qr := new(mockSchemaQR)
+	setup := "ATTACH IF NOT EXISTS 'aux.duckdb' AS aux;"
+	qr.On("RunQueryWithoutResult", mock.Anything, &query.Query{
+		Query: "ATTACH IF NOT EXISTS 'aux.duckdb' AS aux;\nCREATE SCHEMA IF NOT EXISTS aux.analytics;",
+	}).Return(nil)
+
+	creator := &DuckDBSchemaCreator{schemaNameCache: &sync.Map{}}
+	require.NoError(t, creator.CreateSchemaIfNotExistWithSetup(t.Context(), qr, &pipeline.Asset{Name: "aux.analytics.orders"}, setup))
+	qr.AssertExpectations(t)
+}
+
+func TestDuckDBSchemaCreator_DoesNotDedupeAcrossDifferentAttachments(t *testing.T) {
+	t.Parallel()
+
+	qr := new(mockSchemaQR)
+	setupA := "ATTACH IF NOT EXISTS 'a.duckdb' AS aux;"
+	setupB := "ATTACH IF NOT EXISTS 'b.duckdb' AS aux;"
+	qr.On("RunQueryWithoutResult", mock.Anything, &query.Query{Query: setupA + "\nCREATE SCHEMA IF NOT EXISTS aux.analytics;"}).Return(nil).Once()
+	qr.On("RunQueryWithoutResult", mock.Anything, &query.Query{Query: setupB + "\nCREATE SCHEMA IF NOT EXISTS aux.analytics;"}).Return(nil).Once()
+
+	creator := &DuckDBSchemaCreator{schemaNameCache: &sync.Map{}}
+	require.NoError(t, creator.CreateSchemaIfNotExistWithSetup(t.Context(), qr, &pipeline.Asset{Name: "aux.analytics.t1"}, setupA))
+	require.NoError(t, creator.CreateSchemaIfNotExistWithSetup(t.Context(), qr, &pipeline.Asset{Name: "aux.analytics.t2"}, setupB))
+	// Same setup and schema again is served from the cache.
+	require.NoError(t, creator.CreateSchemaIfNotExistWithSetup(t.Context(), qr, &pipeline.Asset{Name: "aux.analytics.t3"}, setupA))
+
+	qr.AssertExpectations(t)
+	qr.AssertNumberOfCalls(t, "RunQueryWithoutResult", 2)
+}

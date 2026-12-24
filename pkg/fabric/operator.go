@@ -72,6 +72,16 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	}
 
 	q := queries[0]
+	connName, err := p.GetConnectionNameForAsset(t)
+	if err != nil {
+		return err
+	}
+	writer := ctx.Value(executor.KeyPrinter)
+	// before the dev rename below: the check renames the query's tables itself
+	insertNames, err := query.CheckByName(ctx, writer, o.extractor, o.devEnv, p, t, connName, q.String())
+	if err != nil {
+		return err
+	}
 	if o.devEnv != nil {
 		q, err = o.devEnv.Modify(ctx, p, t, q)
 		if err != nil {
@@ -79,16 +89,11 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		}
 	}
 
-	materialized, err := o.materializer.Render(t, q.String())
+	materialized, err := o.materializer.Render(t.WithInsertColumns(insertNames), q.String())
 	if err != nil {
 		return err
 	}
 	q.Query = materialized
-
-	connName, err := p.GetConnectionNameForAsset(t)
-	if err != nil {
-		return err
-	}
 
 	rawConn := o.connection.GetConnection(connName)
 	if rawConn == nil {
@@ -107,7 +112,6 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		}
 	}
 
-	writer := ctx.Value(executor.KeyPrinter)
 	ansisql.LogQueryIfVerbose(ctx, writer, q.Query)
 
 	err = conn.RunQueryWithoutResult(ctx, q)
