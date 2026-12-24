@@ -59,6 +59,10 @@ func cloudTasks() *cli.Command {
 					}
 					return client.UpdateTask(ctx, input["id"].(int), fields)
 				}),
+			cloudOperation("trigger", "Run a scheduled task once now, without changing its schedule", []cli.Flag{id()}, map[string]string{"id": "task-id"}, false,
+				func(client *bruincloud.APIClient, ctx context.Context, input map[string]any) (json.RawMessage, error) {
+					return client.TriggerTask(ctx, input["id"].(int))
+				}),
 			cloudOperation("delete", "Delete a scheduled task", []cli.Flag{id()}, map[string]string{"id": "task-id"}, true,
 				func(client *bruincloud.APIClient, ctx context.Context, input map[string]any) (json.RawMessage, error) {
 					if err := client.DeleteTask(ctx, input["id"].(int)); err != nil {
