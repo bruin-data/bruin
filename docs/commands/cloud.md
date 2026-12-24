@@ -1535,7 +1535,7 @@ One of the two flags is required; a bare `prune` changes nothing and exits with 
 
 Manage one-time and recurring tasks in Bruin Cloud. The CLI registers these commands when `BRUIN_SCHEDULED_TASKS_ENABLED=true`. Cloud separately checks team availability and permissions. Enabling the commands locally does not grant access.
 
-Use `bruin cloud login` for personal tasks. In an enabled agent conversation, the current run's credentials scope commands to that conversation. Reading tasks requires `scheduled-agent:list`. Creating, updating and deleting require `scheduled-agent:manage`.
+Use `bruin cloud login` for personal tasks. In an enabled agent conversation, the current run's credentials scope commands to that conversation. Reading tasks requires `scheduled-agent:list`. Creating, updating, running and deleting require `scheduled-agent:manage`.
 
 ```bash
 bruin cloud tasks list --page 1 --output json
@@ -1543,8 +1543,11 @@ bruin cloud tasks get --task-id 42
 bruin cloud tasks create --data '{"title":"Daily check","instructions":"Summarize yesterday’s sales","timezone":"Europe/Istanbul","rules":[{"dtstart":"2030-01-01T09:00","rule":{"freq":"DAILY"}}]}'
 bruin cloud tasks update --task-id 42 --data '{"status":"paused"}'
 bruin cloud tasks update --task-id 42 --data '{"status":"active"}'
+bruin cloud tasks trigger --task-id 42
 bruin cloud tasks delete --task-id 42 --yes
 ```
+
+`trigger` runs a task once now. It does not move the schedule or count toward `max_runs`, and it works on a paused task. Only the person who created the task can run it, because a run uses their connections. Cloud answers 409 while a run is due or in progress, and for a task that has ended or has no instructions.
 
 Choose a future `dtstart` in the specified time zone. For a one-time task, use an empty `rule` object (`{}`). An update changes only the supplied fields. Sending `rules` replaces the entire rule list.
 

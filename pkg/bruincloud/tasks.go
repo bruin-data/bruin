@@ -27,6 +27,13 @@ func (c *APIClient) UpdateTask(ctx context.Context, id int, fields map[string]js
 	return result, err
 }
 
+// TriggerTask runs the task once now, without moving its schedule.
+func (c *APIClient) TriggerTask(ctx context.Context, id int) (json.RawMessage, error) {
+	var result json.RawMessage
+	err := c.doRequest(ctx, http.MethodPost, fmt.Sprintf("/tasks/%d/trigger", id), nil, &result)
+	return result, err
+}
+
 func (c *APIClient) DeleteTask(ctx context.Context, id int) error {
 	return c.doRequest(ctx, http.MethodDelete, fmt.Sprintf("/tasks/%d", id), nil, nil)
 }

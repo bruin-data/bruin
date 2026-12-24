@@ -48,6 +48,7 @@ func TestCloudTasks(t *testing.T) {
 		{"create", []string{"create", "--data", create}, "POST", "/tasks", create},
 		{"update", []string{"update", "--task-id", "42", "--data", patch}, "PATCH", "/tasks/42", patch},
 		{"update SQL queries", []string{"update", "--task-id", "42", "--data", queries}, "PATCH", "/tasks/42", queries},
+		{"trigger", []string{"trigger", "--task-id", "42"}, "POST", "/tasks/42/trigger", ""},
 		{"delete", []string{"delete", "--task-id", "42", "--yes"}, "DELETE", "/tasks/42", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -86,7 +87,7 @@ func TestCloudTaskInput(t *testing.T) {
 	t.Setenv("BRUIN_CLOUD_BASE_URL", "http://127.0.0.1:1")
 	t.Setenv("BRUIN_CLOUD_API_KEY", "test-key")
 	require.ErrorContains(t, runCLI(t.Context(), Cloud(nil), []string{"cloud", "tasks", "delete", "--task-id", "42"}), "--yes")
-	for _, args := range [][]string{{"list", "--page", "0"}, {"get", "--task-id", "-1"}, {"delete", "--task-id", "0", "--yes"}} {
+	for _, args := range [][]string{{"list", "--page", "0"}, {"get", "--task-id", "-1"}, {"trigger", "--task-id", "0"}, {"delete", "--task-id", "0", "--yes"}} {
 		require.ErrorContains(t, runCLI(t.Context(), Cloud(nil), append([]string{"cloud", "tasks"}, args...)), "positive integer")
 	}
 	for _, data := range []string{"[]", "null", "{}", "bad"} {
