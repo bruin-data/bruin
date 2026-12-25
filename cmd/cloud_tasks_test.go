@@ -134,6 +134,7 @@ func TestCloudTaskInput(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // Sets env vars and swaps os.Stdout, so neither it nor its subtests can run in parallel.
 func TestCloudTaskFieldErrors(t *testing.T) {
 	t.Setenv("BRUIN_SCHEDULED_TASKS_ENABLED", "true")
 	t.Setenv("BRUIN_CLOUD_BASE_URL", "http://127.0.0.1:1")
