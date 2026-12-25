@@ -162,6 +162,8 @@ func TestCloudTaskFieldErrors(t *testing.T) {
 		{append(create, "--schedule", "2027-01-01T09:00", "--sql", "SELECT 1", "--sql-description", "a", "--sql-description", "b"), "one --sql-description per --sql"},
 		{append(create, "--schedule", "2027-01-01T09:00", "--sql", " "), "cannot be empty"},
 		{append(create, "--schedule", "2027-01-01T09:00", "--ends-at", "2027-06-01"), "RFC 3339"},
+		{append(create, "--schedule", "2027-01-01T09:00", "--ends-at", "2027-06-01T00:00:00.900Z"), "whole seconds"},
+		{append(create, "--schedule", "2027-01-01T09:00 FREQ=DAILY;UNTIL=2027-06-01T00:00:00.5Z"), "whole seconds"},
 		{append(create, "--schedule", "2027-01-01T09:00", "--max-runs", "0"), "positive integer"},
 		{[]string{"update", "--task-id", "42", "--sql", "SELECT 1", "--clear-sql"}, "either --sql or --clear-sql"},
 		{[]string{"update", "--task-id", "42", "--max-runs", "2", "--no-end"}, "either --max-runs or --no-end"},
