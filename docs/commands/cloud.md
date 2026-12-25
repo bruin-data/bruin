@@ -1540,30 +1540,55 @@ Use `bruin cloud login` for personal tasks. In an enabled agent conversation, th
 ```bash
 bruin cloud tasks list --page 1 --output json
 bruin cloud tasks get --task-id 42
-bruin cloud tasks create --data '{"title":"Daily check","instructions":"Summarize yesterday’s sales","timezone":"Europe/Istanbul","rules":[{"dtstart":"2030-01-01T09:00","rule":{"freq":"DAILY"}}]}'
-bruin cloud tasks update --task-id 42 --data '{"status":"paused"}'
-bruin cloud tasks update --task-id 42 --data '{"status":"active"}'
+bruin cloud tasks create --title "Daily check" --instructions "Summarize yesterday's sales" \
+  --timezone Europe/Istanbul --schedule "2030-01-01T09:00 FREQ=DAILY"
+bruin cloud tasks update --task-id 42 --instructions "Summarize yesterday's sales by region"
+bruin cloud tasks update --task-id 42 --status paused
+bruin cloud tasks update --task-id 42 --status active
 bruin cloud tasks trigger --task-id 42
 bruin cloud tasks delete --task-id 42 --yes
 ```
 
 `trigger` runs a task once now. It does not move the schedule or count toward `max_runs`, and it works on a paused task. Only the person who created the task can run it, because a run uses their connections. Cloud answers 409 while a run is due or in progress, and for a task that has ended or has no instructions.
 
-Choose a future `dtstart` in the specified time zone. For a one-time task, use an empty `rule` object (`{}`). An update changes only the supplied fields. Sending `rules` replaces the entire rule list.
+#### Schedule
 
-Put the SQL a task should run in `verified_sqls`, and the output format in `instructions`. Each query has a `sql` and an optional `description`. Sending `verified_sqls` replaces the entire list, and `[]` removes every query. Save the JSON in a file when the SQL contains quotes:
-
-```json
-{
-  "verified_sqls": [
-    {"sql": "SELECT count(*) FROM orders WHERE status = 'paid'", "description": "Paid orders"}
-  ]
-}
-```
+`create` needs `--title`, `--instructions`, `--timezone` and `--schedule`. Each `--schedule` is the first run's wall-clock time in `--timezone`, such as `2030-01-01T09:00`, and must be in the future. A schedule with only a time runs once. Add an [RFC 5545](https://icalendar.org/iCalendar-RFC-5545/3-8-5-3-recurrence-rule.html) repeat rule after a space to repeat it. The CLI supports `FREQ`, `INTERVAL`, `UNTIL`, `BYDAY`, `BYMONTHDAY`, `BYMONTH`, `BYHOUR`, `BYMINUTE` and `BYSETPOS`:
 
 ```bash
-bruin cloud tasks update --task-id 42 --data "$(cat queries.json)"
+--schedule "2030-01-01T09:00"                                    # once
+--schedule "2030-01-01T09:00 FREQ=DAILY"                         # every day at 09:00
+--schedule "2030-01-01T09:00 FREQ=WEEKLY;BYDAY=MO,FR"            # Mondays and Fridays
+--schedule "2030-01-01T09:00 FREQ=MONTHLY;BYDAY=MO;BYSETPOS=1"   # first Monday of each month
+--schedule "2030-01-01T09:00 FREQ=HOURLY;INTERVAL=4"             # every 4 hours
+--schedule "2030-01-01T09:00 FREQ=DAILY;UNTIL=20301231T000000Z"  # daily until the end of 2030 (UTC)
 ```
+
+Repeat `--schedule` for a task that follows several patterns. For example, three check-ins five minutes apart, then one more ten minutes later:
+
+```bash
+bruin cloud tasks create --title "Check-in" --instructions "Send a short check-in" --timezone Etc/UTC \
+  --schedule "2030-01-01T12:46 FREQ=MINUTELY;INTERVAL=5;UNTIL=20300101T125600Z" \
+  --schedule "2030-01-01T13:06"
+```
+
+`--max-runs` stops the task after that many scheduled runs, and `--ends-at` stops it at an RFC 3339 time. On `update`, `--no-end` removes both.
+
+`update` changes only the flags you pass. `--schedule` replaces the whole schedule, so pass every rule the task should keep. To restart a task that has ended, pass `--status active` with a new `--schedule`.
+
+Results reply to the conversation that creates the task. To post each run as a new message in a Slack channel instead, pass `--channel` on `create` with the channel's name (`sales` or `#sales`) or ID (`C0123ABCD`). Channel posts work only from an agent's Slack conversation.
+
+#### SQL queries
+
+Put the SQL a task should run in `--sql`, and the output format in `--instructions`. Repeat `--sql` for several queries. Each `--sql-description` describes the `--sql` at the same position; pass one for every query or none:
+
+```bash
+bruin cloud tasks update --task-id 42 \
+  --sql "SELECT count(*) FROM orders WHERE status = 'paid'" --sql-description "Paid orders" \
+  --sql "SELECT count(*) FROM refunds" --sql-description "Refunds"
+```
+
+Passing `--sql` replaces every query on the task. `--clear-sql` removes them all.
 
 Existing `scheduled-agents` commands remain callable by name when `tasks` appears in help. Use them for existing scheduled agents and pipeline triggers.
 

@@ -15,13 +15,13 @@ func (c *APIClient) GetTask(ctx context.Context, id int) (json.RawMessage, error
 	return c.operationJSON(ctx, http.MethodGet, fmt.Sprintf("/tasks/%d", id), nil)
 }
 
-func (c *APIClient) CreateTask(ctx context.Context, fields map[string]json.RawMessage) (json.RawMessage, error) {
+func (c *APIClient) CreateTask(ctx context.Context, fields map[string]any) (json.RawMessage, error) {
 	var result json.RawMessage
 	err := c.doRequest(ctx, http.MethodPost, "/tasks", fields, &result)
 	return result, err
 }
 
-func (c *APIClient) UpdateTask(ctx context.Context, id int, fields map[string]json.RawMessage) (json.RawMessage, error) {
+func (c *APIClient) UpdateTask(ctx context.Context, id int, fields map[string]any) (json.RawMessage, error) {
 	var result json.RawMessage
 	err := c.doRequest(ctx, http.MethodPatch, fmt.Sprintf("/tasks/%d", id), fields, &result)
 	return result, err
