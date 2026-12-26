@@ -203,6 +203,7 @@ func CurrentCommit(path string) (string, error) {
 
 // DefaultBranch returns the default branch name for the repository at the given path.
 // It tries to detect it from the remote HEAD, falling back to checking if "main" or "master" exist.
+// When there is no local copy of the branch, the remote one is returned, e.g. "origin/main".
 func DefaultBranch(repoPath string) (string, error) {
 	// Try to detect from remote HEAD
 	cmd := exec.Command("git", "symbolic-ref", "refs/remotes/origin/HEAD")
@@ -210,24 +211,30 @@ func DefaultBranch(repoPath string) (string, error) {
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	if err := cmd.Run(); err == nil {
-		ref := strings.TrimSpace(stdout.String())
 		// ref looks like "refs/remotes/origin/main"
-		parts := strings.Split(ref, "/")
-		if len(parts) > 0 && parts[len(parts)-1] != "" {
-			return parts[len(parts)-1], nil
+		ref := strings.TrimPrefix(strings.TrimSpace(stdout.String()), "refs/remotes/")
+		if _, branch, ok := strings.Cut(ref, "/"); ok && branch != "" {
+			if revisionExists(repoPath, branch) {
+				return branch, nil
+			}
+			return ref, nil
 		}
 	}
 
-	// Fallback: check if "main" or "master" branches exist
-	for _, branch := range []string{"main", "master"} {
-		checkCmd := exec.Command("git", "rev-parse", "--verify", branch)
-		checkCmd.Dir = repoPath
-		if err := checkCmd.Run(); err == nil {
+	// Fallback: check if "main" or "master" branches exist, locally or on origin
+	for _, branch := range []string{"main", "master", "origin/main", "origin/master"} {
+		if revisionExists(repoPath, branch) {
 			return branch, nil
 		}
 	}
 
 	return "", fmt.Errorf("could not detect default branch for repository at '%s'", repoPath)
+}
+
+func revisionExists(repoPath, revision string) bool {
+	cmd := exec.Command("git", "rev-parse", "--verify", "--quiet", revision)
+	cmd.Dir = repoPath
+	return cmd.Run() == nil
 }
 
 // ChangedFilesFromBase returns the list of file paths (relative to the repo root) that have changed
