@@ -29,6 +29,7 @@ athena:
   table_properties:
     vacuum_max_snapshot_age_seconds: "86400"
   workgroup: analytics_wg
+  engine: trino
   optimize: true
   vacuum: true
 `)
@@ -45,6 +46,7 @@ athena:
 	assert.Equal(t, "zstd", asset.Athena.WriteCompression)
 	assert.Equal(t, map[string]string{"vacuum_max_snapshot_age_seconds": "86400"}, asset.Athena.TableProperties)
 	assert.Equal(t, "analytics_wg", asset.Athena.Workgroup)
+	assert.Equal(t, "trino", asset.Athena.Engine)
 	require.NotNil(t, asset.Athena.Optimize)
 	assert.True(t, *asset.Athena.Optimize)
 	require.NotNil(t, asset.Athena.Vacuum)
@@ -111,6 +113,7 @@ default:
   athena:
     location: s3://lake/default
     workgroup: default_wg
+    engine: duckdb
     table_type: iceberg
     format: parquet
     write_compression: zstd
@@ -130,6 +133,7 @@ default:
 	assert.Equal(t, pipeline.AthenaConfig{
 		Location:  "s3://lake/default",
 		Workgroup: "default_wg",
+		Engine:    "duckdb",
 	}, view.Athena)
 
 	table, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{

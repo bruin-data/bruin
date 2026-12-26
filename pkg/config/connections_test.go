@@ -100,6 +100,36 @@ func TestAthenaConnection_EndpointRoundTrip(t *testing.T) {
 	}
 }
 
+func TestAthenaConnection_EngineRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	conn := AthenaConnection{
+		ConnectionMetadata: ConnectionMetadata{Name: "athena-duckdb"},
+		Region:             "us-east-1",
+		Workgroup:          "duckdb-wg",
+		Engine:             "duckdb",
+		Profile:            "my-profile",
+	}
+
+	yamlBytes, err := yaml.Marshal(conn)
+	require.NoError(t, err)
+	require.Contains(t, string(yamlBytes), "engine: duckdb")
+	require.NotContains(t, string(yamlBytes), "query_results_path")
+
+	var fromYAML AthenaConnection
+	require.NoError(t, yaml.Unmarshal(yamlBytes, &fromYAML))
+	require.Equal(t, conn, fromYAML)
+
+	jsonBytes, err := json.Marshal(conn)
+	require.NoError(t, err)
+	require.Contains(t, string(jsonBytes), `"engine":"duckdb"`)
+	require.NotContains(t, string(jsonBytes), "query_results_path")
+
+	var fromJSON AthenaConnection
+	require.NoError(t, json.Unmarshal(jsonBytes, &fromJSON))
+	require.Equal(t, conn, fromJSON)
+}
+
 func TestGoogleCloudPlatformConnection_AccessTokenRoundTrip(t *testing.T) {
 	t.Parallel()
 

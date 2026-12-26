@@ -49,6 +49,39 @@ func TestAthenaOptionsLint(t *testing.T) {
 		require.Len(t, issues, 1)
 		assert.Contains(t, issues[0].Description, "only supported when athena.table_type is 'hive'")
 	})
+
+	t.Run("duckdb engine rejects merge and optimize in lint", func(t *testing.T) {
+		t.Parallel()
+		opt := true
+		for name, asset := range map[string]*pipeline.Asset{
+			"merge": {
+				Name: "analytics.orders",
+				Type: pipeline.AssetTypeAthenaQuery,
+				Materialization: pipeline.Materialization{
+					Type:     pipeline.MaterializationTypeTable,
+					Strategy: pipeline.MaterializationStrategyMerge,
+				},
+				Athena: pipeline.AthenaConfig{Engine: "duckdb"},
+			},
+			"optimize": {
+				Name: "analytics.orders",
+				Type: pipeline.AssetTypeAthenaQuery,
+				Materialization: pipeline.Materialization{
+					Type:     pipeline.MaterializationTypeTable,
+					Strategy: pipeline.MaterializationStrategyCreateReplace,
+				},
+				Athena: pipeline.AthenaConfig{Engine: "duckdb", Optimize: &opt},
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				issues, err := EnsureAthenaTableOptionsAreValid(t.Context(), &pipeline.Pipeline{}, asset)
+				require.NoError(t, err)
+				require.Len(t, issues, 1)
+				assert.Contains(t, issues[0].Description, "Athena DuckDB")
+			})
+		}
+	})
 }
 
 func TestEnsureAthenaTableOptionsAreValidHiveDDLPartitions(t *testing.T) {

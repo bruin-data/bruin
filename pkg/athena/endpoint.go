@@ -5,6 +5,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go/aws"
@@ -15,13 +16,15 @@ import (
 	drv "github.com/uber/athenadriver/go"
 )
 
-// endpointConnector runs queries against a custom Athena-compatible endpoint.
-// athenadriver creates its AWS session internally and offers no endpoint option, so this
-// connector owns the Athena client and query lifecycle while reusing the driver's row decoding.
+// endpointConnector runs queries directly through the AWS Athena API instead of athenadriver's
+// connection setup. It is used for custom Athena-compatible endpoints and for connections without
+// an S3 query_results_path (Athena Managed Query Results, the default on DuckDB workgroups),
+// while reusing athenadriver's row decoding.
 type endpointConnector struct {
-	api    athenaiface.AthenaAPI
-	config *drv.Config
-	tracer *drv.DriverTracer
+	api          athenaiface.AthenaAPI
+	config       *drv.Config
+	outputBucket string
+	tracer       *drv.DriverTracer
 }
 
 // validateEndpoint checks the custom endpoint and its credentials for every path that uses it.
@@ -39,35 +42,64 @@ func (c *Config) validateEndpoint() (*url.URL, error) {
 	return endpoint, nil
 }
 
-func newEndpointConnector(c *Config) (*endpointConnector, error) {
-	endpoint, err := c.validateEndpoint()
+func buildDirectDriverConfig(c *Config) (*drv.Config, error) {
+	if strings.TrimSpace(c.OutputBucket) != "" {
+		dsn, err := c.ToDBConnectionURI()
+		if err != nil {
+			return nil, err
+		}
+		return drv.NewConfig(dsn)
+	}
+
+	conf := drv.NewNoOpsConfig()
+	if c.Region != "" {
+		if err := conf.SetRegion(c.Region); err != nil {
+			return nil, err
+		}
+	}
+	conf.SetDB(c.Database)
+	conf.SetResultPollIntervalSeconds(drv.PoolInterval)
+	if c.Workgroup != "" {
+		conf.SetWGRemoteCreationAllowed(false)
+		if err := conf.SetWorkGroup(drv.NewWG(c.Workgroup, nil, nil)); err != nil {
+			return nil, err
+		}
+	}
+	return conf, nil
+}
+
+func newDirectConnector(c *Config) (*endpointConnector, error) {
+	awsCfg := &aws.Config{
+		Region: aws.String(c.Region),
+	}
+
+	if c.Endpoint != "" {
+		endpoint, err := c.validateEndpoint()
+		if err != nil {
+			return nil, err
+		}
+		awsCfg.Endpoint = aws.String(endpoint.String())
+		awsCfg.Credentials = credentials.NewStaticCredentials(c.AccessID, c.SecretAccessKey, c.SessionToken)
+		awsCfg.HTTPClient = newEndpointHTTPClient(endpoint.Scheme == "http")
+	} else if c.AccessID != "" || c.SecretAccessKey != "" {
+		awsCfg.Credentials = credentials.NewStaticCredentials(c.AccessID, c.SecretAccessKey, c.SessionToken)
+	}
+
+	driverConfig, err := buildDirectDriverConfig(c)
 	if err != nil {
 		return nil, err
 	}
 
-	dsn, err := c.ToDBConnectionURI()
-	if err != nil {
-		return nil, err
-	}
-	driverConfig, err := drv.NewConfig(dsn)
-	if err != nil {
-		return nil, err
-	}
-
-	sess, err := session.NewSession(&aws.Config{
-		Region:      aws.String(c.Region),
-		Endpoint:    aws.String(endpoint.String()),
-		Credentials: credentials.NewStaticCredentials(c.AccessID, c.SecretAccessKey, c.SessionToken),
-		HTTPClient:  newEndpointHTTPClient(endpoint.Scheme == "http"),
-	})
+	sess, err := session.NewSession(awsCfg)
 	if err != nil {
 		return nil, err
 	}
 
 	return &endpointConnector{
-		api:    athena.New(sess),
-		config: driverConfig,
-		tracer: drv.NewNoOpsObservability(),
+		api:          athena.New(sess),
+		config:       driverConfig,
+		outputBucket: strings.TrimSpace(c.OutputBucket),
+		tracer:       drv.NewNoOpsObservability(),
 	}, nil
 }
 
@@ -140,12 +172,15 @@ func (c *endpointConn) run(ctx context.Context, query string) (string, error) {
 		workgroup = wg
 	}
 
-	resp, err := api.StartQueryExecutionWithContext(ctx, &athena.StartQueryExecutionInput{
+	input := &athena.StartQueryExecutionInput{
 		QueryString:           aws.String(query),
 		QueryExecutionContext: &athena.QueryExecutionContext{Database: aws.String(config.GetDB())},
-		ResultConfiguration:   &athena.ResultConfiguration{OutputLocation: aws.String(config.GetOutputBucket())},
 		WorkGroup:             aws.String(workgroup),
-	})
+	}
+	if c.connector.outputBucket != "" {
+		input.ResultConfiguration = &athena.ResultConfiguration{OutputLocation: aws.String(c.connector.outputBucket)}
+	}
+	resp, err := api.StartQueryExecutionWithContext(ctx, input)
 	if err != nil {
 		return "", err
 	}

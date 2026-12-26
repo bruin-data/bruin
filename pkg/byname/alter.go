@@ -29,7 +29,7 @@ func AddColumns(c *Cache, connection string, a *pipeline.Asset) ([]string, error
 	if untyped != nil {
 		return nil, untyped
 	}
-	dialect, err := sqlparser.AssetTypeToDialect(a.Type)
+	dialect, err := sqlparser.AssetToDialect(a)
 	if err != nil {
 		return nil, err
 	}

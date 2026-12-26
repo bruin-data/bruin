@@ -20,6 +20,10 @@ type Materializer struct {
 }
 
 func (m *Materializer) Render(asset *pipeline.Asset, query, location string) ([]string, error) {
+	if err := ValidateEngine(asset.Athena.Engine); err != nil {
+		return nil, err
+	}
+
 	mat := asset.Materialization
 	if mat.Type == pipeline.MaterializationTypeNone {
 		return []string{query}, nil

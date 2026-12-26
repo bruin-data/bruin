@@ -69,7 +69,7 @@ func WriteColumns(a *pipeline.Asset, except ...string) ([]string, error) {
 	if len(cols) == 0 || !a.SchemaEvolution.IsEnabled() || !addsColumns[a.Type] {
 		return a.ColumnNames(), nil
 	}
-	dialect, err := sqlparser.AssetTypeToDialect(a.Type)
+	dialect, err := sqlparser.AssetToDialect(a)
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +92,7 @@ func byName(a *pipeline.Asset, source string) (list, selected string, wrapped, o
 	if len(cols) == 0 || !a.SchemaEvolution.IsEnabled() || !types[a.Type] {
 		return "", "", false, false, nil
 	}
-	dialect, err := sqlparser.AssetTypeToDialect(a.Type)
+	dialect, err := sqlparser.AssetToDialect(a)
 	if err != nil {
 		return "", "", false, false, err
 	}

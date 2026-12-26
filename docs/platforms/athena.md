@@ -17,8 +17,9 @@ connections:
           database: "some_database"
           access_key_id: "XXXXXXXX"
           secret_access_key: "YYYYYYYY"
-          query_results_path: "s3://some-bucket/some-path"
+          query_results_path: "s3://some-bucket/some-path" # optional when using Managed Query Results
           workgroup: "analytics" # optional
+          engine: "trino" # optional: "trino" (default) or "duckdb"
           session_token: "ZZZZZZZ" # optional
           profile: "some_profile" # optional
 ```
@@ -31,7 +32,33 @@ You have two ways to set credentials:
 The field `database` is optional, if not provided, it will default to `default`.
 
 > [!WARNING]
-> The results of the materialization as well as any temporary tables Bruin needs to create will be stored at the location defined by `query_results_path`. This location must be writable and might be required to be empty at the beginning.
+> Table materializations and temporary tables require an S3 location via `athena.location` on the asset or `query_results_path` on the connection. For workgroups using Athena Managed Query Results (the default for DuckDB-powered workgroups), `query_results_path` can be omitted on the connection when running non-materialized queries or when assets declare `athena.location`.
+
+### Athena powered by DuckDB (Preview)
+
+To run assets on an [Amazon Athena powered by DuckDB](https://docs.aws.amazon.com/athena/latest/ug/duckdb.html) workgroup, set `engine: duckdb` on the connection (or per asset / `default.athena` when mixing Trino and DuckDB workgroups over the same AWS Glue Data Catalog):
+
+```yaml
+connections:
+    athena:
+        - name: "athena_duckdb"
+          region: "us-east-1"
+          database: "analytics"
+          workgroup: "duckdb-analytics"
+          engine: "duckdb"
+          profile: "my_aws_profile"
+```
+
+When `engine: duckdb` is enabled:
+
+- Bruin emits Athena DuckDB DDL and CTAS syntax (`CREATE TABLE ... PARTITIONED BY (...) WITH (type='ICEBERG'|'HIVE', location='...', ...)`).
+- SQL parsing for lineage, `bruin unit-test`, developer environments, `bruin.*` Jinja SQL helpers, and `pattern` column checks automatically use the DuckDB dialect.
+- Athena DuckDB preview limitations are validated up front by `bruin validate` and `bruin run`:
+  - `merge`, `scd2_by_column`, and `scd2_by_time` are rejected (`MERGE INTO` is not yet supported on DuckDB workgroups).
+  - `athena.optimize`, `athena.vacuum`, `athena.bucketed_by`, and `athena.bucket_count` are rejected (run Iceberg maintenance on a Trino workgroup).
+  - `format: ORC` is rejected; Iceberg tables support `PARQUET`, and Hive tables support `PARQUET`, `CSV` (instead of `TEXTFILE`), `JSON`, and `AVRO`.
+  - `delete+insert`, `truncate+insert`, and `time_interval` require Iceberg tables configured with `merge-on-read`.
+  - Views over Iceberg tables are not yet supported on DuckDB workgroups.
 
 ### Custom Endpoint
 
@@ -131,20 +158,21 @@ group by 1, 2;
 
 #### Athena asset options (`athena:`)
 
-The top-level `athena:` block configures Athena-specific storage, table layout, maintenance, and workgroup options (also inheritable via `default.athena` in `pipeline.yml`; views inherit only `location` and `workgroup` from the defaults):
+The top-level `athena:` block configures Athena-specific storage, table layout, maintenance, engine, and workgroup options (also inheritable via `default.athena` in `pipeline.yml`; views inherit only `location`, `workgroup`, and `engine` from the defaults):
 
 | Field | Type | Applies To | Description |
 |-------|------|------------|-------------|
 | `location` | String | `table` | Per-asset S3 location overriding the connection's `query_results_path` (`query_results_path` is also accepted as a YAML alias). |
+| `engine` | String | All `athena.sql` | Query engine dialect for the asset's workgroup: `trino` (default, Athena Engine Version 3) or `duckdb` (Athena powered by DuckDB). Overrides the connection's `engine`. |
 | `table_type` | String | `table` | Table architecture: `iceberg` (default) or `hive`. Hive tables support `create+replace`, `append`, and `ddl` only; `merge`, `delete+insert`, `truncate+insert`, `time_interval`, and the SCD2 strategies require Iceberg. |
-| `format` | String | `table` | Storage format. Iceberg: `PARQUET`, `ORC`, or `AVRO`. Hive: also `JSON` or `TEXTFILE`. |
+| `format` | String | `table` | Storage format. Trino: Iceberg (`PARQUET`, `ORC`, `AVRO`), Hive (also `JSON`, `TEXTFILE`). DuckDB: Iceberg (`PARQUET`), Hive (`PARQUET`, `CSV`, `JSON`, `AVRO`). |
 | `write_compression` | String | `table` | Compression codec (e.g. `SNAPPY`, `GZIP`, `ZSTD`, `LZ4`). |
-| `bucketed_by` | List | `table` (`hive`) | Hash-bucketing columns (requires `table_type: hive` and `bucket_count`). Not supported with the `append` strategy, since Athena cannot `INSERT INTO` bucketed Hive tables. |
-| `bucket_count` | Integer | `table` (`hive`) | Number of buckets for Hive bucketing. |
-| `table_properties` | Map | `table` | Custom Athena `WITH (...)` / `TBLPROPERTIES (...)` entries. In `WITH (...)`, Athena's numeric and boolean properties (such as `vacuum_max_snapshot_age_seconds` or `bucket_count`) are written as literals, e.g. `vacuum_max_snapshot_age_seconds=86400`, and all other properties, including delimiters, stay quoted strings; `TBLPROPERTIES` values are always strings. |
+| `bucketed_by` | List | `table` (`hive`, `trino`) | Hash-bucketing columns (requires `table_type: hive` and `bucket_count`). Not supported with `append` or `engine: duckdb`. |
+| `bucket_count` | Integer | `table` (`hive`, `trino`) | Number of buckets for Hive bucketing. |
+| `table_properties` | Map | `table` | Custom Athena `WITH (...)` / `TBLPROPERTIES (...)` entries. In Trino `WITH (...)`, Athena's numeric and boolean properties (such as `vacuum_max_snapshot_age_seconds` or `bucket_count`) are written as literals; in DuckDB `WITH (...)`, hyphenated or dotted keys such as `format-version` are quoted automatically; `TBLPROPERTIES` values are always strings. |
 | `workgroup` | String | All `athena.sql` | Per-asset Athena WorkGroup override, also used for the asset's quality checks. |
-| `optimize` | Boolean | `table` (`iceberg`) | Runs `OPTIMIZE <table> REWRITE DATA USING BIN_PACK` after materialization, including `ddl` and SCD2 strategies. |
-| `vacuum` | Boolean | `table` (`iceberg`) | Runs `VACUUM <table>` after materialization. |
+| `optimize` | Boolean | `table` (`iceberg`, `trino`) | Runs `OPTIMIZE <table> REWRITE DATA USING BIN_PACK` after materialization, including `ddl` and SCD2 strategies. Not supported on `engine: duckdb`. |
+| `vacuum` | Boolean | `table` (`iceberg`, `trino`) | Runs `VACUUM <table>` after materialization. Not supported on `engine: duckdb`. |
 
 ### `athena.seed`
 

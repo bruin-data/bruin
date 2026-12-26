@@ -84,7 +84,7 @@ func (w *walk) assetTypes(ctx context.Context, a *pipeline.Asset, reads bool) []
 	w.onPath[a] = true
 	defer delete(w.onPath, a)
 	var cols []sqlparser.Column
-	dialect, _ := sqlparser.AssetTypeToDialect(a.Type)
+	dialect, _ := sqlparser.AssetToDialect(a)
 	if s := a.Materialization.Strategy; s == pipeline.MaterializationStrategyDDL || s.IsDataVault() {
 		names, _ := w.assetColumns(ctx, a)
 		for _, n := range names {
