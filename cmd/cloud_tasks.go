@@ -193,10 +193,10 @@ func taskFields(input map[string]any) (map[string]any, error) {
 	}
 	if endsAt, ok := input["ends-at"].(string); ok {
 		at, err := time.Parse(time.RFC3339, endsAt)
-		if err != nil {
-			return nil, fmt.Errorf("--ends-at %q must be an RFC 3339 time, e.g. 2030-06-01T00:00:00Z", endsAt)
+		if err != nil || at.Nanosecond() != 0 {
+			return nil, fmt.Errorf("--ends-at %q must be an RFC 3339 time in whole seconds, e.g. 2030-06-01T00:00:00Z", endsAt)
 		}
-		fields["ends_at"] = at.UTC().Format("2006-01-02T15:04:05Z")
+		fields["ends_at"] = at.UTC().Format(cloudUTCTime)
 	}
 	return fields, nil
 }
@@ -315,14 +315,18 @@ func rruleField(key string) string {
 	return rruleIntLists[key]
 }
 
+// cloudUTCTime is the only UTC time format Cloud accepts. It has no fraction
+// of a second, so the CLI refuses one rather than move the time earlier.
+const cloudUTCTime = "2006-01-02T15:04:05Z"
+
 // parseRRuleUntil accepts the RFC 5545 UTC form (20300101T000000Z) or RFC 3339.
 func parseRRuleUntil(value string) (string, error) {
 	for _, layout := range []string{"20060102T150405Z", time.RFC3339} {
-		if at, err := time.Parse(layout, value); err == nil {
-			return at.UTC().Format("2006-01-02T15:04:05Z"), nil
+		if at, err := time.Parse(layout, value); err == nil && at.Nanosecond() == 0 {
+			return at.UTC().Format(cloudUTCTime), nil
 		}
 	}
-	return "", fmt.Errorf("--schedule rule UNTIL %q must be a UTC time, e.g. 20301231T000000Z", value)
+	return "", fmt.Errorf("--schedule rule UNTIL %q must be a UTC time in whole seconds, e.g. 20301231T000000Z", value)
 }
 
 // stringList collects every use of a repeatable flag. Unlike StringSliceFlag it
