@@ -1152,6 +1152,28 @@
         "api_token"
       ]
     },
+    "CloudflareConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
+        },
+        "api_token": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "api_token"
+      ]
+    },
     "CloudflareRadarConnection": {
       "properties": {
         "name": {
@@ -1712,6 +1734,12 @@
         "reddit_ads": {
           "items": {
             "$ref": "#/$defs/RedditAdsConnection"
+          },
+          "type": "array"
+        },
+        "cloudflare": {
+          "items": {
+            "$ref": "#/$defs/CloudflareConnection"
           },
           "type": "array"
         },
@@ -2282,6 +2310,12 @@
         "taskade": {
           "items": {
             "$ref": "#/$defs/TaskadeConnection"
+          },
+          "type": "array"
+        },
+        "iggy": {
+          "items": {
+            "$ref": "#/$defs/IggyConnection"
           },
           "type": "array"
         },
@@ -4176,6 +4210,47 @@
       },
       "additionalProperties": false,
       "type": "object"
+    },
+    "IggyConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer",
+          "default": 8090
+        },
+        "username": {
+          "type": "string"
+        },
+        "password": {
+          "type": "string"
+        },
+        "stream": {
+          "type": "string"
+        },
+        "group_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "host",
+        "username",
+        "password",
+        "stream"
+      ]
     },
     "IndeedConnection": {
       "properties": {

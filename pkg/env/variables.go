@@ -28,8 +28,10 @@ func SetupVariables(ctx context.Context, p *pipeline.Pipeline, t *pipeline.Asset
 
 	if selectedEnv, ok := ctx.Value(config.EnvironmentContextKey).(*config.Environment); ok && selectedEnv != nil {
 		env["BRUIN_SCHEMA_PREFIX"] = selectedEnv.SchemaPrefix
+		env["BRUIN_TABLE_PREFIX"] = selectedEnv.TablePrefix
 	} else {
 		env["BRUIN_SCHEMA_PREFIX"] = ""
+		env["BRUIN_TABLE_PREFIX"] = ""
 	}
 
 	if environmentName, ok := ctx.Value(config.EnvironmentNameContextKey).(string); ok {

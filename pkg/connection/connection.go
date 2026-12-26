@@ -91,6 +91,7 @@ import (
 	httpsource "github.com/bruin-data/bruin/pkg/http"
 	"github.com/bruin-data/bruin/pkg/hubspot"
 	"github.com/bruin-data/bruin/pkg/iceberg"
+	"github.com/bruin-data/bruin/pkg/iggy"
 	"github.com/bruin-data/bruin/pkg/indeed"
 	"github.com/bruin-data/bruin/pkg/influxdb"
 	"github.com/bruin-data/bruin/pkg/intercom"
@@ -106,6 +107,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/lumify"
 	"github.com/bruin-data/bruin/pkg/mailchimp"
 	"github.com/bruin-data/bruin/pkg/manifold"
+	"github.com/bruin-data/bruin/pkg/mask"
 	"github.com/bruin-data/bruin/pkg/mixpanel"
 	"github.com/bruin-data/bruin/pkg/monday"
 	"github.com/bruin-data/bruin/pkg/mongo"
@@ -257,6 +259,7 @@ type Manager struct {
 	Kalshi               map[string]*kalshi.Client
 	LinkedInAds          map[string]*linkedinads.Client
 	RedditAds            map[string]*redditads.Client
+	Cloudflare           map[string]*config.CloudflareConnection
 	CloudflareRadar      map[string]*cloudflareradar.Client
 	Mailchimp            map[string]*mailchimp.Client
 	Manifold             map[string]*manifold.Client
@@ -340,6 +343,7 @@ type Manager struct {
 	BreezyHR             map[string]*breezyhr.Client
 	Brevo                map[string]*brevo.Client
 	Taskade              map[string]*taskade.Client
+	Iggy                 map[string]*iggy.Client
 	Concur               map[string]*concur.Client
 	Vitally              map[string]*vitally.Client
 	Gong                 map[string]*gong.Client
@@ -990,6 +994,19 @@ func (m *Manager) AddRedditAdsConnectionFromConfig(connection *config.RedditAdsC
 	m.availableConnections[connection.Name] = client
 	m.AllConnectionDetails[connection.Name] = connection
 
+	return nil
+}
+
+func (m *Manager) AddCloudflareConnectionFromConfig(connection *config.CloudflareConnection) error {
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	if m.Cloudflare == nil {
+		m.Cloudflare = make(map[string]*config.CloudflareConnection)
+	}
+
+	m.Cloudflare[connection.Name] = connection
+	m.availableConnections[connection.Name] = connection
+	m.AllConnectionDetails[connection.Name] = connection
 	return nil
 }
 
@@ -4421,6 +4438,34 @@ func (m *Manager) AddBrevoConnectionFromConfig(connection *config.BrevoConnectio
 	return nil
 }
 
+func (m *Manager) AddIggyConnectionFromConfig(connection *config.IggyConnection) error {
+	m.mutex.Lock()
+	if m.Iggy == nil {
+		m.Iggy = make(map[string]*iggy.Client)
+	}
+	m.mutex.Unlock()
+
+	client, err := iggy.NewClient(&iggy.Config{
+		Host:     connection.Host,
+		Port:     connection.Port,
+		Username: connection.Username,
+		Password: connection.Password,
+		Stream:   connection.Stream,
+		GroupID:  connection.GroupID,
+	})
+	if err != nil {
+		return err
+	}
+
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	m.Iggy[connection.Name] = client
+	m.availableConnections[connection.Name] = client
+	m.AllConnectionDetails[connection.Name] = connection
+
+	return nil
+}
+
 func (m *Manager) AddTaskadeConnectionFromConfig(connection *config.TaskadeConnection) error {
 	m.mutex.Lock()
 	if m.Taskade == nil {
@@ -5049,6 +5094,10 @@ func NewManagerFromConfigWithContext(ctx context.Context, cm *config.Config) (co
 
 // buildManager builds the selected environment's connections with their settings used as they are.
 func buildManager(ctx context.Context, cm *config.Config) (config.ConnectionAndDetailsGetter, []error) {
+	// Drivers echo DSNs, secrets included, in their errors; registering the
+	// secrets lets the CLI hide them wherever such an error is printed.
+	mask.Register(mask.InlineSensitiveValues(cm.SelectedEnvironment.Connections)...)
+
 	connectionManager := &Manager{}
 	connectionManager.availableConnections = make(map[string]any)
 	connectionManager.AllConnectionDetails = make(map[string]any)
@@ -5140,6 +5189,7 @@ func buildManager(ctx context.Context, cm *config.Config) (config.ConnectionAndD
 	processConnections(cm.SelectedEnvironment.Connections.Kalshi, connectionManager.AddKalshiConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.LinkedInAds, connectionManager.AddLinkedInAdsConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.RedditAds, connectionManager.AddRedditAdsConnectionFromConfig, &wg, &errList, &mu)
+	processConnections(cm.SelectedEnvironment.Connections.Cloudflare, connectionManager.AddCloudflareConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.CloudflareRadar, connectionManager.AddCloudflareRadarConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.Mailchimp, connectionManager.AddMailchimpConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.Manifold, connectionManager.AddManifoldConnectionFromConfig, &wg, &errList, &mu)
@@ -5236,6 +5286,7 @@ func buildManager(ctx context.Context, cm *config.Config) (config.ConnectionAndD
 	processConnections(cm.SelectedEnvironment.Connections.BreezyHR, connectionManager.AddBreezyHRConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.Brevo, connectionManager.AddBrevoConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.Taskade, connectionManager.AddTaskadeConnectionFromConfig, &wg, &errList, &mu)
+	processConnections(cm.SelectedEnvironment.Connections.Iggy, connectionManager.AddIggyConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.Concur, connectionManager.AddConcurConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.Vitally, connectionManager.AddVitallyConnectionFromConfig, &wg, &errList, &mu)
 	processConnections(cm.SelectedEnvironment.Connections.Gong, connectionManager.AddGongConnectionFromConfig, &wg, &errList, &mu)

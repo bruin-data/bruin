@@ -784,6 +784,9 @@ func (p *Parser) parseQueryModifiers(this *Expr) *Expr {
 				key, expression := parser(p)
 
 				if truthy(expression) {
+					if key == "limit" {
+						this.splitLimitBy()
+					}
 					if this.ArgB(key) {
 						p.raiseError("Found multiple '"+upperText(modifierToken)+"' clauses", modifierToken)
 					}
@@ -827,6 +830,29 @@ func (p *Parser) parseQueryModifiers(this *Expr) *Expr {
 	}
 
 	return this
+}
+
+// splitLimitBy moves a ClickHouse LIMIT ... BY from the limit and offset args to limit_by, making
+// room for the limit on the whole result that may follow it.
+func (e *Expr) splitLimitBy() {
+	limit, offset := e.ArgE("limit"), e.ArgE("offset")
+	if !limit.IsA(KLimit) || e.ArgB("limit_by") {
+		return
+	}
+	limitBy := New(KLimit, "expression", limit.Expression())
+	switch {
+	case offset != nil && len(offset.Expressions()) > 0: // LIMIT 1, 2 BY x and LIMIT 2 OFFSET 1 BY x
+		limitBy.Set("offset", offset.Expression())
+		limitBy.Set("expressions", offset.Expressions())
+		e.Set("offset", nil)
+	case len(limit.Expressions()) > 0:
+		limitBy.Set("expressions", limit.Expressions())
+	default:
+		return
+	}
+	limitBy.AddComments(limit.Comments(), false)
+	e.Set("limit", nil)
+	e.Set("limit_by", limitBy)
 }
 
 func isTopLimit(limit *Expr) bool {

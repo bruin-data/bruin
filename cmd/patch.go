@@ -254,7 +254,7 @@ func Patch() *cli.Command {
 
 					output := c.String("output")
 					variantName := c.String("variant")
-					variantOpts := []pipeline.CreatePipelineOption{}
+					variantOpts := []pipeline.CreatePipelineOption{pipeline.WithoutSQLDependencyInference()}
 					if variantName != "" {
 						variantOpts = append(variantOpts, pipeline.WithVariant(variantName))
 					}

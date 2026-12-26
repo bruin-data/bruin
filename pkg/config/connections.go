@@ -1145,6 +1145,20 @@ func (c TaskadeConnection) GetName() string {
 	return c.Name
 }
 
+type IggyConnection struct {
+	ConnectionMetadata `yaml:",inline" mapstructure:",squash"`
+	Host               string `yaml:"host,omitempty" json:"host" mapstructure:"host"`
+	Port               int    `yaml:"port,omitempty" json:"port,omitempty" mapstructure:"port" jsonschema:"default=8090"`
+	Username           string `yaml:"username,omitempty" json:"username" mapstructure:"username"`
+	Password           string `yaml:"password,omitempty" json:"password" mapstructure:"password" sensitive:"true"`
+	Stream             string `yaml:"stream,omitempty" json:"stream" mapstructure:"stream"`
+	GroupID            string `yaml:"group_id,omitempty" json:"group_id,omitempty" mapstructure:"group_id"`
+}
+
+func (c IggyConnection) GetName() string {
+	return c.Name
+}
+
 type ConcurConnection struct {
 	ConnectionMetadata `yaml:",inline" mapstructure:",squash"`
 	ClientID           string `yaml:"client_id,omitempty" json:"client_id,omitempty" mapstructure:"client_id"`
@@ -2517,6 +2531,17 @@ type RedditAdsConnection struct {
 }
 
 func (c RedditAdsConnection) GetName() string {
+	return c.Name
+}
+
+// CloudflareConnection holds a Cloudflare API token. Bruin runs nothing on Cloudflare itself: assets
+// get the token through `secrets`, and Bruin Cloud uses it for agents' Cloudflare MCP server.
+type CloudflareConnection struct {
+	ConnectionMetadata `yaml:",inline" mapstructure:",squash"`
+	APIToken           string `yaml:"api_token,omitempty" json:"api_token" mapstructure:"api_token" sensitive:"true"`
+}
+
+func (c CloudflareConnection) GetName() string {
 	return c.Name
 }
 

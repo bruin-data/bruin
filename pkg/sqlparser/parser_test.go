@@ -1022,7 +1022,7 @@ join t2
 			tableMappings: map[string]string{
 				"raw.mytable": "raw_dev.mytable",
 			},
-			want: "SELECT d FROM `mytable` CROSS JOIN UNNEST(JSON_EXTRACT_ARRAY(values.domains, '$')) AS d",
+			want: "SELECT d FROM `raw_dev.mytable` CROSS JOIN UNNEST(JSON_EXTRACT_ARRAY(values.domains, '$')) AS d",
 		},
 	}
 
@@ -1541,7 +1541,7 @@ func TestSailDialectUsedTables(t *testing.T) {
 
 	renamed, err := sharedSQLParser.RenameTables("SELECT `a` FROM `db`.`orders` WHERE name = \"bob\"", dialect, map[string]string{"db.orders": "dev_db.orders"})
 	require.NoError(t, err)
-	require.Equal(t, "SELECT `a` FROM dev_db.`orders` WHERE name = 'bob'", renamed)
+	require.Equal(t, "SELECT `a` FROM `dev_db`.`orders` WHERE name = 'bob'", renamed)
 }
 
 // A Synapse dev rename keeps the CTAS and its options; T-SQL rewrote it to SELECT ... INTO.

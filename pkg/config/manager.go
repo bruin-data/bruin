@@ -102,6 +102,7 @@ type Connections struct {
 	AppleAds            []AppleAdsConnection            `yaml:"appleads,omitempty" json:"appleads,omitempty" mapstructure:"appleads"`
 	LinkedInAds         []LinkedInAdsConnection         `yaml:"linkedinads,omitempty" json:"linkedinads,omitempty" mapstructure:"linkedinads"`
 	RedditAds           []RedditAdsConnection           `yaml:"reddit_ads,omitempty" json:"reddit_ads,omitempty" mapstructure:"reddit_ads"`
+	Cloudflare          []CloudflareConnection          `yaml:"cloudflare,omitempty" json:"cloudflare,omitempty" mapstructure:"cloudflare"`
 	CloudflareRadar     []CloudflareRadarConnection     `yaml:"cloudflare_radar,omitempty" json:"cloudflare_radar,omitempty" mapstructure:"cloudflare_radar"`
 	Mailchimp           []MailchimpConnection           `yaml:"mailchimp,omitempty" json:"mailchimp,omitempty" mapstructure:"mailchimp"`
 	Manifold            []ManifoldConnection            `yaml:"manifold,omitempty" json:"manifold,omitempty" mapstructure:"manifold"`
@@ -197,6 +198,7 @@ type Connections struct {
 	BreezyHR            []BreezyHRConnection            `yaml:"breezyhr,omitempty" json:"breezyhr,omitempty" mapstructure:"breezyhr"`
 	Brevo               []BrevoConnection               `yaml:"brevo,omitempty" json:"brevo,omitempty" mapstructure:"brevo"`
 	Taskade             []TaskadeConnection             `yaml:"taskade,omitempty" json:"taskade,omitempty" mapstructure:"taskade"`
+	Iggy                []IggyConnection                `yaml:"iggy,omitempty" json:"iggy,omitempty" mapstructure:"iggy"`
 	Concur              []ConcurConnection              `yaml:"concur,omitempty" json:"concur,omitempty" mapstructure:"concur"`
 	Vitally             []VitallyConnection             `yaml:"vitally,omitempty" json:"vitally,omitempty" mapstructure:"vitally"`
 	Gong                []GongConnection                `yaml:"gong,omitempty" json:"gong,omitempty" mapstructure:"gong"`
@@ -399,7 +401,17 @@ func (c *Connections) buildConnectionKeyMap() {
 type Environment struct {
 	Connections  *Connections       `yaml:"connections" json:"connections" mapstructure:"connections"`
 	SchemaPrefix string             `yaml:"schema_prefix,omitempty" json:"schema_prefix" mapstructure:"schema_prefix"`
+	TablePrefix  string             `yaml:"table_prefix,omitempty" json:"table_prefix,omitempty" mapstructure:"table_prefix"`
 	Config       *EnvironmentConfig `yaml:"config,omitempty" json:"config,omitempty" mapstructure:"config"`
+}
+
+// NamePrefix returns the schema and table prefixes of the environment, which
+// may be nil.
+func (e *Environment) NamePrefix() pipeline.NamePrefix {
+	if e == nil {
+		return pipeline.NamePrefix{}
+	}
+	return pipeline.NamePrefix{Schema: e.SchemaPrefix, Table: e.TablePrefix}
 }
 
 type EnvironmentConfig struct {
@@ -546,6 +558,9 @@ func (c *Config) SelectEnvironment(name string) error {
 	c.SelectedEnvironment.Connections.buildConnectionKeyMap()
 	if c.SelectedEnvironment.SchemaPrefix != "" && !strings.HasSuffix(c.SelectedEnvironment.SchemaPrefix, "_") {
 		c.SelectedEnvironment.SchemaPrefix += "_"
+	}
+	if c.SelectedEnvironment.TablePrefix != "" && !strings.HasSuffix(c.SelectedEnvironment.TablePrefix, "_") {
+		c.SelectedEnvironment.TablePrefix += "_"
 	}
 	return nil
 }
@@ -1532,6 +1547,13 @@ func (c *Config) AddConnection(environmentName, name, connType string, creds map
 		}
 		conn.Name = name
 		env.Connections.RedditAds = append(env.Connections.RedditAds, conn)
+	case "cloudflare":
+		var conn CloudflareConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Cloudflare = append(env.Connections.Cloudflare, conn)
 	case "cloudflare_radar":
 		var conn CloudflareRadarConnection
 		if err := mapstructure.Decode(creds, &conn); err != nil {
@@ -2185,6 +2207,13 @@ func (c *Config) AddConnection(environmentName, name, connType string, creds map
 		}
 		conn.Name = name
 		env.Connections.Taskade = append(env.Connections.Taskade, conn)
+	case "iggy":
+		var conn IggyConnection
+		if err := mapstructure.Decode(creds, &conn); err != nil {
+			return fmt.Errorf("failed to decode credentials: %w", err)
+		}
+		conn.Name = name
+		env.Connections.Iggy = append(env.Connections.Iggy, conn)
 	case "concur":
 		var conn ConcurConnection
 		if err := mapstructure.Decode(creds, &conn); err != nil {
@@ -2519,6 +2548,8 @@ func (c *Config) DeleteConnection(environmentName, connectionName string) error 
 		env.Connections.LinkedInAds = removeConnection(env.Connections.LinkedInAds, connectionName)
 	case "reddit_ads":
 		env.Connections.RedditAds = removeConnection(env.Connections.RedditAds, connectionName)
+	case "cloudflare":
+		env.Connections.Cloudflare = removeConnection(env.Connections.Cloudflare, connectionName)
 	case "cloudflare_radar":
 		env.Connections.CloudflareRadar = removeConnection(env.Connections.CloudflareRadar, connectionName)
 	case "linear":
@@ -2703,6 +2734,8 @@ func (c *Config) DeleteConnection(environmentName, connectionName string) error 
 		env.Connections.Brevo = removeConnection(env.Connections.Brevo, connectionName)
 	case "taskade":
 		env.Connections.Taskade = removeConnection(env.Connections.Taskade, connectionName)
+	case "iggy":
+		env.Connections.Iggy = removeConnection(env.Connections.Iggy, connectionName)
 	case "concur":
 		env.Connections.Concur = removeConnection(env.Connections.Concur, connectionName)
 	case "vitally":
@@ -2912,6 +2945,7 @@ func (c *Connections) MergeFrom(source *Connections) error {
 	mergeConnectionList(&c.AppleAds, source.AppleAds)
 	mergeConnectionList(&c.LinkedInAds, source.LinkedInAds)
 	mergeConnectionList(&c.RedditAds, source.RedditAds)
+	mergeConnectionList(&c.Cloudflare, source.Cloudflare)
 	mergeConnectionList(&c.CloudflareRadar, source.CloudflareRadar)
 	mergeConnectionList(&c.Mailchimp, source.Mailchimp)
 	mergeConnectionList(&c.Manifold, source.Manifold)
@@ -3007,6 +3041,7 @@ func (c *Connections) MergeFrom(source *Connections) error {
 	mergeConnectionList(&c.BreezyHR, source.BreezyHR)
 	mergeConnectionList(&c.Brevo, source.Brevo)
 	mergeConnectionList(&c.Taskade, source.Taskade)
+	mergeConnectionList(&c.Iggy, source.Iggy)
 	mergeConnectionList(&c.Concur, source.Concur)
 	mergeConnectionList(&c.Vitally, source.Vitally)
 	mergeConnectionList(&c.Gong, source.Gong)
@@ -3196,6 +3231,7 @@ func (c *Config) CloneEnvironment(sourceName, targetName, schemaPrefix string) e
 	targetEnv := Environment{
 		Connections:  &Connections{},
 		SchemaPrefix: sourceEnv.SchemaPrefix,
+		TablePrefix:  sourceEnv.TablePrefix,
 	}
 
 	// Override schema prefix if provided

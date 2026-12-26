@@ -2,6 +2,7 @@ package sqlengine
 
 import (
 	"fmt"
+	"slices"
 )
 
 var bigqueryDquotesEscapingJSONFunctions = []string{"JSON_QUERY", "JSON_VALUE", "JSON_QUERY_ARRAY"}
@@ -415,7 +416,18 @@ func customizeBigQueryGenerator(d *Dialect) {
 		}
 		return g.fn(name, e.Arg("this"), e.Arg("form"))
 	}
-	T[KPartitionedByProperty] = func(g *Generator, e *Expr) string { return "PARTITION BY " + g.sqlKey(e, "this") }
+	T[KPartitionedByProperty] = func(g *Generator, e *Expr) string {
+		// A parenthesised PARTITION BY (d) is a schema too; only column definitions, or none at all,
+		// come from WITH PARTITION COLUMNS.
+		notColumnDef := func(column *Expr) bool { return !column.IsA(KColumnDef) }
+		if columns := e.This(); columns.IsA(KSchema) && !slices.ContainsFunc(columns.Expressions(), notColumnDef) {
+			if len(columns.Expressions()) == 0 {
+				return "WITH PARTITION COLUMNS"
+			}
+			return "WITH PARTITION COLUMNS " + g.sql(columns)
+		}
+		return "PARTITION BY " + g.sqlKey(e, "this")
+	}
 	T[KRegexpExtract] = func(g *Generator, e *Expr) string {
 		return g.fn("REGEXP_EXTRACT", e.Arg("this"), e.Arg("expression"), e.Arg("position"), e.Arg("occurrence"))
 	}
@@ -552,6 +564,11 @@ func bigqueryColumnParts(g *Generator, expression *Expr) string {
 }
 
 func bigqueryTableParts(g *Generator, expression *Expr) string {
+	keyword := ""
+	if arg, ok := expression.MetaGet("arg_keyword").(string); ok {
+		keyword = arg + " "
+	}
+
 	// Depending on the context, `x.y` may not resolve to the same data source as `x`.`y`, so
 	// we need to make sure the correct quoting is used in each case.
 	//
@@ -562,10 +579,10 @@ func bigqueryTableParts(g *Generator, expression *Expr) string {
 	// - WITH x AS (SELECT [1, 2] AS y) SELECT * FROM x, `x`.`y` -> implicit unnest
 	if truthy(expression.MetaGet("quoted_table")) {
 		tableParts := bigqueryJoinPartNames(expression.Parts())
-		return g.sql(New(KIdentifier, "this", tableParts, "quoted", true))
+		return keyword + g.sql(New(KIdentifier, "this", tableParts, "quoted", true))
 	}
 
-	return g.baseTableParts(expression)
+	return keyword + g.baseTableParts(expression)
 }
 
 func bigqueryTimetostrSQL(g *Generator, expression *Expr) string {

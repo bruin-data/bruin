@@ -373,6 +373,17 @@ func TestLoadFromFile(t *testing.T) {
 					APIKey:             "taskade-api-key-123",
 				},
 			},
+			Iggy: []IggyConnection{
+				{
+					ConnectionMetadata: ConnectionMetadata{Name: "iggy-1"},
+					Host:               "localhost",
+					Port:               8090,
+					Username:           "iggy",
+					Password:           "iggy-password",
+					Stream:             "shop",
+					GroupID:            "warehouse",
+				},
+			},
 			Concur: []ConcurConnection{
 				{
 					ConnectionMetadata: ConnectionMetadata{Name: "concur-1"},
@@ -1177,6 +1188,12 @@ func TestLoadFromFile(t *testing.T) {
 					RefreshToken:       "test-refresh-token",
 				},
 			},
+			Cloudflare: []CloudflareConnection{
+				{
+					ConnectionMetadata: ConnectionMetadata{Name: "cloudflare-1"},
+					APIToken:           "test-api-token",
+				},
+			},
 			CloudflareRadar: []CloudflareRadarConnection{
 				{
 					ConnectionMetadata: ConnectionMetadata{Name: "cloudflareradar-1"},
@@ -1894,6 +1911,26 @@ func TestConfig_SelectEnvironment(t *testing.T) {
 	require.NoError(t, err)
 	assert.EqualExportedValues(t, defaultEnv, conf.SelectedEnvironment)
 	assert.Equal(t, "default", conf.SelectedEnvironmentName)
+
+	conf.Environments["dev"] = Environment{Connections: &Connections{}, SchemaPrefix: "jane", TablePrefix: "tmp_"}
+	require.NoError(t, conf.SelectEnvironment("dev"))
+	assert.Equal(t, "jane_", conf.SelectedEnvironment.SchemaPrefix)
+	assert.Equal(t, "tmp_", conf.SelectedEnvironment.TablePrefix, "a prefix that already ends with an underscore is kept")
+}
+
+func TestConfig_CloneEnvironmentCopiesPrefixes(t *testing.T) {
+	t.Parallel()
+
+	conf := Config{Environments: map[string]Environment{
+		"dev": {Connections: &Connections{}, SchemaPrefix: "dev_", TablePrefix: "jane_"},
+	}}
+	require.NoError(t, conf.CloneEnvironment("dev", "copy", ""))
+	assert.Equal(t, "dev_", conf.Environments["copy"].SchemaPrefix)
+	assert.Equal(t, "jane_", conf.Environments["copy"].TablePrefix)
+
+	require.NoError(t, conf.CloneEnvironment("dev", "override", "stg_"))
+	assert.Equal(t, "stg_", conf.Environments["override"].SchemaPrefix)
+	assert.Equal(t, "jane_", conf.Environments["override"].TablePrefix, "--schema-prefix does not reset the table prefix")
 }
 
 func TestConfig_AddConnection(t *testing.T) {
@@ -2058,6 +2095,21 @@ func TestConfig_AddConnection(t *testing.T) {
 				"refresh_token": "rt",
 				"geolocation":   "emea",
 				"lang":          "de",
+			},
+			expectedErr: false,
+		},
+		{
+			name:     "Add Iggy connection",
+			envName:  "default",
+			connType: "iggy",
+			connName: "iggy-conn",
+			creds: map[string]interface{}{
+				"host":     "localhost",
+				"port":     8090,
+				"username": "iggy",
+				"password": "secret",
+				"stream":   "shop",
+				"group_id": "warehouse",
 			},
 			expectedErr: false,
 		},
@@ -2259,6 +2311,16 @@ func TestConfig_AddConnection(t *testing.T) {
 			expectedErr: false,
 		},
 		{
+			name:     "Add Cloudflare connection",
+			envName:  "default",
+			connType: "cloudflare",
+			connName: "cloudflare-conn",
+			creds: map[string]interface{}{
+				"api_token": "test-api-token",
+			},
+			expectedErr: false,
+		},
+		{
 			name:     "Add Cloudflare Radar connection",
 			envName:  "default",
 			connType: "cloudflare_radar",
@@ -2449,6 +2511,10 @@ func TestConfig_AddConnection(t *testing.T) {
 					assert.Len(t, env.Connections.Anthropic, 1)
 					assert.Equal(t, tt.connName, env.Connections.Anthropic[0].Name)
 					assert.Equal(t, tt.creds["api_key"], env.Connections.Anthropic[0].APIKey)
+				case "cloudflare":
+					assert.Len(t, env.Connections.Cloudflare, 1)
+					assert.Equal(t, tt.connName, env.Connections.Cloudflare[0].Name)
+					assert.Equal(t, tt.creds["api_token"], env.Connections.Cloudflare[0].APIToken)
 				case "cloudflare_radar":
 					assert.Len(t, env.Connections.CloudflareRadar, 1)
 					assert.Equal(t, tt.connName, env.Connections.CloudflareRadar[0].Name)
@@ -2493,6 +2559,13 @@ func TestConfig_AddConnection(t *testing.T) {
 					assert.Equal(t, tt.creds["refresh_token"], env.Connections.Concur[0].RefreshToken)
 					assert.Equal(t, tt.creds["geolocation"], env.Connections.Concur[0].Geolocation)
 					assert.Equal(t, tt.creds["lang"], env.Connections.Concur[0].Lang)
+				case "iggy":
+					assert.Len(t, env.Connections.Iggy, 1)
+					assert.Equal(t, tt.connName, env.Connections.Iggy[0].Name)
+					assert.Equal(t, tt.creds["host"], env.Connections.Iggy[0].Host)
+					assert.Equal(t, tt.creds["port"], env.Connections.Iggy[0].Port)
+					assert.Equal(t, tt.creds["stream"], env.Connections.Iggy[0].Stream)
+					assert.Equal(t, tt.creds["group_id"], env.Connections.Iggy[0].GroupID)
 				case "gong":
 					assert.Len(t, env.Connections.Gong, 1)
 					assert.Equal(t, tt.connName, env.Connections.Gong[0].Name)
@@ -3995,6 +4068,7 @@ func TestConnections_MergeFrom(t *testing.T) {
 				AppleAds:            []AppleAdsConnection{{ConnectionMetadata: ConnectionMetadata{Name: "appleads1"}}},
 				LinkedInAds:         []LinkedInAdsConnection{{ConnectionMetadata: ConnectionMetadata{Name: "linkedinads1"}}},
 				RedditAds:           []RedditAdsConnection{{ConnectionMetadata: ConnectionMetadata{Name: "redditads1"}}},
+				Cloudflare:          []CloudflareConnection{{ConnectionMetadata: ConnectionMetadata{Name: "cloudflare1"}}},
 				CloudflareRadar:     []CloudflareRadarConnection{{ConnectionMetadata: ConnectionMetadata{Name: "cloudflareradar1"}}},
 				Mailchimp:           []MailchimpConnection{{ConnectionMetadata: ConnectionMetadata{Name: "mailchimp1"}}},
 				Manifold:            []ManifoldConnection{{ConnectionMetadata: ConnectionMetadata{Name: "manifold1"}}},
@@ -4161,6 +4235,7 @@ func TestConnections_MergeFrom(t *testing.T) {
 				AppleAds:            []AppleAdsConnection{{ConnectionMetadata: ConnectionMetadata{Name: "appleads1"}}},
 				LinkedInAds:         []LinkedInAdsConnection{{ConnectionMetadata: ConnectionMetadata{Name: "linkedinads1"}}},
 				RedditAds:           []RedditAdsConnection{{ConnectionMetadata: ConnectionMetadata{Name: "redditads1"}}},
+				Cloudflare:          []CloudflareConnection{{ConnectionMetadata: ConnectionMetadata{Name: "cloudflare1"}}},
 				CloudflareRadar:     []CloudflareRadarConnection{{ConnectionMetadata: ConnectionMetadata{Name: "cloudflareradar1"}}},
 				Mailchimp:           []MailchimpConnection{{ConnectionMetadata: ConnectionMetadata{Name: "mailchimp1"}}},
 				Manifold:            []ManifoldConnection{{ConnectionMetadata: ConnectionMetadata{Name: "manifold1"}}},
@@ -4983,7 +5058,7 @@ func TestConfigSchema(t *testing.T) {
 	cfg := def("Config")
 	assert.ElementsMatch(t, []string{"default_environment", "environments", "cloud"}, slices.Collect(maps.Keys(cfg.Properties)))
 	assert.Equal(t, []string{"environments"}, cfg.Required)
-	assert.ElementsMatch(t, []string{"connections", "schema_prefix", "config"}, slices.Collect(maps.Keys(def("Environment").Properties)))
+	assert.ElementsMatch(t, []string{"connections", "schema_prefix", "table_prefix", "config"}, slices.Collect(maps.Keys(def("Environment").Properties)))
 	assert.Contains(t, def("CloudConfig").Properties, "default_team")
 	assert.Contains(t, def("EnvironmentConfig").Properties, "full_refresh_restricted")
 

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/bruin-data/bruin/pkg/mask"
 	"github.com/bruin-data/bruin/pkg/query"
 	"github.com/pkg/errors"
 	"github.com/urfave/cli/v3"
@@ -158,7 +159,7 @@ func (s *csvSink) abort(err error) error {
 	}
 	// Rows already reached stdout, so the error goes to stderr to keep it out of the CSV.
 	_ = s.flush()
-	fmt.Fprintln(os.Stderr, "Error:", err.Error())
+	fmt.Fprintln(os.Stderr, "Error:", mask.String(err.Error()))
 	return cli.Exit("", 1)
 }
 
@@ -303,7 +304,7 @@ func (s *jsonSink) abort(err error) error {
 		return handleError("json", err)
 	}
 	// Close the document so a reader still gets valid JSON, with the error alongside the rows already sent.
-	message, marshalErr := json.Marshal(err.Error())
+	message, marshalErr := json.Marshal(mask.String(err.Error()))
 	if marshalErr != nil {
 		message = nil
 	}

@@ -797,6 +797,11 @@ func Run(isDebug *bool) *cli.Command {
 		DisableSliceFlagSeparator: true,
 		Action: func(ctx context.Context, c *cli.Command) (runErr error) {
 			defer RecoverFromPanic()
+			// --mask-credentials=false also leaves the errors this run prints unmasked,
+			// including the final one main prints after the run returns, so it is not reset.
+			if !c.Bool("mask-credentials") {
+				mask.SetEnabled(false)
+			}
 			// With -o json, logs go to stderr and stdout gets only the run state file.
 			var stateFile string
 			if c.String("output") == "json" {
@@ -894,14 +899,14 @@ func Run(isDebug *bool) *cli.Command {
 			if err != nil {
 				return err
 			}
-			if cm.SelectedEnvironment.SchemaPrefix != "" {
-				// schema prefix implies a developer environment being configured where different assets within this
-				// execution will be built under prefixed schemas. This requires not just modifying the queries,
+			if namePrefix := cm.SelectedEnvironment.NamePrefix(); !namePrefix.IsZero() {
+				// schema and table prefixes imply a developer environment being configured where different assets within this
+				// execution will be built under prefixed schemas or tables. This requires not just modifying the queries,
 				// but also modifying the asset names so that quality checks actually run against the tables in the new schema.
 				// Since we change the asset names, we need to also prefix the upstream since their names would be changed as well.
 				DefaultPipelineBuilder.AddAssetMutator(func(ctx context.Context, asset *pipeline.Asset, foundPipeline *pipeline.Pipeline) (*pipeline.Asset, error) {
-					asset.PrefixSchema(cm.SelectedEnvironment.SchemaPrefix)
-					asset.PrefixUpstreams(cm.SelectedEnvironment.SchemaPrefix)
+					asset.PrefixName(namePrefix)
+					asset.PrefixUpstreams(namePrefix)
 					return asset, nil
 				})
 			}
@@ -1092,11 +1097,26 @@ func Run(isDebug *bool) *cli.Command {
 			renderer := jinja.NewRendererWithStartEndDatesAndMacros(&startDate, &endDate, &defaultExecutionDate, preview.Pipeline.Name, runID, nil, macroContent)
 			DefaultPipelineBuilder.AddAssetMutator(renderAssetParamsMutator(renderer))
 
-			pipelineInfo, err := GetPipeline(runCtx, inputPath, runConfig, logger, variantOpts...)
+			connectionOverride, err := continuedConnectionOverride(c.String("connection-override"), c.Bool("continue"), runConfig.ConnectionOverride)
+			if err != nil {
+				printError(err, c.String("output"), "Invalid --connection-override")
+				return cli.Exit("", 1)
+			}
+			runConfig.ConnectionOverride = connectionOverride
+			// SQL dependencies depend on the refresh restrictions and the connection override, so
+			// infer them once those are applied.
+			pipelineInfo, err := GetPipeline(runCtx, inputPath, runConfig, logger, append(variantOpts, pipeline.WithoutSQLDependencyInference())...)
 			if err != nil {
 				return err
 			}
 			applyEnvironmentRefreshRestriction(cm.SelectedEnvironment, pipelineInfo.Pipeline)
+			// --continue restores these after runCtx is built.
+			inferenceCtx := context.WithValue(runCtx, pipeline.RunConfigFullRefresh, runConfig.FullRefresh)
+			inferenceCtx = context.WithValue(inferenceCtx, pipeline.RunConfigStartDate, startDate)
+			inferenceCtx = context.WithValue(inferenceCtx, pipeline.RunConfigEndDate, endDate)
+			if connectionOverride == "" {
+				DefaultPipelineBuilder.InferSQLDependencies(inferenceCtx, pipelineInfo.Pipeline)
+			}
 			if pipelineInfo.StandalonePythonScript {
 				task = firstPipelineAsset(pipelineInfo.Pipeline)
 				if task == nil {
@@ -1297,12 +1317,6 @@ func Run(isDebug *bool) *cli.Command {
 			}
 
 			foundPipeline := pipelineInfo.Pipeline
-			connectionOverride, err := continuedConnectionOverride(c.String("connection-override"), c.Bool("continue"), runConfig.ConnectionOverride)
-			if err != nil {
-				printError(err, c.String("output"), "Invalid --connection-override")
-				return cli.Exit("", 1)
-			}
-			runConfig.ConnectionOverride = connectionOverride
 			if connectionOverride != "" {
 				var connectionTypes connectionTypeGetter
 				if connectionManager != nil {
@@ -1312,6 +1326,7 @@ func Run(isDebug *bool) *cli.Command {
 					printError(err, c.String("output"), "Invalid --connection-override")
 					return cli.Exit("", 1)
 				}
+				DefaultPipelineBuilder.InferSQLDependencies(inferenceCtx, foundPipeline)
 			}
 			// The pipeline was built before the connections were available, so infer the ingestr
 			// destinations before anything reads them, credential masking included. Validation
@@ -1517,7 +1532,7 @@ func Run(isDebug *bool) *cli.Command {
 			if p, parserErr := sqlparser.NewSQLParser(false); parserErr == nil {
 				defer p.Close()
 				hoister = p
-				if cm.SelectedEnvironment.SchemaPrefix != "" {
+				if !cm.SelectedEnvironment.NamePrefix().IsZero() {
 					parser = p
 				}
 			} else {
@@ -1566,8 +1581,9 @@ func Run(isDebug *bool) *cli.Command {
 			// Read the columns of the tables that positional inserts write into, in the background, through the run's own clients.
 			schemaCache := byname.NewTypedCache(tableColumnsFetcher(connectionManager))
 			schemaCache.Describe = queryColumnsDescriber(connectionManager)
+			schemaCache.AssetContext = snowflakeAssetContext
 			exeCtx = byname.WithCache(exeCtx, schemaCache)
-			byname.Prefetch(exeCtx, schemaCache, foundPipeline, pendingAssets)
+			byname.Prefetch(exeCtx, schemaCache, foundPipeline, getPendingMainAssets(s))
 
 			if useTUI {
 				// === TUI mode ===
@@ -2443,7 +2459,7 @@ func SetupExecutors(
 
 		sfMetadataPushOperator := snowflake.NewMetadataPushOperator(conn)
 
-		mainExecutors[pipeline.AssetTypeSnowflakeQuery][scheduler.TaskInstanceTypeMain] = autocreate.Wrap(sfOperator, conn)
+		mainExecutors[pipeline.AssetTypeSnowflakeQuery][scheduler.TaskInstanceTypeMain] = snowflake.NewQueryTagOperator(autocreate.Wrap(sfOperator, conn))
 		mainExecutors[pipeline.AssetTypeSnowflakeQuery][scheduler.TaskInstanceTypeColumnCheck] = sfCheckRunner
 		mainExecutors[pipeline.AssetTypeSnowflakeQuery][scheduler.TaskInstanceTypeCustomCheck] = customCheckRunner
 		mainExecutors[pipeline.AssetTypeSnowflakeQuerySensor][scheduler.TaskInstanceTypeMain] = sfQuerySensor
@@ -3494,6 +3510,17 @@ func getPendingAssets(s *scheduler.Scheduler) []*pipeline.Asset {
 		assets = append(assets, asset)
 	}
 
+	return assets
+}
+
+// getPendingMainAssets returns the assets whose own query will run; checks and metadata pushes don't load the table.
+func getPendingMainAssets(s *scheduler.Scheduler) []*pipeline.Asset {
+	assets := make([]*pipeline.Asset, 0)
+	for _, instance := range s.GetTaskInstancesByStatus(scheduler.Pending) {
+		if instance.GetType() == scheduler.TaskInstanceTypeMain {
+			assets = append(assets, instance.GetAsset())
+		}
+	}
 	return assets
 }
 

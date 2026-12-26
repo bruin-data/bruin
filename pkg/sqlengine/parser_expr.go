@@ -153,8 +153,11 @@ func (p *Parser) parseEqualityChain(parseIs bool) *Expr {
 	for {
 		if chunkDMatchKey(p, p.s.EQUALITY) {
 			comments := p.prevComments
-			kind := p.s.EQUALITY[p.prev.Type]
-			this = p.buildPredicate(kind, this, p.parseComparison(nil), comments)
+			operator := p.prev
+			this = p.buildPredicate(p.s.EQUALITY[operator.Type], this, p.parseComparison(nil), comments)
+			if operator.Type == TK_COLON_EQ {
+				this.Meta()["compound_operator"] = operator.Text
+			}
 		} else if parseIs && p.isPredicateAhead() {
 			index := p.index
 			// A postfix predicate can itself be an operand, e.g. x IS NULL = FALSE.

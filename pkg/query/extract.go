@@ -16,6 +16,8 @@ type Query struct {
 	Query               string
 	Args                []any
 	Annotations         map[string]string `json:"-"`
+	// AnnotationJSON is the same annotations as the JSON object in the SQL comment, for native tags that take JSON.
+	AnnotationJSON string `json:"-"`
 }
 
 type QueryResult struct {
@@ -346,9 +348,14 @@ type FileQuerySplitterExtractor struct {
 	BackslashEscapes bool
 }
 
+// RenderScript applies the same comment handling and templating before
+// execution and dependency analysis, retaining the complete SQL script.
+func (f FileQuerySplitterExtractor) RenderScript(content string) (string, error) {
+	return f.Renderer.Render(stripSQLComments(content, f.BackslashEscapes))
+}
+
 func (f FileQuerySplitterExtractor) ExtractQueriesFromString(content string) ([]*Query, error) {
-	cleanedUpQueries := stripSQLComments(content, f.BackslashEscapes)
-	cleanedUpQueries, err := f.Renderer.Render(cleanedUpQueries)
+	cleanedUpQueries, err := f.RenderScript(content)
 	if err != nil {
 		return nil, errors.Wrap(err, "could not render file while extracting the queries with the split query extractor")
 	}

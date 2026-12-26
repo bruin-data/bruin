@@ -29,6 +29,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/devenv"
 	"github.com/bruin-data/bruin/pkg/git"
 	"github.com/bruin-data/bruin/pkg/jinja"
+	"github.com/bruin-data/bruin/pkg/mask"
 	"github.com/bruin-data/bruin/pkg/path"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/query"
@@ -221,13 +222,13 @@ func Query() *cli.Command {
 			// of which resolve to a *cloudQuerier here.
 			_, cloudMode := conn.(*cloudQuerier)
 
-			schemaPrefix := ""
-			if pipelineInfo != nil && pipelineInfo.Config.SelectedEnvironment != nil {
-				schemaPrefix = pipelineInfo.Config.SelectedEnvironment.SchemaPrefix
+			var namePrefix pipeline.NamePrefix
+			if pipelineInfo != nil {
+				namePrefix = pipelineInfo.Config.SelectedEnvironment.NamePrefix()
 			}
 
 			var parser *sqlparser.SQLParser
-			needsParser := !cloudMode && (c.IsSet("limit") || schemaPrefix != "")
+			needsParser := !cloudMode && (c.IsSet("limit") || !namePrefix.IsZero())
 
 			if needsParser {
 				parser, err = sqlparser.NewSQLParser(false)
@@ -242,10 +243,10 @@ func Query() *cli.Command {
 				}
 			}
 
-			if schemaPrefix != "" && parser != nil {
-				queryStr, err = applySchemaPrefix(ctx, queryStr, dialect, schemaPrefix, c.String("semantic-model") != "", parser, connName, conn)
+			if !namePrefix.IsZero() && parser != nil {
+				queryStr, err = applyNamePrefix(ctx, queryStr, dialect, namePrefix, c.String("semantic-model") != "", parser, connName, conn, queryAssetName(pipelineInfo, namePrefix))
 				if err != nil {
-					return handleError(c.String("output"), errors.Wrap(err, "failed to apply schema prefix"))
+					return handleError(c.String("output"), errors.Wrap(err, "failed to apply the environment prefixes"))
 				}
 			}
 
@@ -316,7 +317,9 @@ func Query() *cli.Command {
 				if tag != "" {
 					if _, isSnowflake := conn.(snowflake.SfClient); isSnowflake {
 						// Snowflake strips leading SQL comments, so use QUERY_TAG instead.
-						timeoutCtx = gosnowflake.WithQueryTag(timeoutCtx, tag)
+						if sfTag := snowflake.FitQueryTag(tag); sfTag != "" {
+							timeoutCtx = gosnowflake.WithQueryTag(timeoutCtx, sfTag)
+						}
 					} else {
 						annotatedQuery, err := ansisql.AddAnnotationJSONComment(&q, tag)
 						if err != nil {
@@ -623,12 +626,6 @@ func prepareQueryExecution(ctx context.Context, c *cli.Command, fs afero.Fs, var
 		return "", nil, "", "", nil, err
 	}
 
-	renderer := newQueryRenderer(startDate, endDate, "your-pipeline-name", vars, "")
-	extractor := &query.WholeFileExtractor{
-		Fs:       fs,
-		Renderer: renderer,
-	}
-
 	if c.String("semantic-model") != "" {
 		return prepareSemanticQueryExecution(ctx, c, fs, vars, startDate, endDate)
 	}
@@ -650,10 +647,8 @@ func prepareQueryExecution(ctx context.Context, c *cli.Command, fs afero.Fs, var
 		if err != nil {
 			return "", nil, "", "", nil, err
 		}
-		if cm.SelectedEnvironment != nil {
-			renderer.SetContextValue("schema_prefix", cm.SelectedEnvironment.SchemaPrefix)
-		}
-		queryStr, err = extractQuery(queryStr, extractor)
+		renderer := newQueryRenderer(startDate, endDate, directQueryPipelineName, vars, "")
+		queryStr, err = renderDirectQuery(queryStr, renderer, cm.SelectedEnvironment)
 		if err != nil {
 			return "", nil, "", "", nil, err
 		}
@@ -675,7 +670,7 @@ func prepareQueryExecution(ctx context.Context, c *cli.Command, fs afero.Fs, var
 		fetchCtx = context.WithValue(fetchCtx, config.EnvironmentContextKey, pipelineInfo.Config.SelectedEnvironment)
 		// Auto-detect mode (both asset path and query)
 		autoRenderer := newQueryRenderer(startDate, endDate, pipelineInfo.Pipeline.Name, vars, pipelineMacroContent(pipelineInfo.Pipeline))
-		extractor = &query.WholeFileExtractor{
+		extractor := &query.WholeFileExtractor{
 			Fs:       fs,
 			Renderer: autoRenderer,
 		}
@@ -719,7 +714,7 @@ func prepareQueryExecution(ctx context.Context, c *cli.Command, fs afero.Fs, var
 	fetchCtx = context.WithValue(fetchCtx, pipeline.RunConfigRunID, "your-run-id")
 	fetchCtx = context.WithValue(fetchCtx, config.EnvironmentContextKey, pipelineInfo.Config.SelectedEnvironment)
 	assetRenderer := newQueryRenderer(startDate, endDate, pipelineInfo.Pipeline.Name, vars, pipelineMacroContent(pipelineInfo.Pipeline))
-	extractor = &query.WholeFileExtractor{
+	extractor := &query.WholeFileExtractor{
 		Fs:       fs,
 		Renderer: assetRenderer,
 	}
@@ -940,6 +935,21 @@ func newSemanticRenderer(pipelineInfo *ppInfo, vars map[string]any, startDate ti
 		renderer.SetContextValue(k, v)
 	}
 	return renderer
+}
+
+// directQueryPipelineName is the {{ pipeline }} value for SQL that has no
+// pipeline, such as `bruin query --query`.
+const directQueryPipelineName = "your-pipeline-name"
+
+// renderDirectQuery renders SQL that has no asset the way `bruin query --query`
+// does: the whole text is one template, and {{ schema_prefix }} and
+// {{ table_prefix }} are the prefixes of the selected environment.
+func renderDirectQuery(sql string, renderer *jinja.Renderer, env *config.Environment) (string, error) {
+	if env != nil {
+		renderer.SetContextValue("schema_prefix", env.SchemaPrefix)
+		renderer.SetContextValue("table_prefix", env.TablePrefix)
+	}
+	return extractQuery(sql, &query.WholeFileExtractor{Renderer: renderer})
 }
 
 func newQueryRenderer(startDate, endDate time.Time, pipelineName string, vars map[string]any, macroContent string) *jinja.Renderer {
@@ -1191,7 +1201,7 @@ func extractQuery(content string, extractor query.QueryExtractor) (string, error
 
 // selectQueryEnvironment switches to the --environment given to the query
 // command. It has to run before the query is rendered, since the environment
-// sets the schema_prefix Jinja variable.
+// sets the schema_prefix and table_prefix Jinja variables.
 func selectQueryEnvironment(pipelineInfo *ppInfo, env string) error {
 	if env == "" {
 		return nil
@@ -1417,15 +1427,16 @@ func formatSlotMillis(slotMillis int64) string {
 }
 
 func handleError(output string, err error) error {
+	message := mask.String(err.Error())
 	if output == "json" {
-		jsonError, err := json.Marshal(map[string]string{"error": err.Error()})
+		jsonError, err := json.Marshal(map[string]string{"error": message})
 		if err != nil {
 			fmt.Println("Error:", err.Error())
 			return cli.Exit("", 1)
 		}
 		fmt.Println(string(jsonError))
 	} else {
-		fmt.Println("Error:", err.Error())
+		fmt.Println("Error:", message)
 	}
 	return cli.Exit("", 1)
 }
@@ -1623,31 +1634,41 @@ func formatQueryRowForCSV(row []interface{}) []string {
 	return rowStrings
 }
 
-// applySchemaPrefix points the query at the selected environment's
-// schema_prefix. SQL queries follow `bruin run`: a schema.table reference is
-// rewritten only when the prefixed table exists on the connection. Semantic
-// queries prefix every reference, matching `bruin semantic check`.
-func applySchemaPrefix(ctx context.Context, queryStr, dialect, schemaPrefix string, semanticQuery bool, parser *sqlparser.SQLParser, connName string, conn interface{}) (string, error) {
+// applyNamePrefix points the query at the selected environment's
+// schema_prefix and table_prefix. SQL queries follow `bruin run`: a
+// schema.table reference is rewritten only when the prefixed table exists on
+// the connection. Semantic queries prefix every reference, matching
+// `bruin semantic check`.
+func applyNamePrefix(ctx context.Context, queryStr, dialect string, prefix pipeline.NamePrefix, semanticQuery bool, parser *sqlparser.SQLParser, connName string, conn interface{}, assetName string) (string, error) {
 	if dialect == "" {
 		// If no dialect, we can't rewrite the query
 		return queryStr, nil
 	}
 
 	if semanticQuery {
-		return prefixTableSchemas(queryStr, dialect, schemaPrefix, parser)
+		return prefixTableNames(queryStr, dialect, prefix, parser)
 	}
 
 	modifier := &devenv.DevEnvQueryModifier{Dialect: dialect, Parser: parser}
-	q, err := modifier.ModifyForConnection(ctx, schemaPrefix, connName, conn, &query.Query{Query: queryStr})
+	q, err := modifier.ModifyForConnection(ctx, prefix, connName, conn, assetName, &query.Query{Query: queryStr})
 	if err != nil {
 		return "", err
 	}
 	return q.Query, nil
 }
 
-// prefixTableSchemas rewrites every schema.table reference in the query to
-// <schemaPrefix>schema.table.
-func prefixTableSchemas(queryStr, dialect, schemaPrefix string, parser *sqlparser.SQLParser) (string, error) {
+// queryAssetName returns the name `bruin run` builds the queried asset under,
+// or empty when the query does not belong to an asset.
+func queryAssetName(pipelineInfo *ppInfo, prefix pipeline.NamePrefix) string {
+	if pipelineInfo == nil || pipelineInfo.Asset == nil {
+		return ""
+	}
+	return prefix.Apply(pipelineInfo.Asset.Name)
+}
+
+// prefixTableNames rewrites every schema.table reference in the query to
+// <schema_prefix>schema.<table_prefix>table.
+func prefixTableNames(queryStr, dialect string, prefix pipeline.NamePrefix, parser *sqlparser.SQLParser) (string, error) {
 	// Get used tables
 	usedTables, err := parser.UsedTables(queryStr, dialect)
 	if err != nil {
@@ -1661,20 +1682,12 @@ func prefixTableSchemas(queryStr, dialect, schemaPrefix string, parser *sqlparse
 
 	renameMapping := map[string]string{}
 
-	// Build rename mapping for tables that should use prefixed schema
+	// Rename every schema.table reference without checking that the prefixed table exists.
 	for _, tableReference := range usedTables {
-		parts := strings.Split(tableReference, ".")
-		if len(parts) != 2 {
+		if strings.Count(tableReference, ".") != 1 {
 			continue
 		}
-		schema := parts[0]
-		table := parts[1]
-		devSchema := schemaPrefix + schema
-		devTable := fmt.Sprintf("%s.%s", devSchema, table)
-
-		// For now, we'll rename all schema.table references to prefix_schema.table
-		// In a production implementation, you might want to check if the prefixed table exists
-		renameMapping[tableReference] = devTable
+		renameMapping[tableReference] = devenv.PrefixedReference(dialect, prefix, tableReference)
 	}
 
 	if len(renameMapping) == 0 {
@@ -1684,7 +1697,7 @@ func prefixTableSchemas(queryStr, dialect, schemaPrefix string, parser *sqlparse
 	// Rewrite the query with the new table names
 	rewrittenQuery, err := parser.RenameTables(queryStr, dialect, renameMapping)
 	if err != nil {
-		return "", errors.Wrap(err, "failed to rewrite query with schema prefix")
+		return "", errors.Wrap(err, "failed to rewrite query with the environment prefixes")
 	}
 
 	return rewrittenQuery, nil
@@ -1887,7 +1900,7 @@ func (l *queryLogWriter) finish(queryErr error) error {
 	l.field("timestamp", time.Now())
 	l.field("success", queryErr == nil)
 	if queryErr != nil {
-		l.field("error", queryErr.Error())
+		l.field("error", mask.String(queryErr.Error()))
 	}
 	l.write("\n}\n")
 
@@ -2248,6 +2261,12 @@ func injectAgentName(annotations string) string {
 // Scalar values are kept as literal strings (matching how pipeline variables work
 // in YAML); only values that look like a JSON object or array are parsed as JSON.
 func parseQueryVars(rawVars []string) (map[string]any, error) {
+	return parseVars(rawVars, parseQueryVarValue)
+}
+
+// parseVars parses --var key=value pairs, with dot-notation keys, using
+// parseValue to decode each value.
+func parseVars(rawVars []string, parseValue func(string) any) (map[string]any, error) {
 	vars := make(map[string]any)
 
 	for _, v := range rawVars {
@@ -2260,7 +2279,7 @@ func parseQueryVars(rawVars []string) (map[string]any, error) {
 			return nil, fmt.Errorf("invalid variable %q: key must not be empty", v)
 		}
 
-		value := parseQueryVarValue(strings.TrimSpace(parts[1]))
+		value := parseValue(strings.TrimSpace(parts[1]))
 		if err := setNestedVar(vars, key, value); err != nil {
 			return nil, fmt.Errorf("invalid variable %q: %w", v, err)
 		}

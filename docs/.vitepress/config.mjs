@@ -386,6 +386,7 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
                                     {text: "HTTP", link: "/ingestion/http"},
                                     {text: "Hubspot", link: "/ingestion/hubspot"},
                                     {text: "Apache Iceberg", link: "/ingestion/iceberg"},
+                                    {text: "Apache Iggy", link: "/ingestion/iggy"},
                                     {text: "Indeed", link: "/ingestion/indeed"},
                                     {text: "Intercom", link: "/ingestion/intercom"},
                                     {text: "InfluxDB", link: "/ingestion/influxdb"},
@@ -487,6 +488,7 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
                     {text: "Clean", link: "/commands/clean"},
                     {text: "Connections", link: "/commands/connections"},
                     {text: "Curl", link: "/commands/curl"},
+                    {text: "Dac", link: "/commands/dac"},
                     {text: "Data Diff", link: "/commands/data-diff"},
                     {text: "Environments", link: "/commands/environments"},
                     {text: "Format", link: "/commands/format"},
@@ -577,6 +579,7 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
                     {text: "AWS Secrets Manager", link: "/secrets/aws-secrets-manager"},
                     {text: "Azure Key Vault", link: "/secrets/azure-key-vault"},
                     {text: "GCP Secret Manager", link: "/secrets/gcp-secret-manager"},
+                    {text: "Keeper", link: "/secrets/keeper"},
                     {text: "1Password", link: "/secrets/1password"},
                 ]
             },

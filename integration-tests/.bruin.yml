@@ -411,3 +411,24 @@ environments:
       duckdb:
         - name: "duckdb-schema-prefix-query"
           path: "duckdb-files/schema-prefix-query.db"
+
+  env-table-prefix-seed:
+    connections:
+      duckdb:
+        - name: "duckdb-table-prefix"
+          path: "duckdb-files/table-prefix.db"
+
+  env-table-prefix:
+    table_prefix: "jane"
+    connections:
+      duckdb:
+        - name: "duckdb-table-prefix"
+          path: "duckdb-files/table-prefix.db"
+
+  env-schema-and-table-prefix:
+    schema_prefix: "test"
+    table_prefix: "jane"
+    connections:
+      duckdb:
+        - name: "duckdb-table-prefix"
+          path: "duckdb-files/table-prefix.db"

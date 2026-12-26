@@ -359,7 +359,7 @@ func getColumnLineage(query string, schema *rawSchema, dialectName string) (out 
 	func() {
 		defer recordFailure("non-selected columns")
 		byName := map[string]int{}
-		for _, c := range extractNonSelectedColumns(optimized) {
+		for _, c := range extractNonSelectedColumns(optimized, d) {
 			idx, ok := byName[c.name]
 			if !ok {
 				idx = len(nonSelected)
@@ -809,8 +809,8 @@ type tableCol struct{ name, table string }
 
 // extractNonSelectedColumns returns the distinct table columns referenced in WHERE, JOIN and
 // GROUP BY clauses, with table aliases resolved, sorted by name and table.
-func extractNonSelectedColumns(parsed *sqlengine.Expr) []tableCol {
-	tables := extractTables(parsed)
+func extractNonSelectedColumns(parsed *sqlengine.Expr, d *sqlengine.Dialect) []tableCol {
+	tables := extractTables(parsed, d)
 	tableAlias := map[string]string{}
 	for _, t := range tables {
 		if a := t.Alias(); a != "" {

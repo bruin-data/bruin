@@ -90,6 +90,12 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		return errors.New("cannot enable materialization for tasks with multiple queries")
 	}
 
+	// Set the tag before any query runs so setup queries are attributed to the asset too.
+	ctx, err = WithAssetQueryTag(ctx, p, t)
+	if err != nil {
+		return err
+	}
+
 	q := queries[0]
 	connName, err := p.GetConnectionNameForAsset(t)
 	if err != nil {
@@ -164,31 +170,6 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		}
 	}
 
-	tagFields := map[string]interface{}{
-		"asset":    t.Name,
-		"type":     "main",
-		"pipeline": p.Name,
-	}
-	for k, v := range t.Meta {
-		tagFields[k] = v
-	}
-	if len(t.Tags) > 0 {
-		tagFields["tags"] = t.Tags
-	}
-	if customTag := strings.TrimSpace(t.Snowflake.QueryTag); customTag != "" {
-		tagFields["query_tag"] = customTag
-	}
-	queryTag, err := ansisql.BuildAnnotationJSON(ctx, tagFields)
-	if err != nil {
-		return errors.Wrap(err, "failed to build annotation query tag")
-	}
-	if queryTag == "" {
-		queryTag = strings.TrimSpace(t.Snowflake.QueryTag)
-	}
-	if queryTag != "" {
-		ctx = gosnowflake.WithQueryTag(ctx, queryTag)
-	}
-
 	if o.devEnv == nil {
 		ansisql.LogQueryIfVerbose(ctx, writer, q.Query)
 		return conn.RunQueryWithoutResult(ctx, q)
@@ -212,6 +193,54 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	}
 
 	return nil
+}
+
+// WithAssetQueryTag returns ctx with the Snowflake QUERY_TAG for the asset's queries, if any.
+func WithAssetQueryTag(ctx context.Context, p *pipeline.Pipeline, t *pipeline.Asset) (context.Context, error) {
+	tagFields := map[string]interface{}{
+		"asset":    t.Name,
+		"type":     "main",
+		"pipeline": p.Name,
+	}
+	for k, v := range t.Meta {
+		tagFields[k] = v
+	}
+	if len(t.Tags) > 0 {
+		tagFields["tags"] = t.Tags
+	}
+	if customTag := strings.TrimSpace(t.Snowflake.QueryTag); customTag != "" {
+		tagFields["query_tag"] = customTag
+	}
+	queryTag, err := ansisql.BuildAnnotationJSON(ctx, tagFields)
+	if err != nil {
+		return ctx, errors.Wrap(err, "failed to build annotation query tag")
+	}
+	if queryTag == "" {
+		queryTag = strings.TrimSpace(t.Snowflake.QueryTag)
+	}
+	queryTag = FitQueryTag(queryTag)
+	if queryTag == "" {
+		return ctx, nil
+	}
+	return gosnowflake.WithQueryTag(ctx, queryTag), nil
+}
+
+// QueryTagOperator sets the asset's QUERY_TAG before running inner, so queries a wrapper sends
+// before the asset runs, such as autocreate's table lookup, are attributed to the asset too.
+type QueryTagOperator struct {
+	inner executor.Operator
+}
+
+func NewQueryTagOperator(inner executor.Operator) *QueryTagOperator {
+	return &QueryTagOperator{inner: inner}
+}
+
+func (o *QueryTagOperator) Run(ctx context.Context, ti scheduler.TaskInstance) error {
+	ctx, err := WithAssetQueryTag(ctx, ti.GetPipeline(), ti.GetAsset())
+	if err != nil {
+		return err
+	}
+	return o.inner.Run(ctx, ti)
 }
 
 // connectionForWarehouse returns a Snowflake client bound to the overridden
@@ -292,6 +321,13 @@ func (o *QuerySensor) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pipe
 	if err != nil {
 		return errors.Wrap(err, "failed to render query sensor query")
 	}
+	if len(qry) == 0 {
+		return errors.New("no queries extracted from query sensor query")
+	}
+	sensorQuery, err := ansisql.AddSensorAnnotationComment(ctx, qry[0], t.Name, "query", p.Name)
+	if err != nil {
+		return errors.Wrap(err, "failed to add query sensor annotation comment")
+	}
 
 	connName, err := p.GetConnectionNameForAsset(t)
 	if err != nil {
@@ -315,7 +351,7 @@ func (o *QuerySensor) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pipe
 		case <-timeout:
 			return &helpers.SensorTimeoutError{Timeout: sensorTimeout}
 		default:
-			res, err := conn.SelectOnlyLastResult(ctx, qry[0])
+			res, err := conn.SelectOnlyLastResult(ctx, sensorQuery)
 			if err != nil {
 				return err
 			}

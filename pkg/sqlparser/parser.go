@@ -222,12 +222,21 @@ func (s *SQLParser) RenameTables(sql string, dialect string, tableMapping map[st
 	})
 }
 
+// hoistsDeclares reports whether dialect requires DECLARE statements to come first. Only BigQuery
+// does. Elsewhere moving one changes the script: T-SQL evaluates DECLARE @n INT = (SELECT ...) where
+// it stands, and Snowflake's DECLARE belongs to the BEGIN ... END block after it.
+func hoistsDeclares(dialect string) bool { return dialect == "bigquery" }
+
 // HoistDeclares moves top-level declarations ahead of other statements without
-// regenerating their SQL. On failure it returns the original input.
+// regenerating their SQL, on platforms that require them there. On failure it returns the original
+// input.
 func (s *SQLParser) HoistDeclares(sql string, assetType pipeline.AssetType) (string, error) {
 	dialect, err := AssetTypeToDialect(assetType)
 	if err != nil {
 		return sql, err
+	}
+	if !hoistsDeclares(dialect) {
+		return sql, nil
 	}
 	query, err := s.sendQueryCommand("hoist-declares", map[string]interface{}{
 		"query":   sql,
@@ -245,7 +254,7 @@ func (s *SQLParser) HoistDeclaresList(queries []string, assetType pipeline.Asset
 	if err != nil {
 		return queries, err
 	}
-	if len(queries) == 0 {
+	if len(queries) == 0 || !hoistsDeclares(dialect) {
 		return queries, nil
 	}
 	if err := s.Start(); err != nil {
@@ -293,31 +302,7 @@ type QueryConfig struct {
 	Schema Schema `json:"schema"`
 }
 
-var assetTypeDialectMap = map[pipeline.AssetType]string{
-	pipeline.AssetTypeBigqueryQuery:     "bigquery",
-	pipeline.AssetTypeSnowflakeQuery:    "snowflake",
-	pipeline.AssetTypePostgresQuery:     "postgres",
-	pipeline.AssetTypeMySQLQuery:        "mysql",
-	pipeline.AssetTypeDorisQuery:        "doris",
-	pipeline.AssetTypeStarRocksQuery:    "starrocks",
-	pipeline.AssetTypeRedshiftQuery:     "redshift",
-	pipeline.AssetTypeAthenaQuery:       "athena",
-	pipeline.AssetTypeTrinoQuery:        "trino",
-	pipeline.AssetTypeDremioQuery:       "dremio",
-	pipeline.AssetTypeSailQuery:         "spark",
-	pipeline.AssetTypeSparkQuery:        "spark",
-	pipeline.AssetTypeFabricSparkQuery:  "spark",
-	pipeline.AssetTypeClickHouse:        "clickhouse",
-	pipeline.AssetTypeDatabricksQuery:   "databricks",
-	pipeline.AssetTypeMsSQLQuery:        "tsql",
-	pipeline.AssetTypeSynapseQuery:      "synapse",
-	pipeline.AssetTypeDuckDBQuery:       "duckdb",
-	pipeline.AssetTypeMotherduckQuery:   "duckdb",
-	pipeline.AssetTypeOracleQuery:       "oracle",
-	pipeline.AssetTypeFabricQuery:       "fabric",
-	pipeline.AssetTypeFabricQueryLegacy: "fabric",
-	pipeline.AssetTypeVerticaQuery:      "vertica",
-}
+var assetTypeDialectMap = pipeline.SQLAssetDialects
 
 func AssetTypeToDialect(assetType pipeline.AssetType) (string, error) {
 	dialect, ok := assetTypeDialectMap[assetType]
@@ -327,14 +312,16 @@ func AssetTypeToDialect(assetType pipeline.AssetType) (string, error) {
 	return dialect, nil
 }
 
+const dialectDuckDB = "duckdb"
+
 // AssetToDialect resolves the SQL dialect for an asset, taking asset-level engine overrides
 // (such as Athena powered by DuckDB) into account.
 func AssetToDialect(asset *pipeline.Asset) (string, error) {
 	if asset == nil {
 		return "", errors.New("asset is nil")
 	}
-	if asset.Type == pipeline.AssetTypeAthenaQuery && strings.EqualFold(strings.TrimSpace(asset.Athena.Engine), "duckdb") {
-		return "duckdb", nil
+	if asset.Type == pipeline.AssetTypeAthenaQuery && strings.EqualFold(strings.TrimSpace(asset.Athena.Engine), dialectDuckDB) {
+		return dialectDuckDB, nil
 	}
 	return AssetTypeToDialect(asset.Type)
 }
@@ -572,6 +559,9 @@ func (c *DependencyChecker) MissingDependencies(asset *pipeline.Asset, renderer 
 	tables, err := c.assetTables(renderedQ, dialect)
 	if err != nil {
 		return []string{}, errors.Wrap(err, "failed to get used tables")
+	}
+	if asset.OptsOutOfSQLDependencies() {
+		return []string{}, nil
 	}
 	tables = append(tables, c.customCheckTables(asset, renderer, dialect)...)
 

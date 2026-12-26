@@ -99,10 +99,32 @@ func TestPrefetch(t *testing.T) {
 		"only the destinations of the switching assets (not MotherDuck yet); not the tables behind a *")
 }
 
+func TestPrefetchReadsWithTheAssetContext(t *testing.T) {
+	t.Parallel()
+	type assetKey struct{}
+	assets := []*pipeline.Asset{
+		duckAsset("ds.a", pipeline.MaterializationStrategyAppend, "SELECT id FROM raw.src"),
+		duckAsset("ds.b", pipeline.MaterializationStrategyAppend, "SELECT id FROM raw.src"),
+	}
+	got := make(chan string, len(assets))
+	c := NewCache(func(ctx context.Context, connection, table string) ([]string, error) {
+		got <- table + "=" + ctx.Value(assetKey{}).(string)
+		return nil, nil
+	})
+	c.AssetContext = func(ctx context.Context, p *pipeline.Pipeline, a *pipeline.Asset) context.Context {
+		return context.WithValue(ctx, assetKey{}, a.Name)
+	}
+
+	Prefetch(context.Background(), c, &pipeline.Pipeline{Assets: assets}, assets)
+	reads := []string{<-got, <-got}
+	sort.Strings(reads)
+	assert.Equal(t, []string{"ds.a=ds.a", "ds.b=ds.b"}, reads, "each table is read with its own asset's context")
+}
+
 func TestPrefetchDevRunReadsThePrefixedTable(t *testing.T) {
 	t.Parallel()
 	a := duckAsset("ds.cities", pipeline.MaterializationStrategyAppend, "SELECT * FROM raw.src")
-	a.PrefixSchema("dev_")
+	a.PrefixName(pipeline.NamePrefix{Schema: "dev_"})
 	p := &pipeline.Pipeline{Assets: []*pipeline.Asset{a}}
 	ctx := context.WithValue(context.Background(), config.EnvironmentContextKey, &config.Environment{SchemaPrefix: "dev_"})
 

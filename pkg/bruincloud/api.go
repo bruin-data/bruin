@@ -151,6 +151,22 @@ func (c *APIClient) ListTeamRoles(ctx context.Context) ([]TeamRole, error) {
 	return resp.Roles, err
 }
 
+func (c *APIClient) GetTokenPermissions(ctx context.Context) (*TokenPermissions, error) {
+	var resp TokenPermissions
+	if err := c.doRequest(ctx, http.MethodGet, "/permissions", nil, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+func (c *APIClient) ListPermissions(ctx context.Context) ([]Permission, error) {
+	var resp struct {
+		Permissions []Permission `json:"permissions"`
+	}
+	err := c.doRequest(ctx, http.MethodGet, "/permissions/catalog", nil, &resp)
+	return resp.Permissions, err
+}
+
 // ListTeamMembers returns everyone in the team with their role. It needs a personal API token.
 func (c *APIClient) ListTeamMembers(ctx context.Context) ([]TeamMember, error) {
 	var resp struct {
