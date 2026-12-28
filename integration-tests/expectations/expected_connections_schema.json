@@ -508,6 +508,9 @@
         "database": {
           "type": "string"
         },
+        "workgroup": {
+          "type": "string"
+        },
         "profile": {
           "type": "string"
         },
@@ -1147,6 +1150,28 @@
         "api_token"
       ]
     },
+    "CloudflareConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
+        },
+        "api_token": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "api_token"
+      ]
+    },
     "CloudflareRadarConnection": {
       "properties": {
         "name": {
@@ -1167,6 +1192,45 @@
       "required": [
         "name",
         "api_token"
+      ]
+    },
+    "ConcurConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
+        },
+        "client_id": {
+          "type": "string"
+        },
+        "client_secret": {
+          "type": "string"
+        },
+        "refresh_token": {
+          "type": "string"
+        },
+        "access_token": {
+          "type": "string"
+        },
+        "geolocation": {
+          "type": "string"
+        },
+        "lang": {
+          "type": "string"
+        },
+        "base_url": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name"
       ]
     },
     "ConfluenceConnection": {
@@ -1668,6 +1732,12 @@
         "reddit_ads": {
           "items": {
             "$ref": "#/$defs/RedditAdsConnection"
+          },
+          "type": "array"
+        },
+        "cloudflare": {
+          "items": {
+            "$ref": "#/$defs/CloudflareConnection"
           },
           "type": "array"
         },
@@ -2232,6 +2302,24 @@
         "brevo": {
           "items": {
             "$ref": "#/$defs/BrevoConnection"
+          },
+          "type": "array"
+        },
+        "taskade": {
+          "items": {
+            "$ref": "#/$defs/TaskadeConnection"
+          },
+          "type": "array"
+        },
+        "iggy": {
+          "items": {
+            "$ref": "#/$defs/IggyConnection"
+          },
+          "type": "array"
+        },
+        "concur": {
+          "items": {
+            "$ref": "#/$defs/ConcurConnection"
           },
           "type": "array"
         },
@@ -4120,6 +4208,47 @@
       },
       "additionalProperties": false,
       "type": "object"
+    },
+    "IggyConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer",
+          "default": 8090
+        },
+        "username": {
+          "type": "string"
+        },
+        "password": {
+          "type": "string"
+        },
+        "stream": {
+          "type": "string"
+        },
+        "group_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "host",
+        "username",
+        "password",
+        "stream"
+      ]
     },
     "IndeedConnection": {
       "properties": {
@@ -6863,6 +6992,28 @@
         "name",
         "host",
         "site_id"
+      ]
+    },
+    "TaskadeConnection": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "max_concurrent_assets": {
+          "type": "integer"
+        },
+        "bruin_external_vault": {
+          "type": "string"
+        },
+        "api_key": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "api_key"
       ]
     },
     "TikTokAdsConnection": {

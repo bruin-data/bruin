@@ -65,6 +65,14 @@ func customizeDoris(d *Dialect) {
 	P.FUNCTIONS["DATE_ADD"] = buildDateDeltaWithInterval(KDateAdd, "DAY")
 	P.FUNCTIONS["DATE_SUB"] = buildDateDeltaWithInterval(KDateSub, "DAY")
 	P.FUNCTIONS["DATE_TRUNC"] = dorisBuildDateTrunc
+	// ELEMENT_AT is 1-based, like a subscript, and NULL for a position outside the array.
+	// https://doris.apache.org/docs/sql-manual/sql-functions/array-functions/element-at
+	P.FUNCTIONS["ELEMENT_AT"] = func(args []*Expr, _ *Dialect) *Expr {
+		return New(
+			KBracket,
+			"this", seqGet(args, 0), "expressions", []*Expr{seqGet(args, 1)}, "offset", 1, "safe", true,
+		)
+	}
 	P.FUNCTIONS["L2_DISTANCE"] = fromArgList(KEuclideanDistance)
 	P.FUNCTIONS["MONTHS_ADD"] = fromArgList(KAddMonths)
 	P.FUNCTIONS["REGEXP"] = fromArgList(KRegexpLike)
@@ -274,7 +282,9 @@ func customizeDorisGenerator(d *Dialect) {
 	T[KArrayUniqueAgg] = renameFunc("COLLECT_SET")
 	T[KCurrentDate] = func(g *Generator, e *Expr) string { return g.fn("CURRENT_DATE") }
 	T[KCurrentTimestamp] = func(g *Generator, e *Expr) string { return g.fn("NOW") }
-	T[KDateTrunc] = func(g *Generator, e *Expr) string { return g.fn("DATE_TRUNC", e.Arg("this"), unitToStr(e, "DAY")) }
+	T[KDateTrunc] = func(g *Generator, e *Expr) string {
+		return g.fn("DATE_TRUNC", e.Arg("this"), g.truncUnitToStr(e, "DAY"))
+	}
 	T[KEuclideanDistance] = renameFunc("L2_DISTANCE")
 	T[KGroupConcat] = func(g *Generator, e *Expr) string {
 		sep := e.ArgE("separator")
@@ -301,7 +311,7 @@ func customizeDorisGenerator(d *Dialect) {
 	T[KTsOrDsToDate] = func(g *Generator, e *Expr) string { return g.fn("TO_DATE", e.Arg("this")) }
 	T[KTimeToUnix] = renameFunc("UNIX_TIMESTAMP")
 	T[KTimestampTrunc] = func(g *Generator, e *Expr) string {
-		return g.fn("DATE_TRUNC", e.Arg("this"), unitToStr(e, "DAY"))
+		return g.fn("DATE_TRUNC", e.Arg("this"), g.truncUnitToStr(e, "DAY"))
 	}
 	T[KUnixToStr] = func(g *Generator, e *Expr) string {
 		return g.fn("FROM_UNIXTIME", e.Arg("this"), timeFormat("doris")(g, e))

@@ -135,11 +135,16 @@ func (c *endpointConn) run(ctx context.Context, query string) (string, error) {
 	api := c.connector.api
 	config := c.connector.config
 
+	workgroup := drv.DefaultWGName
+	if wg := config.GetWorkgroup().Name; wg != "" {
+		workgroup = wg
+	}
+
 	resp, err := api.StartQueryExecutionWithContext(ctx, &athena.StartQueryExecutionInput{
 		QueryString:           aws.String(query),
 		QueryExecutionContext: &athena.QueryExecutionContext{Database: aws.String(config.GetDB())},
 		ResultConfiguration:   &athena.ResultConfiguration{OutputLocation: aws.String(config.GetOutputBucket())},
-		WorkGroup:             aws.String(drv.DefaultWGName),
+		WorkGroup:             aws.String(workgroup),
 	})
 	if err != nil {
 		return "", err

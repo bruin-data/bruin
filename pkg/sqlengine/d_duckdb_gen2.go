@@ -680,6 +680,10 @@ func duckdbIgnorenullsSQL(g *Generator, e *Expr) string {
 		return g.baseIgnorenullsSQL(e)
 	}
 
+	if sql, ok := arrayAggIgnoreNullsSQL(g, e); ok {
+		return sql
+	}
+
 	if this.IsA(KFirst) {
 		this = New(KAnyValue, "this", this.This())
 	}
@@ -1123,41 +1127,76 @@ func duckdbDatetruncSQL(g *Generator, e *Expr) string {
 	unitArg := e.ArgE("unit")
 	date := e.This()
 
-	weekStart, ok := weekUnitToDow(unitArg)
+	weekStart := duckdbWeekTruncStartDow(unitArg)
 	unit := unitToStr(e, "DAY")
 
+	// A nested truncation that keeps its input's type has that input's type.
+	typed := date
+	for typed.IsA(KDateTrunc) && typed.ArgB("input_type_preserved") {
+		typed = typed.This()
+	}
+
 	var result string
-	if ok && weekStart != 0 {
-		result = g.sql(duckdbBuildWeekTruncExpression(date, weekStart, true))
+	restored := false
+	if weekStart != 0 {
+		// The shifted truncation is a TIMESTAMP: cast it back to DATE unless the input is a
+		// timestamp, whose type DATE_TRUNC keeps.
+		isTimestamp := duckdbIsType(typed, DataType_TEMPORAL_TYPES.Items()...) && !duckdbIsType(typed, DT_DATE, DT_DATE32)
+		trunc := duckdbBuildWeekTruncExpression(date, weekStart, true, !isTimestamp)
+		restored = !trunc.IsA(KDateTrunc)
+		result = g.sql(duckdbWeekTruncOperand(e, trunc))
 	} else {
 		result = g.fn("DATE_TRUNC", unit, date)
 	}
 
-	if e.ArgB("input_type_preserved") &&
-		duckdbIsType(date, DataType_TEMPORAL_TYPES.Items()...) &&
-		!(duckdbIsDateUnit(unit) && duckdbIsType(date, DT_DATE)) {
-		return g.sql(New(KCast, "this", result, "to", date.Type()))
+	// DuckDB 2.0 truncates a DATE to a TIMESTAMP, also for date units (1.x kept a DATE), so the
+	// input's type is restored whatever the unit. A shifted week truncation already has it.
+	if !restored && e.ArgB("input_type_preserved") && duckdbIsType(typed, DataType_TEMPORAL_TYPES.Items()...) {
+		return g.sql(New(KCast, "this", result, "to", typed.Type()))
 	}
 
 	return result
+}
+
+// duckdbWeekTruncOperand parenthesizes a shifted week truncation, d + INTERVAL '-1' DAY, that
+// replaces e as an operator's operand: in ts - DATE_TRUNC(...) the shift must stay grouped.
+func duckdbWeekTruncOperand(e, trunc *Expr) *Expr {
+	if trunc.IsA(KDateAdd) && e.Parent().IsA(KBinary, KNeg) {
+		return Paren(trunc)
+	}
+	return trunc
 }
 
 func duckdbTimestamptruncSQL(g *Generator, e *Expr) string {
 	unit := unitToStr(e, "DAY")
 	zone := e.ArgE("zone")
 	timestamp := e.This()
+	weekStart := duckdbWeekTruncStartDow(e.ArgE("unit"))
+	if weekStart != 0 {
+		unit = LiteralString("WEEK")
+	}
 	dateUnit := duckdbIsDateUnit(unit)
+
+	trunc := func(this *Expr) *Expr {
+		if weekStart != 0 {
+			return duckdbBuildWeekTruncExpression(this, weekStart, true, false)
+		}
+		return New(KDateTrunc, "unit", unit, "this", this)
+	}
 
 	if dateUnit && zone != nil {
 		// BigQuery's TIMESTAMP_TRUNC with a zone truncates in that zone and returns UTC: the first
 		// AT TIME ZONE truncates in the target zone, the second turns the DATE result back into
 		// TIMESTAMPTZ.
-		timestamp = New(KAtTimeZone, "this", timestamp, "zone", zone)
-		resultSQL := g.fn("DATE_TRUNC", unit, timestamp)
-		return g.sql(New(KAtTimeZone, "this", resultSQL, "zone", zone))
+		truncated := trunc(New(KAtTimeZone, "this", timestamp, "zone", zone))
+		if truncated.IsA(KDateAdd) {
+			// The trailing AT TIME ZONE must apply to the whole shifted expression.
+			truncated = Paren(truncated)
+		}
+		return g.sql(New(KAtTimeZone, "this", truncated, "zone", zone))
 	}
 
-	result := g.fn("DATE_TRUNC", unit, timestamp)
+	result := g.sql(duckdbWeekTruncOperand(e, trunc(timestamp)))
 	if e.ArgB("input_type_preserved") {
 		if timestamp.Type() != nil && duckdbIsType(timestamp, DT_TIME, DT_TIMETZ) {
 			dummyDate := New(
@@ -1170,7 +1209,7 @@ func duckdbTimestamptruncSQL(g *Generator, e *Expr) string {
 			return g.sql(New(KCast, "this", result, "to", timestamp.Type()))
 		}
 
-		if duckdbIsType(timestamp, DataType_TEMPORAL_TYPES.Items()...) && !(dateUnit && duckdbIsType(timestamp, DT_DATE)) {
+		if duckdbIsType(timestamp, DataType_TEMPORAL_TYPES.Items()...) {
 			return g.sql(New(KCast, "this", result, "to", timestamp.Type()))
 		}
 	}
@@ -1208,6 +1247,10 @@ func duckdbRoundSQL(g *Generator, e *Expr) string {
 		case "ROUND_HALF_EVEN", "HALF_TO_EVEN":
 			fn = "ROUND_EVEN"
 			truncate = nil
+			if decimals == nil {
+				// ROUND_EVEN has no one-argument form.
+				decimals = LiteralInt(0)
+			}
 		// BigQuery uses ROUND_HALF_AWAY_FROM_ZERO; Snowflake uses HALF_AWAY_FROM_ZERO
 		case "ROUND_HALF_AWAY_FROM_ZERO", "HALF_AWAY_FROM_ZERO":
 			truncate = nil
@@ -1215,6 +1258,41 @@ func duckdbRoundSQL(g *Generator, e *Expr) string {
 	}
 
 	return g.fn(fn, this, decimals, truncate)
+}
+
+func duckdbCastSQL(g *Generator, e *Expr, prefix string) string {
+	to := e.ArgE("to")
+	if to != nil && to.MetaGet("unconstrained_numeric") == true {
+		// Bare DECIMAL is DECIMAL(18,3) in DuckDB. Avoid rounding before the
+		// enclosing expression sees the value, without going through float64.
+		value := e.This().Unnest()
+		if value.IsA(KNeg) {
+			value = value.This().Unnest()
+		}
+		if value.IsA(KLiteral) {
+			if n, ok := smpParseDecimal(value.ThisS()); ok && n.special == 0 {
+				scale := max(-n.exp, 0)
+				whole := max(int64(len(n.coef.String()))+n.exp, 0)
+				if scale <= 3 && whole <= 15 {
+					return g.baseCastSQL(e, prefix)
+				}
+				if whole+scale <= 38 {
+					input := g.sqlKey(e, "this")
+					// DuckDB reads an exponent literal as DOUBLE before the cast.
+					if !value.IsString() && strings.ContainsAny(value.ThisS(), "eE") {
+						digits := value.ThisS()
+						if e.This().Unnest().IsA(KNeg) {
+							digits = "-" + digits
+						}
+						input = g.sql(LiteralString(digits))
+					}
+					return fmt.Sprintf("%sCAST(%s AS DECIMAL(%d, %d))", prefix, input, whole+scale, scale)
+				}
+			}
+		}
+		g.unsupported("DuckDB DECIMAL(18, 3) may lose precision for unconstrained NUMERIC")
+	}
+	return g.baseCastSQL(e, prefix)
 }
 
 func duckdbTrycastSQL(g *Generator, e *Expr) string {

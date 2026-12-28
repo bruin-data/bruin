@@ -2,10 +2,46 @@
 package sqlparser
 
 import (
+	"fmt"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+func diamondQuery(depth int) string {
+	var q strings.Builder
+	q.WriteString("WITH s0 AS (SELECT x AS a, y AS b FROM t)")
+	for i := range depth {
+		fmt.Fprintf(&q, ", s%d AS (SELECT DISTINCT a+b AS a, a-b AS b FROM s%d)", i+1, i)
+	}
+	fmt.Fprintf(&q, " SELECT a FROM s%d", depth)
+	return q.String()
+}
+
+func TestColumnLineageSharedBranches(t *testing.T) {
+	got, err := sharedSQLParser.ColumnLineage(diamondQuery(12), "postgres", Schema{"t": {"x": "int", "y": "int"}})
+	require.NoError(t, err)
+	require.Empty(t, got.Errors)
+	require.Equal(t, []ColumnLineage{{"a", []UpstreamColumn{{"x", "t"}, {"y", "t"}}, "INT"}}, got.Columns)
+}
+
+func BenchmarkColumnLineageDiamond(b *testing.B) {
+	p := newBenchParser(b)
+	schema := Schema{"t": {"x": "int", "y": "int"}}
+	for _, depth := range []int{16, 20} {
+		b.Run(strconv.Itoa(depth), func(b *testing.B) {
+			query := diamondQuery(depth)
+			for b.Loop() {
+				got, err := p.ColumnLineage(query, "postgres", schema)
+				if err != nil || len(got.Columns) != 1 {
+					b.Fatalf("lineage: %v, %v", got, err)
+				}
+			}
+		})
+	}
+}
 
 func TestSQLParserColumnLineageContractScopesAndDialectFeatures(t *testing.T) {
 	empty := []ColumnLineage{}
@@ -51,9 +87,8 @@ func TestSQLParserColumnLineageContractScopesAndDialectFeatures(t *testing.T) {
 		// Selected upstreams sort column-first, while nonselected groups sort by
 		// concatenated name+table ("aaa" before "az"), not by a (name, table) tuple.
 		{"different output and upstream sort orders", "postgres", `SELECT CAST(z.a + a.aa AS INT) AS "Z", z.a AS "a" FROM z CROSS JOIN a WHERE z.a > 0 AND a.aa > 0`, Schema{"z": {"a": "int"}, "a": {"aa": "int"}}, &Lineage{[]ColumnLineage{{"Z", []UpstreamColumn{{"a", "z"}, {"aa", "a"}}, "INT"}, {"a", uc("a", "z"), "INT"}}, []ColumnLineage{{"aa", uc("aa", "a"), ""}, {"a", uc("a", "z"), ""}}, noErrors}},
-		// A missing branch position triggers per-column recovery: b disappears
-		// without an in-band error, while a keeps upstreams from both branches.
-		{"shorter second union branch silently loses output", "postgres", "SELECT a, b FROM l UNION ALL SELECT c FROM r", Schema{"l": {"a": "int", "b": "int"}, "r": {"c": "int"}}, &Lineage{[]ColumnLineage{{"a", []UpstreamColumn{{"a", "l"}, {"c", "r"}}, "INT"}}, empty, noErrors}},
+		// Keep the first column's upstreams and report the missing branch position for b.
+		{"shorter second union branch reports partial lineage", "postgres", "SELECT a, b FROM l UNION ALL SELECT c FROM r", Schema{"l": {"a": "int", "b": "int"}, "r": {"c": "int"}}, &Lineage{[]ColumnLineage{{"a", []UpstreamColumn{{"a", "l"}, {"c", "r"}}, "INT"}}, empty, []string{"Incomplete lineage for b: Cannot find column's source with index 1 in query: SELECT r.c AS c FROM r AS r"}}},
 		{"longer second union branch ignores extra output", "postgres", "SELECT a FROM l UNION ALL SELECT c, d FROM r", Schema{"l": {"a": "int"}, "r": {"c": "int", "d": "int"}}, &Lineage{[]ColumnLineage{{"a", []UpstreamColumn{{"a", "l"}, {"c", "r"}}, "INT"}}, empty, noErrors}},
 		// Source-column extraction splits on dots and retains doubled quotes.
 		{"quoted column names lose dots and retain escaping", "postgres", `SELECT t."a.b" AS dotted, t."a""b" AS quoted FROM t`, Schema{"t": {"a.b": "int", `a"b`: "bigint"}}, &Lineage{[]ColumnLineage{{"dotted", uc("b", "t"), "INT"}, {"quoted", uc(`a""b`, "t"), "BIGINT"}}, empty, noErrors}},

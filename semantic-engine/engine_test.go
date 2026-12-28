@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -175,6 +176,33 @@ notes:
 
 	if _, err := LoadFile(path); err != nil {
 		t.Fatalf("load standalone model with joined note dimensions: %v", err)
+	}
+}
+
+func TestQueryJSON_AcceptsShorthandRefs(t *testing.T) {
+	t.Parallel()
+
+	body := `{
+  "dimensions": ["order_date:month", {"name": "region"}],
+  "metrics": ["revenue"],
+  "sort": ["revenue:desc", {"name": "region", "direction": "asc"}]
+}`
+	var q Query
+	if err := json.Unmarshal([]byte(body), &q); err != nil {
+		t.Fatalf("unmarshal query: %v", err)
+	}
+
+	wantDims := []DimensionRef{{Name: "order_date", Granularity: "month"}, {Name: "region"}}
+	wantSort := []SortSpec{{Name: "revenue", Direction: "desc"}, {Name: "region", Direction: "asc"}}
+	if !reflect.DeepEqual(q.Dimensions, wantDims) {
+		t.Fatalf("dimensions = %+v, want %+v", q.Dimensions, wantDims)
+	}
+	if !reflect.DeepEqual(q.Sort, wantSort) {
+		t.Fatalf("sort = %+v, want %+v", q.Sort, wantSort)
+	}
+
+	if err := json.Unmarshal([]byte(`{"sort": ["revenue:sideways"]}`), &q); err == nil {
+		t.Fatal("expected an invalid sort direction to be rejected")
 	}
 }
 

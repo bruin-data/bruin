@@ -1,5 +1,7 @@
 package sqlengine
 
+import "strings"
+
 func init() { registerCustomizer("oracle", customizeOracle) }
 
 func customizeOracle(d *Dialect) {
@@ -103,6 +105,16 @@ func customizeOracle(d *Dialect) {
 	G.AFTER_HAVING_MODIFIER_TRANSFORMS_KEYS = keys
 
 	T := G.TRANSFORMS
+	// Oracle's empty string is NULL, so an all-space string has no LENGTH once trimmed: count 0.
+	T[KRtrimmedLength] = func(g *Generator, e *Expr) string {
+		trimmed := New(KTrim, "this", e.This().Copy(), "expression", LiteralString(" "), "position", "TRAILING")
+		// The check repeats the value, which must then give the same value both times.
+		if e.This().Find(smpNONDETERMINISTIC...) != nil {
+			g.unsupported("LEN of a non-deterministic value counts an all-space string as NULL in Oracle")
+			return g.fn("LENGTH", trimmed)
+		}
+		return g.fn("NVL2", e.This(), g.fn("NVL", g.fn("LENGTH", trimmed), LiteralInt(0)), Null())
+	}
 	T[KPivot] = transformPreprocess([]func(*Expr) *Expr{transformUnqualifyPivotFields}, nil)
 	T[KGroupConcat] = func(g *Generator, e *Expr) string {
 		return groupconcatSQL(g, e, "LISTAGG", ",", true, true)
@@ -154,6 +166,23 @@ func customizeOracle(d *Dialect) {
 		return name + " TEMPORARY"
 	}
 	T[KTimeToStr] = func(g *Generator, e *Expr) string {
+		if f := e.ArgE("format"); f.IsString() {
+			if original, ok := f.MetaGet("to_char_template").(string); ok {
+				pg := MustDialect("postgres")
+				// Keep fields such as WW verbatim when Oracle has no inverse mapping.
+				fields := make(map[string]string)
+				for field, token := range pg.S.TIME_MAPPING {
+					if target, ok := g.d.S.INVERSE_TIME_MAPPING[token]; ok {
+						fields[field] = target
+					}
+				}
+				parts := strings.Split(original, `"`)
+				for i := 0; i < len(parts); i += 2 {
+					parts[i], _ = formatTime(parts[i], fields, pg.timeTrie)
+				}
+				return g.fn("TO_CHAR", e.This(), LiteralString(strings.Join(parts, `"`)))
+			}
+		}
 		return g.fn("TO_CHAR", e.Arg("this"), oracleFormatTimeArg(g, e))
 	}
 	T[KToChar] = func(g *Generator, e *Expr) string { return g.functionFallbackSQL(e) }

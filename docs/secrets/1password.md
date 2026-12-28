@@ -33,7 +33,7 @@ environments:
           bruin_external_vault: op://Employee/analytics-postgres
 ```
 
-The link is `op://<vault>/<item>`, using the vault and item names as they appear in 1Password, or their IDs. `bruin connections vaults` lists the vaults you can use, with the start of the link for each. Each connection in each environment can point to its own item.
+The link is `op://<vault>/<item>`, using the vault and item names as they appear in 1Password, or their IDs. `bruin connections vaults` lists the vaults you can use, with the start of the link for each. `bruin connections vaults create --name <name>` creates a new one; only you can open it until you share it in 1Password. Each connection in each environment can point to its own item.
 
 To add a linked connection from the command line, pass the link with the other settings:
 
@@ -62,6 +62,8 @@ Without `--dry-run`, Bruin shows the plan and asks before moving; `--yes` skips 
 4. replaces the moved settings in `.bruin.yml` with the link. Like every command that edits `.bruin.yml`, it keeps the other values, `${ENV_VAR}` references and comments, and writes text shared through YAML anchors out in full.
 
 If a step after creating the item fails, `.bruin.yml` is left as it was and the error names the new item, which then holds a copy of the settings. Bruin never deletes items. The settings used by lineage and render are remembered as soon as the move succeeds.
+
+To have an AI agent do the move, install the `move-secrets-to-1password` skill with [`bruin ai skills move-secrets-to-1password`](../commands/ai-skills.md). It follows the steps above, waits for your approval before moving, and never calls `op` or edits `.bruin.yml` itself.
 
 ## How item fields are matched
 
@@ -100,7 +102,7 @@ Bruin reads an item only when a command opens that connection, for example when 
 
 Values read from 1Password are never written back to `.bruin.yml`, and commands that change other connections or environments keep each link as it is.
 
-`bruin connections list -o json` shows each linked connection's `bruin_external_vault`, but never the values that come from the item. To change a linked connection with `bruin connections delete` and `bruin connections add`, pass `bruin_external_vault` again in `--credentials`; without it, the connection is saved without its link.
+To change a linked connection with `bruin connections delete` and `bruin connections add`, pass `bruin_external_vault` again in `--credentials`; without it, the connection is saved without its link.
 
 ## Settings to keep in `.bruin.yml`
 

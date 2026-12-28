@@ -193,7 +193,7 @@ With this prefix, the connection `my-postgres` is read from the secret `bruin/pr
 `bruin connections list --secrets-backend aws` lists the connections stored in AWS Secrets Manager without a local `.bruin.yml`:
 
 ```bash
-bruin connections list --secrets-backend aws -o json
+bruin connections list --secrets-backend aws
 ```
 
 Bruin lists the secrets in the region (only those starting with `BRUIN_AWS_SECRET_PREFIX`, if set) and reads each one. Secrets that aren't in the Bruin [secret format](#secret-format) are skipped, so other secrets in the account don't break the listing. Without a prefix, Bruin still reads every secret in the region to check it, so setting a prefix makes listing faster and needs fewer permissions. Listing needs the `secretsmanager:ListSecrets` permission in addition to `secretsmanager:GetSecretValue`.

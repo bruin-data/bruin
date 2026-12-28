@@ -187,6 +187,7 @@ func typingBaseMetadata() ExprMetadataType {
 		KDateToDi,
 		KLevenshtein,
 		KLength,
+		KRtrimmedLength,
 		KSign,
 		KStrPosition,
 		KTsOrDiToDi,

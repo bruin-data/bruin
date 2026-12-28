@@ -7,6 +7,8 @@ import (
 	"strings"
 )
 
+var duckdbNameField = regexp.MustCompile(`%%|%[AB]`)
+
 func duckdbCustomizeGenerator(d *Dialect) {
 	G := d.G
 
@@ -28,6 +30,35 @@ func duckdbCustomizeGenerator(d *Dialect) {
 
 	T := G.TRANSFORMS
 	T[KAnyValue] = duckdbAnyvalueSQL
+	T[KAnonymous] = func(g *Generator, e *Expr) string {
+		if e.MetaGet("set_returning_matches") != true {
+			return g.anonymousSQL(e)
+		}
+		// DuckDB's namesake returns a boolean. Expand matches instead, so a
+		// miss (including NULL input) produces no row rather than a false row.
+		args := e.Expressions()
+		parent := e.Parent()
+		if parent.IsA(KAlias) {
+			parent = parent.Parent()
+		}
+		global := len(args) == 3 && args[2].IsString() && args[2].ThisS() == "g"
+		if !parent.IsA(KSelect) || (len(args) != 2 && !global) || !args[1].IsString() {
+			panic(&UnsupportedError{Msg: "DuckDB requires a projected regexp_matches with a literal pattern and optional 'g' flag"})
+		}
+		re, err := regexp.Compile(args[1].ThisS())
+		if err != nil || re.NumSubexp() > 1 || strings.ContainsAny(args[1].ThisS(), "?|{*") {
+			panic(&UnsupportedError{Msg: "DuckDB cannot preserve this regexp_matches capture pattern"})
+		}
+		matches := g.fn("REGEXP_EXTRACT_ALL", args[0], args[1], LiteralInt(re.NumSubexp()), LiteralString("s"))
+		if !global {
+			matches = g.fn("LIST_SLICE", matches, LiteralInt(1), LiteralInt(1))
+		}
+		// Wrap before unnesting: shorter projections are padded with NULL, not [NULL].
+		x := ToIdentifier("x", nil)
+		array := New(KArray, "expressions", []*Expr{x.Copy()})
+		wrap := New(KLambda, "this", array, "expressions", []*Expr{x})
+		return g.fn("UNNEST", g.fn("LIST_TRANSFORM", matches, wrap))
+	}
 	T[KApproxDistinct] = approxCountDistinctSQL
 	T[KBoolnot] = duckdbBoolnotSQL
 	T[KBooland] = duckdbBoolandSQL
@@ -69,6 +100,28 @@ func duckdbCustomizeGenerator(d *Dialect) {
 	T[KBitwiseOr] = func(g *Generator, e *Expr) string { return duckdbBitwiseOp(g, e, "|") }
 	T[KBitwiseOrAgg] = duckdbBitwiseAggSQL
 	T[KBitwiseRightShift] = duckdbBitshiftSQL
+	T[KCast] = func(g *Generator, e *Expr) string {
+		if genDIsType(e, DT_TEXT, DT_VARCHAR) {
+			// PostgreSQL drops fixed-width padding on conversion back to text.
+			if src := e.This().Unnest(); genDIsType(src, DT_CHAR) && src.MetaGet("bounded_text") == true {
+				text := g.fn("RTRIM", src, LiteralString(" "))
+				if e.MetaGet("bounded_text") == true {
+					return g.fn("LEFT", text, e.ArgE("to").Expressions()[0].This())
+				}
+				return text
+			}
+		}
+		if e.MetaGet("bounded_text") != true {
+			return g.castSQL(e, "")
+		}
+		// DuckDB ignores TEXT(n). RPAD also truncates overlong strings.
+		width := e.ArgE("to").Expressions()[0].This()
+		text := g.fn("CAST", g.sql(e.This())+" AS TEXT")
+		if genDIsType(e, DT_CHAR) {
+			return g.fn("RPAD", text, width, LiteralString(" "))
+		}
+		return g.fn("LEFT", text, width)
+	}
 	T[KBitwiseXorAgg] = duckdbBitwiseAggSQL
 	T[KCommentColumnConstraint] = noCommentColumnConstraintSQL
 	T[KCorr] = func(g *Generator, e *Expr) string { return duckdbCorrSQL(g, e) }
@@ -93,7 +146,8 @@ func duckdbCustomizeGenerator(d *Dialect) {
 		return "LOCALTIME"
 	}
 	T[KDayOfMonth] = renameFunc("DAYOFMONTH")
-	T[KDayOfWeek] = renameFunc("DAYOFWEEK")
+	T[KRound] = duckdbRoundSQL
+	T[KDayOfWeek] = dayOfWeekSQL(true, dayOfWeekFunc("DAYOFWEEK"))
 	T[KDayOfWeekIso] = renameFunc("ISODOW")
 	T[KDayOfYear] = renameFunc("DAYOFYEAR")
 	T[KDayname] = func(g *Generator, e *Expr) string {
@@ -224,6 +278,55 @@ func duckdbCustomizeGenerator(d *Dialect) {
 		return g.fn("EPOCH", CastExpr(e.This(), DT_TIMESTAMP, true, nil))
 	}
 	T[KTimeToStr] = func(g *Generator, e *Expr) string {
+		if f := e.ArgE("format"); f != nil {
+			if pads, _ := f.MetaGet("pg_padding").([]bool); len(pads) > 0 {
+				var parts []string
+				format, _ := formatTime(f.ThisS(), g.d.S.INVERSE_TIME_MAPPING, g.d.inverseTimeTrie)
+				start := 0
+				for _, pos := range duckdbNameField.FindAllStringIndex(format, -1) {
+					field := format[pos[0]:pos[1]]
+					if field == "%%" || len(pads) == 0 {
+						continue
+					}
+					pad := pads[0]
+					pads = pads[1:]
+					if !pad {
+						continue
+					}
+					if pos[0] > start {
+						parts = append(parts, g.fn("STRFTIME", e.This(), LiteralString(format[start:pos[0]])))
+					}
+					parts = append(parts, g.fn("RPAD", g.fn("STRFTIME", e.This(), LiteralString(field)), LiteralInt(9), LiteralString(" ")))
+					start = pos[1]
+				}
+				if start > 0 {
+					if start < len(format) {
+						parts = append(parts, g.fn("STRFTIME", e.This(), LiteralString(format[start:])))
+					}
+					return "(" + strings.Join(parts, " || ") + ")"
+				}
+			}
+		}
+		if zone := e.ArgE("zone"); zone != nil && e.MetaGet("clickhouse_timezone") == true {
+			format := strings.ReplaceAll(e.Text("format"), "%%", "")
+			if strings.Contains(format, "%z") || strings.Contains(format, "%Z") {
+				g.unsupported("DuckDB cannot retain the zone offset after converting to local time")
+			}
+			value := e.This().Unnest()
+			now := value.IsA(KCurrentTimestamp) || value.IsA(KAnonymous) && strings.EqualFold(value.Name(), "now")
+			var instant string
+			if now || genDIsType(value, DT_TIMESTAMPTZ) {
+				instant = g.sql(value)
+			} else {
+				g.unsupported("ClickHouse source time zone is unknown; assuming UTC for formatDateTime")
+				instant = g.fn("TIMEZONE", LiteralString("UTC"), CastExpr(e.This(), DT_TIMESTAMP, true, nil))
+			}
+			return g.fn("STRFTIME", g.fn("TIMEZONE", zone, instant), duckdbOptStr(g.formatTime(e, nil, nil)))
+		}
+		if f := e.ArgE("format"); f.IsString() && f.MetaGet("sqlite_format") == "%s" {
+			seconds := New(KFloor, "this", New(KTimeToUnix, "this", e.This()))
+			return g.sql(CastExpr(CastExpr(seconds, DT_BIGINT, true, nil), DT_TEXT, true, nil))
+		}
 		return g.fn("STRFTIME", e.Arg("this"), duckdbOptStr(g.formatTime(e, nil, nil)))
 	}
 	T[KToBoolean] = duckdbToBooleanSQL
@@ -260,7 +363,11 @@ func duckdbCustomizeGenerator(d *Dialect) {
 		return g.fn("STRFTIME", g.fn("TO_TIMESTAMP", e.This()), duckdbOptStr(g.formatTime(e, nil, nil)))
 	}
 	T[KDatetimeTrunc] = func(g *Generator, e *Expr) string {
-		return g.fn("DATE_TRUNC", unitToStr(e, "DAY"), CastExpr(e.This(), DT_DATETIME, true, nil))
+		this := CastExpr(e.This(), DT_DATETIME, true, nil)
+		if weekStart := duckdbWeekTruncStartDow(e.ArgE("unit")); weekStart != 0 {
+			return g.sql(duckdbWeekTruncOperand(e, duckdbBuildWeekTruncExpression(this, weekStart, true, false)))
+		}
+		return g.fn("DATE_TRUNC", unitToStr(e, "DAY"), this)
 	}
 	T[KUnixToTime] = duckdbUnixToTimeSQL
 	T[KUnixToTimeStr] = func(g *Generator, e *Expr) string {
@@ -282,6 +389,7 @@ func duckdbCustomizeGenerator(d *Dialect) {
 
 	// Per-kind methods that only DuckDB defines (dispatched after TRANSFORMS).
 	M := G.methods
+	M[KTriggerProperties] = triggerPropertiesSQL(triggerSupport{statementLevel: true, referencing: true})
 	M[KTimeSlice] = duckdbTimesliceSQL
 	M[KBitmapBucketNumber] = duckdbBitmapbucketnumberSQL
 	M[KBitmapBitPosition] = duckdbBitmapbitpositionSQL
@@ -365,6 +473,22 @@ func duckdbCustomizeGenerator(d *Dialect) {
 	M[KTimestampLtzFromParts] = duckdbTimestampltzfrompartsSQL
 	M[KTimestampTzFromParts] = duckdbTimestamptzfrompartsSQL
 	M[KCountIf] = duckdbCountifSQL
+	M[KLike] = func(g *Generator, e *Expr) string {
+		if e.MetaGet("sqlite_ascii") == true {
+			if escape := e.Parent(); escape.IsA(KEscape) && (!escape.Expression().IsString() || strings.ToLower(escape.Expression().ThisS()) != strings.ToUpper(escape.Expression().ThisS())) {
+				g.unsupported("SQLite ASCII folding with an explicit LIKE escape may differ in DuckDB")
+			} else {
+				e = duckdbFoldASCII(e)
+			}
+		}
+		if e.MetaGet("implicit_backslash_escape") == true {
+			like := e.Copy()
+			delete(like.Meta(), "implicit_backslash_escape")
+			return g.sql(New(KEscape, "this", like, "expression", LiteralString(`\`)))
+		}
+		return g.likeSQL(e, nil)
+	}
+	M[KILike] = M[KLike]
 	M[KLength] = duckdbLengthSQL
 	M[KBitLength] = duckdbBitlengthSQL
 	M[KCollation] = func(g *Generator, e *Expr) string {
@@ -403,9 +527,6 @@ func duckdbCustomizeGenerator(d *Dialect) {
 	}
 	M[KLeft] = func(g *Generator, e *Expr) string { return duckdbLeftRightSQL(g, e, "LEFT") }
 	M[KRight] = func(g *Generator, e *Expr) string { return duckdbLeftRightSQL(g, e, "RIGHT") }
-	M[KRtrimmedLength] = func(g *Generator, e *Expr) string {
-		return g.fn("LENGTH", New(KTrim, "this", e.This(), "position", "TRAILING"))
-	}
 	M[KStuff] = duckdbStuffSQL
 	M[KByteLength] = duckdbBytelengthSQL
 	M[KBase64Encode] = duckdbBase64encodeSQL
@@ -440,7 +561,6 @@ func duckdbCustomizeGenerator(d *Dialect) {
 	M[KFormat] = duckdbFormatSQL
 	M[KDateTrunc] = duckdbDatetruncSQL
 	M[KTimestampTrunc] = duckdbTimestamptruncSQL
-	M[KRound] = duckdbRoundSQL
 	M[KStrtok] = duckdbStrtokSQL
 	M[KStrtokToArray] = duckdbStrtoktoarraySQL
 	M[KApproxQuantile] = duckdbApproxquantileSQL
@@ -467,6 +587,8 @@ func duckdbCustomizeGenerator(d *Dialect) {
 	H.withingroupSQL = duckdbWithingroupSQL
 	H.chrSQL = duckdbChrSQL
 	H.collateSQL = duckdbCollateSQL
+	H.eqSQL = duckdbSQLiteComparison
+	H.neqSQL = duckdbSQLiteComparison
 	H.padSQL = duckdbPadSQL
 	H.randSQL = duckdbRandSQL
 	H.hexSQL = duckdbHexSQL
@@ -482,11 +604,40 @@ func duckdbCustomizeGenerator(d *Dialect) {
 		return ""
 	}
 	H.aliasesSQL = duckdbAliasesSQL
+	H.selectSQL = func(g *Generator, e *Expr) string {
+		// DuckDB folds even quoted names. Quoting harder cannot preserve the
+		// binding of an outer reference to the second of two such columns.
+		items := e.Expressions()
+		for _, item := range items {
+			if item.MetaGet("case_sensitive_output") != true {
+				continue
+			}
+			seen := make(map[string]string, len(items))
+			for _, projection := range items {
+				id := postgresOutputIdentifier(projection)
+				if id == nil {
+					continue
+				}
+				name := id.Name()
+				folded := strings.ToLower(name)
+				if projection.MetaGet("case_sensitive_output") != true {
+					name = folded
+				}
+				if prev, ok := seen[folded]; ok && prev != name {
+					panic(&UnsupportedError{Msg: fmt.Sprintf("DuckDB cannot distinguish PostgreSQL columns %q and %q", prev, name)})
+				}
+				seen[folded] = name
+			}
+			break
+		}
+		return g.baseSelectSQL(e)
+	}
 	H.hexstringSQL = func(g *Generator, e *Expr, _ string) string {
 		// UNHEX('FF') correctly produces blob \xFF in DuckDB
 		return g.baseHexstringSQL(e, "UNHEX")
 	}
 	H.trimSQL = duckdbTrimSQL
+	H.castSQL = duckdbCastSQL
 	H.trycastSQL = duckdbTrycastSQL
 	H.bitwisenotSQL = duckdbBitwisenotSQL
 	H.notSQL = duckdbNotSQL
@@ -770,7 +921,11 @@ func duckdbTonumberSQL(g *Generator, e *Expr) string {
 	scale := e.ArgE("scale")
 
 	if format == nil && precision != nil && scale != nil {
-		return g.sql(CastExpr(e.This(), "DECIMAL("+precision.Name()+", "+scale.Name()+")", true, MustDialect("duckdb")))
+		to := "DECIMAL(" + precision.Name() + ", " + scale.Name() + ")"
+		if e.ArgB("safe") {
+			return g.sql(New(KTryCast, "this", e.This(), "to", DataTypeBuild(to, MustDialect("duckdb"), false, false)))
+		}
+		return g.sql(CastExpr(e.This(), to, true, MustDialect("duckdb")))
 	}
 
 	return g.baseTonumberSQL(e)
@@ -1375,16 +1530,33 @@ func duckdbJoinSQL(g *Generator, e *Expr) string {
 	if !e.ArgB("using") &&
 		!e.ArgB("on") &&
 		!e.ArgB("nearest") &&
-		e.MethodText() == "" &&
-		(kind == "" || kind == "INNER" || kind == "OUTER") {
-		// Some dialects support `LEFT/INNER JOIN UNNEST(...)` without an explicit ON clause
-		// DuckDB doesn't, but we can just add a dummy ON clause that is always true
-		if e.This().IsA(KUnnest) {
-			return g.baseJoinSQL(e.JoinOn([]*Expr{Boolean(true)}, true, true))
+		e.MethodText() == "" {
+		// T-SQL CROSS APPLY / OUTER APPLY parse as KLateral with cross_apply.
+		// DuckDB requires CROSS JOIN LATERAL or LEFT JOIN LATERAL ... ON TRUE.
+		if lateral := e.This(); lateral.IsA(KLateral) {
+			if crossApply, ok := lateral.Arg("cross_apply").(bool); ok {
+				lateral.Set("cross_apply", nil)
+				if crossApply {
+					e.Set("kind", "CROSS")
+					e.Set("side", nil)
+				} else {
+					e.Set("side", "LEFT")
+					e.Set("kind", nil)
+					return g.baseJoinSQL(e.JoinOn([]*Expr{Boolean(true)}, true, true))
+				}
+				return g.baseJoinSQL(e)
+			}
 		}
+		if kind == "" || kind == "INNER" || kind == "OUTER" {
+			// Some dialects support `LEFT/INNER JOIN UNNEST(...)` without an explicit ON clause
+			// DuckDB doesn't, but we can just add a dummy ON clause that is always true
+			if e.This().IsA(KUnnest) {
+				return g.baseJoinSQL(e.JoinOn([]*Expr{Boolean(true)}, true, true))
+			}
 
-		e.Set("side", nil)
-		e.Set("kind", nil)
+			e.Set("side", nil)
+			e.Set("kind", nil)
+		}
 	}
 
 	return g.baseJoinSQL(e)
@@ -1479,6 +1651,10 @@ func duckdbWithingroupSQL(g *Generator, e *Expr) string {
 // dispatched on TYPEOF: byte length for BLOBs, LENGTH otherwise.
 func duckdbLengthSQL(g *Generator, e *Expr) string {
 	arg := e.This()
+	bytes := e.MetaGet("counts_string_bytes") == true
+	if bytes && arg.IsString() {
+		return g.fn("STRLEN", arg)
+	}
 
 	// Dialects like BQ and Snowflake also accept binary values as args, so
 	// DDB will attempt to infer the type or resort to case/when resolution
@@ -1488,6 +1664,17 @@ func duckdbLengthSQL(g *Generator, e *Expr) string {
 
 	if arg.Type() == nil {
 		arg = annotateTypes(arg, g.d)
+	}
+
+	if bytes {
+		switch {
+		case arg.IsA(KArray, KArrayConcat) || genDIsType(arg, DT_ARRAY):
+			return g.fn("LENGTH", arg)
+		case arg.IsA(KMD5Digest) || genDIsType(arg, DT_BINARY, DT_VARBINARY):
+			return g.fn("OCTET_LENGTH", arg)
+		case duckdbIsType(arg, DataType_TEXT_TYPES.Items()...):
+			return g.fn("STRLEN", arg)
+		}
 	}
 
 	if duckdbIsType(arg, DataType_TEXT_TYPES.Items()...) {
@@ -1500,7 +1687,11 @@ func duckdbLengthSQL(g *Generator, e *Expr) string {
 
 	c := CaseExpr(New(KAnonymous, "this", "TYPEOF", "expressions", []*Expr{arg}), true)
 	c = duckdbWhen(c, LiteralString("BLOB"), New(KByteLength, "this", blob), true)
-	c = duckdbElse(c, New(KAnonymous, "this", "LENGTH", "expressions", []*Expr{varchar}), true)
+	length := "LENGTH"
+	if bytes {
+		length = "STRLEN"
+	}
+	c = duckdbElse(c, New(KAnonymous, "this", length, "expressions", []*Expr{varchar}), true)
 	return g.sql(c)
 }
 
@@ -1522,9 +1713,50 @@ func duckdbChrSQL(g *Generator, e *Expr, _ string) string {
 	return g.fn("CHR", arg)
 }
 
+func duckdbSQLiteComparison(g *Generator, e *Expr) string {
+	op := "="
+	if e.IsA(KNEQ) {
+		op = "<>"
+	}
+	l, r := e.This(), e.Expression()
+	nocase := func(x *Expr) bool { return x.IsA(KCollate) && x.MetaGet("sqlite_ascii") == true }
+	if !nocase(l) && !nocase(r) {
+		return g.binary(e, op)
+	}
+	if nocase(l) {
+		l = l.This()
+	}
+	if nocase(r) {
+		r = r.This()
+	}
+	plain := dhBinop(e.Kind(), l.Copy(), r.Copy())
+	if l.IsNumber() || r.IsNumber() {
+		return g.binary(plain, op)
+	}
+	folded := g.binary(duckdbFoldASCII(plain), op)
+	if l.IsString() && r.IsString() {
+		return folded
+	}
+	return "CASE WHEN " + g.fn("TYPEOF", l) + " = 'VARCHAR' AND " + g.fn("TYPEOF", r) + " = 'VARCHAR' THEN " + folded + " ELSE " + g.binary(plain, op) + " END"
+}
+
+// SQLite folds only A-Z. DuckDB's NOCASE and ILIKE also fold non-ASCII letters.
+func duckdbFoldASCII(e *Expr) *Expr {
+	fold := func(x *Expr) *Expr {
+		if x.IsA(KCollate) && x.MetaGet("sqlite_ascii") == true {
+			x = x.This()
+		}
+		return duckdbFunc("TRANSLATE", CastExpr(x.Copy(), DT_TEXT, true, nil), LiteralString("ABCDEFGHIJKLMNOPQRSTUVWXYZ"), LiteralString("abcdefghijklmnopqrstuvwxyz"))
+	}
+	return New(e.Kind(), "this", fold(e.This()), "expression", fold(e.Expression()), "negate", e.Arg("negate"))
+}
+
 // duckdbCollateSQL translates Snowflake collation specifiers: defaults are dropped, the rest are
 // joined with dots, and ones with no DuckDB equivalent are reported as unsupported.
 func duckdbCollateSQL(g *Generator, e *Expr) string {
+	if e.MetaGet("sqlite_ascii") == true {
+		g.unsupported("DuckDB NOCASE folds non-ASCII letters unlike SQLite")
+	}
 	if !e.Expression().IsString() {
 		return g.baseCollateSQL(e)
 	}

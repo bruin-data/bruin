@@ -19,6 +19,27 @@ func TestSkillsCommand(t *testing.T) {
 	assert.Empty(t, command.Commands)
 }
 
+// bundledSkillCount is how many skills `bruin ai skills all` installs, so adding a skill doesn't break these tests.
+func bundledSkillCount(t *testing.T) int {
+	t.Helper()
+	skills, err := loadBundledBruinSkills()
+	require.NoError(t, err)
+	return len(skills)
+}
+
+func TestMoveSecretsTo1PasswordSkillIsBundled(t *testing.T) {
+	t.Parallel()
+
+	skills, err := loadBundledBruinSkills()
+	require.NoError(t, err)
+	skill := findBundledSkill(t, skills, "move-secrets-to-1password")
+	assert.Empty(t, skill.RequiredConnections, "it adds no placeholder connections to .bruin.yml")
+	require.Len(t, skill.Files, 1)
+	for _, command := range []string{"move-to-vault", "--dry-run", "--all", "--yes", "vaults create", "connections test"} {
+		assert.Contains(t, skill.Files[0].Content, command)
+	}
+}
+
 func TestLoadBundledBruinSkillsFromMarkdownFiles(t *testing.T) {
 	t.Parallel()
 
@@ -56,7 +77,7 @@ func TestSkillsInitCommand_RunCreatesAgentsHomeByDefault(t *testing.T) {
 	result, err := (SkillsInitCommand{}).Run(root)
 	require.NoError(t, err)
 
-	require.Len(t, result.Skills, 7)
+	require.Len(t, result.Skills, bundledSkillCount(t))
 	skill := findSkillResult(t, result, "bruin-semantic-layer")
 	assert.Equal(t, skillStatusInstalled, skill.Status)
 	assert.Equal(t, filepath.Join(root, ".agents", "skills"), result.PrimarySkillsDir)
@@ -93,7 +114,7 @@ func TestSkillsInitCommand_RunUsesClaudeWhenOnlyClaudeExists(t *testing.T) {
 	result, err := (SkillsInitCommand{}).Run(root)
 	require.NoError(t, err)
 
-	require.Len(t, result.Skills, 7)
+	require.Len(t, result.Skills, bundledSkillCount(t))
 	assert.Equal(t, filepath.Join(root, ".claude", "skills"), result.PrimarySkillsDir)
 	semanticSkill := findSkillResult(t, result, "bruin-semantic-layer")
 	assert.Equal(t, filepath.Join(root, ".claude", "skills", "bruin-semantic-layer"), semanticSkill.Path)
@@ -113,7 +134,7 @@ func TestSkillsInitCommand_RunLinksClaudeToAgentsWhenBothHomesExist(t *testing.T
 	result, err := (SkillsInitCommand{}).Run(root)
 	require.NoError(t, err)
 
-	require.Len(t, result.Skills, 7)
+	require.Len(t, result.Skills, bundledSkillCount(t))
 	skill := findSkillResult(t, result, "bruin-semantic-layer")
 	require.Len(t, skill.Links, 1)
 
@@ -175,14 +196,14 @@ func TestSkillsInitCommand_RunKeepsCurrentSkillContent(t *testing.T) {
 
 	firstResult, err := (SkillsInitCommand{}).Run(root)
 	require.NoError(t, err)
-	require.Len(t, firstResult.Skills, 7)
+	require.Len(t, firstResult.Skills, bundledSkillCount(t))
 	for _, skill := range firstResult.Skills {
 		assert.Equal(t, skillStatusInstalled, skill.Status, skill.Name)
 	}
 
 	secondResult, err := (SkillsInitCommand{}).Run(root)
 	require.NoError(t, err)
-	require.Len(t, secondResult.Skills, 7)
+	require.Len(t, secondResult.Skills, bundledSkillCount(t))
 	for _, skill := range secondResult.Skills {
 		assert.Equal(t, skillStatusCurrent, skill.Status, skill.Name)
 	}
@@ -302,7 +323,7 @@ func TestSkillsInitCommand_RunWithOptionsAllInstallsSkillsAndAgentsConfig(t *tes
 	})
 	require.NoError(t, err)
 
-	require.Len(t, result.Skills, 7)
+	require.Len(t, result.Skills, bundledSkillCount(t))
 	assert.Equal(t, filepath.Join(root, "AGENTS.md"), result.AgentsConfigPath)
 	assert.Equal(t, skillStatusInstalled, result.AgentsConfigStatus)
 	assert.FileExists(t, filepath.Join(root, ".agents", "skills", "bruin-semantic-layer", "SKILL.md"))

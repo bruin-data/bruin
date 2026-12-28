@@ -80,7 +80,16 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	if err != nil {
 		return err
 	}
-	materialized, err := o.materializer.Render(t, q.String())
+	rawQuery := q.String()
+	connName, err := p.GetConnectionNameForAsset(t)
+	if err != nil {
+		return err
+	}
+	insertNames, err := query.CheckByName(ctx, writer, o.extractor, o.devEnv, p, t, connName, rawQuery)
+	if err != nil {
+		return err
+	}
+	materialized, err := o.materializer.Render(t.WithInsertColumns(insertNames), rawQuery)
 	if err != nil {
 		return err
 	}
@@ -100,10 +109,6 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	}
 
 	materializedQueries := []string{q.Query}
-	connName, err := p.GetConnectionNameForAsset(t)
-	if err != nil {
-		return err
-	}
 
 	rawConn := o.connection.GetConnection(connName)
 	if rawConn == nil {
@@ -119,7 +124,8 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		return errors.Errorf("connection '%s' uses quack: true, which supports ingestr assets and quality checks but not duckdb.sql assets yet", connName)
 	}
 
-	if t.Materialization.Type != pipeline.MaterializationTypeNone {
+	createsRelation := CreatesRelation(t)
+	if createsRelation {
 		err = conn.CreateSchemaIfNotExist(ctx, t)
 		if err != nil {
 			return err
@@ -128,6 +134,9 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 
 	defer conn.Close()
 
+	if err := query.AddNewColumns(ctx, o.devEnv, p, t, connName, conn.RunQueryWithoutResult); err != nil {
+		return err
+	}
 	var lastQuery *query.Query
 	for _, queryString := range materializedQueries {
 		queryObj := &query.Query{Query: queryString}
@@ -152,7 +161,9 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		return nil
 	}
 
-	if lastQuery == nil {
+	// A plain external export only writes files; registering it would point
+	// development-environment lookups at a table that does not exist.
+	if lastQuery == nil || (t.Materialization.Type == pipeline.MaterializationTypeExternal && !createsRelation) {
 		return nil
 	}
 

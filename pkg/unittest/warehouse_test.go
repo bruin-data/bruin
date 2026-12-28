@@ -28,6 +28,18 @@ func TestFixtureTimestampLiterals(t *testing.T) {
 		{"bigquery datetime", "bigquery", "DATETIME", "2026-10-09T11:00:00Z", "2026-10-09 11:00:00"},
 		{"bigquery date", "bigquery", "DATE", "2026-10-09T00:00:00Z", "2026-10-09"},
 		{"quoted", "duckdb", "TIMESTAMPTZ", `"2026-10-09T11:00:00Z"`, "2026-10-09T11:00:00Z"},
+		// The offset is kept whenever the declared type becomes DuckDB TIMESTAMPTZ.
+		{"bigquery timestamp", "bigquery", "TIMESTAMP", "2026-10-09T12:00:00+01:00", "2026-10-09T12:00:00+01:00"},
+		{"snowflake timestamp_tz", "snowflake", "TIMESTAMP_TZ", "2026-10-09T12:00:00+01:00", "2026-10-09T12:00:00+01:00"},
+		{"snowflake timestamp_ltz", "snowflake", "TIMESTAMP_LTZ", "2026-10-09T12:00:00+01:00", "2026-10-09T12:00:00+01:00"},
+		{"snowflake timestamp_ntz", "snowflake", "TIMESTAMP_NTZ", "2026-10-09T12:00:00+01:00", "2026-10-09 12:00:00"},
+		{"tsql datetimeoffset", "tsql", "DATETIMEOFFSET(3)", "2026-10-09T12:00:00+01:00", "2026-10-09T12:00:00+01:00"},
+		{"tsql datetime2", "tsql", "DATETIME2", "2026-10-09T12:00:00+01:00", "2026-10-09 12:00:00"},
+		{"trino timestamp with time zone", "trino", "timestamp(3) with time zone", "2026-10-09T12:00:00+01:00", "2026-10-09T12:00:00+01:00"},
+		{"databricks timestamp", "databricks", "TIMESTAMP", "2026-10-09T12:00:00+01:00", "2026-10-09T12:00:00+01:00"},
+		{"databricks timestamp_ntz", "databricks", "TIMESTAMP_NTZ", "2026-10-09T12:00:00+01:00", "2026-10-09 12:00:00"},
+		{"postgres timestamptz", "postgres", "timestamptz", "2026-10-09T12:00:00+01:00", "2026-10-09T12:00:00+01:00"},
+		{"undeclared non-duckdb", "snowflake", "", "2026-10-09T12:00:00+01:00", "2026-10-09 12:00:00"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -36,11 +48,11 @@ func TestFixtureTimestampLiterals(t *testing.T) {
 			for range 2 {
 				got, err := fixtureSelect(input, []pipeline.Column{{Name: "at", Type: tc.typ}}, tc.dialect)
 				require.NoError(t, err)
-				first := "'" + tc.want + "'"
+				lit := "'" + tc.want + "'"
 				if tc.typ != "" {
-					first = "CAST(" + first + " AS " + tc.typ + ")"
+					lit = "CAST(" + lit + " AS " + tc.typ + ")"
 				}
-				require.Equal(t, "SELECT "+first+" AS at UNION ALL SELECT '"+tc.want+"'", got)
+				require.Equal(t, "SELECT "+lit+" AS at UNION ALL SELECT "+lit, got)
 				encoded, err := yaml.Marshal(input)
 				require.NoError(t, err)
 				require.NoError(t, yaml.Unmarshal(encoded, &input))
@@ -55,12 +67,17 @@ func TestFixtureTimestampLiterals(t *testing.T) {
 // the parser subprocess. Real SQL correctness is covered by the DuckDB
 // execution test.
 type fakeRewriter struct {
-	used          []string
-	gotCTEs       []sqlparser.CTE
-	gotRemap      map[string]string
-	extracted     string // when set, ExtractSelect returns it (simulates unwrapping DDL)
-	gotCTEName    string // last cte name passed to SelectFromCTE
-	gotFreezeTime string // last execution_time passed to FreezeTime
+	used            []string
+	gotCTEs         []sqlparser.CTE
+	gotRemap        map[string]string
+	extracted       string // when set, ExtractSelect returns it (simulates unwrapping DDL)
+	gotCTEName      string // last cte name passed to SelectFromCTE
+	gotFreezeTime   string // last execution_time passed to FreezeTimeForDuckDB
+	gotFreezeDial   string // dialect FreezeTimeForDuckDB froze
+	gotTranspileSrc string
+	gotTranspileDst string
+	transpiled      string
+	transpileErr    error
 }
 
 // ExtractSelect returns the configured inner SELECT when set, else the input
@@ -79,10 +96,30 @@ func (f *fakeRewriter) SelectFromCTE(_, _, cteName string) (string, error) {
 	return "SELECT * FROM " + cteName, nil
 }
 
-// FreezeTime records the timestamp and returns the SQL unchanged; real freezing
-// is covered by the parser and DuckDB tests.
-func (f *fakeRewriter) FreezeTime(sql, _, executionTime string) (string, error) {
+// FreezeTime records the dialect and timestamp and returns the SQL unchanged.
+func (f *fakeRewriter) FreezeTime(sql, dialect, executionTime string) (string, error) {
 	f.gotFreezeTime = executionTime
+	f.gotFreezeDial = dialect
+	return sql, nil
+}
+
+// FreezeTimeForDuckDB records the timestamp and returns the SQL unchanged; real
+// freezing is covered by the parser and DuckDB tests.
+func (f *fakeRewriter) FreezeTimeForDuckDB(sql, executionTime string) (string, error) {
+	f.gotFreezeTime = executionTime
+	f.gotFreezeDial = "duckdb"
+	return sql, nil
+}
+
+func (f *fakeRewriter) TranspileStrict(sql, sourceDialect, targetDialect string) (string, error) {
+	f.gotTranspileSrc = sourceDialect
+	f.gotTranspileDst = targetDialect
+	if f.transpileErr != nil {
+		return "", f.transpileErr
+	}
+	if f.transpiled != "" {
+		return f.transpiled, nil
+	}
 	return sql, nil
 }
 
@@ -106,7 +143,7 @@ func (f *fakeRewriter) PrependCTEs(sql, _ string, ctes []sqlparser.CTE) (string,
 	return "WITH " + strings.Join(parts, ", ") + " " + sql, nil
 }
 
-func TestBuildWarehouseQuery(t *testing.T) {
+func TestBuildDuckDBQuery_InjectsFixtures(t *testing.T) {
 	t.Parallel()
 
 	orders := pipeline.UnitTestInput{
@@ -120,7 +157,7 @@ func TestBuildWarehouseQuery(t *testing.T) {
 	t.Run("mocked input becomes a fixture CTE and refs are rewritten, no DDL", func(t *testing.T) {
 		t.Parallel()
 		f := &fakeRewriter{used: []string{"analytics.orders"}}
-		got, err := BuildWarehouseQuery(f, "duckdb",
+		got, err := BuildDuckDBQuery(f, "duckdb",
 			"SELECT SUM(amount) AS revenue FROM analytics.orders", pipeline.UnitTest{Inputs: []pipeline.UnitTestInput{orders}}, nil)
 		require.NoError(t, err)
 
@@ -145,7 +182,7 @@ func TestBuildWarehouseQuery(t *testing.T) {
 		// the query's spelling (from used), or the real table would leak through.
 		mixedCase := pipeline.UnitTestInput{Asset: "Analytics.Orders", Rows: orders.Rows}
 		f := &fakeRewriter{used: []string{"analytics.orders"}}
-		_, err := BuildWarehouseQuery(f, "duckdb",
+		_, err := BuildDuckDBQuery(f, "duckdb",
 			"SELECT SUM(amount) AS revenue FROM analytics.orders",
 			pipeline.UnitTest{Inputs: []pipeline.UnitTestInput{mixedCase}}, nil)
 		require.NoError(t, err)
@@ -165,7 +202,7 @@ func TestBuildWarehouseQuery(t *testing.T) {
 			used:      []string{"analytics.orders"},
 			extracted: "SELECT SUM(amount) AS revenue FROM analytics.orders",
 		}
-		got, err := BuildWarehouseQuery(f, "duckdb",
+		got, err := BuildDuckDBQuery(f, "duckdb",
 			"CREATE OR REPLACE VIEW analytics.revenue AS SELECT SUM(amount) AS revenue FROM analytics.orders",
 			pipeline.UnitTest{Inputs: []pipeline.UnitTestInput{orders}}, nil)
 		require.NoError(t, err)
@@ -182,7 +219,7 @@ func TestBuildWarehouseQuery(t *testing.T) {
 		schemas := map[string][]pipeline.Column{
 			"analytics.orders": {{Name: "id", Type: "BIGINT"}, {Name: "amount", Type: "DECIMAL(10,2)"}},
 		}
-		_, err := BuildWarehouseQuery(f, "duckdb",
+		_, err := BuildDuckDBQuery(f, "duckdb",
 			"SELECT SUM(amount) AS revenue FROM analytics.orders", pipeline.UnitTest{Inputs: []pipeline.UnitTestInput{orders}}, schemas)
 		require.NoError(t, err)
 		require.Contains(t, f.gotCTEs[0].Query, `CAST(100 AS DECIMAL(10,2)) AS amount`)
@@ -203,18 +240,18 @@ func TestBuildWarehouseQuery(t *testing.T) {
 			"raw.invoices": {{Name: "id", Type: "varchar"}, {Name: "customer_ref", Type: "json"}, {Name: "line", Type: "json"}},
 		}
 		f := &fakeRewriter{used: []string{"raw.invoices"}}
-		_, err := BuildWarehouseQuery(f, "bigquery", "SELECT id FROM raw.invoices",
+		_, err := BuildDuckDBQuery(f, "bigquery", "SELECT id FROM raw.invoices",
 			pipeline.UnitTest{Inputs: []pipeline.UnitTestInput{invoices}}, schemas)
 		require.NoError(t, err)
 		require.Equal(t,
 			`SELECT PARSE_JSON('{"value":"7"}') AS customer_ref, CAST('1' AS varchar) AS id, PARSE_JSON('[{"Amount":10}]') AS line`+
-				` UNION ALL SELECT NULL, '2', PARSE_JSON('[{"Description":"say \\"hi\\"","Note":"it\'s"}]')`+
-				` UNION ALL SELECT PARSE_JSON('7'), '3', PARSE_JSON('[]')`,
+				` UNION ALL SELECT CAST(NULL AS json), CAST('2' AS varchar), PARSE_JSON('[{"Description":"say \\"hi\\"","Note":"it\'s"}]')`+
+				` UNION ALL SELECT PARSE_JSON('7'), CAST('3' AS varchar), PARSE_JSON('[]')`,
 			f.gotCTEs[0].Query)
 
 		// Other dialects keep the portable CAST, now over JSON text.
 		f = &fakeRewriter{used: []string{"raw.invoices"}}
-		_, err = BuildWarehouseQuery(f, "duckdb", "SELECT id FROM raw.invoices",
+		_, err = BuildDuckDBQuery(f, "duckdb", "SELECT id FROM raw.invoices",
 			pipeline.UnitTest{Inputs: []pipeline.UnitTestInput{invoices}}, schemas)
 		require.NoError(t, err)
 		require.Contains(t, f.gotCTEs[0].Query, `CAST('{"value":"7"}' AS json) AS customer_ref`)
@@ -226,7 +263,7 @@ func TestBuildWarehouseQuery(t *testing.T) {
 		schemas := map[string][]pipeline.Column{
 			"analytics.dim": {{Name: "id", Type: "BIGINT"}, {Name: "label", Type: "VARCHAR"}},
 		}
-		_, err := BuildWarehouseQuery(f, "duckdb",
+		_, err := BuildDuckDBQuery(f, "duckdb",
 			"SELECT o.id FROM analytics.orders o LEFT JOIN analytics.dim d ON d.id = o.id",
 			pipeline.UnitTest{Inputs: []pipeline.UnitTestInput{orders}}, schemas)
 		require.NoError(t, err)
@@ -245,7 +282,7 @@ func TestBuildWarehouseQuery(t *testing.T) {
 	t.Run("unmocked read without a declared schema is an error", func(t *testing.T) {
 		t.Parallel()
 		f := &fakeRewriter{used: []string{"analytics.orders", "analytics.dim"}}
-		_, err := BuildWarehouseQuery(f, "duckdb",
+		_, err := BuildDuckDBQuery(f, "duckdb",
 			"SELECT o.id FROM analytics.orders o LEFT JOIN analytics.dim d ON d.id = o.id",
 			pipeline.UnitTest{Inputs: []pipeline.UnitTestInput{orders}}, nil)
 		require.Error(t, err)
@@ -253,20 +290,71 @@ func TestBuildWarehouseQuery(t *testing.T) {
 	})
 }
 
-func TestBuildWarehouseQuery_FreezesWhenExecutionTimeSet(t *testing.T) {
+func TestBuildDuckDBQuery_FreezesWhenExecutionTimeSet(t *testing.T) {
 	t.Parallel()
 	orders := pipeline.UnitTestInput{Asset: "analytics.orders", Rows: []map[string]interface{}{{"id": 1}}}
 	f := &fakeRewriter{used: []string{"analytics.orders"}}
 
-	_, err := BuildWarehouseQuery(f, "duckdb", "SELECT * FROM analytics.orders",
+	_, err := BuildDuckDBQuery(f, "duckdb", "SELECT * FROM analytics.orders",
 		pipeline.UnitTest{Inputs: []pipeline.UnitTestInput{orders}, ExecutionTime: "2023-01-01 00:00:00"}, nil)
 	require.NoError(t, err)
 	require.Equal(t, "2023-01-01 00:00:00", f.gotFreezeTime)
 
-	// Without execution_time, FreezeTime is not invoked.
+	// Without execution_time, FreezeTimeForDuckDB is not invoked.
 	f2 := &fakeRewriter{used: []string{"analytics.orders"}}
-	_, err = BuildWarehouseQuery(f2, "duckdb", "SELECT * FROM analytics.orders",
+	_, err = BuildDuckDBQuery(f2, "duckdb", "SELECT * FROM analytics.orders",
 		pipeline.UnitTest{Inputs: []pipeline.UnitTestInput{orders}}, nil)
 	require.NoError(t, err)
 	require.Empty(t, f2.gotFreezeTime)
+}
+
+func TestBuildDuckDBQuery(t *testing.T) {
+	t.Parallel()
+	orders := pipeline.UnitTestInput{Asset: "analytics.orders", Rows: []map[string]interface{}{{"id": 1, "price": 12.3456789}}}
+
+	t.Run("transpiles non-duckdb query and freezes execution_time in duckdb", func(t *testing.T) {
+		t.Parallel()
+		f := &fakeRewriter{used: []string{"analytics.orders"}, transpiled: "SELECT 1"}
+		schemas := map[string][]pipeline.Column{
+			"analytics.orders": {{Name: "id", Type: "INT64"}, {Name: "price", Type: "NUMERIC"}},
+		}
+		got, err := BuildDuckDBQuery(f, "bigquery", "SELECT id, price FROM analytics.orders",
+			pipeline.UnitTest{
+				Inputs:        []pipeline.UnitTestInput{orders},
+				ExecutionTime: "2024-01-01T09:00:00+02:00",
+			}, schemas)
+		require.NoError(t, err)
+		require.Equal(t, "SELECT 1", got)
+		require.Equal(t, "bigquery", f.gotTranspileSrc)
+		require.Equal(t, "duckdb", f.gotTranspileDst)
+		require.Equal(t, "duckdb", f.gotFreezeDial)
+		require.Equal(t, "2024-01-01 07:00:00", f.gotFreezeTime)
+		require.Contains(t, f.gotCTEs[0].Query, "CAST(12.3456789 AS NUMERIC) AS price")
+	})
+
+	t.Run("skips transpilation when source dialect is already duckdb", func(t *testing.T) {
+		t.Parallel()
+		f := &fakeRewriter{used: []string{"analytics.orders"}}
+		_, err := BuildDuckDBQuery(f, "duckdb", "SELECT id FROM analytics.orders",
+			pipeline.UnitTest{Inputs: []pipeline.UnitTestInput{orders}}, nil)
+		require.NoError(t, err)
+		require.Empty(t, f.gotTranspileSrc)
+		require.Empty(t, f.gotTranspileDst)
+	})
+}
+
+func TestBuildWarehouseQuery(t *testing.T) {
+	t.Parallel()
+	orders := pipeline.UnitTestInput{Asset: "analytics.orders", Rows: []map[string]interface{}{{"id": 1}}}
+	f := &fakeRewriter{used: []string{"analytics.orders"}}
+	got, err := BuildWarehouseQuery(f, "bigquery", "SELECT id FROM analytics.orders",
+		pipeline.UnitTest{
+			Inputs:        []pipeline.UnitTestInput{orders},
+			ExecutionTime: "2024-01-01 09:00:00",
+		}, nil)
+	require.NoError(t, err)
+	require.Contains(t, got, "__bruin_ut_analytics_orders")
+	require.Empty(t, f.gotTranspileSrc)
+	require.Equal(t, "bigquery", f.gotFreezeDial)
+	require.Equal(t, "2024-01-01 09:00:00", f.gotFreezeTime)
 }

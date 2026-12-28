@@ -10,6 +10,7 @@ import (
 	"github.com/bruin-data/bruin/cmd"
 	"github.com/bruin-data/bruin/cmd/mcp"
 	_ "github.com/bruin-data/bruin/internal/bootstrap"
+	"github.com/bruin-data/bruin/pkg/mask"
 	"github.com/bruin-data/bruin/pkg/telemetry"
 	v "github.com/bruin-data/bruin/pkg/version"
 	"github.com/urfave/cli/v3"
@@ -81,6 +82,7 @@ func main() {
 			cmd.Connections(),
 			cmd.Query(),
 			cmd.Semantic(&isDebug),
+			cmd.Dac(),
 			cmd.Patch(),
 			cmd.DataDiffCmd(),
 			cmd.Import(&isDebug),
@@ -109,6 +111,6 @@ func printUnhandledError(err error, writer io.Writer) {
 
 	var exitCoder cli.ExitCoder
 	if !errors.As(err, &exitCoder) {
-		_, _ = fmt.Fprintf(writer, "error: %v\n", err)
+		_, _ = fmt.Fprintf(writer, "error: %s\n", mask.String(err.Error()))
 	}
 }

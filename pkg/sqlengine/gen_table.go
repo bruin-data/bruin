@@ -88,7 +88,7 @@ func (g *Generator) insertSQL(expression *Expr) string {
 		source = "TABLE " + source
 	}
 
-	sql := "INSERT" + hint + alternative + ignore + this + stored + byName + exists + partitionBy + settings + where + using + expressionSQL + source
+	sql := "INSERT" + hint + strings.TrimSuffix(" "+schemaEvolutionSQL(expression), " ") + alternative + ignore + this + stored + byName + exists + partitionBy + settings + where + using + expressionSQL + source
 	return g.prependCtes(expression, sql)
 }
 

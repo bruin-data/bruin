@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/path"
@@ -103,6 +104,70 @@ func TestDefaultBranch(t *testing.T) {
 	})
 }
 
+func runGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "git %v: %s", args, out)
+}
+
+func TestDefaultBranchFromOrigin(t *testing.T) {
+	t.Parallel()
+
+	fullClone := func(t *testing.T, origin, repo string) {
+		runGit(t, origin, "clone", origin, repo)
+		runGit(t, repo, "checkout", "feature")
+	}
+	featureClone := func(t *testing.T, origin, repo string) {
+		runGit(t, origin, "clone", "--branch", "feature", origin, repo)
+	}
+	// like actions/checkout with fetch-depth: 0, there is no origin/HEAD and no local branch
+	ciCheckout := func(t *testing.T, origin, repo string) {
+		runGit(t, origin, "init", "-b", "feature", repo)
+		runGit(t, repo, "remote", "add", "origin", origin)
+		runGit(t, repo, "-c", "remote.origin.followRemoteHEAD=never", "fetch", "origin")
+		runGit(t, repo, "checkout", "--detach", "origin/feature")
+	}
+
+	tests := []struct {
+		name          string
+		defaultBranch string
+		clone         func(t *testing.T, origin, repo string)
+		want          string
+	}{
+		{name: "local copy exists", defaultBranch: "main", clone: fullClone, want: "main"},
+		{name: "local copy exists, name has a slash", defaultBranch: "release/next", clone: fullClone, want: "release/next"},
+		{name: "cloned with --branch feature", defaultBranch: "main", clone: featureClone, want: "origin/main"},
+		{name: "CI checkout, main", defaultBranch: "main", clone: ciCheckout, want: "origin/main"},
+		{name: "CI checkout, master", defaultBranch: "master", clone: ciCheckout, want: "origin/master"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			origin := setupTempGitRepo(t)
+			runGit(t, origin, "branch", "-m", "main", tt.defaultBranch)
+			runGit(t, origin, "checkout", "-b", "feature")
+			require.NoError(t, os.WriteFile(filepath.Join(origin, "new.txt"), []byte("new"), 0o644))
+			runGit(t, origin, "add", "-A")
+			runGit(t, origin, "commit", "-m", "add new file")
+			runGit(t, origin, "checkout", tt.defaultBranch)
+
+			repo := filepath.Join(t.TempDir(), "repo")
+			tt.clone(t, origin, repo)
+
+			branch, err := DefaultBranch(repo)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, branch)
+
+			files, err := ChangedFilesFromBase(repo, branch)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"new.txt"}, files)
+		})
+	}
+}
+
 func TestChangedFilesFromBase(t *testing.T) {
 	t.Parallel()
 
@@ -127,6 +192,45 @@ func TestChangedFilesFromBase(t *testing.T) {
 		files, err := ChangedFilesFromBase(repoDir, "main")
 		require.NoError(t, err)
 		assert.Equal(t, []string{"new.txt"}, files)
+	})
+
+	t.Run("returns non-ASCII file names unquoted", func(t *testing.T) {
+		t.Parallel()
+		repoDir := setupTempGitRepo(t)
+
+		// core.quotePath is on by default, set it here so a global config does not change the test.
+		for _, args := range [][]string{
+			{"git", "config", "core.quotePath", "true"},
+			{"git", "checkout", "-b", "feature"},
+		} {
+			cmd := exec.Command(args[0], args[1:]...)
+			cmd.Dir = repoDir
+			require.NoError(t, cmd.Run(), "failed to run: %v", args)
+		}
+
+		names := []string{"müşteri.sql"}
+		if runtime.GOOS != "windows" { // Windows does not allow quotes in file names
+			names = append(names, `say "hi".sql`)
+		}
+
+		require.NoError(t, os.MkdirAll(filepath.Join(repoDir, "assets"), 0o755))
+		want := make([]string, 0, len(names))
+		for _, name := range names {
+			require.NoError(t, os.WriteFile(filepath.Join(repoDir, "assets", name), []byte("select 1"), 0o644))
+			want = append(want, "assets/"+name)
+		}
+		for _, args := range [][]string{
+			{"git", "add", "-A"},
+			{"git", "commit", "-m", "add assets"},
+		} {
+			cmd := exec.Command(args[0], args[1:]...)
+			cmd.Dir = repoDir
+			require.NoError(t, cmd.Run(), "failed to run: %v", args)
+		}
+
+		files, err := ChangedFilesFromBase(repoDir, "main")
+		require.NoError(t, err)
+		assert.ElementsMatch(t, want, files)
 	})
 
 	t.Run("returns error for invalid base branch", func(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -211,4 +212,19 @@ func TestDeleteInsertRejectsIncrementalPredicate(t *testing.T) {
 
 	_, err := buildDeleteInsertQuery(asset, "SELECT 1")
 	require.EqualError(t, err, "incremental_predicate is not supported for Fabric delete+insert materialization")
+}
+
+func TestAddColumnsSQL(t *testing.T) {
+	t.Parallel()
+	got, err := (&DB{}).AddColumnsSQL(&pipeline.Asset{Name: "dbo.t", Type: pipeline.AssetTypeFabricQuery}, []sqlparser.Column{{Name: "note", Type: "VARCHAR"}, {Name: "Amount", Type: "DECIMAL(10, 2)"}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"ALTER TABLE [dbo].[t] ADD [note] VARCHAR(8000) NULL",
+		"ALTER TABLE [dbo].[t] ADD [Amount] DECIMAL(10, 2) NULL",
+	}, got, "one nullable column per ALTER, as ingestr does; the table quoted as the insert writes it")
+
+	unicode, err := (&DB{}).AddColumnsSQL(&pipeline.Asset{Name: "dbo.t", Type: pipeline.AssetTypeFabricQuery}, []sqlparser.Column{{Name: "label", Type: "nvarchar(40)"}, {Name: "nc", Type: "NCHAR(2)"}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ALTER TABLE [dbo].[t] ADD [label] VARCHAR(40) NULL", "ALTER TABLE [dbo].[t] ADD [nc] CHAR(2) NULL"}, unicode,
+		"Fabric stores no NVARCHAR: main's Fabric generator writes it")
 }

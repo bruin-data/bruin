@@ -5,10 +5,16 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/config"
+	"github.com/bruin-data/bruin/pkg/jinja"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/query"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
+	"github.com/spf13/afero"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
 
 type mockQuerierWithResult struct {
@@ -286,4 +292,86 @@ func TestBasicOperator_RunTask(t *testing.T) {
 			}
 		})
 	}
+}
+
+// recordingClient is a database with a prefixed copy of raw.orders. It keeps the last statement it ran.
+type recordingClient struct {
+	ran string
+}
+
+func (c *recordingClient) RunQueryWithoutResult(_ context.Context, q *query.Query) error {
+	c.ran = q.Query
+	return nil
+}
+
+func (c *recordingClient) Select(context.Context, *query.Query) ([][]interface{}, error) {
+	return nil, nil
+}
+
+func (c *recordingClient) GetDatabaseSummary(context.Context) (*ansisql.DBDatabase, error) {
+	return &ansisql.DBDatabase{Name: "DB", Schemas: []*ansisql.DBSchema{{Name: "DEV_RAW", Tables: []*ansisql.DBTable{{Name: "JANE_ORDERS"}}}}}, nil
+}
+
+// Most strategies wrap the query in a PL/SQL block, which the SQL parser cannot read.
+func TestBasicOperator_RunTask_PrefixedEnvironment(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.WithValue(t.Context(), config.EnvironmentContextKey, &config.Environment{SchemaPrefix: "dev_", TablePrefix: "jane_"})
+	parser, err := sqlparser.NewSQLParser(false)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = parser.Close() })
+	require.NoError(t, parser.Start())
+
+	run := func(t *testing.T, mat pipeline.Materialization, content string) string {
+		t.Helper()
+
+		client := new(recordingClient)
+		conn := new(mockConnectionFetcher)
+		conn.On("GetConnection", "conn").Return(client)
+		extractor := &query.WholeFileExtractor{Fs: afero.NewMemMapFs(), Renderer: jinja.NewRendererWithYesterday("p", "run")}
+
+		o := NewBasicOperator(conn, extractor, NewMaterializer(false), parser)
+		require.NoError(t, o.RunTask(ctx, &pipeline.Pipeline{}, &pipeline.Asset{
+			Name:            "dev_mart.jane_report",
+			Type:            pipeline.AssetTypeOracleQuery,
+			Connection:      "conn",
+			Materialization: mat,
+			ExecutableFile:  pipeline.ExecutableFile{Content: content},
+			Columns: []pipeline.Column{
+				{Name: "id", Type: "NUMBER", PrimaryKey: true},
+				{Name: "dt", Type: "DATE"},
+			},
+		}))
+		return client.ran
+	}
+
+	for _, mat := range []pipeline.Materialization{
+		{},
+		{Type: pipeline.MaterializationTypeView},
+		{Type: pipeline.MaterializationTypeTable},
+		{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+		{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyDeleteInsert, IncrementalKey: "dt"},
+		{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyTruncateInsert},
+		{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyMerge},
+		{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyTimeInterval, IncrementalKey: "dt", TimeGranularity: pipeline.MaterializationTimeGranularityDate},
+		{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategySCD2ByTime, IncrementalKey: "dt"},
+	} {
+		t.Run(string(mat.Type)+"/"+string(mat.Strategy), func(t *testing.T) {
+			t.Parallel()
+
+			ran := run(t, mat, `SELECT o.id, o.dt FROM "RAW"."ORDERS" o`)
+			assert.Contains(t, ran, `"DEV_RAW"."JANE_ORDERS" o`)
+			assert.NotContains(t, ran, `"RAW"."ORDERS"`)
+			if mat.Type != pipeline.MaterializationTypeNone {
+				assert.Contains(t, ran, "dev_mart.jane_report")
+			}
+		})
+	}
+
+	t.Run("table/ddl", func(t *testing.T) {
+		t.Parallel()
+
+		mat := pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyDDL}
+		assert.Contains(t, run(t, mat, ""), "CREATE TABLE dev_mart.jane_report (")
+	})
 }

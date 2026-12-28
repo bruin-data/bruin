@@ -275,6 +275,30 @@ func tsqlTableName(table *Expr) string {
 	return strings.Join(out, ".")
 }
 
+// SQL Server rounds for zero and truncates for any other non-NULL flag.
+func tsqlRoundExpression(g *Generator, e *Expr) *Expr {
+	flag := e.ArgE("truncate")
+	value := e.This()
+	if g.d.Is("postgres") && isFloatValue(value) {
+		value = CastExpr(value, DT_DECIMAL, true, nil)
+	}
+	round := New(KRound, "this", value, "decimals", e.ArgE("decimals"))
+	trunc := New(KTrunc, "this", value.Copy(), "decimals", e.ArgE("decimals").Copy())
+	if literal := flag.Unnest(); literal.IsInt() {
+		if literal.IsA(KNeg) {
+			literal = literal.This()
+		}
+		if strings.Trim(literal.ThisS(), "0") == "" {
+			return round
+		}
+		return trunc
+	}
+	return New(KCase, "ifs", []*Expr{
+		New(KIf, "this", dhBinop(KIs, flag.Copy(), Null()), "true", Null()),
+		New(KIf, "this", dhBinop(KEQ, flag, LiteralInt(0)), "true", round),
+	}, "default", trunc)
+}
+
 func customizeTSQLGenerator(d *Dialect) {
 	G := d.G
 
@@ -293,6 +317,19 @@ func customizeTSQLGenerator(d *Dialect) {
 	T := G.TRANSFORMS
 	delete(T, KReturnsProperty)
 	T[KAnyValue] = anyValueToMaxSQL
+	T[KRtrimmedLength] = func(g *Generator, e *Expr) string { return tsqlUncastText(g, e, "LEN") }
+	// DATEPART returns 1 for the session's first day. @@DATEFIRST is Monday=1 to Sunday=7.
+	T[KDayOfWeek] = func(g *Generator, e *Expr) string {
+		part := g.fn("DATEPART", "WEEKDAY", e.This())
+		if e.IsA(KDayOfWeekIso) {
+			return "((" + part + " + @@DATEFIRST - 2) % 7 + 1)"
+		}
+		if e.ArgB("zero_based") {
+			return "((" + part + " + @@DATEFIRST - 1) % 7)"
+		}
+		return "((" + part + " + @@DATEFIRST - 1) % 7 + 1)"
+	}
+	T[KDayOfWeekIso] = T[KDayOfWeek]
 	T[KAtan2] = renameFunc("ATN2")
 	T[KArrayToString] = renameFunc("STRING_AGG")
 	T[KAutoIncrementColumnConstraint] = func(g *Generator, e *Expr) string { return "IDENTITY" }
@@ -385,6 +422,10 @@ func customizeTSQLGenerator(d *Dialect) {
 	G.h.storedprocedureSQL = tsqlStoredprocedureSQL
 	G.h.ifblockSQL = tsqlIfblockSQL
 	G.h.whileblockSQL = tsqlWhileblockSQL
+	G.methods[KBlock] = tsqlBlockSQL
+	// A bare THROW re-raises the current error; it has nothing after the word.
+	command := G.methods[KCommand]
+	G.methods[KCommand] = func(g *Generator, e *Expr) string { return strings.TrimRight(command(g, e), " ") }
 	G.h.executeSQL = tsqlExecuteSQL
 	G.h.executesqlSQL = tsqlExecutesqlSQL
 	G.h.filterSQL = tsqlFilterSQL
@@ -898,7 +939,15 @@ func tsqlConstraintSQL(g *Generator, e *Expr) string {
 	return "CONSTRAINT " + this + " " + expressions
 }
 
-func tsqlLengthSQL(g *Generator, e *Expr) string { return tsqlUncastText(g, e, "LEN") }
+// tsqlLengthSQL renders a length that counts trailing spaces. LEN skips them, so spaces are
+// replaced with another character first.
+func tsqlLengthSQL(g *Generator, e *Expr) string {
+	this := e.This()
+	if this.IsA(KCast) && DataTypeIsType(this.ArgE("to"), []any{DT_TEXT}, false) {
+		this = this.This()
+	}
+	return g.fn("LEN", g.fn("REPLACE", this, LiteralString(" "), LiteralString("_")))
+}
 
 func tsqlRightSQL(g *Generator, e *Expr) string { return tsqlUncastText(g, e, "RIGHT") }
 
@@ -1004,30 +1053,40 @@ func tsqlStoredprocedureSQL(g *Generator, e *Expr) string {
 	return this
 }
 
+// tsqlIfblockSQL writes IF <condition> <statement> [ELSE <statement>], where a statement may be a
+// BEGIN ... END block. No semicolon precedes ELSE.
 func tsqlIfblockSQL(g *Generator, e *Expr) string {
-	this := g.sqlKey(e, "this")
-	trueS := g.sqlKey(e, "true")
-	if trueS != "" {
-		trueS = " " + trueS
-	} else {
-		trueS = " "
+	sql := "IF " + g.sqlKey(e, "this") + " " + g.sqlKey(e, "true")
+	if falseS := g.sqlKey(e, "false"); falseS != "" {
+		// A MERGE must end with a semicolon, also before an ELSE.
+		if branch := e.ArgE("true"); !branch.ArgB("begin") && len(branch.Expressions()) == 1 && branch.Expressions()[0].IsA(KMerge) {
+			sql += ";"
+		}
+		sql += " ELSE " + falseS
 	}
-	falseS := g.sqlKey(e, "false")
-	if falseS != "" {
-		falseS = "; ELSE BEGIN " + falseS
+	return sql
+}
+
+// tsqlBlockSQL writes BEGIN TRY ... END TRY BEGIN CATCH ... END CATCH, and other blocks as usual.
+func tsqlBlockSQL(g *Generator, e *Expr) string {
+	if !e.ArgB("try") {
+		return g.blockSQL(e)
 	}
-	return "IF " + this + " BEGIN" + trueS + falseS
+	statements := func(block *Expr) string {
+		if block == nil {
+			return ""
+		}
+		var b strings.Builder
+		for _, statement := range block.Expressions() {
+			b.WriteString(" " + g.sql(statement) + ";")
+		}
+		return b.String()
+	}
+	return "BEGIN TRY" + statements(e) + " END TRY BEGIN CATCH" + statements(e.ArgE("catch")) + " END CATCH"
 }
 
 func tsqlWhileblockSQL(g *Generator, e *Expr) string {
-	this := g.sqlKey(e, "this")
-	body := g.sqlKey(e, "body")
-	if body != "" {
-		body = " " + body
-	} else {
-		body = " "
-	}
-	return "WHILE " + this + " BEGIN" + body
+	return "WHILE " + g.sqlKey(e, "this") + " " + g.sqlKey(e, "body")
 }
 
 func tsqlExecuteSQL(g *Generator, e *Expr) string {

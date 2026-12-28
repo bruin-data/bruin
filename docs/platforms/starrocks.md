@@ -62,27 +62,72 @@ View materialization is also supported. For local and single-node StarRocks clus
 Distribution and partitioning are taken from the standard materialization fields, so they work the same way as on the other platforms:
 
 - `materialization.cluster_by` → `DISTRIBUTED BY HASH(...)` (defaults to the key columns)
-- `materialization.partition_by` → `PARTITION BY` (columns such as `event_date` become `PARTITION BY (event_date)`; an expression such as `date_trunc('day', event_date)` is emitted as written)
+- `materialization.partition_by` → `PARTITION BY` (single columns such as `event_date` become `PARTITION BY (event_date)`; a function expression such as `date_trunc('day', event_date)` is emitted as written; comma-separated expressions such as `dt, region` or `date_trunc('day', event_ts), region` emit multi-column partitioning, optionally paired with `starrocks.partition_type: RANGE | LIST | EXPR`)
 
 `partition_by` is emitted verbatim so that expressions work, so it is **not** automatically backtick-quoted. If you partition on a single column whose name is a StarRocks reserved word (e.g. `date`, `value`, `key`), quote it yourself: `partition_by: "`date`"`.
 
-StarRocks-specific layout that has no materialization equivalent is declared under `starrocks`:
+StarRocks-specific layout and materialization options are declared under `starrocks`:
 
 ```yaml
 materialization:
   type: table
   strategy: create+replace
-  cluster_by: [account_id]          # DISTRIBUTED BY HASH(account_id)
-  partition_by: event_date          # PARTITION BY (event_date)
+  partition_by: event_date          # PARTITION BY RANGE(event_date) when paired with starrocks.partition_type
 
 starrocks:
-  table_model: primary_key          # duplicate_key | unique_key | primary_key
+  engine: OLAP                      # optional storage engine
+  table_model: primary_key          # duplicate_key | unique_key | primary_key | aggregate_key
   keys: [account_id]                # key columns, in order
+  distributed_by: [account_id]      # DISTRIBUTED BY HASH(account_id) (materialization.cluster_by also accepted)
+  distributed_type: hash            # hash | random
   buckets: 8                        # StarRocks picks the number when unset
+  partition_type: RANGE             # RANGE | LIST | EXPR (applied to materialization.partition_by)
   order_by: [event_date]            # sort key, defaults to the key columns
+  aggregations:                     # aggregate_key only: method for every value column
+    revenue: SUM                    # SUM | MAX | MIN | REPLACE | REPLACE_IF_NOT_NULL | HLL_UNION | BITMAP_UNION | PERCENTILE_UNION
+  indexes:                          # requires typed `columns`
+    - name: idx_status
+      columns: [status]
+      type: BITMAP
+  dynamic_overwrite: true           # sets dynamic_overwrite for the INSERT OVERWRITE of truncate+insert
   properties:
     replication_num: "1"
+  grants:                           # applied on every run, for every table strategy
+    SELECT: [analyst_role]
 ```
+
+- `aggregate_key` tables need typed `columns` and an `aggregations` entry for every column that is not a key column; StarRocks rejects an aggregate table whose value columns have no aggregation method.
+- `indexes` need typed `columns`, and every index column has to be one of them. A table created from the query cannot declare indexes, so Bruin rejects that combination instead of silently dropping them.
+- `dynamic_overwrite` is set only for the `INSERT OVERWRITE` statement, on a connection that is closed afterwards, so it never affects other assets. `false` is sent explicitly too.
+- `grants` run after every successful run, so adding a role to an existing table takes effect on its next run without a rebuild.
+- Pipeline-level `default.starrocks` options only apply where they are supported: views inherit only `grants`, materialized views skip the table-only options, and tables skip `refresh_method`, and `aggregations` only reach tables whose `table_model` is `aggregate_key` (a templated `table_model` is resolved first). An asset's own `materialization.cluster_by` takes precedence over inherited `distributed_by` defaults. The same options set on the asset itself are still rejected.
+
+#### Materialized views (`materialization.type: materialized_view`)
+
+StarRocks supports asynchronous and manual materialized views via `materialization.type: materialized_view`:
+
+```bruin-sql
+/* @bruin
+name: analytics.mv_daily_orders
+type: starrocks.sql
+materialization:
+  type: materialized_view
+  partition_by: date_trunc('day', event_ts)
+starrocks:
+  distributed_by:
+    - account_id
+  buckets: 8
+  refresh_method: ASYNC EVERY (INTERVAL 1 HOUR)
+  properties:
+    replication_num: "1"
+@bruin */
+
+SELECT account_id, event_ts, COUNT(*) AS order_count
+FROM raw.orders
+GROUP BY 1, 2
+```
+
+`refresh_method` defaults to `MANUAL`. On a normal run Bruin creates the view if it does not exist and then runs `REFRESH MATERIALIZED VIEW ... WITH SYNC MODE`, so the view keeps its data between runs and is populated before downstream assets run, including `DEFERRED` views. The view is only dropped and rebuilt with `--full-refresh`, so run one after changing its query or layout.
 
 `keys` sets the columns of the table's key clause (`DUPLICATE KEY`, `UNIQUE KEY` or `PRIMARY KEY`). Without it, the key is the columns marked `primary_key: true`, in the order they are declared. Unique and primary key tables require such columns; a duplicate key table created from typed `columns` with none marked uses the first declared column, and one created from the query lets StarRocks choose. `cluster_by` only sets the distribution, never the key. When neither `cluster_by` nor a key is set, `buckets` alone gives `DISTRIBUTED BY RANDOM BUCKETS n`.
 

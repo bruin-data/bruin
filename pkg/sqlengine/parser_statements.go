@@ -789,6 +789,7 @@ func (p *Parser) parseAnalyzeHistogram() *Expr {
 }
 
 func (p *Parser) parseMerge() *Expr {
+	schemaEvolution := p.matchTextSeq("WITH", "SCHEMA", "EVOLUTION")
 	p.match(TK_INTO)
 	target := p.parseTable(false, false, nil, false, false, false, false)
 
@@ -803,7 +804,7 @@ func (p *Parser) parseMerge() *Expr {
 	usingCond := chunkFAndList(p.match(TK_USING), p.parseUsingIdentifiers)
 	whens := p.parseWhenMatched()
 	returning := p.parseReturning()
-	return p.expression(New(
+	merge := p.expression(New(
 		KMerge,
 		"this", target,
 		"using", using,
@@ -812,6 +813,10 @@ func (p *Parser) parseMerge() *Expr {
 		"whens", whens,
 		"returning", returning,
 	))
+	if schemaEvolution {
+		merge.Set("schema_evolution", true)
+	}
+	return merge
 }
 
 // parseWhenMatched parses the WHEN [NOT] MATCHED [BY TARGET | BY SOURCE] [AND cond] THEN action
@@ -917,6 +922,11 @@ func (p *Parser) parseSetItemAssignment(kind string) *Expr {
 		left = p.parseColumn()
 	}
 	assignmentDelimiter := p.matchTextSet(p.s.SET_ASSIGNMENT_DELIMITERS)
+	compoundOperator := ""
+	if !assignmentDelimiter && p.s.EQUALITY[TK_COLON_EQ] == KEQ && p.match(TK_COLON_EQ) {
+		assignmentDelimiter = true
+		compoundOperator = p.prev.Text
+	}
 
 	if left == nil || (p.s.SET_REQUIRES_ASSIGNMENT_DELIMITER && !assignmentDelimiter) {
 		p.retreat(index)
@@ -932,6 +942,9 @@ func (p *Parser) parseSetItemAssignment(kind string) *Expr {
 	}
 
 	this := p.expression(New(KEQ, "this", left, "expression", right))
+	if compoundOperator != "" {
+		this.Meta()["compound_operator"] = compoundOperator
+	}
 	return p.expression(New(KSetItem, "this", this, "kind", chunkFStrOrNil(kind)))
 }
 
@@ -965,7 +978,7 @@ func (p *Parser) baseParseSet(unset bool, tag bool) *Expr {
 		"tag", tag,
 	))
 
-	if p.curr.ok() {
+	if p.curr.ok() && (p.blockDepth == 0 || p.curr.Type != TK_END) {
 		p.retreat(index)
 		return p.parseAsCommand(p.prev)
 	}
@@ -1021,7 +1034,19 @@ func (p *Parser) parseVarFromOptions(options OptionsType, raiseUnmatched bool) *
 // parseAsCommand consumes the rest of the statement into a Command: start's text, then the
 // remaining SQL.
 func (p *Parser) parseAsCommand(start *Token) *Expr {
+	// Inside a block the command ends before the END that closes the block, outside any CASE.
+	depth := 0
 	for p.curr.ok() {
+		if p.blockDepth > 0 {
+			if p.curr.Type == TK_CASE {
+				depth++
+			} else if p.curr.Type == TK_END {
+				if depth == 0 {
+					break
+				}
+				depth--
+			}
+		}
 		p.advance(1)
 	}
 	text := []rune(p.findSQL(start, p.prev))
@@ -1029,8 +1054,9 @@ func (p *Parser) parseAsCommand(start *Token) *Expr {
 	if size > len(text) {
 		size = len(text)
 	}
-	p.warnUnsupported()
-	return New(KCommand, "this", string(text[:size]), "expression", string(text[size:]))
+	command := New(KCommand, "this", string(text[:size]), "expression", string(text[size:]))
+	command.Meta()["unparsed"] = true
+	return command
 }
 
 // parseDictProperty parses a dictionary property: this(kind([key value ...])).

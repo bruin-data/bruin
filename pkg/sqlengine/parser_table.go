@@ -868,7 +868,7 @@ func (p *Parser) baseParseTableParts(schema bool, isDbReference bool, wildcard b
 	}
 
 	if !truthy(table) && !isDbReference {
-		p.raiseError("Expected table name but got "+p.curr.String(), nil)
+		p.raiseError("[SQL003] Expected a table name", nil)
 	}
 	if !truthy(db) && isDbReference {
 		p.raiseError("Expected database name but got "+p.curr.String(), nil)
@@ -1086,9 +1086,9 @@ type VersionPhrase struct {
 	Kind  string
 }
 
-// parseVersion parses a time travel clause (a VERSION_PHRASES prefix such as FOR SYSTEM_TIME)
+// baseParseVersion parses a time travel clause (a VERSION_PHRASES prefix such as FOR SYSTEM_TIME)
 // with FROM / BETWEEN, CONTAINED IN, ALL or AS OF.
-func (p *Parser) parseVersion() *Expr {
+func (p *Parser) baseParseVersion() *Expr {
 	var this string
 	for _, phrase := range p.s.VERSION_PHRASES {
 		if p.matchTextSeq(phrase.Words...) {
@@ -1262,8 +1262,11 @@ func (p *Parser) baseParseTableSample(asModifier bool) *Expr {
 		expressions = p.parseCSV(p.parsePrimary, TK_COMMA)
 	} else {
 		expressions = nil
-		if p.matchNoAdvance(TK_NUMBER) {
-			num = p.parseFactor()
+		if p.matchPairNoAdvance(TK_NUMBER, TK_MOD) {
+			// In USING SAMPLE 10% (system, 377), the parentheses specify the method.
+			num = p.parseNumber()
+		} else if p.matchNoAdvance(TK_NUMBER) {
+			num = p.parseFactor(true)
 		} else {
 			num = p.parsePrimary()
 			if num == nil {

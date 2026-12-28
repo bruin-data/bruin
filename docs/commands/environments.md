@@ -49,7 +49,7 @@ bruin environments create --name dev [--schema-prefix my_prefix]
 
 ## `clone` Subcommand
 
-Creates a copy of an existing environment with a new name. All connections from the source environment are copied to the target environment. Optionally allows setting or overriding the schema prefix for the cloned environment.
+Creates a copy of an existing environment with a new name. All connections from the source environment are copied to the target environment, along with its `schema_prefix` and `table_prefix`. Optionally allows setting or overriding the schema prefix for the cloned environment.
 
 ### Flags
 

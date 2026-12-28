@@ -6,7 +6,9 @@ import (
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
 func quoteIdentifier(identifier string) string {
@@ -16,6 +18,13 @@ func quoteIdentifier(identifier string) string {
 		quotedParts[i] = fmt.Sprintf(`"%s"`, part)
 	}
 	return strings.Join(quotedParts, ".")
+}
+
+// insertInto is byname.InsertInto on the asset's name quoted part by part, as the other statements write it.
+func insertInto(asset *pipeline.Asset, source string) (string, error) {
+	named := *asset
+	named.Name = quoteIdentifier(asset.Name)
+	return byname.InsertInto(&named, source)
 }
 
 func NewMaterializer(fullRefresh bool) *pipeline.Materializer {
@@ -56,7 +65,7 @@ func viewMaterializer(asset *pipeline.Asset, query string) (string, error) {
 }
 
 func buildAppendQuery(asset *pipeline.Asset, query string) (string, error) {
-	return fmt.Sprintf("INSERT INTO %s %s", quoteIdentifier(asset.Name), query), nil
+	return insertInto(asset, query)
 }
 
 func buildIncrementalQuery(asset *pipeline.Asset, query string) (string, error) {
@@ -71,6 +80,10 @@ func buildIncrementalQuery(asset *pipeline.Asset, query string) (string, error) 
 
 	query = strings.TrimSuffix(query, ";")
 	key := mat.IncrementalKey
+	insert, err := insertInto(asset, fmt.Sprintf("SELECT * FROM (%s) AS new_data", query))
+	if err != nil {
+		return "", err
+	}
 
 	return fmt.Sprintf(
 		`
@@ -80,14 +93,12 @@ WHERE %s IN (
     FROM (%s) AS new_data
 );
 
-INSERT INTO %s
-SELECT * FROM (%s) AS new_data;`,
+%s;`,
 		quoteIdentifier(asset.Name),
 		key,
 		key,
 		query,
-		quoteIdentifier(asset.Name),
-		query,
+		insert,
 	), nil
 }
 
@@ -97,10 +108,14 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 
 func buildTruncateInsertQuery(asset *pipeline.Asset, query string) (string, error) {
 	// Trino may not support TRUNCATE for all connectors, use DELETE as fallback
+	insert, err := byname.InsertInto(asset, strings.TrimSuffix(query, ";"))
+	if err != nil {
+		return "", err
+	}
 	queries := []string{
 		"BEGIN",
 		"DELETE FROM " + asset.Name,
-		fmt.Sprintf("INSERT INTO %s %s", asset.Name, strings.TrimSuffix(query, ";")),
+		insert,
 		"COMMIT",
 	}
 	return strings.Join(queries, ";\n") + ";", nil
@@ -157,12 +172,16 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 		endVar = "{{end_date}}"
 	}
 
+	insert, err := insertInto(asset, query)
+	if err != nil {
+		return "", err
+	}
+
 	return fmt.Sprintf(
 		`
 DELETE FROM %s 
 WHERE %s BETWEEN %s '%s' AND %s '%s';
 
-INSERT INTO %s
 %s;`,
 		quoteIdentifier(asset.Name),
 		key,
@@ -170,8 +189,7 @@ INSERT INTO %s
 		startVar,
 		timePrefix,
 		endVar,
-		quoteIdentifier(asset.Name),
-		query,
+		insert,
 	), nil
 }
 
@@ -213,4 +231,18 @@ func buildSCD2ByColumnQuery(asset *pipeline.Asset, query string) (string, error)
 
 func buildSCD2QueryByTime(asset *pipeline.Asset, query string) (string, error) {
 	return errorMaterializer(asset, query)
+}
+
+// AddColumnsSQL adds the query's new columns, one ALTER per column as Trino takes them (and ingestr writes them), the
+// table quoted as the insert quotes it.
+func (c *Client) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]string, error) {
+	stmts := make([]string, len(cols))
+	for i, col := range cols {
+		name, err := byname.QuoteColumn(col.Name, "trino")
+		if err != nil {
+			return nil, err
+		}
+		stmts[i] = fmt.Sprintf("ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s %s", quoteIdentifier(asset.Name), name, col.Type)
+	}
+	return stmts, nil
 }

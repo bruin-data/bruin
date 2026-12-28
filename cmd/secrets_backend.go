@@ -18,7 +18,7 @@ func SecretsBackendFlag() *cli.StringFlag {
 	return &cli.StringFlag{
 		Name:    secretsBackendFlagName,
 		Sources: cli.EnvVars("BRUIN_SECRETS_BACKEND"),
-		Usage:   "the source of secrets if different from .bruin.yml. Possible values: 'vault', 'doppler', 'aws', 'azure', 'gcp'",
+		Usage:   "the source of secrets if different from .bruin.yml. Possible values: 'vault', 'doppler', 'aws', 'azure', 'gcp', 'keeper'",
 	}
 }
 
@@ -83,7 +83,13 @@ func connectionManagerFromConfig(ctx context.Context, cm *config.Config, log log
 			return nil, []error{fmt.Errorf("failed to initialize GCP Secret Manager client: %w", err)}
 		}
 		return manager, nil
+	case "keeper":
+		manager, err := secrets.NewKeeperSecretsManagerClientFromEnv(ctx, log)
+		if err != nil {
+			return nil, []error{fmt.Errorf("failed to initialize Keeper Secrets Manager client: %w", err)}
+		}
+		return manager, nil
 	default:
-		return nil, []error{fmt.Errorf("unsupported secrets backend %q; possible values: vault, doppler, aws, azure, gcp", secretsBackend)}
+		return nil, []error{fmt.Errorf("unsupported secrets backend %q; possible values: vault, doppler, aws, azure, gcp, keeper", secretsBackend)}
 	}
 }

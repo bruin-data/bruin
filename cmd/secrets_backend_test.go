@@ -79,3 +79,14 @@ func TestConnectionManagerFromConfigGCP(t *testing.T) {
 	require.Len(t, errs, 1)
 	require.ErrorContains(t, errs[0], "failed to initialize GCP Secret Manager client: BRUIN_GCP_SECRET_PREFIX 'bruin/prod/' is not valid")
 }
+
+func TestConnectionManagerFromConfigKeeper(t *testing.T) {
+	t.Setenv("BRUIN_KEEPER_CONFIG", "")
+	t.Setenv("BRUIN_KEEPER_CONFIG_FILE", "")
+	ctx := context.WithValue(t.Context(), config.SecretsBackendContextKey, "keeper")
+
+	manager, errs := connectionManagerFromConfig(ctx, &config.Config{}, makeLogger(false))
+	require.Nil(t, manager)
+	require.Len(t, errs, 1)
+	require.ErrorContains(t, errs[0], "failed to initialize Keeper Secrets Manager client: set BRUIN_KEEPER_CONFIG")
+}

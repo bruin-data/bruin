@@ -5,9 +5,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bruin-data/bruin/pkg/autocreate"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/query"
+	"github.com/bruin-data/bruin/pkg/scheduler"
 	"github.com/pkg/errors"
+	"github.com/snowflakedb/gosnowflake/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -317,6 +320,84 @@ func TestBasicOperator_RunTask_WarehouseOverride(t *testing.T) {
 	})
 }
 
+func TestBasicOperator_RunTask_QueryTagOnSetupQueries(t *testing.T) {
+	t.Parallel()
+
+	wantTag := `{"asset":"my.asset","pipeline":"my_pipeline","type":"main"}`
+	tagged := mock.MatchedBy(func(ctx context.Context) bool {
+		return ctx.Value(gosnowflake.ContextKey("QUERY_TAG")) == wantTag
+	})
+
+	defaultClient := new(mockQuerierWithResult)
+	client := new(mockQuerierWithResult)
+	client.On("Ping", tagged).Return(nil)
+	client.On("CreateSchemaIfNotExist", mock.Anything, tagged).Return(nil)
+	client.On("RecreateTableOnMaterializationTypeMismatch", tagged, mock.Anything).Return(nil)
+	client.On("RunQueryWithoutResult", tagged, &query.Query{Query: "materialized"}).Return(nil)
+
+	extractor := new(mockExtractor)
+	extractor.On("ExtractQueriesFromString", "some content").Return([]*query.Query{{Query: "select 1"}}, nil)
+	preExtractor := new(mockExtractor)
+	preExtractor.On("CloneForAsset", mock.Anything, mock.Anything, mock.Anything).Return(extractor, nil)
+	mat := new(mockMaterializer)
+	mat.On("Render", mock.Anything, "select 1").Return("materialized", nil)
+	mat.On("IsFullRefresh").Return(true)
+	conn := new(mockConnectionFetcher)
+	conn.On("GetConnection", mock.Anything).Return(defaultClient)
+	conn.On("GetSfConnectionWithWarehouse", mock.Anything, "BIG_WH").Return(client, nil)
+
+	ctx := context.WithValue(t.Context(), pipeline.RunConfigQueryAnnotations, "default")
+	o := BasicOperator{connection: conn, extractor: preExtractor, materializer: mat}
+	require.NoError(t, o.RunTask(ctx, &pipeline.Pipeline{Name: "my_pipeline"}, &pipeline.Asset{
+		Name:            "my.asset",
+		Type:            pipeline.AssetTypeSnowflakeQuery,
+		ExecutableFile:  pipeline.ExecutableFile{Path: "test-file.sql", Content: "some content"},
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyCreateReplace},
+		Parameters:      pipeline.ParameterMap{"warehouse": "BIG_WH"},
+	}))
+
+	client.AssertExpectations(t)
+}
+
+type tagRecorder struct {
+	tags []any
+}
+
+func (r *tagRecorder) record(ctx context.Context) {
+	r.tags = append(r.tags, ctx.Value(gosnowflake.ContextKey("QUERY_TAG")))
+}
+
+func (r *tagRecorder) RelationExists(ctx context.Context, tableName string) (bool, error) {
+	r.record(ctx)
+	return true, nil
+}
+
+func (r *tagRecorder) Run(ctx context.Context, ti scheduler.TaskInstance) error {
+	r.record(ctx)
+	return nil
+}
+
+func TestQueryTagOperator_TagsAutocreateTableLookup(t *testing.T) {
+	t.Parallel()
+
+	rec := &tagRecorder{}
+	op := NewQueryTagOperator(autocreate.Wrap(rec, staticConnections{"sf": rec}))
+
+	ctx := context.WithValue(t.Context(), pipeline.RunConfigQueryAnnotations, "default")
+	require.NoError(t, op.Run(ctx, &scheduler.AssetInstance{
+		Pipeline: &pipeline.Pipeline{Name: "my_pipeline"},
+		Asset: &pipeline.Asset{
+			Name:            "my.asset",
+			Type:            pipeline.AssetTypeSnowflakeQuery,
+			Connection:      "sf",
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+		},
+	}))
+
+	wantTag := `{"asset":"my.asset","pipeline":"my_pipeline","type":"main"}`
+	assert.Equal(t, []any{wantTag, wantTag}, rec.tags, "the table lookup and the asset run are both tagged")
+}
+
 func TestBasicOperator_RunTask_Iceberg(t *testing.T) {
 	t.Parallel()
 
@@ -428,6 +509,30 @@ func TestBasicOperator_RunTask_Iceberg(t *testing.T) {
 			client.AssertCalled(t, "RunQueryWithoutResult", mock.Anything, &query.Query{Query: "materialized"})
 		})
 	}
+}
+
+func TestQuerySensorAddsAnnotations(t *testing.T) {
+	t.Parallel()
+
+	client := new(mockQuerierWithResult)
+	extractor := new(mockExtractor)
+	preExtractor := new(mockExtractor)
+	conn := new(mockConnectionFetcher)
+
+	preExtractor.On("CloneForAsset", mock.Anything, mock.Anything, mock.Anything).Return(extractor, nil)
+	extractor.On("ExtractQueriesFromString", "select 1").Return([]*query.Query{{Query: "select 1"}}, nil)
+	conn.On("GetConnection", mock.Anything).Return(client)
+	client.On("SelectOnlyLastResult", mock.Anything, mock.MatchedBy(func(q *query.Query) bool {
+		return q.AnnotationJSON == `{"asset":"my.sensor","pipeline":"my_pipeline","sensor_type":"query","type":"sensor"}`
+	})).Return([][]interface{}{{int64(1)}}, nil)
+
+	ctx := context.WithValue(t.Context(), pipeline.RunConfigQueryAnnotations, "default")
+	require.NoError(t, NewQuerySensor(conn, preExtractor, 0).RunTask(ctx, &pipeline.Pipeline{Name: "my_pipeline"}, &pipeline.Asset{
+		Name:       "my.sensor",
+		Type:       pipeline.AssetTypeSnowflakeQuerySensor,
+		Parameters: pipeline.ParameterMap{"query": "select 1"},
+	}))
+	client.AssertExpectations(t)
 }
 
 func TestQuerySensorTimesOutWhenConfigured(t *testing.T) {

@@ -101,7 +101,7 @@ func TestAutoCreateFirstRun(t *testing.T) {
 		strategy  pipeline.MaterializationStrategy
 		secondRun string
 	}{
-		{strategy: pipeline.MaterializationStrategyAppend, secondRun: "INSERT INTO [analytics].[items]\nSELECT"},
+		{strategy: pipeline.MaterializationStrategyAppend, secondRun: "INSERT INTO [analytics].[items] SELECT"},
 		{strategy: pipeline.MaterializationStrategyMerge, secondRun: "DELETE FROM [analytics].[items] WHERE EXISTS"},
 		{strategy: pipeline.MaterializationStrategyDeleteInsert, secondRun: "DELETE FROM [analytics].[items] WHERE EXISTS"},
 		{strategy: pipeline.MaterializationStrategyTruncateInsert, secondRun: "TRUNCATE TABLE [analytics].[items]"},

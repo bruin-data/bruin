@@ -98,7 +98,7 @@ func Qualify(expression *Expr, o QualifyOptions) *Expr {
 	}
 
 	if o.ValidateQualifyColumns {
-		ValidateQualifyColumns(expression, o.SQL)
+		validateQualifyColumns(expression, o.SQL, schema)
 	}
 
 	return expression

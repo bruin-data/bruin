@@ -91,3 +91,52 @@ func TestConnectionsVaultsReportsErrors(t *testing.T) {
 	assert.Equal(t, 1, code)
 	assert.JSONEq(t, `{"error":"unsupported vault scheme \"doppler\", supported: op://"}`, out)
 }
+
+// fakeVaultCreate is a stand-in op that lists the vaults of fakeVaultList and logs the vault it creates.
+func fakeVaultCreate(t *testing.T) string {
+	t.Helper()
+	created := filepath.Join(t.TempDir(), "created")
+	fakeOnePasswordCLI(t, `case "$1 $2" in
+  "vault list") `+fakeVaultList+` ;;
+  "vault create") echo "$3" >> "`+created+`"; echo "{\"id\":\"n3w1d\",\"name\":\"$3\"}" ;;
+  *) echo "unexpected op $*" >&2; exit 1 ;;
+esac`)
+	return created
+}
+
+//nolint:paralleltest // it replaces PATH.
+func TestConnectionsVaultsCreateReturnsTheNewVaultsLink(t *testing.T) {
+	created := fakeVaultCreate(t)
+
+	out, code := runConnectionsCommand(t, "vaults", "create", "--name", "Bruin Demo", "-o", "json")
+	require.Equal(t, 0, code, out)
+	var vault map[string]string
+	require.NoError(t, json.Unmarshal([]byte(out), &vault))
+	assert.Equal(t, map[string]string{"id": "n3w1d", "name": "Bruin Demo", "uri": "op://Bruin Demo"}, vault)
+
+	log, err := os.ReadFile(created)
+	require.NoError(t, err)
+	assert.Equal(t, "Bruin Demo\n", string(log))
+
+	out, code = runConnectionsCommand(t, "vaults", "create", "--name", "Analytics")
+	assert.Equal(t, 0, code)
+	assert.Contains(t, out, "Link connections to its items with op://Analytics/<item>")
+	assert.Contains(t, out, "share it with your team")
+}
+
+//nolint:paralleltest // it replaces PATH.
+func TestConnectionsVaultsCreateRefusesNamesLinksCantUse(t *testing.T) {
+	created := fakeVaultCreate(t)
+
+	for name, message := range map[string]string{
+		"private":      "a vault called 'Private' already exists; link connections to it with op://Private",
+		"Clients/Beta": "a vault name can't contain '/' or start with '-'",
+		"-x":           "a vault name can't contain '/' or start with '-'",
+		"  ":           "give the vault a name",
+	} {
+		out, code := runConnectionsCommand(t, "vaults", "create", "--name", name, "-o", "json")
+		assert.Equal(t, 1, code, name)
+		assert.Contains(t, out, message, name)
+	}
+	assert.NoFileExists(t, created, "no vault was created")
+}

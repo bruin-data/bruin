@@ -136,9 +136,9 @@ func valuesEqual(a, b interface{}) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
-	if af, aok := toFloat(a); aok {
-		if bf, bok := toFloat(b); bok {
-			return floatsEqual(af, bf)
+	if an, aok := parseNumber(a); aok {
+		if bn, bok := parseNumber(b); bok {
+			return numbersEqual(an, bn)
 		}
 	}
 	if at, aok := toTime(a); aok {
@@ -175,36 +175,100 @@ func toTime(v interface{}) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// floatsEqual compares with a small relative tolerance so computed and decimal
-// values don't fail on representation noise such as 0.1 + 0.2 != 0.3.
+// floatsEqual compares with a small relative tolerance so computed float64
+// values don't fail on representation noise such as 0.1 + 0.2 != 0.3, while
+// remaining tight enough not to conflate distinct decimal values.
 func floatsEqual(a, b float64) bool {
 	if a == b {
 		return true
 	}
-	return math.Abs(a-b) <= 1e-9*math.Max(1, math.Max(math.Abs(a), math.Abs(b)))
+	if math.IsNaN(a) || math.IsNaN(b) || math.IsInf(a, 0) || math.IsInf(b, 0) {
+		return false
+	}
+	return math.Abs(a-b) <= 1e-12*math.Max(1, math.Max(math.Abs(a), math.Abs(b)))
 }
 
-func toFloat(v interface{}) (float64, bool) {
+type numVal struct {
+	rat   *big.Rat
+	f     float64
+	exact bool
+}
+
+func (n numVal) asFloat() float64 {
+	if !n.exact {
+		return n.f
+	}
+	f, _ := n.rat.Float64()
+	return f
+}
+
+var maxExactFloatRat = new(big.Rat).SetInt(new(big.Int).Lsh(big.NewInt(1), 53))
+
+func exceedsExactFloat(r *big.Rat) bool {
+	return new(big.Rat).Abs(r).Cmp(maxExactFloatRat) > 0
+}
+
+func ratEqualsFloat(r *big.Rat, f float64) bool {
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return false
+	}
+	fr := new(big.Rat).SetFloat64(f)
+	return fr != nil && r.Cmp(fr) == 0
+}
+
+func numbersEqual(a, b numVal) bool {
+	if a.exact && b.exact {
+		return a.rat.Cmp(b.rat) == 0
+	}
+	if a.exact && exceedsExactFloat(a.rat) {
+		return ratEqualsFloat(a.rat, b.f)
+	}
+	if b.exact && exceedsExactFloat(b.rat) {
+		return ratEqualsFloat(b.rat, a.f)
+	}
+	return floatsEqual(a.asFloat(), b.asFloat())
+}
+
+// parseNumber parses integers, floats, and numeric strings (which warehouses
+// often emit for DECIMAL/NUMBER) into a unified exact-or-float representation.
+func parseNumber(v interface{}) (numVal, bool) {
 	switch n := v.(type) {
 	case int:
-		return float64(n), true
+		return numVal{rat: new(big.Rat).SetInt64(int64(n)), exact: true}, true
+	case int8:
+		return numVal{rat: new(big.Rat).SetInt64(int64(n)), exact: true}, true
+	case int16:
+		return numVal{rat: new(big.Rat).SetInt64(int64(n)), exact: true}, true
 	case int32:
-		return float64(n), true
+		return numVal{rat: new(big.Rat).SetInt64(int64(n)), exact: true}, true
 	case int64:
-		return float64(n), true
+		return numVal{rat: new(big.Rat).SetInt64(n), exact: true}, true
+	case uint:
+		return numVal{rat: new(big.Rat).SetInt(new(big.Int).SetUint64(uint64(n))), exact: true}, true
+	case uint8:
+		return numVal{rat: new(big.Rat).SetInt64(int64(n)), exact: true}, true
+	case uint16:
+		return numVal{rat: new(big.Rat).SetInt64(int64(n)), exact: true}, true
+	case uint32:
+		return numVal{rat: new(big.Rat).SetInt64(int64(n)), exact: true}, true
+	case uint64:
+		return numVal{rat: new(big.Rat).SetInt(new(big.Int).SetUint64(n)), exact: true}, true
 	case float32:
-		return float64(n), true
+		return numVal{f: float64(n)}, true
 	case float64:
-		return n, true
+		return numVal{f: n}, true
 	case string:
-		// Warehouses often return numerics as strings (e.g. Snowflake NUMBER as
-		// "5.000000"); compare those numerically so they match an int/float
-		// expectation. Non-numeric strings fall through to the string comparison.
-		if f, err := strconv.ParseFloat(strings.TrimSpace(n), 64); err == nil {
-			return f, true
+		s := strings.TrimSpace(n)
+		f, err := strconv.ParseFloat(s, 64)
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return numVal{}, false
 		}
+		if r, ok := new(big.Rat).SetString(s); ok {
+			return numVal{rat: r, exact: true}, true
+		}
+		return numVal{f: f}, true
 	}
-	return 0, false
+	return numVal{}, false
 }
 
 // rowsToMaps zips column names with positional row values. Column names are

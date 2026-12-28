@@ -18,23 +18,33 @@ func bigqueryBuildDate(args []*Expr, _ *Dialect) *Expr {
 	return FromArgList(exprType, args)
 }
 
+// bigqueryNormalizeBareWeek maps a bare WEEK unit to WEEK(SUNDAY): BigQuery weeks start on
+// Sunday, where most other engines' WEEK starts on Monday.
+func bigqueryNormalizeBareWeek(expr *Expr) *Expr {
+	unit := expr.ArgE("unit")
+	if unit.IsA(KVar, KLiteral) && pyUpper(unit.Name()) == "WEEK" {
+		expr.Set("unit", New(KWeekStart, "this", VarExpr("SUNDAY")))
+	}
+	return expr
+}
+
+// bigqueryWeekUnit builds kind from its arguments with a bare WEEK unit read as WEEK(SUNDAY).
+func bigqueryWeekUnit(kind Kind) FuncBuilder {
+	return func(args []*Expr, _ *Dialect) *Expr {
+		return bigqueryNormalizeBareWeek(FromArgList(kind, args))
+	}
+}
+
 // bigqueryBuildDateDiff maps a WEEK unit to WEEK(SUNDAY), BigQuery's default week start.
 func bigqueryBuildDateDiff(exprType Kind) FuncBuilder {
 	return func(args []*Expr, _ *Dialect) *Expr {
-		expr := New(
+		return bigqueryNormalizeBareWeek(New(
 			exprType,
 			"this", seqGet(args, 0),
 			"expression", seqGet(args, 1),
 			"unit", seqGet(args, 2),
 			"date_part_boundary", true,
-		)
-
-		unit := expr.ArgE("unit")
-		if unit.IsA(KVar) && pyUpper(unit.Name()) == "WEEK" {
-			expr.Set("unit", New(KWeekStart, "this", VarExpr("SUNDAY")))
-		}
-
-		return expr
+		))
 	}
 }
 
@@ -233,6 +243,7 @@ var bigqueryBracketOffsets = map[string]struct {
 
 func customizeBigQueryParser(d *Dialect) {
 	P := d.P
+	P.EXTRACT_FUNCTIONS["DAYOFWEEK"] = fromArgList(KDayOfWeek)
 
 	delete(P.FUNCTIONS, "SEARCH")
 	P.FUNCTIONS["APPROX_TOP_COUNT"] = fromArgList(KApproxTopK)
@@ -247,13 +258,18 @@ func customizeBigQueryParser(d *Dialect) {
 	P.FUNCTIONS["DATE_DIFF"] = bigqueryBuildDateDiff(KDateDiff)
 	P.FUNCTIONS["DATE_SUB"] = buildDateDeltaWithInterval(KDateSub, "")
 	P.FUNCTIONS["DATE_TRUNC"] = func(args []*Expr, _ *Dialect) *Expr {
-		return New(
+		// BigQuery's DATE_TRUNC returns its input's type: a DATE stays a DATE.
+		return bigqueryNormalizeBareWeek(New(
 			KDateTrunc,
 			"unit", seqGet(args, 1),
 			"this", seqGet(args, 0),
 			"zone", seqGet(args, 2),
-		)
+			"input_type_preserved", true,
+		))
 	}
+	P.FUNCTIONS["DATETIME_TRUNC"] = bigqueryWeekUnit(KDatetimeTrunc)
+	P.FUNCTIONS["TIMESTAMP_TRUNC"] = bigqueryWeekUnit(KTimestampTrunc)
+	P.FUNCTIONS["LAST_DAY"] = bigqueryWeekUnit(KLastDay)
 	P.FUNCTIONS["DATETIME"] = bigqueryBuildDatetime
 	P.FUNCTIONS["DATETIME_ADD"] = buildDateDeltaWithInterval(KDatetimeAdd, "")
 	P.FUNCTIONS["DATETIME_DIFF"] = bigqueryBuildDateDiff(KDatetimeDiff)
@@ -360,6 +376,9 @@ func customizeBigQueryParser(d *Dialect) {
 	P.FUNCTION_PARSERS["FORECAST"] = func(p *Parser) *Expr { return bigqueryParseForecast(p) }
 
 	P.PROPERTY_PARSERS["OPTIONS"] = noKwargs(func(p *Parser) any { return p.parseWithProperty() })
+	// Overriding WITH rather than parseProperty also covers a table with no column list, where the
+	// clause follows the table name.
+	P.PROPERTY_PARSERS["WITH"] = noKwargs(bigqueryParseWithProperty)
 
 	P.CONSTRAINT_PARSERS["OPTIONS"] = func(p *Parser) *Expr {
 		return New(KProperties, "expressions", p.parseWithProperty())
@@ -369,10 +388,24 @@ func customizeBigQueryParser(d *Dialect) {
 
 	P.STATEMENT_PARSERS[TK_ELSE] = func(p *Parser) *Expr { return p.parseAsCommand(p.prev) }
 	P.STATEMENT_PARSERS[TK_END] = func(p *Parser) *Expr { return p.parseAsCommand(p.prev) }
-	P.STATEMENT_PARSERS[TK_FOR] = func(p *Parser) *Expr { return bigqueryParseForIn(p) }
 	P.STATEMENT_PARSERS[TK_EXPORT] = func(p *Parser) *Expr { return bigqueryParseExportData(p) }
 	P.STATEMENT_PARSERS[TK_DECLARE] = func(p *Parser) *Expr { return p.parseDeclare() }
 
+	// Leave shifts and concatenation in the base parser. GoogleSQL binds
+	// &, ^ and | more loosely, each at its own left-associative level.
+	P.BITWISE = nil
+	and := bigqueryBitwiseLevel(TK_AMP, KBitwiseAnd, (*Parser).baseParseBitwise)
+	xor := bigqueryBitwiseLevel(TK_CARET, KBitwiseXor, and)
+	P.h.parseBitwise = bigqueryBitwiseLevel(TK_PIPE, KBitwiseOr, xor)
+
+	P.h.parseLambda = bigqueryParseLambda
+	parseNamedArg := P.LAMBDAS[TK_FARROW]
+	P.LAMBDAS[TK_FARROW] = func(p *Parser, expressions []*Expr) *Expr {
+		if table := bigqueryParseTableArg(p); table != nil {
+			return p.expression(New(KKwarg, "this", VarExpr(expressions[0].Name()), "expression", table))
+		}
+		return parseNamedArg(p, expressions)
+	}
 	P.h.parseTablePart = bigqueryParseTablePart
 	P.h.parseTableParts = bigqueryParseTableParts
 	P.h.parseColumn = bigqueryParseColumn
@@ -384,15 +417,58 @@ func customizeBigQueryParser(d *Dialect) {
 	P.h.parseColumnOps = bigqueryParseColumnOps
 }
 
-func bigqueryParseForIn(p *Parser) *Expr {
-	index := p.index
-	this := p.parseRange(nil, false)
-	p.matchTextSeq("DO")
-	if p.match(TK_COMMAND) {
-		p.retreat(index)
-		return p.parseAsCommand(p.prev)
+func bigqueryParseLambda(p *Parser, alias bool) *Expr {
+	if table := bigqueryParseTableArg(p); table != nil {
+		return table
 	}
-	return p.expression(New(KForIn, "this", this, "expression", p.parseStatement()))
+	return p.baseParseLambda(alias)
+}
+
+// bigqueryParseTableArg parses a TABLE <table> or MODEL <model> function argument, as in
+// APPENDS(TABLE d.t, NULL, NULL) and ML.WEIGHTS(MODEL d.m), into a table whose arg_keyword metadata
+// holds the keyword. It returns nil when there is none; both words are also valid column names.
+func bigqueryParseTableArg(p *Parser) *Expr {
+	keyword := upperText(p.curr)
+	if keyword != "TABLE" && keyword != "MODEL" || p.curr.Type == TK_IDENTIFIER {
+		return nil
+	}
+	if p.next.Type != TK_VAR && p.next.Type != TK_IDENTIFIER {
+		return nil
+	}
+	return p.tryParseExpr(func() *Expr {
+		p.advance(1)
+		table := p.parseTable(false, false, &TokenSet{}, false, false, false, false)
+		if !table.IsA(KTable) || p.curr.Type != TK_COMMA && p.curr.Type != TK_R_PAREN {
+			p.raiseError("Expected a table", nil)
+			return nil
+		}
+		table.Meta()["arg_keyword"] = keyword
+		return table
+	}, false)
+}
+
+func bigqueryBitwiseLevel(token TokenType, kind Kind, operand func(*Parser) *Expr) func(*Parser) *Expr {
+	return func(p *Parser) *Expr {
+		this := operand(p)
+		for p.match(token) {
+			this = p.expression(New(kind, "this", this, "expression", operand(p)))
+		}
+		return this
+	}
+}
+
+// bigqueryParseWithProperty parses WITH PARTITION COLUMNS [(name type, ...)] of an external table.
+func bigqueryParseWithProperty(p *Parser) any {
+	if !p.matchTextSeq("PARTITION", "COLUMNS") {
+		return p.parseWithProperty()
+	}
+
+	// Without a list the partition columns are inferred from the files: an empty schema.
+	columns := p.parseSchema(nil)
+	if columns == nil {
+		columns = p.expression(New(KSchema))
+	}
+	return p.expression(New(KPartitionedByProperty, "this", columns))
 }
 
 // bigqueryParseProperty parses NOT DETERMINISTIC as a VOLATILE stability property; NOT and

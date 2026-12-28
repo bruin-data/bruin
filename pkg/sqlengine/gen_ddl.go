@@ -343,7 +343,8 @@ func (g *Generator) baseCreateSQL(expression *Expr) string {
 		expressionSQL = begin + g.sep1() + expressionSQL
 
 		inner := expression.Expression()
-		if !inner.IsA(KMacroOverloads) && (g.s.CREATE_FUNCTION_RETURN_AS || !inner.IsA(KReturn)) {
+		beginWithoutAs := g.s.PROCEDURE_BEGIN_WITHOUT_AS && begin != "" && expression.KindText() == "PROCEDURE"
+		if !beginWithoutAs && !inner.IsA(KMacroOverloads) && (g.s.CREATE_FUNCTION_RETURN_AS || !inner.IsA(KReturn)) {
 			postaliasPropsSQL := ""
 			if len(propertiesLocs[Loc_POST_ALIAS]) > 0 {
 				postaliasPropsSQL = g.properties(

@@ -175,6 +175,7 @@ const (
 	RunConfigRunID                     = RunConfig("run-id")
 	RunConfigStartDate                 = RunConfig("start-date")
 	RunConfigExecutionDate             = RunConfig("execution-date")
+	RunConfigValidationNamePrefix      = RunConfig("validation-name-prefix")
 )
 
 var defaultMapping = map[string]string{
@@ -195,6 +196,8 @@ var defaultMapping = map[string]string{
 	"odoo":                  "odoo-default",
 	"breezyhr":              "breezyhr-default",
 	"brevo":                 "brevo-default",
+	"taskade":               "taskade-default",
+	"concur":                "concur-default",
 	"vitally":               "vitally-default",
 	"gong":                  "gong-default",
 	"outreach":              "outreach-default",
@@ -217,6 +220,7 @@ var defaultMapping = map[string]string{
 	"chargebee":             "chargebee-default",
 	"recurly":               "recurly-default",
 	"appsflyer":             "appsflyer-default",
+	"iggy":                  "iggy-default",
 	"kafka":                 "kafka-default",
 	"doris":                 "doris-default",
 	"duckdb":                "duckdb-default",
@@ -360,6 +364,7 @@ type ExecutableFile struct {
 	Name    string `json:"name"`
 	Path    string `json:"path"`
 	Content string `json:"content"`
+	origin  *contentOrigin
 }
 
 type TaskDefinitionFile struct {
@@ -635,6 +640,9 @@ const (
 	MaterializationTypeView             MaterializationType = "view"
 	MaterializationTypeTable            MaterializationType = "table"
 	MaterializationTypeMaterializedView MaterializationType = "materialized_view"
+	MaterializationTypeDynamicTable     MaterializationType = "dynamic_table"
+	MaterializationTypeStreamingTable   MaterializationType = "streaming_table"
+	MaterializationTypeExternal         MaterializationType = "external"
 )
 
 type (
@@ -714,6 +722,7 @@ type Materialization struct {
 	IncrementalPredicate string                         `json:"incremental_predicate" yaml:"incremental_predicate,omitempty" mapstructure:"incremental_predicate"`
 	TimeGranularity      MaterializationTimeGranularity `json:"time_granularity" yaml:"time_granularity,omitempty" mapstructure:"time_granularity"`
 	TableFormat          MaterializationTableFormat     `json:"table_format,omitempty" yaml:"table_format,omitempty" mapstructure:"table_format"`
+	SchemaEvolution      *SchemaEvolution               `json:"schema_evolution,omitempty" yaml:"schema_evolution,omitempty" mapstructure:"schema_evolution"`
 }
 
 func (m Materialization) IsSCD2() bool {
@@ -747,7 +756,7 @@ func (m Materialization) IsIceberg() bool {
 }
 
 func (m Materialization) MarshalJSON() ([]byte, error) {
-	if m.Type == "" && m.Strategy == "" && m.PartitionBy == "" && len(m.ClusterBy) == 0 && m.IncrementalKey == "" && m.IncrementalPredicate == "" && m.TimeGranularity == "" && m.TableFormat == "" {
+	if m.Type == "" && m.Strategy == "" && m.PartitionBy == "" && len(m.ClusterBy) == 0 && m.IncrementalKey == "" && m.IncrementalPredicate == "" && m.TimeGranularity == "" && m.TableFormat == "" && m.SchemaEvolution == nil {
 		return []byte("null"), nil
 	}
 
@@ -1259,6 +1268,24 @@ type CustomCheck struct {
 	Notifications *Notifications  `json:"notifications,omitempty" yaml:"notifications,omitempty" mapstructure:"notifications"`
 }
 
+const (
+	UnitTestEngineWarehouse = "warehouse"
+	UnitTestEngineDuckDB    = "duckdb"
+)
+
+// ParseUnitTestEngine validates and normalizes a unit test engine name.
+// An empty value defaults to UnitTestEngineWarehouse.
+func ParseUnitTestEngine(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", UnitTestEngineWarehouse:
+		return UnitTestEngineWarehouse, nil
+	case UnitTestEngineDuckDB:
+		return UnitTestEngineDuckDB, nil
+	default:
+		return "", fmt.Errorf("invalid unit test engine %q (must be %q or %q)", raw, UnitTestEngineWarehouse, UnitTestEngineDuckDB)
+	}
+}
+
 // UnitTest pins an asset's transformation logic by running it against mocked
 // input rows and asserting the produced output, independent of production data.
 // Unlike quality checks (which validate real data after a run), a unit test
@@ -1267,6 +1294,7 @@ type CustomCheck struct {
 type UnitTest struct {
 	Name          string                 `json:"name" yaml:"name" mapstructure:"name"`
 	Description   string                 `json:"description,omitempty" yaml:"description,omitempty" mapstructure:"description"`
+	Engine        string                 `json:"engine,omitempty" yaml:"engine,omitempty" mapstructure:"engine"`
 	Inputs        []UnitTestInput        `json:"inputs,omitempty" yaml:"inputs,omitempty" mapstructure:"inputs"`
 	Fixtures      []string               `json:"fixtures,omitempty" yaml:"fixtures,omitempty" mapstructure:"fixtures"`
 	Variables     map[string]interface{} `json:"variables,omitempty" yaml:"variables,omitempty" mapstructure:"variables"`
@@ -1330,6 +1358,8 @@ type Upstream struct {
 	Metadata EmptyStringMap  `json:"metadata,omitempty" yaml:"metadata,omitempty" mapstructure:"metadata"`
 	Columns  []DependsColumn `json:"columns" yaml:"columns,omitempty" mapstructure:"columns"`
 	Mode     UpstreamMode    `json:"mode" yaml:"mode,omitempty" mapstructure:"mode"`
+	// Keep provenance across internal parse-asset / patch-asset JSON round trips.
+	Implicit bool `json:"implicit,omitempty" yaml:"-" mapstructure:"-"`
 }
 
 func (u Upstream) MarshalYAML() (interface{}, error) {
@@ -1353,14 +1383,27 @@ func (u Upstream) MarshalYAML() (interface{}, error) {
 }
 
 type SnowflakeConfig struct {
-	Warehouse string `json:"warehouse"  yaml:"warehouse" `
+	Warehouse string `json:"warehouse,omitempty" yaml:"warehouse,omitempty" mapstructure:"warehouse"`
 	// ExternalVolume and BaseLocation only apply to Iceberg tables.
-	ExternalVolume string `json:"external_volume,omitempty" yaml:"external_volume,omitempty"`
-	BaseLocation   string `json:"base_location,omitempty" yaml:"base_location,omitempty"`
+	ExternalVolume          string              `json:"external_volume,omitempty" yaml:"external_volume,omitempty" mapstructure:"external_volume"`
+	BaseLocation            string              `json:"base_location,omitempty" yaml:"base_location,omitempty" mapstructure:"base_location"`
+	Transient               *bool               `json:"transient,omitempty" yaml:"transient,omitempty" mapstructure:"transient"`
+	CopyGrants              *bool               `json:"copy_grants,omitempty" yaml:"copy_grants,omitempty" mapstructure:"copy_grants"`
+	Secure                  *bool               `json:"secure,omitempty" yaml:"secure,omitempty" mapstructure:"secure"`
+	AutomaticClustering     *bool               `json:"automatic_clustering,omitempty" yaml:"automatic_clustering,omitempty" mapstructure:"automatic_clustering"`
+	DataRetentionTimeInDays *int                `json:"data_retention_time_in_days,omitempty" yaml:"data_retention_time_in_days,omitempty" mapstructure:"data_retention_time_in_days"`
+	ChangeTracking          *bool               `json:"change_tracking,omitempty" yaml:"change_tracking,omitempty" mapstructure:"change_tracking"`
+	QueryTag                string              `json:"query_tag,omitempty" yaml:"query_tag,omitempty" mapstructure:"query_tag"`
+	TargetLag               string              `json:"target_lag,omitempty" yaml:"target_lag,omitempty" mapstructure:"target_lag"`
+	RefreshMode             string              `json:"refresh_mode,omitempty" yaml:"refresh_mode,omitempty" mapstructure:"refresh_mode"`
+	Initialize              string              `json:"initialize,omitempty" yaml:"initialize,omitempty" mapstructure:"initialize"`
+	Tags                    map[string]string   `json:"tags,omitempty" yaml:"tags,omitempty" mapstructure:"tags"`
+	RowAccessPolicy         string              `json:"row_access_policy,omitempty" yaml:"row_access_policy,omitempty" mapstructure:"row_access_policy"`
+	Grants                  map[string][]string `json:"grants,omitempty" yaml:"grants,omitempty" mapstructure:"grants"`
 }
 
 func (s SnowflakeConfig) MarshalJSON() ([]byte, error) {
-	if s == (SnowflakeConfig{}) {
+	if s.IsZero() {
 		return []byte("null"), nil
 	}
 
@@ -1368,17 +1411,40 @@ func (s SnowflakeConfig) MarshalJSON() ([]byte, error) {
 	return json.Marshal(Alias(s))
 }
 
+func (s SnowflakeConfig) IsZero() bool {
+	return s.Warehouse == "" && s.ExternalVolume == "" && s.BaseLocation == "" &&
+		s.Transient == nil && s.CopyGrants == nil && s.Secure == nil && s.AutomaticClustering == nil &&
+		s.DataRetentionTimeInDays == nil && s.ChangeTracking == nil &&
+		s.QueryTag == "" && s.TargetLag == "" && s.RefreshMode == "" && s.Initialize == "" &&
+		len(s.Tags) == 0 && s.RowAccessPolicy == "" && len(s.Grants) == 0
+}
+
 type AthenaConfig struct {
-	Location string `json:"location"`
+	Location         string            `json:"location,omitempty" yaml:"location,omitempty" mapstructure:"location"`
+	TableType        string            `json:"table_type,omitempty" yaml:"table_type,omitempty" mapstructure:"table_type"`
+	Format           string            `json:"format,omitempty" yaml:"format,omitempty" mapstructure:"format"`
+	WriteCompression string            `json:"write_compression,omitempty" yaml:"write_compression,omitempty" mapstructure:"write_compression"`
+	BucketedBy       []string          `json:"bucketed_by,omitempty" yaml:"bucketed_by,omitempty" mapstructure:"bucketed_by"`
+	BucketCount      int               `json:"bucket_count,omitempty" yaml:"bucket_count,omitempty" mapstructure:"bucket_count"`
+	TableProperties  map[string]string `json:"table_properties,omitempty" yaml:"table_properties,omitempty" mapstructure:"table_properties"`
+	Workgroup        string            `json:"workgroup,omitempty" yaml:"workgroup,omitempty" mapstructure:"workgroup"`
+	Optimize         *bool             `json:"optimize,omitempty" yaml:"optimize,omitempty" mapstructure:"optimize"`
+	Vacuum           *bool             `json:"vacuum,omitempty" yaml:"vacuum,omitempty" mapstructure:"vacuum"`
 }
 
 func (s AthenaConfig) MarshalJSON() ([]byte, error) {
-	if s.Location == "" {
+	if s.IsZero() {
 		return []byte("null"), nil
 	}
 
 	type Alias AthenaConfig
 	return json.Marshal(Alias(s))
+}
+
+func (s AthenaConfig) IsZero() bool {
+	return s.Location == "" && s.TableType == "" && s.Format == "" && s.WriteCompression == "" &&
+		len(s.BucketedBy) == 0 && s.BucketCount == 0 &&
+		len(s.TableProperties) == 0 && s.Workgroup == "" && s.Optimize == nil && s.Vacuum == nil
 }
 
 type BigQueryConfig struct {
@@ -1417,6 +1483,94 @@ func (b BigQueryConfig) IsZero() bool {
 		b.HoursToExpiration == nil && b.KMSKeyName == "" && len(b.Labels) == 0 && b.FriendlyName == "" &&
 		b.EnableRefresh == nil && b.RefreshIntervalMinutes == nil && b.MaxStaleness == "" && b.AllowNonIncrementalDefinition == nil &&
 		b.MaximumBytesBilled == nil && b.Priority == "" && len(b.JobLabels) == 0 && len(b.Grants) == 0
+}
+
+type DatabricksSchedule struct {
+	Cron     string `json:"cron,omitempty" yaml:"cron,omitempty" mapstructure:"cron"`
+	Timezone string `json:"timezone,omitempty" yaml:"timezone,omitempty" mapstructure:"timezone"`
+	Every    string `json:"every,omitempty" yaml:"every,omitempty" mapstructure:"every"`
+}
+
+func (s *DatabricksSchedule) IsZero() bool {
+	return s == nil || (s.Cron == "" && s.Timezone == "" && s.Every == "")
+}
+
+func (s *DatabricksSchedule) Clone() *DatabricksSchedule {
+	if s == nil {
+		return nil
+	}
+	clone := *s
+	return &clone
+}
+
+type DatabricksConfig struct {
+	FileFormat               string              `json:"file_format,omitempty" yaml:"file_format,omitempty" mapstructure:"file_format"`
+	Location                 string              `json:"location,omitempty" yaml:"location,omitempty" mapstructure:"location"`
+	LocationRoot             string              `json:"location_root,omitempty" yaml:"location_root,omitempty" mapstructure:"location_root"`
+	LiquidClusteredBy        []string            `json:"liquid_clustered_by,omitempty" yaml:"liquid_clustered_by,omitempty" mapstructure:"liquid_clustered_by"`
+	LiquidClusteredByAuto    *bool               `json:"liquid_clustered_by_auto,omitempty" yaml:"liquid_clustered_by_auto,omitempty" mapstructure:"liquid_clustered_by_auto"`
+	BucketedBy               []string            `json:"bucketed_by,omitempty" yaml:"bucketed_by,omitempty" mapstructure:"bucketed_by"`
+	Buckets                  int                 `json:"buckets,omitempty" yaml:"buckets,omitempty" mapstructure:"buckets"`
+	ZOrder                   []string            `json:"zorder,omitempty" yaml:"zorder,omitempty" mapstructure:"zorder"`
+	Optimize                 *bool               `json:"optimize,omitempty" yaml:"optimize,omitempty" mapstructure:"optimize"`
+	TblProperties            map[string]string   `json:"tblproperties,omitempty" yaml:"tblproperties,omitempty" mapstructure:"tblproperties"`
+	Tags                     map[string]string   `json:"tags,omitempty" yaml:"tags,omitempty" mapstructure:"tags"`
+	MergeWithSchemaEvolution *bool               `json:"merge_with_schema_evolution,omitempty" yaml:"merge_with_schema_evolution,omitempty" mapstructure:"merge_with_schema_evolution"`
+	ReplaceWhere             string              `json:"replace_where,omitempty" yaml:"replace_where,omitempty" mapstructure:"replace_where"`
+	Schedule                 *DatabricksSchedule `json:"schedule,omitempty" yaml:"schedule,omitempty" mapstructure:"schedule"`
+	Grants                   map[string][]string `json:"grants,omitempty" yaml:"grants,omitempty" mapstructure:"grants"`
+}
+
+func (d DatabricksConfig) MarshalJSON() ([]byte, error) {
+	if d.IsZero() {
+		return []byte("null"), nil
+	}
+
+	type Alias DatabricksConfig
+	return json.Marshal(Alias(d))
+}
+
+func (d DatabricksConfig) IsZero() bool {
+	return d.FileFormat == "" && d.Location == "" && d.LocationRoot == "" &&
+		len(d.LiquidClusteredBy) == 0 && d.LiquidClusteredByAuto == nil &&
+		len(d.BucketedBy) == 0 && d.Buckets == 0 &&
+		len(d.ZOrder) == 0 && d.Optimize == nil &&
+		len(d.TblProperties) == 0 && len(d.Tags) == 0 &&
+		d.MergeWithSchemaEvolution == nil && d.ReplaceWhere == "" &&
+		d.Schedule.IsZero() && len(d.Grants) == 0
+}
+
+type DuckDBAttach struct {
+	Path     string `json:"path" yaml:"path" mapstructure:"path"`
+	Alias    string `json:"alias,omitempty" yaml:"alias,omitempty" mapstructure:"alias"`
+	Type     string `json:"type,omitempty" yaml:"type,omitempty" mapstructure:"type"`
+	ReadOnly bool   `json:"read_only,omitempty" yaml:"read_only,omitempty" mapstructure:"read_only"`
+}
+
+type DuckDBConfig struct {
+	Location   string            `json:"location,omitempty" yaml:"location,omitempty" mapstructure:"location"`
+	Format     string            `json:"format,omitempty" yaml:"format,omitempty" mapstructure:"format"`
+	Delimiter  string            `json:"delimiter,omitempty" yaml:"delimiter,omitempty" mapstructure:"delimiter"`
+	Options    map[string]string `json:"options,omitempty" yaml:"options,omitempty" mapstructure:"options"`
+	CreateView *bool             `json:"create_view,omitempty" yaml:"create_view,omitempty" mapstructure:"create_view"`
+	Extensions []string          `json:"extensions,omitempty" yaml:"extensions,omitempty" mapstructure:"extensions"`
+	Settings   map[string]string `json:"settings,omitempty" yaml:"settings,omitempty" mapstructure:"settings"`
+	Attach     []DuckDBAttach    `json:"attach,omitempty" yaml:"attach,omitempty" mapstructure:"attach"`
+}
+
+func (d DuckDBConfig) MarshalJSON() ([]byte, error) {
+	if d.IsZero() {
+		return []byte("null"), nil
+	}
+
+	type Alias DuckDBConfig
+	return json.Marshal(Alias(d))
+}
+
+func (d DuckDBConfig) IsZero() bool {
+	return d.Location == "" && d.Format == "" && d.Delimiter == "" &&
+		len(d.Options) == 0 && d.CreateView == nil &&
+		len(d.Extensions) == 0 && len(d.Settings) == 0 && len(d.Attach) == 0
 }
 
 type ClickHouseConfig struct {
@@ -1474,16 +1628,67 @@ func (d DorisConfig) IsZero() bool {
 	return d.TableModel == "" && len(d.DistributedBy) == 0 && d.Buckets == 0 && len(d.Properties) == 0
 }
 
-// StarRocksConfig carries StarRocks-specific table layout that has no
-// materialization-level equivalent. Distribution and partitioning are taken from
-// the materialization's `cluster_by` and `partition_by` fields respectively, so
-// they are intentionally absent here.
-type StarRocksConfig struct {
-	TableModel string            `json:"table_model,omitempty" yaml:"table_model,omitempty" mapstructure:"table_model"`
-	Keys       []string          `json:"keys,omitempty" yaml:"keys,omitempty" mapstructure:"keys"`
-	Buckets    int               `json:"buckets,omitempty" yaml:"buckets,omitempty" mapstructure:"buckets"`
-	OrderBy    []string          `json:"order_by,omitempty" yaml:"order_by,omitempty" mapstructure:"order_by"`
+type StarRocksIndex struct {
+	Name       string            `json:"name" yaml:"name" mapstructure:"name"`
+	Columns    []string          `json:"columns" yaml:"columns" mapstructure:"columns"`
+	Type       string            `json:"type,omitempty" yaml:"type,omitempty" mapstructure:"type"`
 	Properties map[string]string `json:"properties,omitempty" yaml:"properties,omitempty" mapstructure:"properties"`
+	Comment    string            `json:"comment,omitempty" yaml:"comment,omitempty" mapstructure:"comment"`
+}
+
+// StarRocksConfig carries StarRocks-specific table and materialized view options.
+// Partitioning uses the standard `materialization.partition_by` field (optionally paired
+// with `starrocks.partition_type`), and `materialization.cluster_by` remains accepted as a
+// backward-compatible alias when `starrocks.distributed_by` is not set.
+type StarRocksConfig struct {
+	Engine           string              `json:"engine,omitempty" yaml:"engine,omitempty" mapstructure:"engine"`
+	TableModel       string              `json:"table_model,omitempty" yaml:"table_model,omitempty" mapstructure:"table_model"`
+	Keys             []string            `json:"keys,omitempty" yaml:"keys,omitempty" mapstructure:"keys"`
+	DistributedBy    []string            `json:"distributed_by,omitempty" yaml:"distributed_by,omitempty" mapstructure:"distributed_by"`
+	DistributedType  string              `json:"distributed_type,omitempty" yaml:"distributed_type,omitempty" mapstructure:"distributed_type"`
+	Buckets          int                 `json:"buckets,omitempty" yaml:"buckets,omitempty" mapstructure:"buckets"`
+	PartitionType    string              `json:"partition_type,omitempty" yaml:"partition_type,omitempty" mapstructure:"partition_type"`
+	OrderBy          []string            `json:"order_by,omitempty" yaml:"order_by,omitempty" mapstructure:"order_by"`
+	Aggregations     map[string]string   `json:"aggregations,omitempty" yaml:"aggregations,omitempty" mapstructure:"aggregations"`
+	Indexes          []StarRocksIndex    `json:"indexes,omitempty" yaml:"indexes,omitempty" mapstructure:"indexes"`
+	RefreshMethod    string              `json:"refresh_method,omitempty" yaml:"refresh_method,omitempty" mapstructure:"refresh_method"`
+	DynamicOverwrite *bool               `json:"dynamic_overwrite,omitempty" yaml:"dynamic_overwrite,omitempty" mapstructure:"dynamic_overwrite"`
+	Properties       map[string]string   `json:"properties,omitempty" yaml:"properties,omitempty" mapstructure:"properties"`
+	Grants           map[string][]string `json:"grants,omitempty" yaml:"grants,omitempty" mapstructure:"grants"`
+
+	// pending holds pipeline defaults whose use depends on templated settings. Whether they
+	// apply is only known once the templates render, so RenderStarRocksConfig resolves them.
+	pending *starRocksPendingDefaults
+}
+
+// starRocksPendingDefaults are pipeline-level StarRocks defaults held back until rendering.
+// They are never mutated after creation, so copies of a config can share them.
+type starRocksPendingDefaults struct {
+	// aggregations apply only if the rendered table_model is aggregate_key. They are also held
+	// back when a column name is templated, so asset and default names are rendered separately
+	// and the asset's methods take precedence.
+	aggregations map[string]string
+	// distributedBy applies only if the asset's templated distributed_type does not render to random.
+	distributedBy []string
+	// distributedType applies only if the templated default does not render to random while the
+	// asset sets its own hash columns.
+	distributedType string
+}
+
+func starRocksPendingDefaultsOf(cfg *StarRocksConfig) *starRocksPendingDefaults {
+	if cfg.pending == nil {
+		cfg.pending = &starRocksPendingDefaults{}
+	}
+	return cfg.pending
+}
+
+func hasTemplatedKey(values map[string]string) bool {
+	for key := range values {
+		if isTemplatedValue(key) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s StarRocksConfig) MarshalJSON() ([]byte, error) {
@@ -1496,7 +1701,11 @@ func (s StarRocksConfig) MarshalJSON() ([]byte, error) {
 }
 
 func (s StarRocksConfig) IsZero() bool {
-	return s.TableModel == "" && len(s.Keys) == 0 && s.Buckets == 0 && len(s.OrderBy) == 0 && len(s.Properties) == 0
+	return s.Engine == "" && s.TableModel == "" && len(s.Keys) == 0 &&
+		len(s.DistributedBy) == 0 && s.DistributedType == "" && s.Buckets == 0 &&
+		s.PartitionType == "" && len(s.OrderBy) == 0 &&
+		len(s.Aggregations) == 0 && len(s.Indexes) == 0 && s.RefreshMethod == "" && s.DynamicOverwrite == nil &&
+		len(s.Properties) == 0 && len(s.Grants) == 0
 }
 
 type RoutingConfig struct {
@@ -1591,6 +1800,8 @@ type Asset struct { //nolint:recvcheck
 	Snowflake         SnowflakeConfig     `json:"snowflake" yaml:"snowflake,omitempty" mapstructure:"snowflake"`
 	Athena            AthenaConfig        `json:"athena" yaml:"athena,omitempty" mapstructure:"athena"`
 	BigQuery          BigQueryConfig      `json:"bigquery" yaml:"bigquery,omitempty" mapstructure:"bigquery"`
+	Databricks        DatabricksConfig    `json:"databricks,omitzero" yaml:"databricks,omitempty" mapstructure:"databricks"`
+	DuckDB            DuckDBConfig        `json:"duckdb,omitzero" yaml:"duckdb,omitempty" mapstructure:"duckdb"`
 	ClickHouse        ClickHouseConfig    `json:"clickhouse,omitzero" yaml:"clickhouse,omitempty" mapstructure:"clickhouse"`
 	Doris             DorisConfig         `json:"doris,omitzero" yaml:"doris,omitempty" mapstructure:"doris"`
 	StarRocks         StarRocksConfig     `json:"starrocks,omitzero" yaml:"starrocks,omitempty" mapstructure:"starrocks"`
@@ -1604,11 +1815,16 @@ type Asset struct { //nolint:recvcheck
 	RefreshRestricted *bool               `json:"refresh_restricted,omitempty" yaml:"refresh_restricted,omitempty" mapstructure:"refresh_restricted"`
 	Notifications     *Notifications      `json:"notifications,omitempty" yaml:"notifications,omitempty" mapstructure:"notifications"`
 
-	upstream   []*Asset
-	downstream []*Asset
+	explicitEmptyDepends bool
+	nameTemplate         string     // Name before variant rendering, including names derived from paths.
+	namePrefix           NamePrefix // Applied to asset names in a development environment.
+	upstream             []*Asset
+	downstream           []*Asset
 
 	// firstRun marks a copy made by FirstRun for an incremental asset whose table does not exist yet.
 	firstRun bool
+	// insertColumns are the query's column names for an insert by name (see WithInsertColumns).
+	insertColumns []string
 }
 
 // IsEnabled returns the asset's resolved enabled value. It panics if enabled
@@ -1655,6 +1871,15 @@ func (a *Asset) FullRefreshEnabled(runFullRefresh bool) bool {
 	return a == nil || a.RefreshRestricted == nil || !*a.RefreshRestricted
 }
 
+// SchemaEvolution is the materialization's schema evolution setting; when enabled, rows are inserted by column name.
+type SchemaEvolution struct {
+	Enabled *bool `json:"enabled,omitempty" yaml:"enabled,omitempty" mapstructure:"enabled"`
+}
+
+func (s *SchemaEvolution) IsEnabled() bool {
+	return s != nil && s.Enabled != nil && *s.Enabled
+}
+
 // FirstRun returns a copy of the asset to run when its table does not exist yet.
 // The copy reports a full refresh, so the materialization creates the table from
 // the query instead of loading into it, the `full_refresh` template variable is
@@ -1663,6 +1888,20 @@ func (a *Asset) FirstRun() *Asset {
 	firstRun := *a
 	firstRun.firstRun = true
 	return &firstRun
+}
+
+// WithInsertColumns returns a copy of the asset whose builders insert by these column names.
+func (a *Asset) WithInsertColumns(columns []string) *Asset {
+	c := *a
+	c.insertColumns = columns
+	return &c
+}
+
+func (a *Asset) InsertColumns() []string {
+	if a == nil {
+		return nil
+	}
+	return a.insertColumns
 }
 
 // IsFirstRun reports whether the asset is a FirstRun copy.
@@ -1834,39 +2073,77 @@ func (a *Asset) AddUpstream(asset *Asset) {
 	})
 }
 
-// prefixSchemaComponent applies the dev-environment schema prefix to the schema
-// component of a (possibly multi-part) table name. The schema is always the
-// component immediately before the table, so for `schema.table` it prefixes the
-// first component and for `catalog.schema.table` it prefixes the middle one,
-// leaving the catalog/database untouched. This matches the dev-environment query
-// rewriter (see pkg/devenv). Single-component names have no schema to prefix and
-// are returned unchanged.
-func prefixSchemaComponent(name, prefix string) string {
+// NamePrefix is a developer environment's schema_prefix and table_prefix. The
+// schema is always the component immediately before the table, and the catalog
+// is left untouched. A single-component name has no schema, so it only gets the
+// table prefix; otherwise a dev run would write to the original table.
+type NamePrefix struct {
+	Schema string
+	Table  string
+}
+
+func (p NamePrefix) IsZero() bool {
+	return p.Schema == "" && p.Table == ""
+}
+
+// Apply returns the prefixed name, e.g. "dev_mart.dev_events" for "mart.events".
+// A templated name is returned as is: its components are only known once rendered.
+func (p NamePrefix) Apply(name string) string {
 	nameParts := strings.Split(name, ".")
-	if len(nameParts) < 2 {
+	if p.IsZero() || name == "" || containsTemplate(name) {
 		return name
 	}
-	schemaIdx := len(nameParts) - 2
-	nameParts[schemaIdx] = prefix + nameParts[schemaIdx]
+	if len(nameParts) == 1 {
+		return p.Table + name
+	}
+	nameParts[len(nameParts)-2] = p.Schema + nameParts[len(nameParts)-2]
+	nameParts[len(nameParts)-1] = p.Table + nameParts[len(nameParts)-1]
 	return strings.Join(nameParts, ".")
 }
 
-func (a *Asset) PrefixSchema(prefix string) {
-	if prefix == "" {
+// Strip returns the name before Apply, e.g. "mart.events" for
+// "dev_mart.dev_events". It reports false when the name is not a schema.table
+// or catalog.schema.table name that carries the prefixes, or a single-component
+// name that carries the table prefix.
+func (p NamePrefix) Strip(name string) (string, bool) {
+	parts := strings.Split(name, ".")
+	if len(parts) == 1 {
+		if p.Table == "" || !strings.HasPrefix(name, p.Table) {
+			return "", false
+		}
+		return strings.TrimPrefix(name, p.Table), true
+	}
+	if p.IsZero() || (len(parts) != 2 && len(parts) != 3) {
+		return "", false
+	}
+
+	schemaIndex, tableIndex := len(parts)-2, len(parts)-1
+	if !strings.HasPrefix(parts[schemaIndex], p.Schema) || !strings.HasPrefix(parts[tableIndex], p.Table) {
+		return "", false
+	}
+	parts[schemaIndex] = strings.TrimPrefix(parts[schemaIndex], p.Schema)
+	parts[tableIndex] = strings.TrimPrefix(parts[tableIndex], p.Table)
+	return strings.Join(parts, "."), true
+}
+
+// PrefixName points the asset and its foreign keys at the prefixed tables.
+func (a *Asset) PrefixName(prefix NamePrefix) {
+	if prefix.IsZero() {
 		return
 	}
 
-	a.Name = prefixSchemaComponent(a.Name, prefix)
+	a.namePrefix = prefix
+	a.Name = prefix.Apply(a.Name)
 	for i := range a.Columns {
 		if a.Columns[i].ForeignKey == nil {
 			continue
 		}
-		a.Columns[i].ForeignKey.Table = prefixSchemaComponent(a.Columns[i].ForeignKey.Table, prefix)
+		a.Columns[i].ForeignKey.Table = prefix.Apply(a.Columns[i].ForeignKey.Table)
 	}
 }
 
-func (a *Asset) PrefixUpstreams(prefix string) {
-	if prefix == "" {
+func (a *Asset) PrefixUpstreams(prefix NamePrefix) {
+	if prefix.IsZero() {
 		return
 	}
 
@@ -1875,7 +2152,7 @@ func (a *Asset) PrefixUpstreams(prefix string) {
 			continue
 		}
 
-		a.Upstreams[i].Value = prefixSchemaComponent(u.Value, prefix)
+		a.Upstreams[i].Value = prefix.Apply(u.Value)
 	}
 }
 
@@ -1924,25 +2201,24 @@ func (a *Asset) clearDuplicateTags() {
 
 // clearDuplicateUpstreams removes duplicate upstream dependencies from the asset.
 func (a *Asset) clearDuplicateUpstreams() {
-	if a.Upstreams == nil {
+	if len(a.Upstreams) < 2 {
 		return
 	}
-
-	seenUpstreams := make(map[string]bool, len(a.Upstreams))
-	uniqueUpstreams := make([]*Upstream, 0, len(a.Upstreams))
-	for _, u := range a.Upstreams {
-		key := fmt.Sprintf("%s-%s", u.Type, u.Value)
-		if _, ok := seenUpstreams[key]; ok {
+	seen := make(map[string]int, len(a.Upstreams))
+	unique := make([]Upstream, 0, len(a.Upstreams))
+	for _, dep := range a.Upstreams {
+		key := upstreamIdentity(dep)
+		if i, ok := seen[key]; ok {
+			// An editor can promote an implicit edge by adding a declaration for it.
+			if unique[i].Implicit && !dep.Implicit {
+				unique[i] = dep
+			}
 			continue
 		}
-		seenUpstreams[key] = true
-		uniqueUpstreams = append(uniqueUpstreams, &u)
+		seen[key] = len(unique)
+		unique = append(unique, dep)
 	}
-
-	a.Upstreams = make([]Upstream, len(uniqueUpstreams))
-	for i, val := range uniqueUpstreams {
-		a.Upstreams[i] = *val
-	}
+	a.Upstreams = unique
 }
 
 func ClearSpacesAtLineEndings(content string) string {
@@ -1993,14 +2269,7 @@ func (a *Asset) GetUpstream() []*Asset {
 }
 
 func (a *Asset) GetFullUpstream() []*Asset {
-	upstream := make([]*Asset, 0)
-
-	for _, asset := range a.upstream {
-		upstream = append(upstream, asset)
-		upstream = append(upstream, asset.GetFullUpstream()...)
-	}
-
-	return uniqueAssets(upstream)
+	return a.reachableAssets((*Asset).GetUpstream)
 }
 
 func (a *Asset) AddDownstream(asset *Asset) {
@@ -2012,14 +2281,26 @@ func (a *Asset) GetDownstream() []*Asset {
 }
 
 func (a *Asset) GetFullDownstream() []*Asset {
-	downstream := make([]*Asset, 0)
+	return a.reachableAssets((*Asset).GetDownstream)
+}
 
-	for _, asset := range a.downstream {
-		downstream = append(downstream, asset)
-		downstream = append(downstream, asset.GetFullDownstream()...)
+// Visit each asset once, even when inspecting a pipeline that contains a cycle.
+func (a *Asset) reachableAssets(neighbors func(*Asset) []*Asset) []*Asset {
+	seen := map[string]bool{a.Name: true}
+	result := []*Asset{}
+	var visit func(*Asset)
+	visit = func(asset *Asset) {
+		for _, next := range neighbors(asset) {
+			if seen[next.Name] {
+				continue
+			}
+			seen[next.Name] = true
+			result = append(result, next)
+			visit(next)
+		}
 	}
-
-	return uniqueAssets(downstream)
+	visit(a)
+	return result
 }
 
 func (a *Asset) ColumnNames() []string {
@@ -2264,11 +2545,24 @@ func (a *Asset) FormatContent() ([]byte, error) {
 
 	a.removeRedundanciesBeforePersisting()
 
+	definition := *a
+	definition.Upstreams = a.declaredUpstreams()
+
 	buf := bytes.NewBuffer(nil)
 	enc := yaml.NewEncoder(buf)
 	enc.SetIndent(2)
 
-	err := enc.Encode(a)
+	var value any = &definition
+	if definition.explicitEmptyDepends && len(definition.Upstreams) == 0 {
+		// yaml:",omitempty" normally drops an empty slice.
+		var node yaml.Node
+		if err := node.Encode(&definition); err != nil {
+			return nil, err
+		}
+		node.Content = append(node.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: "depends"}, &yaml.Node{Kind: yaml.SequenceNode, Style: yaml.FlowStyle})
+		value = &node
+	}
+	err := enc.Encode(value)
 	if err != nil {
 		return nil, err
 	}
@@ -2343,20 +2637,6 @@ func (p *Pipeline) FormatContent() ([]byte, error) {
 	}
 
 	return []byte(stringVersion), nil
-}
-
-func uniqueAssets(assets []*Asset) []*Asset {
-	seenValues := make(map[string]bool, len(assets))
-	unique := make([]*Asset, 0, len(assets))
-	for _, value := range assets {
-		if seenValues[value.Name] {
-			continue
-		}
-
-		seenValues[value.Name] = true
-		unique = append(unique, value)
-	}
-	return unique
 }
 
 type EmptyStringMap map[string]string
@@ -2686,6 +2966,8 @@ type DefaultValues struct { //nolint:recvcheck
 	Snowflake         SnowflakeConfig        `json:"snowflake,omitempty" yaml:"snowflake,omitempty" mapstructure:"snowflake"`
 	Athena            AthenaConfig           `json:"athena,omitempty" yaml:"athena,omitempty" mapstructure:"athena"`
 	BigQuery          BigQueryConfig         `json:"bigquery,omitempty" yaml:"bigquery,omitempty" mapstructure:"bigquery"`
+	Databricks        DatabricksConfig       `json:"databricks,omitempty,omitzero" yaml:"databricks,omitempty" mapstructure:"databricks"`
+	DuckDB            DuckDBConfig           `json:"duckdb,omitempty,omitzero" yaml:"duckdb,omitempty" mapstructure:"duckdb"`
 	ClickHouse        ClickHouseConfig       `json:"clickhouse,omitempty,omitzero" yaml:"clickhouse,omitempty" mapstructure:"clickhouse"`
 	Doris             DorisConfig            `json:"doris,omitempty,omitzero" yaml:"doris,omitempty" mapstructure:"doris"`
 	StarRocks         StarRocksConfig        `json:"starrocks,omitempty,omitzero" yaml:"starrocks,omitempty" mapstructure:"starrocks"`
@@ -2734,6 +3016,8 @@ func (d *DefaultValues) UnmarshalYAML(value *yaml.Node) error {
 		Snowflake:         asset.Snowflake,
 		Athena:            asset.Athena,
 		BigQuery:          asset.BigQuery,
+		Databricks:        asset.Databricks,
+		DuckDB:            asset.DuckDB,
 		ClickHouse:        asset.ClickHouse,
 		Doris:             asset.Doris,
 		StarRocks:         asset.StarRocks,
@@ -3136,7 +3420,13 @@ func (p *Pipeline) GetAssetsByTag(tag string) []*Asset {
 
 type TaskCreator func(path string) (*Asset, error)
 
+// SQLDependencyRenderer returns the query for a run, or an empty string if
+// the requested automatic first run is unavailable for this asset.
+type SQLDependencyRenderer func(ctx context.Context, p *Pipeline, a *Asset, firstRun bool) (string, error)
+
 type BuilderConfig struct {
+	// RenderSQL resolves templated query bodies for dependency detection. Plain SQL needs no renderer.
+	RenderSQL           SQLDependencyRenderer
 	PipelineFileName    []string
 	TasksDirectoryName  string
 	TasksDirectoryNames []string
@@ -3233,6 +3523,7 @@ type createPipelineConfig struct {
 	onlyPipeline     bool
 	variantName      string
 	skipVariantCheck bool
+	skipSQLInference bool
 }
 
 type CreatePipelineOption func(*createPipelineConfig)
@@ -3255,6 +3546,12 @@ func WithOnlyPipeline() CreatePipelineOption {
 	return func(o *createPipelineConfig) {
 		o.onlyPipeline = true
 	}
+}
+
+// WithoutSQLDependencyInference loads configured edges only. Callers can infer
+// after applying connection overrides, or compare the SQL with what is declared.
+func WithoutSQLDependencyInference() CreatePipelineOption {
+	return func(o *createPipelineConfig) { o.skipSQLInference = true }
 }
 
 // WithVariant materializes the named variant during pipeline construction.
@@ -3405,6 +3702,28 @@ func (b *Builder) CreatePipelineFromPath(ctx context.Context, pathToPipeline str
 		}
 	}
 
+	if len(entities) > 0 {
+		for _, asset := range pipeline.Assets {
+			err := asset.EnrichFromEntityAttributes(entities)
+			if err != nil {
+				return nil, errors.Wrap(err, "error enriching asset from entity attributes")
+			}
+		}
+	}
+
+	// Resolve variant identities before matching SQL references and wiring graph edges.
+	if config.variantName != "" && len(pipeline.Variants) > 0 {
+		if b.variantRenderer == nil {
+			return nil, fmt.Errorf("WithVariant(%q) requires a renderer; pass a VariantRendererFactory to NewBuilder", config.variantName)
+		}
+		variantName := config.variantName
+		if err := pipeline.RenderTemplatedFields(func(vars map[string]any) RenderFunc {
+			return b.variantRenderer(vars, variantName)
+		}); err != nil {
+			return nil, err
+		}
+	}
+
 	for _, asset := range pipeline.Assets {
 		for _, upstream := range asset.Upstreams {
 			if !upstream.Mode.IsValid() {
@@ -3422,29 +3741,9 @@ func (b *Builder) CreatePipelineFromPath(ctx context.Context, pathToPipeline str
 			asset.AddUpstream(u)
 			u.AddDownstream(asset)
 		}
-
-		if len(entities) > 0 {
-			err := asset.EnrichFromEntityAttributes(entities)
-			if err != nil {
-				return nil, errors.Wrap(err, "error enriching asset from entity attributes")
-			}
-		}
 	}
-
-	// Final step for variant pipelines: render identity/structure string fields
-	// (asset names, dependencies, schedule, …) so the materialized pipeline has
-	// stable values. Variables.Merge ran earlier; the asset *Asset pointer graph
-	// stays valid because rendering only mutates values, not pointers.
-	if config.variantName != "" && len(pipeline.Variants) > 0 {
-		if b.variantRenderer == nil {
-			return nil, fmt.Errorf("WithVariant(%q) requires a renderer; pass a VariantRendererFactory to NewBuilder", config.variantName)
-		}
-		variantName := config.variantName
-		if err := pipeline.RenderTemplatedFields(func(vars map[string]any) RenderFunc {
-			return b.variantRenderer(vars, variantName)
-		}); err != nil {
-			return nil, err
-		}
+	if !config.skipSQLInference {
+		b.InferSQLDependencies(ctx, pipeline)
 	}
 
 	return pipeline, nil
@@ -3471,7 +3770,7 @@ func registerImplicitInputAssetDependencies(pipe *Pipeline) error {
 		if pipe.GetAssetByName(name) == nil {
 			return fmt.Errorf("inference input_asset %q does not exist in pipeline", name)
 		}
-		asset.Upstreams = appendMissingUpstreams(asset.Upstreams, []Upstream{{Value: name, Type: selectorAssetDependencyType, Mode: UpstreamModeFull}})
+		asset.Upstreams = appendImplicitUpstreams(asset.Upstreams, []Upstream{{Value: name, Type: selectorAssetDependencyType, Mode: UpstreamModeFull}})
 	}
 	return nil
 }
@@ -3707,6 +4006,9 @@ func (b *Builder) SetupDefaultsFromPipeline(ctx context.Context, asset *Asset, f
 	appendMissingStringValues(&asset.Tags, defaults.Tags)
 	appendMissingStringValues(&asset.Domains, defaults.Domains)
 	appendMissingStringValues(&asset.Extends, defaults.Extends)
+	// The asset's own materialization cluster_by alias takes precedence over StarRocks distribution
+	// defaults, so it is recorded before the materialization defaults are merged in.
+	assetSetsClusterBy := len(asset.Materialization.ClusterBy) > 0
 	mergeMaterializationDefaults(&asset.Materialization, defaults.Materialization)
 	// The table format default only applies where it is supported, so other assets in the pipeline
 	// still pass lint without a way to opt out of it.
@@ -3714,7 +4016,7 @@ func (b *Builder) SetupDefaultsFromPipeline(ctx context.Context, asset *Asset, f
 		asset.Materialization.Type == MaterializationTypeTable {
 		asset.Materialization.TableFormat = MaterializationTableFormat(strings.ToLower(string(defaults.Materialization.TableFormat)))
 	}
-	asset.Upstreams = appendMissingUpstreams(asset.Upstreams, defaults.Upstreams)
+	asset.Upstreams = appendImplicitUpstreams(asset.Upstreams, defaults.Upstreams)
 	mergeColumnDefaults(asset, defaults.Columns)
 	mergeCustomCheckDefaults(asset, defaults.CustomChecks)
 
@@ -3742,24 +4044,27 @@ func (b *Builder) SetupDefaultsFromPipeline(ctx context.Context, asset *Asset, f
 	if acceptsDefaultHooks && len(asset.Hooks.Post) == 0 {
 		asset.Hooks.Post = append([]Hook(nil), defaults.Hooks.Post...)
 	}
-	if asset.Snowflake.Warehouse == "" {
-		asset.Snowflake.Warehouse = defaults.Snowflake.Warehouse
-	}
-	if asset.Snowflake.ExternalVolume == "" {
-		asset.Snowflake.ExternalVolume = defaults.Snowflake.ExternalVolume
-	}
-	if asset.Snowflake.BaseLocation == "" {
-		asset.Snowflake.BaseLocation = defaults.Snowflake.BaseLocation
-	}
-	if asset.Athena.Location == "" {
-		asset.Athena.Location = defaults.Athena.Location
-	}
+	mergeSnowflakeDefaults(&asset.Snowflake, defaults.Snowflake)
+	mergeAthenaDefaults(&asset.Athena, defaults.Athena, asset.Materialization.Type != MaterializationTypeView)
 	mergeBigQueryDefaults(&asset.BigQuery, defaults.BigQuery)
+	if asset.Type == AssetTypeDatabricksQuery {
+		mergeDatabricksDefaults(asset, defaults.Databricks)
+	}
+	if asset.Type == AssetTypeDuckDBQuery || asset.Type == AssetTypeMotherduckQuery {
+		mergeDuckDBDefaults(&asset.DuckDB, defaults.DuckDB, asset.Materialization.Type == MaterializationTypeExternal)
+	}
 	if asset.Type == AssetTypeClickHouse && asset.Materialization.Type == MaterializationTypeTable {
 		mergeClickHouseDefaults(&asset.ClickHouse, defaults.ClickHouse)
 	}
 	mergeDorisDefaults(&asset.Doris, defaults.Doris)
-	mergeStarRocksDefaults(&asset.StarRocks, defaults.StarRocks)
+	starRocksDefaults := starRocksDefaultsForMaterialization(asset.Materialization.Type, defaults.StarRocks)
+	if assetSetsClusterBy {
+		// `materialization.cluster_by` on the asset sets its distribution; an inherited
+		// `distributed_by` would otherwise take precedence over it.
+		starRocksDefaults.DistributedBy = nil
+		starRocksDefaults.DistributedType = ""
+	}
+	mergeStarRocksDefaults(&asset.StarRocks, starRocksDefaults)
 	if !defaults.Routing.IsZero() {
 		if asset.Routing == nil {
 			asset.Routing = defaults.Routing.Clone()
@@ -3803,6 +4108,71 @@ func mergeEmptyStringMapDefaults(target *EmptyStringMap, defaults EmptyStringMap
 			(*target)[key] = value
 		}
 	}
+}
+
+func mergeSnowflakeDefaults(target *SnowflakeConfig, defaults SnowflakeConfig) {
+	applyStringDefault(&target.Warehouse, defaults.Warehouse)
+	applyStringDefault(&target.ExternalVolume, defaults.ExternalVolume)
+	applyStringDefault(&target.BaseLocation, defaults.BaseLocation)
+	if target.Transient == nil && defaults.Transient != nil {
+		value := *defaults.Transient
+		target.Transient = &value
+	}
+	if target.CopyGrants == nil && defaults.CopyGrants != nil {
+		value := *defaults.CopyGrants
+		target.CopyGrants = &value
+	}
+	if target.Secure == nil && defaults.Secure != nil {
+		value := *defaults.Secure
+		target.Secure = &value
+	}
+	if target.AutomaticClustering == nil && defaults.AutomaticClustering != nil {
+		value := *defaults.AutomaticClustering
+		target.AutomaticClustering = &value
+	}
+	if target.DataRetentionTimeInDays == nil && defaults.DataRetentionTimeInDays != nil {
+		value := *defaults.DataRetentionTimeInDays
+		target.DataRetentionTimeInDays = &value
+	}
+	if target.ChangeTracking == nil && defaults.ChangeTracking != nil {
+		value := *defaults.ChangeTracking
+		target.ChangeTracking = &value
+	}
+	applyStringDefault(&target.QueryTag, defaults.QueryTag)
+	applyStringDefault(&target.TargetLag, defaults.TargetLag)
+	applyStringDefault(&target.RefreshMode, defaults.RefreshMode)
+	applyStringDefault(&target.Initialize, defaults.Initialize)
+	applyStringDefault(&target.RowAccessPolicy, defaults.RowAccessPolicy)
+	mergeStringMapDefaults(&target.Tags, defaults.Tags)
+	mergeStringSliceMapDefaults(&target.Grants, defaults.Grants)
+}
+
+// mergeAthenaDefaults applies pipeline-level Athena defaults. Location and workgroup apply to every
+// asset; table storage options only apply when includeTableOptions is set, since views reject them.
+func mergeAthenaDefaults(target *AthenaConfig, defaults AthenaConfig, includeTableOptions bool) {
+	applyStringDefault(&target.Location, defaults.Location)
+	applyStringDefault(&target.Workgroup, defaults.Workgroup)
+	if !includeTableOptions {
+		return
+	}
+	applyStringDefault(&target.TableType, defaults.TableType)
+	applyStringDefault(&target.Format, defaults.Format)
+	applyStringDefault(&target.WriteCompression, defaults.WriteCompression)
+	if len(target.BucketedBy) == 0 && len(defaults.BucketedBy) > 0 {
+		target.BucketedBy = append([]string(nil), defaults.BucketedBy...)
+	}
+	if target.BucketCount == 0 {
+		target.BucketCount = defaults.BucketCount
+	}
+	if target.Optimize == nil && defaults.Optimize != nil {
+		value := *defaults.Optimize
+		target.Optimize = &value
+	}
+	if target.Vacuum == nil && defaults.Vacuum != nil {
+		value := *defaults.Vacuum
+		target.Vacuum = &value
+	}
+	mergeStringMapDefaults(&target.TableProperties, defaults.TableProperties)
 }
 
 func mergeBigQueryDefaults(target *BigQueryConfig, defaults BigQueryConfig) {
@@ -3887,6 +4257,113 @@ func mergeStringSliceMapDefaults(target *map[string][]string, defaults map[strin
 	}
 }
 
+// mergeDatabricksDefaults applies pipeline-level databricks defaults to an asset, inheriting only
+// the settings that apply to the asset's materialization so a default that is valid for tables
+// (e.g. file_format) does not make views or other materializations fail validation.
+func mergeDatabricksDefaults(asset *Asset, defaults DatabricksConfig) {
+	mat := asset.Materialization
+	isTable := mat.Type == MaterializationTypeTable
+	isPipelineObject := mat.Type == MaterializationTypeMaterializedView || mat.Type == MaterializationTypeStreamingTable
+	if !isTable && !isPipelineObject && mat.Type != MaterializationTypeView {
+		// Non-materialized assets run their query as-is; no databricks options apply.
+		return
+	}
+
+	target := &asset.Databricks
+
+	// Properties, tags and grants apply to every Databricks object.
+	mergeStringMapDefaults(&target.TblProperties, defaults.TblProperties)
+	mergeStringMapDefaults(&target.Tags, defaults.Tags)
+	mergeStringSliceMapDefaults(&target.Grants, defaults.Grants)
+
+	if isTable || isPipelineObject {
+		mergeDatabricksLayoutDefaults(asset, defaults, isTable)
+	}
+
+	if isPipelineObject && target.Schedule.IsZero() && !defaults.Schedule.IsZero() {
+		target.Schedule = defaults.Schedule.Clone()
+	}
+
+	if !isTable {
+		return
+	}
+
+	applyStringDefault(&target.FileFormat, defaults.FileFormat)
+	// Location is per-table and intentionally not inherited; an explicit location also
+	// overrides the pipeline's location_root.
+	if strings.TrimSpace(target.Location) == "" {
+		applyStringDefault(&target.LocationRoot, defaults.LocationRoot)
+	}
+	if target.Optimize == nil && defaults.Optimize != nil {
+		value := *defaults.Optimize
+		target.Optimize = &value
+	}
+	if target.MergeWithSchemaEvolution == nil && defaults.MergeWithSchemaEvolution != nil {
+		value := *defaults.MergeWithSchemaEvolution
+		target.MergeWithSchemaEvolution = &value
+	}
+	if mat.Strategy == MaterializationStrategyAppend {
+		applyStringDefault(&target.ReplaceWhere, defaults.ReplaceWhere)
+	}
+}
+
+// mergeDatabricksLayoutDefaults inherits the data layout defaults (liquid clustering, bucketing,
+// z-order) as a group, and only when the asset declares no layout of its own; mixing an asset's
+// layout with the pipeline's would produce combinations Databricks rejects, such as
+// partition_by together with liquid clustering.
+func mergeDatabricksLayoutDefaults(asset *Asset, defaults DatabricksConfig, isTable bool) {
+	target := &asset.Databricks
+	assetDeclaresLayout := strings.TrimSpace(asset.Materialization.PartitionBy) != "" ||
+		len(asset.Materialization.ClusterBy) > 0 ||
+		len(target.LiquidClusteredBy) > 0 || target.LiquidClusteredByAuto != nil ||
+		len(target.BucketedBy) > 0 || target.Buckets != 0 || len(target.ZOrder) > 0
+	if assetDeclaresLayout {
+		return
+	}
+
+	if len(defaults.LiquidClusteredBy) > 0 {
+		target.LiquidClusteredBy = append([]string(nil), defaults.LiquidClusteredBy...)
+	}
+	if defaults.LiquidClusteredByAuto != nil {
+		value := *defaults.LiquidClusteredByAuto
+		target.LiquidClusteredByAuto = &value
+	}
+	if !isTable {
+		return
+	}
+	if len(defaults.BucketedBy) > 0 {
+		target.BucketedBy = append([]string(nil), defaults.BucketedBy...)
+	}
+	target.Buckets = defaults.Buckets
+	if len(defaults.ZOrder) > 0 {
+		target.ZOrder = append([]string(nil), defaults.ZOrder...)
+	}
+}
+
+// mergeDuckDBDefaults applies pipeline-level DuckDB defaults. Session defaults
+// (extensions, settings, attach) apply to every DuckDB asset; export defaults
+// (format, delimiter, options, create_view) only apply to
+// external assets, since other materializations reject them.
+func mergeDuckDBDefaults(target *DuckDBConfig, defaults DuckDBConfig, external bool) {
+	if external {
+		// Location is per-asset and intentionally not inherited.
+		applyStringDefault(&target.Format, defaults.Format)
+		applyStringDefault(&target.Delimiter, defaults.Delimiter)
+		if target.CreateView == nil && defaults.CreateView != nil {
+			value := *defaults.CreateView
+			target.CreateView = &value
+		}
+		mergeStringMapDefaults(&target.Options, defaults.Options)
+	}
+	if len(defaults.Extensions) > 0 {
+		appendMissingStringValues(&target.Extensions, defaults.Extensions)
+	}
+	if len(target.Attach) == 0 && len(defaults.Attach) > 0 {
+		target.Attach = append([]DuckDBAttach(nil), defaults.Attach...)
+	}
+	mergeStringMapDefaults(&target.Settings, defaults.Settings)
+}
+
 func mergeClickHouseDefaults(target *ClickHouseConfig, defaults ClickHouseConfig) {
 	applyStringDefault(&target.Engine, defaults.Engine)
 	applyStringDefault(&target.TTL, defaults.TTL)
@@ -3936,29 +4413,110 @@ func mergeDorisDefaults(target *DorisConfig, defaults DorisConfig) {
 	}
 }
 
-func mergeStarRocksDefaults(target *StarRocksConfig, defaults StarRocksConfig) {
-	if target.TableModel == "" {
-		target.TableModel = defaults.TableModel
+// starRocksDefaultsForMaterialization drops the pipeline-level StarRocks defaults that do
+// not apply to an asset's materialization type, so a pipeline can set table defaults
+// such as `table_model` or `buckets` without breaking its views and materialized views.
+// Options set on the asset itself are still validated as before.
+func starRocksDefaultsForMaterialization(materializationType MaterializationType, defaults StarRocksConfig) StarRocksConfig {
+	switch materializationType {
+	case MaterializationTypeView:
+		return StarRocksConfig{Grants: defaults.Grants}
+	case MaterializationTypeMaterializedView:
+		defaults.Engine = ""
+		defaults.TableModel = ""
+		defaults.Keys = nil
+		defaults.OrderBy = nil
+		defaults.Aggregations = nil
+		defaults.Indexes = nil
+		defaults.DynamicOverwrite = nil
+		return defaults
+	case MaterializationTypeTable:
+		defaults.RefreshMethod = ""
+		return defaults
+	default:
+		return defaults
 	}
+}
+
+func isTemplatedValue(value string) bool {
+	return strings.Contains(value, "{{") || strings.Contains(value, "{%")
+}
+
+// isStarRocksAggregateKeyModel reports whether a StarRocks table_model value selects the
+// aggregate key model, accepting the same spellings as the StarRocks materializer.
+func isStarRocksAggregateKeyModel(model string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(model))
+	normalized = strings.ReplaceAll(normalized, "-", "_")
+	normalized = strings.ReplaceAll(normalized, " ", "_")
+	return normalized == "aggregate" || normalized == "aggregate_key"
+}
+
+func mergeStarRocksDefaults(target *StarRocksConfig, defaults StarRocksConfig) {
+	applyStringDefault(&target.Engine, defaults.Engine)
+	applyStringDefault(&target.TableModel, defaults.TableModel)
 	if len(target.Keys) == 0 && len(defaults.Keys) > 0 {
 		target.Keys = append([]string(nil), defaults.Keys...)
+	}
+	// Random distribution takes no hash columns, so an asset that picks one layout does not
+	// inherit the other's settings and fail validation.
+	// A templated type is only known after rendering, so the matching defaults wait until then.
+	assetPicksRandom := strings.EqualFold(strings.TrimSpace(target.DistributedType), "random")
+	assetSetsHashColumns := len(target.DistributedBy) > 0
+	if !assetSetsHashColumns && len(defaults.DistributedBy) > 0 {
+		switch {
+		case isTemplatedValue(target.DistributedType):
+			starRocksPendingDefaultsOf(target).distributedBy = append([]string(nil), defaults.DistributedBy...)
+		case !assetPicksRandom:
+			target.DistributedBy = append([]string(nil), defaults.DistributedBy...)
+		}
+	}
+	if target.DistributedType == "" && defaults.DistributedType != "" {
+		switch {
+		case !assetSetsHashColumns:
+			target.DistributedType = defaults.DistributedType
+		case isTemplatedValue(defaults.DistributedType):
+			starRocksPendingDefaultsOf(target).distributedType = defaults.DistributedType
+		case !strings.EqualFold(strings.TrimSpace(defaults.DistributedType), "random"):
+			target.DistributedType = defaults.DistributedType
+		}
 	}
 	if target.Buckets == 0 {
 		target.Buckets = defaults.Buckets
 	}
+	applyStringDefault(&target.PartitionType, defaults.PartitionType)
 	if len(target.OrderBy) == 0 && len(defaults.OrderBy) > 0 {
 		target.OrderBy = append([]string(nil), defaults.OrderBy...)
 	}
-	if len(defaults.Properties) > 0 {
-		if target.Properties == nil {
-			target.Properties = make(map[string]string, len(defaults.Properties))
-		}
-		for key, value := range defaults.Properties {
-			if _, exists := target.Properties[key]; !exists {
-				target.Properties[key] = value
+	// Aggregation methods only apply to aggregate key tables, so an asset that picks
+	// another table model does not inherit them and fail validation. A templated model
+	// is only known after rendering, so its defaults are kept until then, as are defaults
+	// whose column names only line up with the asset's once both are rendered.
+	switch {
+	case len(defaults.Aggregations) == 0:
+	case isTemplatedValue(target.TableModel) || hasTemplatedKey(target.Aggregations) || hasTemplatedKey(defaults.Aggregations):
+		starRocksPendingDefaultsOf(target).aggregations = maps.Clone(defaults.Aggregations)
+	case isStarRocksAggregateKeyModel(target.TableModel):
+		mergeStringMapDefaults(&target.Aggregations, defaults.Aggregations)
+	}
+	if len(target.Indexes) == 0 && len(defaults.Indexes) > 0 {
+		target.Indexes = make([]StarRocksIndex, len(defaults.Indexes))
+		for i, idx := range defaults.Indexes {
+			cloned := idx
+			cloned.Columns = append([]string(nil), idx.Columns...)
+			if len(idx.Properties) > 0 {
+				cloned.Properties = make(map[string]string, len(idx.Properties))
+				maps.Copy(cloned.Properties, idx.Properties)
 			}
+			target.Indexes[i] = cloned
 		}
 	}
+	applyStringDefault(&target.RefreshMethod, defaults.RefreshMethod)
+	if target.DynamicOverwrite == nil && defaults.DynamicOverwrite != nil {
+		value := *defaults.DynamicOverwrite
+		target.DynamicOverwrite = &value
+	}
+	mergeStringMapDefaults(&target.Properties, defaults.Properties)
+	mergeStringSliceMapDefaults(&target.Grants, defaults.Grants)
 }
 
 func appendMissingStringValues[S ~[]E, E ~string](target *S, defaults S) {
@@ -4001,9 +4559,13 @@ func mergeMaterializationDefaults(target *Materialization, defaults Materializat
 	if target.TimeGranularity == "" {
 		target.TimeGranularity = defaults.TimeGranularity
 	}
+	if defaults.SchemaEvolution != nil && (target.SchemaEvolution == nil || target.SchemaEvolution.Enabled == nil) {
+		// an asset's own enabled wins; each asset gets its own copy of the default's value
+		target.SchemaEvolution = &SchemaEvolution{Enabled: cloneBoolPtr(defaults.SchemaEvolution.Enabled)}
+	}
 }
 
-func appendMissingUpstreams(target []Upstream, defaults []Upstream) []Upstream {
+func appendImplicitUpstreams(target []Upstream, defaults []Upstream) []Upstream {
 	if len(defaults) == 0 {
 		return target
 	}
@@ -4015,6 +4577,7 @@ func appendMissingUpstreams(target []Upstream, defaults []Upstream) []Upstream {
 	for _, upstream := range defaults {
 		key := upstreamIdentity(upstream)
 		if !existing[key] {
+			upstream.Implicit = true
 			merged = append(merged, cloneUpstream(upstream))
 			existing[key] = true
 		}
@@ -4660,34 +5223,8 @@ func (a *Asset) IsSQLAsset() bool {
 }
 
 func IsSQLAssetType(t AssetType) bool {
-	switch t {
-	case AssetTypeBigqueryQuery,
-		AssetTypeSnowflakeQuery,
-		AssetTypePostgresQuery,
-		AssetTypeMySQLQuery,
-		AssetTypeRedshiftQuery,
-		AssetTypeMsSQLQuery,
-		AssetTypeVerticaQuery,
-		AssetTypeDatabricksQuery,
-		AssetTypeSynapseQuery,
-		AssetTypeFabricQuery,
-		AssetTypeFabricSparkQuery,
-		AssetTypeFabricQueryLegacy,
-		AssetTypeAthenaQuery,
-		AssetTypeDuckDBQuery,
-		AssetTypeMotherduckQuery,
-		AssetTypeClickHouse,
-		AssetTypeDorisQuery,
-		AssetTypeStarRocksQuery,
-		AssetTypeTrinoQuery,
-		AssetTypeDremioQuery,
-		AssetTypeSailQuery,
-		AssetTypeSparkQuery,
-		AssetTypeOracleQuery:
-		return true
-	default:
-		return false
-	}
+	_, ok := SQLAssetDialects[t]
+	return ok
 }
 
 func (b *Builder) SetAssetColumnFromGlossary(asset *Asset, pathToPipeline string) error {

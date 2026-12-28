@@ -52,7 +52,7 @@ func QualifyColumns(expression *Expr, schema *MappingSchema, expandAliasRefs, ex
 		resolver := NewResolver(scope, schema, infer)
 		qcPopTableColumnAliases(scope.CTEs())
 		qcPopTableColumnAliases(scope.DerivedTables())
-		usingColumnTables, usingColumns := qcExpandUsing(scope, resolver)
+		usingColumnTables, usingColumns, usingJoinSides := qcExpandUsing(scope, resolver)
 
 		if (schema.Empty() || dialect.S.FORCE_EARLY_ALIAS_REF_EXPANSION) && expandAliasRefs {
 			qcExpandAliasRefs(scope, resolver, dialect, dialect.S.EXPAND_ONLY_GROUP_ALIAS_REF)
@@ -70,7 +70,7 @@ func QualifyColumns(expression *Expr, schema *MappingSchema, expandAliasRefs, ex
 
 		if isSelect {
 			if expandStars {
-				qcExpandStars(scope, resolver, usingColumnTables, usingColumns, pseudocolumns, getAnnotator)
+				qcExpandStars(scope, resolver, usingColumnTables, usingColumns, usingJoinSides, pseudocolumns, getAnnotator)
 			}
 			QualifyOutputsScope(scope, dialect)
 		}
@@ -92,6 +92,10 @@ func QualifyColumns(expression *Expr, schema *MappingSchema, expandAliasRefs, ex
 // ValidateQualifyColumns panics with an OptimizeError if any columns aren't qualified. When sql is
 // not "", the message quotes it with the offending column highlighted.
 func ValidateQualifyColumns(expression *Expr, sql string) *Expr {
+	return validateQualifyColumns(expression, sql, nil)
+}
+
+func validateQualifyColumns(expression *Expr, sql string, schema *MappingSchema) *Expr {
 	var allUnqualifiedColumns []*Expr
 	for _, scope := range TraverseScope(expression) {
 		if scope.Expression.IsA(KSelect) {
@@ -114,7 +118,20 @@ func ValidateQualifyColumns(expression *Expr, sql string) *Expr {
 					errorMsg += "\n  " + formattedSQL
 				}
 
-				panic(&OptimizeError{Msg: errorMsg})
+				issue := "Unknown column"
+				if schema != nil && column.TableName() == "" {
+					resolver := NewResolver(scope, schema, false)
+					matches := 0
+					for _, source := range scope.SelectedSources().Keys() {
+						if containsStr(resolver.GetSourceColumns(source, false), column.Name()) {
+							matches++
+						}
+					}
+					if matches > 1 {
+						issue = "Ambiguous column"
+					}
+				}
+				panic(&OptimizeError{Msg: errorMsg, ColumnIssue: issue})
 			}
 
 			allUnqualifiedColumns = append(allUnqualifiedColumns, unqualifiedColumns...)
@@ -134,7 +151,7 @@ func ValidateQualifyColumns(expression *Expr, sql string) *Expr {
 			errorMsg += "\n  " + formattedSQL
 		}
 
-		panic(&OptimizeError{Msg: errorMsg})
+		panic(&OptimizeError{Msg: errorMsg, ColumnIssue: "Ambiguous column"})
 	}
 
 	return expression
@@ -204,12 +221,20 @@ type usingColumnTables = omap[*omap[struct{}]]
 // qcExpandUsing rewrites USING and NATURAL joins as ON joins and replaces unqualified references
 // to their columns with COALESCE over the joined sources. It returns the sources of each such
 // column and the USING columns that star expansion lists first (each join's columns preceding
-// those of earlier joins; empty when they keep their position).
-func qcExpandUsing(scope *Scope, resolver *Resolver) (*usingColumnTables, []string) {
+// those of earlier joins; empty when they keep their position), and the tables each USING join
+// really joins on each column (the joined table and the left tables since the last comma).
+func qcExpandUsing(scope *Scope, resolver *Resolver) (*usingColumnTables, []string, *usingColumnTables) {
 	columns := newOMap[string]()
+	// Visible left sources whose columns are unknown; a USING column no known source has must be in one of them
+	var unknownSources []string
+	hidden := newStrSet() // the right side of a SEMI or ANTI join isn't visible after it
 
 	updateSourceColumns := func(sourceName string) {
-		for _, columnName := range resolver.GetSourceColumns(sourceName, false) {
+		sourceColumns := resolver.GetSourceColumns(sourceName, false)
+		if len(sourceColumns) == 0 && !hidden.Has(sourceName) && !containsStr(unknownSources, sourceName) {
+			unknownSources = append(unknownSources, sourceName)
+		}
+		for _, columnName := range sourceColumns {
 			if !columns.Has(columnName) {
 				columns.Set(columnName, sourceName)
 			}
@@ -219,9 +244,12 @@ func qcExpandUsing(scope *Scope, resolver *Resolver) (*usingColumnTables, []stri
 	var joins []*Expr
 	for j := range scope.FindAll(KJoin) {
 		joins = append(joins, j)
+		if j.IsSemiOrAntiJoin() {
+			hidden.Add(j.AliasOrName())
+		}
 	}
 	if len(joins) == 0 {
-		return newOMap[*omap[struct{}]](), nil
+		return newOMap[*omap[struct{}]](), nil, newOMap[*omap[struct{}]]()
 	}
 
 	names := newStrSet()
@@ -248,6 +276,7 @@ func qcExpandUsing(scope *Scope, resolver *Resolver) (*usingColumnTables, []stri
 	}
 
 	columnTables := newOMap[*omap[struct{}]]()
+	joinSides := newOMap[*omap[struct{}]]()
 
 	anyUsing := false
 	for _, join := range joins {
@@ -258,7 +287,7 @@ func qcExpandUsing(scope *Scope, resolver *Resolver) (*usingColumnTables, []stri
 	}
 	var usingColumns []string
 	if !anyUsing {
-		return columnTables, usingColumns
+		return columnTables, usingColumns, joinSides
 	}
 
 	for _, sourceName := range ordered {
@@ -268,6 +297,7 @@ func qcExpandUsing(scope *Scope, resolver *Resolver) (*usingColumnTables, []stri
 	columnOrder := resolver.dialect.S.USING_COLUMN_ORDER
 	moveUsingColumns := columnOrder != "IN_PLACE"
 
+	group := append([]string{}, ordered...)
 	for i, join := range joins {
 		sourceTable := ordered[len(ordered)-1]
 		if sourceTable != "" {
@@ -281,7 +311,8 @@ func qcExpandUsing(scope *Scope, resolver *Resolver) (*usingColumnTables, []stri
 
 		usingArg := join.Arg("using")
 		using := join.ArgL("using")
-		if !(len(using) > 0 || join.ArgB("on") || join.MethodText() != "" || join.SideText() != "" || join.KindText() != "") {
+		isComma := !(len(using) > 0 || join.ArgB("on") || join.MethodText() != "" || join.SideText() != "" || join.KindText() != "")
+		if isComma {
 			// `,` binds looser than JOIN, so in `a, b JOIN c USING (k)` k only moves ahead of b's
 			// columns, not a's. That isn't modeled, so after a comma join the USING columns stay
 			// in place
@@ -312,8 +343,29 @@ func qcExpandUsing(scope *Scope, resolver *Resolver) (*usingColumnTables, []stri
 				}
 			}
 		}
+		if isComma {
+			group = nil
+		}
+		leftSide := group
+		group = append(append([]string{}, group...), joinTable)
 		if len(using) == 0 {
 			continue
+		}
+		if !join.IsSemiOrAntiJoin() {
+			for _, identifierExpr := range using {
+				id := identifierExpr.Name()
+				sides, ok := joinSides.Get(id)
+				if !ok {
+					sides = newOMap[struct{}]()
+					joinSides.Set(id, sides)
+				}
+				for _, t := range leftSide {
+					if cols := resolver.GetSourceColumns(t, false); len(cols) == 0 || containsStr(cols, id) {
+						sides.Set(t, struct{}{})
+					}
+				}
+				sides.Set(joinTable, struct{}{})
+			}
 		}
 
 		var conditions []*Expr
@@ -345,6 +397,14 @@ func qcExpandUsing(scope *Scope, resolver *Resolver) (*usingColumnTables, []stri
 		for _, identifierExpr := range using {
 			identifier := identifierExpr.Name()
 			table, _ := columns.Get(identifier)
+			if table == "" && columns.Len() > 0 && !columns.Has("*") {
+				// A key merged by an earlier USING exists; otherwise only a single unknown source can hold it
+				if merged, ok := columnTables.Get(identifier); ok && merged.Len() > 0 {
+					table = merged.Keys()[0]
+				} else if len(unknownSources) == 1 {
+					table = unknownSources[0]
+				}
+			}
 
 			if table == "" || !containsStr(joinColumns, identifier) {
 				if (columns.Len() > 0 && !columns.Has("*")) && len(joinColumns) > 0 {
@@ -427,7 +487,7 @@ func qcExpandUsing(scope *Scope, resolver *Resolver) (*usingColumnTables, []stri
 		}
 	}
 
-	return columnTables, usingColumns
+	return columnTables, usingColumns, joinSides
 }
 
 func qcCoalesce(args []*Expr) *Expr {
@@ -975,7 +1035,7 @@ func qcQualifyColumns(scope *Scope, resolver *Resolver, allowPartialQualificatio
 				len(sourceColumns) > 0 &&
 				!containsStr(sourceColumns, columnName) &&
 				!containsStr(sourceColumns, "*") {
-				panic(&OptimizeError{Msg: "Unknown column: " + columnName})
+				panic(&OptimizeError{Msg: "Unknown column: " + columnName, ColumnIssue: "Unknown column"})
 			}
 		}
 
@@ -1155,7 +1215,7 @@ func qcQualifyPositionalColumn(scope *Scope, resolver *Resolver, column *Expr, c
 		if allowPartialQualification {
 			return true
 		}
-		panic(&OptimizeError{Msg: fmt.Sprintf("Positional reference $%d is out of range for source '%s'", positionValue, columnTable)})
+		panic(&OptimizeError{Msg: fmt.Sprintf("Positional reference $%d is out of range for source '%s'", positionValue, columnTable), ColumnIssue: "Unknown column"})
 	}
 
 	positionalName := positionalColumns[positionValue-1]
@@ -1392,7 +1452,7 @@ func qcExpandStructStarsWithParens(expression *Expr) []*Expr {
 	return newSelections
 }
 
-func qcExpandStars(scope *Scope, resolver *Resolver, usingColumnTables *usingColumnTables, usingColumns []string, pseudocolumns StrSet, annotator func() *TypeAnnotator) {
+func qcExpandStars(scope *Scope, resolver *Resolver, usingColumnTables *usingColumnTables, usingColumns []string, usingJoinSides *usingColumnTables, pseudocolumns StrSet, annotator func() *TypeAnnotator) {
 	var newSelections []*Expr
 	dialect := resolver.dialect
 
@@ -1609,6 +1669,10 @@ func qcExpandStars(scope *Scope, resolver *Resolver, usingColumnTables *usingCol
 
 			for _, name := range columns {
 				if columnsToExclude.Has(name) || coalescedColumns.Has(name) {
+					continue
+				}
+				// Trino: after JOIN ... USING the column belongs to no table, so t.* leaves it out
+				if sides, isUsing := usingJoinSides.Get(name); !isUnqualifiedStar && isUsing && sides.Has(table) && dialect.S.QUALIFIED_STAR_EXCLUDES_USING_COLUMNS {
 					continue
 				}
 				if ilikePattern != "" {

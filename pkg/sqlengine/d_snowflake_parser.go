@@ -10,17 +10,6 @@ func snowflakeKwargsKV(b *builderKwargs) []any {
 	return kv
 }
 
-func snowflakeIsDateUnit(e *Expr) bool {
-	if e == nil {
-		return false
-	}
-	switch pyLower(e.Name()) {
-	case "day", "week", "month", "quarter", "year", "year_month":
-		return true
-	}
-	return false
-}
-
 // snowflakeBuildApproxTopK builds APPROX_TOP_K(column [, k] [, counters]); k defaults to 1, as in Snowflake.
 func snowflakeBuildApproxTopK(args []*Expr, _ *Dialect) *Expr {
 	if len(args) == 1 {
@@ -248,11 +237,8 @@ func snowflakeDateTruncToTime(args []*Expr, d *Dialect) *Expr {
 		// A missing input panics; the message keeps its historical wording.
 		panic(&ValueError{Msg: "'NoneType' object has no attribute 'is_type'"})
 	}
-	isTimeInput := dhIsType(trunc.This(), DT_TIME, DT_TIMETZ)
-	if (trunc.IsA(KTimestampTrunc) && snowflakeIsDateUnit(unit) || isTimeInput) ||
-		(trunc.IsA(KDateTrunc) && !snowflakeIsDateUnit(unit)) {
-		trunc.Set("input_type_preserved", true)
-	}
+	// Snowflake's DATE_TRUNC returns its input's type for every unit: a DATE stays a DATE.
+	trunc.Set("input_type_preserved", true)
 	return trunc
 }
 
@@ -750,6 +736,15 @@ func customizeSnowflakeParser(d *Dialect) {
 	}
 	F["WEEKISO"] = fromArgList(KWeekOfYear)
 	F["WEEKOFYEAR"] = fromArgList(KWeek)
+	F["DAYOFWEEK"] = buildDayOfWeekZeroBased
+	P.EXTRACT_FUNCTIONS["DAYOFWEEK"] = buildDayOfWeekZeroBased
+	P.EXTRACT_FUNCTIONS["WEEKDAY"] = buildDayOfWeekZeroBased
+	P.EXTRACT_FUNCTIONS["DOW"] = buildDayOfWeekZeroBased
+	P.EXTRACT_FUNCTIONS["DW"] = buildDayOfWeekZeroBased
+	P.EXTRACT_FUNCTIONS["DAYOFWEEKISO"] = fromArgList(KDayOfWeekIso)
+	P.EXTRACT_FUNCTIONS["WEEKDAY_ISO"] = fromArgList(KDayOfWeekIso)
+	P.EXTRACT_FUNCTIONS["DOW_ISO"] = fromArgList(KDayOfWeekIso)
+	P.EXTRACT_FUNCTIONS["DW_ISO"] = fromArgList(KDayOfWeekIso)
 	delete(F, "PREDICT")
 
 	FP := P.FUNCTION_PARSERS
@@ -900,6 +895,7 @@ func customizeSnowflakeParser(d *Dialect) {
 	}
 
 	P.h.parseDescribe = snowflakeParseDescribe
+	P.h.parseCte = snowflakeParseCte
 	P.h.parseUse = snowflakeParseUse
 	P.h.negateRange = snowflakeNegateRange
 	P.h.parsePropertyBefore = snowflakeParsePropertyBefore
@@ -1145,6 +1141,17 @@ func snowflakeParseRowAccessPolicy(p *Parser) *Expr {
 // snowflakeParseCreate parses CREATE, naming non-table objects with a bare identifier.
 func snowflakeParseCreate(p *Parser) *Expr {
 	expression := p.baseParseCreate()
+	if expression.IsA(KCreate) && expression.KindText() == "PROCEDURE" {
+		// The routine name is a qualified identifier, not a table dependency.
+		if name := expression.This().This(); name.IsA(KTable) {
+			name.Replace(name.ToDot(false))
+		}
+		language := expression.ArgE("properties").Find(KLanguageProperty)
+		body := expression.Expression()
+		if language != nil && pyUpperEq(language.Text("this"), "SQL") && (body.IsA(KRawString) || body.IsString()) {
+			expression.Set("expression", snowflakeQuotedSQL(p, body))
+		}
+	}
 	if expression.IsA(KCreate) && p.s.NON_TABLE_CREATABLES.Has(expression.KindText()) {
 		expression.This().Replace(expression.This().This())
 	}
@@ -1193,7 +1200,7 @@ func snowflakeParseDatePart(p *Parser) *Expr {
 	if p.matchAny(TK_FROM, TK_COMMA) {
 		expression = p.parseBitwise()
 	}
-	return p.expression(New(KExtract, "this", mapDatePart(this, p.d), "expression", expression))
+	return p.buildExtract(mapDatePart(this, p.d), expression)
 }
 
 func snowflakeParseBracketKeyValue(p *Parser, isMap bool) *Expr {
@@ -1610,4 +1617,22 @@ func snowflakeParseWindow(p *Parser, this *Expr, alias bool) *Expr {
 		result.Set("spec", frame)
 	}
 	return result
+}
+
+func snowflakeParseCte(p *Parser) *Expr {
+	index := p.index
+	alias := p.parseTableAlias(&p.s.ID_VAR_TOKENS)
+	if alias == nil || !truthy(alias.Arg("this")) || !p.match(TK_ALIAS) || !p.matchTextSeq("MODEL") {
+		p.retreat(index)
+		return p.baseParseCte()
+	}
+	model := p.parseColumn()
+	var version *Expr
+	if p.matchTextSeq("VERSION") {
+		version = p.parseIdVar(false, nil)
+		if version == nil {
+			p.raiseError("Expected model version after VERSION", nil)
+		}
+	}
+	return p.expression(New(KCTE, "this", model, "alias", alias, "model", true, "version", version))
 }

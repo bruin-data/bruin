@@ -5,9 +5,6 @@ type: duckdb.sql
 materialization:
   type: table
 
-depends:
-  - products
-
 columns:
   - name: price_range
     type: VARCHAR

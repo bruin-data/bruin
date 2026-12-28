@@ -330,9 +330,10 @@ func customizePrestoGenerator(d *Dialect) {
 		return "CAST(DATE_FORMAT(" + g.sqlKey(e, "this") + ", " + g.d.S.DATEINT_FORMAT + ") AS INT)"
 	}
 	T[KDateSub] = prestoDateDeltaSQL("DATE_ADD", true)
-	T[KDayOfWeek] = func(g *Generator, e *Expr) string {
-		return "((" + g.fn("DAY_OF_WEEK", e.Arg("this")) + " % 7) + 1)"
-	}
+	// DAY_OF_WEEK is ISO, with Sunday 7, so modulo 7 makes Sunday 0.
+	T[KDayOfWeek] = dayOfWeekSQL(true, func(g *Generator, this *Expr) string {
+		return "(" + g.fn("DAY_OF_WEEK", this) + " % 7)"
+	})
 	T[KDayOfWeekIso] = renameFunc("DAY_OF_WEEK")
 	T[KDecode] = func(g *Generator, e *Expr) string { return encodeDecodeSQL(g, e, "FROM_UTF8", true) }
 	T[KDiToDate] = func(g *Generator, e *Expr) string {
@@ -397,6 +398,9 @@ func customizePrestoGenerator(d *Dialect) {
 		return g.fn("TO_UNIXTIME", g.fn("DATE_PARSE", e.This(), g.d.S.TIME_FORMAT))
 	}
 	T[KTimeToStr] = func(g *Generator, e *Expr) string {
+		if e.ArgB("joda") {
+			return g.fn("FORMAT_DATETIME", e.Arg("this"), prestoFmtArg(g.formatTime(e, prestoInverseJodaTimeMapping, prestoInverseJodaTimeTrie)))
+		}
 		return g.fn("DATE_FORMAT", e.Arg("this"), prestoFmtArg(g.formatTime(e, nil, nil)))
 	}
 	T[KTimeToUnix] = renameFunc("TO_UNIXTIME")
@@ -435,6 +439,13 @@ func customizePrestoGenerator(d *Dialect) {
 	T[KSubstring] = renameFunc("SUBSTR")
 
 	G.h.extractSQL = prestoExtractSQL
+	G.h.existsSQL = func(g *Generator, e *Expr) string {
+		// Spark's EXISTS(array, x -> predicate) is ANY_MATCH, with the same NULL handling.
+		if e.Expression() != nil {
+			return g.fn("ANY_MATCH", e.This(), e.Expression())
+		}
+		return g.baseExistsSQL(e)
+	}
 	G.methods[KJSONFormat] = prestoJSONFormatSQL
 	G.methods[KMD5] = prestoMD5SQL
 	G.methods[KSHA2] = prestoSHA2SQL

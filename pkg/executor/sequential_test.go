@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/scheduler"
 	"github.com/pkg/errors"
@@ -221,4 +222,26 @@ func TestSequential_RunSingleTaskTimeout(t *testing.T) {
 		var timeoutErr *AssetTimeoutError
 		require.NotErrorAs(t, err, &timeoutErr)
 	})
+}
+
+func TestSequential_RunSingleTaskForgetsWrittenTable(t *testing.T) {
+	t.Parallel()
+
+	calls := 0
+	cache := byname.NewCache(func(context.Context, string, string) ([]string, error) {
+		calls++
+		return []string{"a"}, nil
+	})
+	ctx := byname.WithCache(t.Context(), cache)
+	_, err := cache.Columns(ctx, "conn", "raw.events")
+	require.NoError(t, err)
+
+	l := Sequential{TaskTypeMap: map[pipeline.AssetType]Config{
+		"ingestr": {scheduler.TaskInstanceTypeMain: operatorFunc(func(context.Context, scheduler.TaskInstance) error { return nil })},
+	}}
+	require.NoError(t, l.RunSingleTask(ctx, &scheduler.AssetInstance{Asset: &pipeline.Asset{Name: "raw.events", Type: "ingestr"}}))
+
+	_, err = cache.Columns(ctx, "conn", "raw.events")
+	require.NoError(t, err)
+	require.Equal(t, 2, calls)
 }

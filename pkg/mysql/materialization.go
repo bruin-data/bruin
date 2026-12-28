@@ -6,8 +6,11 @@ import (
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlengine"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
 func NewMaterializer(fullRefresh bool) *pipeline.Materializer {
@@ -56,7 +59,7 @@ func viewMaterializer(asset *pipeline.Asset, query string) (string, error) {
 }
 
 func buildAppendQuery(asset *pipeline.Asset, query string) (string, error) {
-	return fmt.Sprintf("INSERT INTO %s %s", asset.Name, query), nil
+	return byname.InsertInto(asset, query)
 }
 
 func buildIncrementalQuery(asset *pipeline.Asset, query string) (string, error) {
@@ -80,12 +83,16 @@ func buildIncrementalQuery(asset *pipeline.Asset, query string) (string, error) 
 		deleteQuery = fmt.Sprintf("DELETE target FROM %s AS target WHERE %s", asset.Name, strings.Join(conditions, " AND "))
 	}
 
+	insert, err := byname.InsertInto(asset, "SELECT * FROM "+tempTableName)
+	if err != nil {
+		return "", err
+	}
 	queries := []string{
 		"START TRANSACTION",
 		"DROP TEMPORARY TABLE IF EXISTS " + tempTableName,
 		fmt.Sprintf("CREATE TEMPORARY TABLE %s AS %s", tempTableName, strings.TrimSuffix(query, ";")),
 		deleteQuery,
-		fmt.Sprintf("INSERT INTO %s SELECT * FROM %s", asset.Name, tempTableName),
+		insert,
 		"DROP TEMPORARY TABLE IF EXISTS " + tempTableName,
 		"COMMIT",
 	}
@@ -94,10 +101,14 @@ func buildIncrementalQuery(asset *pipeline.Asset, query string) (string, error) 
 }
 
 func buildTruncateInsertQuery(asset *pipeline.Asset, query string) (string, error) {
+	insert, err := byname.InsertInto(asset, strings.TrimSuffix(query, ";"))
+	if err != nil {
+		return "", err
+	}
 	queries := []string{
 		"START TRANSACTION",
 		"TRUNCATE TABLE " + asset.Name,
-		fmt.Sprintf("INSERT INTO %s %s", asset.Name, strings.TrimSuffix(query, ";")),
+		insert,
 		"COMMIT",
 	}
 
@@ -147,6 +158,10 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 		endVar = "{{end_date}}"
 	}
 
+	insert, err := byname.InsertInto(asset, strings.TrimSuffix(query, ";"))
+	if err != nil {
+		return "", err
+	}
 	queries := []string{
 		"START TRANSACTION",
 		fmt.Sprintf("DELETE FROM %s WHERE %s BETWEEN '%s' AND '%s'",
@@ -154,9 +169,7 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 			asset.Materialization.IncrementalKey,
 			startVar,
 			endVar),
-		fmt.Sprintf("INSERT INTO %s %s",
-			asset.Name,
-			strings.TrimSuffix(query, ";")),
+		insert,
 		"COMMIT",
 	}
 
@@ -210,7 +223,10 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 		return "", fmt.Errorf("materialization strategy %s requires the `primary_key` field to be set on at least one column", asset.Materialization.Strategy)
 	}
 
-	columnNames := asset.ColumnNames()
+	columnNames, err := byname.WriteColumns(asset) // with schema evolution on, the query's columns, new ones included
+	if err != nil {
+		return "", err
+	}
 	mergeColumns := ansisql.GetColumnsWithMergeLogic(asset)
 
 	trimmedQuery := strings.TrimSpace(query)
@@ -343,6 +359,14 @@ func buildSCD2ByTimeQuery(asset *pipeline.Asset, query string) (string, error) {
 	joinCondition := strings.Join(joinConditions, " AND ")
 	currentJoinCondition := strings.Join(currentJoinConditions, " AND ")
 	firstPK := primaryKeys[0]
+
+	if byname.WritesQueryColumns(asset) { // schema evolution on: the query's columns, new ones included
+		written, err := byname.WriteColumns(asset, byname.SCD2Columns...)
+		if err != nil {
+			return "", err
+		}
+		columnNames = written
+	}
 
 	sourceSelectColumns := make([]string, len(columnNames))
 	for i, col := range columnNames {
@@ -486,6 +510,14 @@ func buildSCD2ByColumnQuery(asset *pipeline.Asset, query string) (string, error)
 	currentJoinCondition := strings.Join(currentJoinConditions, " AND ")
 	firstPK := primaryKeys[0]
 
+	if byname.WritesQueryColumns(asset) { // schema evolution on: the query's columns, new ones included
+		written, err := byname.WriteColumns(asset, byname.SCD2Columns...)
+		if err != nil {
+			return "", err
+		}
+		columnNames = written
+	}
+
 	sourceSelectColumns := make([]string, len(columnNames))
 	for i, col := range columnNames {
 		sourceSelectColumns[i] = "source." + col
@@ -575,4 +607,35 @@ FROM (
 		validFromExpr,
 		query,
 	), nil
+}
+
+// AddColumnsSQL adds all the new columns in one ALTER, nullable as ingestr adds them. MySQL has no IF NOT EXISTS
+// here; a rerun finds the added columns in the table, so it doesn't add them again.
+func (c *Client) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]string, error) {
+	clauses := make([]string, len(cols))
+	for i, col := range cols {
+		name, err := byname.QuoteColumn(col.Name, "mysql")
+		if err != nil {
+			return nil, err
+		}
+		clauses[i] = fmt.Sprintf("ADD COLUMN %s %s NULL", name, mysqlColumnType(col.Type))
+	}
+	return []string{fmt.Sprintf("ALTER TABLE %s %s", asset.Name, strings.Join(clauses, ", "))}, nil
+}
+
+// mysqlColumnType gives a string or binary type without a length, as the SQL types give it, the type MySQL takes
+// for any length: a bare VARBINARY is rejected, a bare CHAR or BINARY holds one character, TEXT and BLOB 64 KB.
+func mysqlColumnType(t string) string {
+	dt := byname.ParseColumnType(t, "mysql")
+	if dt == nil || len(dt.Expressions()) > 0 {
+		return t
+	}
+	switch kind := dt.DTypeOf(); {
+	case sqlengine.DataType_TEXT_TYPES.Has(kind):
+		return "LONGTEXT"
+	case kind == sqlengine.DT_BINARY || kind == sqlengine.DT_VARBINARY || kind == sqlengine.DT_BLOB:
+		return "LONGBLOB"
+	default:
+		return t
+	}
 }

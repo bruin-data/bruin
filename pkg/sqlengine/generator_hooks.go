@@ -428,6 +428,9 @@ func (g *Generator) dynamicidentifierSQL(expression *Expr) string {
 }
 
 func (g *Generator) eqSQL(expression *Expr) string {
+	if operator, ok := expression.MetaGet("compound_operator").(string); ok {
+		return g.binary(expression, operator)
+	}
 	return g.s.h.eqSQL(g, expression)
 }
 

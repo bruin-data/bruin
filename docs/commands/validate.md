@@ -27,15 +27,27 @@ Defaults to the current directory (".") if not provided.
 | `--config-file`          |            | The path to the `.bruin.yml` file.                                           |
 | `--exclude-tag`          |            | Excludes assets with the given tag from validation.                          |
 | `--var`                  |            | Override pipeline variables with custom values.                              |
-| `--fast`                 |            | Runs only fast validation rules, excludes some important rules such as query validation. |
+| `--fast`                 |            | Checks SQL locally and skips warehouse dry runs and [agent rules](../getting-started/policies.md#agent-rules). |
 | `--exclude-paths`        |            | Excludes the given paths from the folders that are searched during validation. |
 | `--full-refresh`         |            | Validate with full refresh mode enabled.                                     |
+
+For supported SQL assets, template rendering failures and SQL syntax errors fail validation even with `--fast --exclude-warnings`. Missing dependencies and syntax the parser cannot classify remain warnings. Use `bruin render` to inspect the rendered SQL before fixing it.
+
+SQL syntax diagnostics show the asset file range followed by the rendered range, for example `orders.sql:9:16-9:21 (rendered 8:16-8:21)`. Lines and columns start at 1 and the end is exclusive. Generated SQL points to the Jinja expression that produced it. If the source is unavailable, only the rendered location is shown.
+
+For CI that checks the exit code, use plain output. With `--output json`, validation reports critical issues as `"severity": "critical"` and exits 0 if it successfully produced the report. Check the JSON for critical issues before continuing.
+
+Local SQL validation reports up to three parser errors per asset, including errors in later statements. A later syntax error can fail validation even when the first statement only uses unrecognized syntax. Query execution still stops at the first parse error.
 
 ### Variable Schema Warnings
 
 Pipeline validation checks [custom variable schemas and values](../variables/custom.md) as warnings, including with `--fast`. Each variable is checked independently, and values from `--var` or `--variant` are checked in place of the declared defaults. These warnings do not change the exit status or block `bruin run`. Missing variable defaults remain errors, as before.
 
 Legacy `int` types and unquoted YAML `null` types are normalized only for this check; runtime values and exported schemas are unchanged. Variables with `$ref` schemas are skipped with a warning, without resolving local, file, or network references. Use `--exclude-warnings` to skip these checks.
+
+### SQL diagnostic codes
+
+`SQL001` means `WHERE` needs a condition. `SQL003` means a table name is missing. For tokenizer errors, `SQL002` identifies an unterminated string, `SQL005` an unterminated quoted identifier, and `SQL004` an invalid token. For an unclosed quote, the position points to the opening delimiter.
 
 ### Dry-run Validation
 

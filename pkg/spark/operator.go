@@ -87,7 +87,13 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, asset 
 	if err != nil {
 		return err
 	}
-	materialized, err := o.renderQueries(asset, queries)
+	writer := ctx.Value(executor.KeyPrinter)
+	checked, _ := query.MainQueryWithUse(queries)
+	insertNames, err := query.CheckByName(ctx, writer, o.extractor, o.devEnv, p, asset, connectionName, checked)
+	if err != nil {
+		return err
+	}
+	materialized, err := o.renderQueries(asset.WithInsertColumns(insertNames), queries)
 	if err != nil {
 		return err
 	}
@@ -96,7 +102,9 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, asset 
 			return err
 		}
 	}
-	writer := ctx.Value(executor.KeyPrinter)
+	if err := query.AddNewColumns(ctx, o.devEnv, p, asset, connectionName, connection.RunQueryWithoutResult); err != nil {
+		return err
+	}
 	if err := o.materializer.LogIfFullRefreshAndDDL(writer, asset); err != nil {
 		return err
 	}
@@ -175,10 +183,8 @@ func (o BasicOperator) FirstRunBlocker(ctx context.Context, p *pipeline.Pipeline
 	}
 
 	const reason = "its SQL runs session statements such as SET or USE, which can change the catalog it is created in"
-	for _, statement := range query.SplitQueriesPreservingSessionStatements(asset.ExecutableFile.Content) {
-		if changesSparkSession(statement.Query) {
-			return reason
-		}
+	if ScriptChangesSession(asset.ExecutableFile.Content) {
+		return reason
 	}
 
 	extractor, err := o.extractor.CloneForAsset(ctx, p, asset)
@@ -190,14 +196,23 @@ func (o BasicOperator) FirstRunBlocker(ctx context.Context, p *pipeline.Pipeline
 		return "its SQL could not be rendered to check it for session statements"
 	}
 	for _, queryObj := range queries {
-		for _, statement := range query.SplitQueriesPreservingSessionStatements(queryObj.Query) {
-			if changesSparkSession(statement.Query) {
-				return reason
-			}
+		if ScriptChangesSession(queryObj.Query) {
+			return reason
 		}
 	}
 
 	return ""
+}
+
+// ScriptChangesSession identifies scripts that can move an unqualified
+// first-run target away from the catalog checked by the operator.
+func ScriptChangesSession(sql string) bool {
+	for _, statement := range query.SplitQueriesPreservingSessionStatements(sql) {
+		if changesSparkSession(statement.Query) {
+			return true
+		}
+	}
+	return false
 }
 
 func changesSparkSession(statement string) bool {

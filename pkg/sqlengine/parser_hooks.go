@@ -14,6 +14,7 @@ type parserHooks struct {
 	parseAlterTableRename              func(p *Parser) *Expr
 	parseAlterTableSet                 func(p *Parser) *Expr
 	parseAssignment                    func(p *Parser) *Expr
+	parseBitwise                       func(p *Parser) *Expr
 	parseBracket                       func(p *Parser, this *Expr) *Expr
 	parseBracketKeyValue               func(p *Parser, isMap bool) *Expr
 	parseCharsetName                   func(p *Parser) *Expr
@@ -47,6 +48,7 @@ type parserHooks struct {
 	parseGeneratedAsIdentity           func(p *Parser) *Expr
 	parseGroupConcat                   func(p *Parser) *Expr
 	parseHintFunctionCall              func(p *Parser) *Expr
+	parseBlock                         func(p *Parser) *Expr
 	parseIdVar                         func(p *Parser, anyToken bool, tokens *TokenSet) *Expr
 	parseIf                            func(p *Parser) *Expr
 	parseInsertTable                   func(p *Parser) *Expr
@@ -73,6 +75,7 @@ type parserHooks struct {
 	parsePropertyBefore                func(p *Parser) any
 	parseRange                         func(p *Parser, this *Expr, parseIs bool) *Expr
 	parseReturns                       func(p *Parser) *Expr
+	parseRoutineStatement              func(p *Parser) *Expr
 	parseSet                           func(p *Parser, unset bool, tag bool) *Expr
 	parseStructTypes                   func(p *Parser, typeRequired bool) *Expr
 	parseSubstring                     func(p *Parser) *Expr
@@ -93,6 +96,8 @@ type parserHooks struct {
 	parseUserDefinedFunctionExpression func(p *Parser) *Expr
 	parseUserDefinedType               func(p *Parser, identifier *Expr) *Expr
 	parseValue                         func(p *Parser, values bool) *Expr
+	parseVersion                       func(p *Parser) *Expr
+	parseWhileblock                    func(p *Parser) *Expr
 	parseWindow                        func(p *Parser, this *Expr, alias bool) *Expr
 	parseWithProperty                  func(p *Parser) any
 	parseWrappedIdVars                 func(p *Parser, optional bool) []*Expr
@@ -111,6 +116,7 @@ func defaultParserHooks() parserHooks {
 		parseAlterTableRename:              (*Parser).baseParseAlterTableRename,
 		parseAlterTableSet:                 (*Parser).baseParseAlterTableSet,
 		parseAssignment:                    (*Parser).baseParseAssignment,
+		parseBitwise:                       (*Parser).baseParseBitwise,
 		parseBracket:                       (*Parser).baseParseBracket,
 		parseBracketKeyValue:               (*Parser).baseParseBracketKeyValue,
 		parseCharsetName:                   (*Parser).baseParseCharsetName,
@@ -144,6 +150,7 @@ func defaultParserHooks() parserHooks {
 		parseGeneratedAsIdentity:           (*Parser).baseParseGeneratedAsIdentity,
 		parseGroupConcat:                   (*Parser).baseParseGroupConcat,
 		parseHintFunctionCall:              (*Parser).baseParseHintFunctionCall,
+		parseBlock:                         (*Parser).baseParseBlock,
 		parseIdVar:                         (*Parser).baseParseIdVar,
 		parseIf:                            (*Parser).baseParseIf,
 		parseInsertTable:                   (*Parser).baseParseInsertTable,
@@ -170,6 +177,7 @@ func defaultParserHooks() parserHooks {
 		parsePropertyBefore:                (*Parser).baseParsePropertyBefore,
 		parseRange:                         (*Parser).baseParseRange,
 		parseReturns:                       (*Parser).baseParseReturns,
+		parseRoutineStatement:              (*Parser).baseParseRoutineStatement,
 		parseSet:                           (*Parser).baseParseSet,
 		parseStructTypes:                   (*Parser).baseParseStructTypes,
 		parseSubstring:                     (*Parser).baseParseSubstring,
@@ -190,6 +198,8 @@ func defaultParserHooks() parserHooks {
 		parseUserDefinedFunctionExpression: (*Parser).baseParseUserDefinedFunctionExpression,
 		parseUserDefinedType:               (*Parser).baseParseUserDefinedType,
 		parseValue:                         (*Parser).baseParseValue,
+		parseVersion:                       (*Parser).baseParseVersion,
+		parseWhileblock:                    (*Parser).baseParseWhileblock,
 		parseWindow:                        (*Parser).baseParseWindow,
 		parseWithProperty:                  (*Parser).baseParseWithProperty,
 		parseWrappedIdVars:                 (*Parser).baseParseWrappedIdVars,
@@ -324,6 +334,10 @@ func (p *Parser) parseFieldDef() *Expr {
 	return p.s.h.parseFieldDef(p)
 }
 
+func (p *Parser) parseBitwise() *Expr {
+	return p.s.h.parseBitwise(p)
+}
+
 func (p *Parser) parseFactorOperand() *Expr {
 	return p.s.h.parseFactorOperand(p)
 }
@@ -362,6 +376,10 @@ func (p *Parser) parseGroupConcat() *Expr {
 
 func (p *Parser) parseHintFunctionCall() *Expr {
 	return p.s.h.parseHintFunctionCall(p)
+}
+
+func (p *Parser) parseBlock() *Expr {
+	return p.s.h.parseBlock(p)
 }
 
 func (p *Parser) parseIdVar(anyToken bool, tokens *TokenSet) *Expr {
@@ -470,6 +488,12 @@ func (p *Parser) parseReturns() *Expr {
 	return p.s.h.parseReturns(p)
 }
 
+func (p *Parser) parseRoutineStatement() *Expr {
+	p.enter()
+	defer p.leave()
+	return p.s.h.parseRoutineStatement(p)
+}
+
 func (p *Parser) parseSet(unset bool, tag bool) *Expr {
 	return p.s.h.parseSet(p, unset, tag)
 }
@@ -552,6 +576,14 @@ func (p *Parser) parseUserDefinedType(identifier *Expr) *Expr {
 
 func (p *Parser) parseValue(values bool) *Expr {
 	return p.s.h.parseValue(p, values)
+}
+
+func (p *Parser) parseVersion() *Expr {
+	return p.s.h.parseVersion(p)
+}
+
+func (p *Parser) parseWhileblock() *Expr {
+	return p.s.h.parseWhileblock(p)
 }
 
 func (p *Parser) parseWindow(this *Expr, alias bool) *Expr {

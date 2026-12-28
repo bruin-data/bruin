@@ -350,8 +350,14 @@ func (p *Parser) parseSelectQuery(nested bool, table bool, parseSubqueryAlias bo
 		}
 
 		operationModifiers := []*Expr{}
-		for p.curr.ok() && p.matchTextSet(p.s.OPERATION_MODIFIERS) {
-			operationModifiers = append(operationModifiers, VarExpr(upperText(p.prev)))
+		for p.curr.ok() {
+			if p.match(TK_MYSQL_CONDITIONAL) {
+				operationModifiers = append(operationModifiers, VarExpr(p.prev.Text))
+			} else if p.matchTextSet(p.s.OPERATION_MODIFIERS) {
+				operationModifiers = append(operationModifiers, VarExpr(upperText(p.prev)))
+			} else {
+				break
+			}
 		}
 
 		limit := p.parseLimit(nil, true, false)
@@ -375,6 +381,7 @@ func (p *Parser) parseSelectQuery(nested bool, table bool, parseSubqueryAlias bo
 		}
 
 		projections, exclude := p.parseProjections()
+		projectionEnd := p.curr
 		var excludeArg any
 		if exclude != nil {
 			excludeArg = exclude
@@ -404,6 +411,9 @@ func (p *Parser) parseSelectQuery(nested bool, table bool, parseSubqueryAlias bo
 
 		if from == nil {
 			from = p.parseFrom(false, false, false)
+		}
+		if len(projections) == 0 && p.d.Name == "duckdb" {
+			p.raiseError("Expected a projection after SELECT", projectionEnd)
 		}
 
 		if from != nil {
@@ -774,6 +784,9 @@ func (p *Parser) parseQueryModifiers(this *Expr) *Expr {
 				key, expression := parser(p)
 
 				if truthy(expression) {
+					if key == "limit" {
+						this.splitLimitBy()
+					}
 					if this.ArgB(key) {
 						p.raiseError("Found multiple '"+upperText(modifierToken)+"' clauses", modifierToken)
 					}
@@ -817,6 +830,29 @@ func (p *Parser) parseQueryModifiers(this *Expr) *Expr {
 	}
 
 	return this
+}
+
+// splitLimitBy moves a ClickHouse LIMIT ... BY from the limit and offset args to limit_by, making
+// room for the limit on the whole result that may follow it.
+func (e *Expr) splitLimitBy() {
+	limit, offset := e.ArgE("limit"), e.ArgE("offset")
+	if !limit.IsA(KLimit) || e.ArgB("limit_by") {
+		return
+	}
+	limitBy := New(KLimit, "expression", limit.Expression())
+	switch {
+	case offset != nil && len(offset.Expressions()) > 0: // LIMIT 1, 2 BY x and LIMIT 2 OFFSET 1 BY x
+		limitBy.Set("offset", offset.Expression())
+		limitBy.Set("expressions", offset.Expressions())
+		e.Set("offset", nil)
+	case len(limit.Expressions()) > 0:
+		limitBy.Set("expressions", limit.Expressions())
+	default:
+		return
+	}
+	limitBy.AddComments(limit.Comments(), false)
+	e.Set("limit", nil)
+	e.Set("limit_by", limitBy)
 }
 
 func isTopLimit(limit *Expr) bool {

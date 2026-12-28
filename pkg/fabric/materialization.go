@@ -6,8 +6,11 @@ import (
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
+	"github.com/bruin-data/bruin/pkg/mssql"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
 var matMap = pipeline.AssetMaterializationMap{
@@ -71,7 +74,14 @@ func buildCreateReplaceQuery(asset *pipeline.Asset, query string) (string, error
 }
 
 func buildAppendQuery(asset *pipeline.Asset, query string) (string, error) {
-	return "INSERT INTO " + QuoteIdentifier(asset.Name) + "\n" + strings.TrimSuffix(query, ";"), nil
+	return insertInto(asset, strings.TrimSuffix(query, ";"))
+}
+
+// insertInto is byname.InsertInto with the target quoted, as Fabric's other statements write it.
+func insertInto(asset *pipeline.Asset, source string) (string, error) {
+	quoted := *asset
+	quoted.Name = QuoteIdentifier(asset.Name)
+	return byname.InsertInto(&quoted, source)
 }
 
 func buildDeleteInsertQuery(asset *pipeline.Asset, query string) (string, error) {
@@ -93,12 +103,16 @@ func buildDeleteInsertQuery(asset *pipeline.Asset, query string) (string, error)
 
 	deleteCondition := buildDeleteCondition(pkCols, tableName, tempName)
 	query = strings.TrimSuffix(query, ";")
+	insert, err := insertInto(asset, "SELECT * FROM "+tempName)
+	if err != nil {
+		return "", err
+	}
 
 	queries := []string{
 		"DROP TABLE IF EXISTS " + tempName,
 		"CREATE TABLE " + tempName + " AS\n" + query,
 		"DELETE FROM " + tableName + " WHERE EXISTS (\n  SELECT 1 FROM " + tempName + " WHERE " + deleteCondition + "\n)",
-		"INSERT INTO " + tableName + " SELECT * FROM " + tempName,
+		insert,
 		"DROP TABLE IF EXISTS " + tempName,
 	}
 
@@ -124,11 +138,15 @@ func buildTruncateInsertQuery(asset *pipeline.Asset, query string) (string, erro
 	}
 	tempName := QuoteIdentifier(tempFullName)
 	query = strings.TrimSuffix(query, ";")
+	insert, err := insertInto(asset, "SELECT * FROM "+tempName)
+	if err != nil {
+		return "", err
+	}
 
 	queries := []string{
 		"CREATE TABLE " + tempName + " AS\n" + query,
 		"TRUNCATE TABLE " + tableName,
-		"INSERT INTO " + tableName + " SELECT * FROM " + tempName,
+		insert,
 		"DROP TABLE IF EXISTS " + tempName,
 	}
 	return strings.Join(queries, ";\n") + ";", nil
@@ -193,4 +211,23 @@ func splitSchemaName(name string) (string, string) {
 	}
 
 	return "", name
+}
+
+// AddColumnsSQL adds each new column in its own ALTER, nullable, as ingestr does: Fabric warehouses only add
+// nullable columns. The table is quoted per part, as the insert writes it.
+func (db *DB) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]string, error) {
+	stmts := make([]string, len(cols))
+	for i, col := range cols {
+		if dt := byname.ParseColumnType(col.Type, "fabric"); dt != nil {
+			if fabricType, err := dt.SQL("fabric", nil); err == nil {
+				col.Type = fabricType // main's Fabric generator, e.g. NVARCHAR(40) as VARCHAR(40): Fabric stores no NVARCHAR
+			}
+		}
+		def, err := mssql.ColumnDefinition(col, "fabric", mssql.StringLengths{Varchar: "8000", Nvarchar: "8000"})
+		if err != nil {
+			return nil, err
+		}
+		stmts[i] = fmt.Sprintf("ALTER TABLE %s ADD %s", QuoteIdentifier(asset.Name), def)
+	}
+	return stmts, nil
 }

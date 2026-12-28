@@ -13,6 +13,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/lint"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/python"
+	"github.com/bruin-data/bruin/pkg/sqldeps"
 	"github.com/fatih/color"
 	"github.com/spf13/afero"
 )
@@ -26,13 +27,14 @@ var (
 	faint          = color.New(color.Faint).SprintFunc()
 	infoPrinter    = color.New(color.Bold)
 	summaryPrinter = color.New()
-	errorPrinter   = color.New(color.FgRed, color.Bold)
+	errorPrinter   = maskingPrinter{color.New(color.FgRed, color.Bold)}
 	warningPrinter = color.New(color.FgYellow, color.Bold)
 	successPrinter = color.New(color.FgGreen, color.Bold)
 
 	assetsDirectoryNames = []string{"tasks", "assets"}
 
 	builderConfig = pipeline.BuilderConfig{
+		RenderSQL:           sqldeps.Render,
 		PipelineFileName:    PipelineDefinitionFiles,
 		TasksDirectoryNames: assetsDirectoryNames,
 		TasksFileSuffixes:   []string{"task.yml", "task.yaml", "asset.yml", "asset.yaml"},
@@ -70,6 +72,22 @@ func renderAssetParamsMutator(renderer jinja.RendererInterface) pipeline.AssetMu
 				return nil, fmt.Errorf("error rendering parameter %q: %w", key, err)
 			}
 			a.Parameters[key] = renderedValue
+		}
+
+		if err := pipeline.RenderSnowflakeConfig(renderer.Render, a.Name, &a.Snowflake); err != nil {
+			return nil, err
+		}
+		if err := pipeline.RenderDatabricksConfig(renderer.Render, a.Name, &a.Databricks); err != nil {
+			return nil, err
+		}
+		if err := pipeline.RenderStarRocksConfig(renderer.Render, a.Name, &a.StarRocks); err != nil {
+			return nil, err
+		}
+		if err := pipeline.RenderDuckDBConfig(renderer.Render, a.Name, &a.DuckDB); err != nil {
+			return nil, err
+		}
+		if err := pipeline.RenderAthenaConfig(renderer.Render, a.Name, &a.Athena); err != nil {
+			return nil, err
 		}
 
 		return a, nil

@@ -38,4 +38,6 @@ exclude = [
   '^https://finance\.yahoo\.com/$',
   # Template tag manager URL with the id appended at runtime
   '^https://www\.googletagmanager\.com/gtm\.js',
+  # CRAN mirrors refuse automated link-checker connections from CI
+  '^https://cran\.r-project\.org/',
 ]

@@ -1,18 +1,48 @@
 package sqlengine
 
-import "sync"
+import (
+	"strings"
+	"sync"
+)
+
+var clickhouseFormatSeconds = strings.NewReplacer("%%", "%%", "%s", "%S")
 
 func clickhouseBuildDatetimeFormat(kind Kind) FuncBuilder {
 	return func(args []*Expr, d *Dialect) *Expr {
 		expr := buildFormattedTime(kind, "", nil)(args, d)
+		if f := expr.ArgE("format"); kind == KTimeToStr && f.IsString() && strings.Contains(f.ThisS(), "%s") {
+			f.Set("this", clickhouseFormatSeconds.Replace(f.ThisS()))
+		}
 
 		timezone := seqGet(args, 2)
 		if timezone != nil {
 			expr.Set("zone", timezone)
+			if kind == KTimeToStr {
+				expr.Meta()["clickhouse_timezone"] = true
+			}
 		}
 
 		return expr
 	}
+}
+
+func clickhouseBuildDayOfWeek(args []*Expr, _ *Dialect) *Expr {
+	if len(args) == 1 {
+		return New(KDayOfWeekIso, "this", args[0])
+	}
+	if len(args) == 2 && args[1].IsInt() {
+		switch args[1].Name() {
+		case "0":
+			return WithValidateArgs(New(KDayOfWeekIso, "this", args[0]), args[:1])
+		case "1":
+			day := New(KDayOfWeekIso, "this", args[0])
+			return WithValidateArgs(Paren(New(KSub, "this", day, "expression", LiteralInt(1))), args[:1])
+		case "2", "3":
+			return New(KDayOfWeek, "this", args[0], "zero_based", args[1].Name() == "2")
+		}
+	}
+	// Preserve dynamic modes and the overload with a time zone.
+	return New(KAnonymous, "this", "toDayOfWeek", "expressions", args)
 }
 
 func clickhouseBuildCountIf(args []*Expr, _ *Dialect) *Expr {
@@ -117,6 +147,13 @@ func clickhouseAggFuncMappingGet() (map[string]clickhouseAggParts, []string) {
 	return clickhouseAggFuncMapping, clickhouseAggSuffixes
 }
 
+// IsClickHouseAggregate reports whether name is a built-in ClickHouse aggregate function, with any
+// combinator suffixes.
+func IsClickHouseAggregate(name string) bool {
+	_, _, ok := clickhouseResolveAgg(name)
+	return ok
+}
+
 // clickhouseResolveAgg splits an aggregate function name into its base name and its combinator
 // suffixes (outermost last). ok is false when the name is not an aggregate function.
 func clickhouseResolveAgg(name string) (string, []string, bool) {
@@ -165,6 +202,18 @@ func customizeClickHouseParser(d *Dialect) {
 
 	delete(s.FUNCTIONS, "TRANSFORM")
 	delete(s.FUNCTIONS, "APPROX_TOP_SUM")
+	s.FUNCTIONS["ROUND"] = func(args []*Expr, d *Dialect) *Expr {
+		// A fractional literal is Float64 here but numeric in Postgres.
+		if value := seqGet(args, 0); value.IsNumber() && !value.IsInt() {
+			args[0] = CastExpr(value, DT_DOUBLE, true, nil)
+		}
+		// Only floating-point inputs use banker's rounding, including at a given scale.
+		if isFloatValue(seqGet(args, 0)) {
+			return roundHalfEven(args, d)
+		}
+		return FromArgList(KRound, args)
+	}
+	s.FUNCTIONS["ROUNDBANKERS"] = roundHalfEven
 	regexpExtract := func(args []*Expr, _ *Dialect) *Expr {
 		return New(
 			KRegexpExtract,
@@ -179,6 +228,9 @@ func customizeClickHouseParser(d *Dialect) {
 	for _, unit := range clickhouseTimestampTruncUnits {
 		s.FUNCTIONS["TOSTARTOF"+unit] = clickhouseBuildTimestampTrunc(unit)
 	}
+	// DAYOFWEEK and toDayOfWeek count Monday as 1 unless a mode says otherwise.
+	s.FUNCTIONS["DAYOFWEEK"] = clickhouseBuildDayOfWeek
+	s.FUNCTIONS["TODAYOFWEEK"] = clickhouseBuildDayOfWeek
 	for name, fn := range map[string]FuncBuilder{
 		"ANY":               fromArgList(KAnyValue),
 		"ARRAYCOMPACT":      fromArgList(KArrayCompact),
@@ -186,8 +238,8 @@ func customizeClickHouseParser(d *Dialect) {
 		"ARRAYDISTINCT":     fromArgList(KArrayDistinct),
 		"ARRAYEXCEPT":       fromArgList(KArrayExcept),
 		"ARRAYSUM":          fromArgList(KArraySum),
-		"ARRAYMAX":          fromArgList(KArrayMax),
-		"ARRAYMIN":          fromArgList(KArrayMin),
+		"ARRAYMAX":          clickhouseBuildArrayExtremum(KArrayMax, "arrayMax"),
+		"ARRAYMIN":          clickhouseBuildArrayExtremum(KArrayMin, "arrayMin"),
 		"ARRAYREVERSE":      fromArgList(KArrayReverse),
 		"ARRAYSLICE":        fromArgList(KArraySlice),
 		"ARRAYFILTER":       clickhouseBuildArrayLambdaFunc(KArrayFilter, "arrayFilter"),
@@ -212,8 +264,11 @@ func customizeClickHouseParser(d *Dialect) {
 		"JSONEXTRACTRAW":    buildJSONExtractPath(KJSONExtract, false, true, ""),
 		"JSONEXTRACTSTRING": buildJSONExtractPath(KJSONExtractScalar, false, true, ""),
 		"LENGTH": func(args []*Expr, _ *Dialect) *Expr {
-			return New(KLength, "this", seqGet(args, 0), "binary", true)
+			e := New(KLength, "this", seqGet(args, 0), "binary", true)
+			e.Meta()["counts_string_bytes"] = true
+			return e
 		},
+		"LENGTHUTF8":    fromArgList(KLength),
 		"LIKE":          dialectBuildLike(KLike, false),
 		"L2Distance":    fromArgList(KEuclideanDistance),
 		"MAP":           func(args []*Expr, _ *Dialect) *Expr { return buildVarMap(args) },
@@ -226,6 +281,7 @@ func customizeClickHouseParser(d *Dialect) {
 		"TIMESTAMPSUB":  buildDateDelta(KTimestampSub, nil, "", false),
 		"TIMESTAMP_ADD": buildDateDelta(KTimestampAdd, nil, "", false),
 		"TIMESTAMPADD":  buildDateDelta(KTimestampAdd, nil, "", false),
+		"TODAYOFWEEK":   clickhouseBuildDayOfWeek,
 		"TOMONDAY":      clickhouseBuildTimestampTrunc("WEEK"),
 		"UNIQ":          fromArgList(KApproxDistinct),
 		"MD5":           fromArgList(KMD5Digest),
@@ -279,7 +335,8 @@ func customizeClickHouseParser(d *Dialect) {
 
 	delete(s.NO_PAREN_FUNCTION_PARSERS, "ANY")
 
-	s.RANGE_PARSERS[TK_GLOBAL] = func(p *Parser, this *Expr) *Expr { return clickhouseParseGlobalIn(p, this) }
+	s.RANGE_PARSERS[TK_IN] = clickhouseParseIn
+	s.RANGE_PARSERS[TK_GLOBAL] = clickhouseParseGlobalIn
 
 	delete(s.COLUMN_OPERATORS, TK_PLACEHOLDER)
 	s.COLUMN_OPERATORS[TK_DOTCARET] = func(p *Parser, this, field *Expr) *Expr {
@@ -312,6 +369,11 @@ func customizeClickHouseParser(d *Dialect) {
 	s.h.parseTypes = clickhouseParseTypes
 	s.h.parseExtract = clickhouseParseExtract
 	s.h.parseAssignment = clickhouseParseAssignment
+	s.h.parseLambda = clickhouseParseLambda
+	s.LAMBDAS[TK_ARROW] = func(p *Parser, expressions []*Expr) *Expr {
+		this := p.replaceLambda(p.parseAssignment(), expressions) // the body may be a ternary
+		return p.expression(New(KLambda, "this", this, "expressions", expressions))
+	}
 	s.h.parseBracket = clickhouseParseBracket
 	s.h.parseTable = clickhouseParseTable
 	s.h.parsePosition = clickhouseParsePosition
@@ -413,6 +475,27 @@ func clickhouseParseAssignment(p *Parser) *Expr {
 	return this
 }
 
+// clickhouseParseLambda parses a function argument, which may name itself for use elsewhere in the
+// query: sum(1 - x AS y).
+func clickhouseParseLambda(p *Parser, alias bool) *Expr {
+	this := p.baseParseLambda(alias)
+	if this != nil && p.matchNoAdvance(TK_ALIAS) {
+		return p.parseAlias(this, true)
+	}
+	return this
+}
+
+// clickhouseBuildArrayExtremum builds arrayMax / arrayMin, whose first argument may be a lambda.
+func clickhouseBuildArrayExtremum(kind Kind, name string) FuncBuilder {
+	single := fromArgList(kind)
+	return func(args []*Expr, d *Dialect) *Expr {
+		if len(args) > 1 {
+			return New(KAnonymous, "this", name, "expressions", args)
+		}
+		return single(args, d)
+	}
+}
+
 // clickhouseParseQueryParameter parses a query parameter such as SELECT {abc: UInt32} or
 // FROM {table: Identifier}. Without a type it rewinds and returns nil.
 // https://clickhouse.com/docs/en/sql-reference/syntax#defining-and-using-query-parameters
@@ -488,6 +571,17 @@ func clickhouseParseBracket(p *Parser, this *Expr) *Expr {
 	return bracket
 }
 
+// ClickHouse accepts IN db.table as shorthand for IN (SELECT * FROM db.table).
+// An unqualified name can be an array column or a scalar WITH alias.
+func clickhouseParseIn(p *Parser, this *Expr) *Expr {
+	in := p.parseIn(this, false)
+	field := in.ArgE("field")
+	if field.IsA(KColumn) && field.This().IsA(KIdentifier) && field.ArgE("table") != nil && field.ArgE("db") == nil {
+		in.Set("field", p.expression(New(KTable, "this", field.This(), "db", field.ArgE("table"))))
+	}
+	return in
+}
+
 // clickhouseParseGlobalIn parses the [NOT] IN that follows GLOBAL into an In flagged is_global.
 // When no IN follows, it rewinds to GLOBAL and returns nil, so GLOBAL can start a join.
 func clickhouseParseGlobalIn(p *Parser, this *Expr) *Expr {
@@ -498,7 +592,7 @@ func clickhouseParseGlobalIn(p *Parser, this *Expr) *Expr {
 		return nil
 	}
 
-	inExpr := p.parseIn(this, false)
+	inExpr := clickhouseParseIn(p, this)
 	inExpr.Set("is_global", true)
 	if isNegated {
 		return p.expression(New(KNot, "this", inExpr))
@@ -599,6 +693,8 @@ func clickhouseParseJoin(p *Parser, skipJoinToken bool, parseBracket bool, alias
 // suffixes or a parameter list, such as sumIf(x) or quantile(0.9)(x), into the combined and
 // parameterized aggregate kinds.
 func clickhouseParseFunction(p *Parser, functions map[string]FuncBuilder, anonymous bool, optionalParens bool, anyToken bool) *Expr {
+	// INSERT INTO FUNCTION f(...) (a, b) is followed by a column list, not by arguments
+	insertTarget := p.prev.Type == TK_FUNCTION
 	expr := p.baseParseFunction(functions, anonymous, optionalParens, anyToken)
 
 	fn := expr
@@ -610,6 +706,9 @@ func clickhouseParseFunction(p *Parser, functions map[string]FuncBuilder, anonym
 	resolved := false
 	if fn.IsA(KAnonymous) {
 		_, suffixes, resolved = clickhouseResolveAgg(fn.Name())
+		// Of ClickHouse's own functions only aggregates take two argument lists, so f(...)(...) is
+		// parsed as one even if f is unknown. It may also be a user-defined function.
+		resolved = resolved || !insertTarget && expr == fn && p.matchNoAdvance(TK_L_PAREN)
 	}
 
 	if resolved {

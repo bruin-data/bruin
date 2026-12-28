@@ -87,10 +87,11 @@ For production environments, Bruin supports external secret management solutions
 | AWS Secrets Manager | [AWS Secrets Manager](/secrets/aws-secrets-manager) |
 | Azure Key Vault | [Azure Key Vault](/secrets/azure-key-vault) |
 | GCP Secret Manager | [GCP Secret Manager](/secrets/gcp-secret-manager) |
+| Keeper | [Keeper Integration](/secrets/keeper) |
 
 ### Using an External Provider
 
-Supported values for `--secrets-backend` (and `BRUIN_SECRETS_BACKEND`) are `vault`, `doppler`, `aws`, `azure`, and `gcp`.
+Supported values for `--secrets-backend` (and `BRUIN_SECRETS_BACKEND`) are `vault`, `doppler`, `aws`, `azure`, `gcp`, and `keeper`.
 
 Specify the secrets backend when running:
 
@@ -109,6 +110,9 @@ bruin run --secrets-backend azure
 
 # Use GCP Secret Manager
 bruin run --secrets-backend gcp
+
+# Use Keeper
+bruin run --secrets-backend keeper
 ```
 
 Or set via environment variable:

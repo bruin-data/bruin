@@ -151,6 +151,22 @@ func (c *APIClient) ListTeamRoles(ctx context.Context) ([]TeamRole, error) {
 	return resp.Roles, err
 }
 
+func (c *APIClient) GetTokenPermissions(ctx context.Context) (*TokenPermissions, error) {
+	var resp TokenPermissions
+	if err := c.doRequest(ctx, http.MethodGet, "/permissions", nil, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+func (c *APIClient) ListPermissions(ctx context.Context) ([]Permission, error) {
+	var resp struct {
+		Permissions []Permission `json:"permissions"`
+	}
+	err := c.doRequest(ctx, http.MethodGet, "/permissions/catalog", nil, &resp)
+	return resp.Permissions, err
+}
+
 // ListTeamMembers returns everyone in the team with their role. It needs a personal API token.
 func (c *APIClient) ListTeamMembers(ctx context.Context) ([]TeamMember, error) {
 	var resp struct {
@@ -158,6 +174,15 @@ func (c *APIClient) ListTeamMembers(ctx context.Context) ([]TeamMember, error) {
 	}
 	err := c.doRequest(ctx, http.MethodGet, "/team/members", nil, &resp)
 	return resp.Members, err
+}
+
+// AddTeamMembers adds people to the team, like the Add Member form. It needs a personal token with team:member:manage.
+func (c *APIClient) AddTeamMembers(ctx context.Context, body map[string]any) (*AddTeamMembersResult, error) {
+	var resp AddTeamMembersResult
+	if err := c.doRequest(ctx, http.MethodPost, "/team/members", body, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
 }
 
 // ListTeamGroups returns the team's groups. It needs a personal token with team:member:manage.
@@ -1690,6 +1715,10 @@ func (c *APIClient) RerunAsset(ctx context.Context, input map[string]any) (json.
 	return c.operationJSON(ctx, http.MethodPost, "/rerun-asset", input)
 }
 
+func (c *APIClient) SkipExternalDependencies(ctx context.Context, input map[string]any) (json.RawMessage, error) {
+	return c.operationJSON(ctx, http.MethodPost, "/skip-external-dependencies", input)
+}
+
 func (c *APIClient) DeleteRun(ctx context.Context, input map[string]any) (json.RawMessage, error) {
 	return c.operationJSON(ctx, http.MethodDelete, "/pipeline-run", input)
 }
@@ -1752,6 +1781,12 @@ func (c *APIClient) SemanticModels(ctx context.Context, input map[string]any) (j
 
 func (c *APIClient) SemanticModel(ctx context.Context, name string, input map[string]any) (json.RawMessage, error) {
 	return c.operationJSON(ctx, http.MethodGet, "/semantic-models/"+url.PathEscape(name), input)
+}
+
+// PruneSemanticModels lists the models removed from the repo and what still uses them;
+// with confirm it deletes the ones nothing uses.
+func (c *APIClient) PruneSemanticModels(ctx context.Context, input map[string]any) (json.RawMessage, error) {
+	return c.operationJSON(ctx, http.MethodPost, "/semantic-models/prune", input)
 }
 
 func (c *APIClient) SemanticQuery(ctx context.Context, id string, input map[string]any) (json.RawMessage, error) {

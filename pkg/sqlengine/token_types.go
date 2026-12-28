@@ -455,9 +455,10 @@ const (
 	TK_PASTE                   TokenType = 448
 	TK_OPTIMIZE                TokenType = 449
 	TK_NATIONAL_RAW_STRING     TokenType = 450
+	TK_MYSQL_CONDITIONAL       TokenType = 451
 )
 
-const numTokenTypes = 451
+const numTokenTypes = 452
 
 var tokenTypeNames = [numTokenTypes]string{ //nolint:gosec // G101: token type names (PASSWORD, ...), not credentials
 	TK_L_PAREN:                 "L_PAREN",
@@ -910,4 +911,5 @@ var tokenTypeNames = [numTokenTypes]string{ //nolint:gosec // G101: token type n
 	TK_PASTE:                   "PASTE",
 	TK_OPTIMIZE:                "OPTIMIZE",
 	TK_NATIONAL_RAW_STRING:     "NATIONAL_RAW_STRING",
+	TK_MYSQL_CONDITIONAL:       "MYSQL_CONDITIONAL",
 }

@@ -162,7 +162,7 @@ With this prefix, the connection `my-postgres` is read from the secret `bruin-pr
 `bruin connections list --secrets-backend azure` lists the connections stored in the vault without a local `.bruin.yml`:
 
 ```bash
-bruin connections list --secrets-backend azure -o json
+bruin connections list --secrets-backend azure
 ```
 
 Bruin lists the enabled secrets in the vault (only those starting with `BRUIN_AZURE_SECRET_PREFIX`, if set) and reads each one. Disabled secrets, secrets backing Key Vault certificates, and secrets that aren't in the Bruin [format](#storing-secrets-in-azure-key-vault) are skipped.

@@ -676,7 +676,8 @@ var SourceTablesRegistry = map[string][]*SourceTable{
 		{Name: "commits", PrimaryKey: "sha", IncKey: "committed_at", IncStrategy: "merge"},
 		{Name: "commits:<repo>,<owner>/<repo>,<owner>/*", PrimaryKey: "repo, sha", IncKey: "committed_at", IncStrategy: "merge"},
 		{Name: "issues", PrimaryKey: "", IncKey: "", IncStrategy: "replace"},
-		{Name: "pull_requests", PrimaryKey: "", IncKey: "", IncStrategy: "replace"},
+		{Name: "pull_requests", PrimaryKey: "url", IncKey: "updated_at", IncStrategy: "merge"},
+		{Name: "pull_requests:<repo>,<owner>/<repo>,<owner>/*", PrimaryKey: "url", IncKey: "updated_at", IncStrategy: "merge"},
 		{Name: "repo_events", PrimaryKey: "id", IncKey: "created_at", IncStrategy: "merge"},
 		{Name: "repositories", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
 		{Name: "stargazers", PrimaryKey: "", IncKey: "", IncStrategy: "replace"},
@@ -865,6 +866,9 @@ var SourceTablesRegistry = map[string][]*SourceTable{
 
 	// Kafka - Event streaming (user-defined topics)
 	"kafka": {},
+
+	// Apache Iggy - Message streaming (user-defined topics)
+	"iggy": {},
 
 	// RabbitMQ - Message broker (user-defined queues)
 	"rabbitmq": {},
@@ -1102,6 +1106,27 @@ var SourceTablesRegistry = map[string][]*SourceTable{
 		{Name: "events", PrimaryKey: "site_id,date,value", IncKey: "date", IncStrategy: "delete+insert"},
 		{Name: "goal_conversions", PrimaryKey: "site_id,date,goal_id", IncKey: "date", IncStrategy: "delete+insert"},
 		{Name: "breakdown:<dimension>", PrimaryKey: "site_id,date,value", IncKey: "date", IncStrategy: "delete+insert"},
+	},
+
+	// Taskade - AI workspace with projects and tasks. The API has no change timestamps, so every table
+	// reloads in full.
+	"taskade": {
+		{Name: "workspaces", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "folders", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "projects", PrimaryKey: "id", IncKey: "", IncStrategy: "replace"},
+		{Name: "tasks", PrimaryKey: "projectId,id", IncKey: "", IncStrategy: "replace"},
+	},
+
+	// SAP Concur - Invoice data. Purchase orders and receipts are reached through invoices, since
+	// Concur has no endpoint that lists them, so they reload in full.
+	"concur": {
+		{Name: "invoice_digests", PrimaryKey: "ID", IncKey: "LastModifiedDate", IncStrategy: "merge"},
+		{Name: "invoices", PrimaryKey: "ID", IncKey: "LastModifiedDate", IncStrategy: "merge"},
+		{Name: "purchase_orders", PrimaryKey: "ID", IncKey: "", IncStrategy: "replace"},
+		{Name: "purchase_order_receipts", PrimaryKey: "PurchaseOrderNumber,LineItemExternalID,GoodsReceiptNumber", IncKey: "", IncStrategy: "replace"},
+		{Name: "vendors", PrimaryKey: "ID", IncKey: "", IncStrategy: "replace"},
+		{Name: "invoice_payments", PrimaryKey: "requestId", IncKey: "paymentStatusDate", IncStrategy: "merge"},
+		{Name: "localized_data", PrimaryKey: "Type,Code,LangCode", IncKey: "", IncStrategy: "replace"},
 	},
 
 	// Brevo - Email, SMS, and WhatsApp marketing platform with CRM and ecommerce objects. Event and

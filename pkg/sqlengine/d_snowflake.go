@@ -8,6 +8,7 @@ func customizeSnowflake(d *Dialect) {
 	customizeSnowflakeParser(d)
 
 	customizeSnowflakeGenerator(d)
+	customizeSnowflakeScripting(d)
 }
 
 func snowflakeCanQuote(d *Dialect, id *Expr, identify string) bool {

@@ -9,6 +9,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
 
 type mockExtractor struct {
@@ -225,6 +226,71 @@ func TestBasicOperator_RunTask(t *testing.T) {
 				assert.Error(t, err)
 			} else {
 				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
+type mockDevEnv struct {
+	mock.Mock
+}
+
+func (m *mockDevEnv) Modify(ctx context.Context, p *pipeline.Pipeline, a *pipeline.Asset, q *query.Query) (*query.Query, error) {
+	return q, nil
+}
+
+func (m *mockDevEnv) RegisterAssetForSchemaCache(ctx context.Context, p *pipeline.Pipeline, a *pipeline.Asset, q *query.Query) error {
+	return m.Called(a.Name).Error(0)
+}
+
+func TestBasicOperator_RunTask_ExternalExports(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		createView   *bool
+		wantRelation bool
+	}{
+		{name: "plain export creates no relation", createView: nil, wantRelation: false},
+		{name: "export with create_view false creates no relation", createView: duckBoolPtr(false), wantRelation: false},
+		{name: "export with create_view creates a view", createView: duckBoolPtr(true), wantRelation: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			client := new(mockQuerierWithResult)
+			extractor := new(mockExtractor)
+			mat := new(mockMaterializer)
+			conn := new(mockConnectionFetcher)
+			dev := new(mockDevEnv)
+
+			conn.On("GetConnection", mock.Anything).Return(client, nil)
+			client.On("Close").Return()
+			extractor.On("ExtractQueriesFromString", "select 1").Return([]*query.Query{{Query: "select 1"}}, nil)
+			mat.On("Render", mock.Anything, "select 1").Return("COPY (select 1) TO 'x.parquet' (FORMAT PARQUET);", nil)
+			client.On("RunQueryWithoutResult", mock.Anything, mock.Anything).Return(nil)
+			if tt.wantRelation {
+				client.On("CreateSchemaIfNotExist", mock.Anything, mock.Anything).Return(nil)
+				dev.On("RegisterAssetForSchemaCache", "exports.orders").Return(nil)
+			}
+
+			o := BasicOperator{connection: conn, extractor: extractor, materializer: mat, devEnv: dev}
+			asset := &pipeline.Asset{
+				Name:            "exports.orders",
+				Type:            pipeline.AssetTypeDuckDBQuery,
+				ExecutableFile:  pipeline.ExecutableFile{Path: "x.sql", Content: "select 1"},
+				Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeExternal},
+				DuckDB:          pipeline.DuckDBConfig{CreateView: tt.createView},
+			}
+
+			require.NoError(t, o.RunTask(t.Context(), &pipeline.Pipeline{}, asset))
+			client.AssertExpectations(t)
+			dev.AssertExpectations(t)
+			if !tt.wantRelation {
+				client.AssertNotCalled(t, "CreateSchemaIfNotExist", mock.Anything, mock.Anything)
+				dev.AssertNotCalled(t, "RegisterAssetForSchemaCache", mock.Anything)
 			}
 		})
 	}

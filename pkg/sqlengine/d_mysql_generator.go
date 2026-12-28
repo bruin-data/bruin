@@ -18,6 +18,9 @@ func mysqlFormatTimeArg(g *Generator, e *Expr) any {
 func mysqlDateTruncSQL(g *Generator, e *Expr) string {
 	expr := g.sqlKey(e, "this")
 	unit := pyUpper(e.Text("unit"))
+	if u := e.ArgE("unit"); u.IsA(KWeekStart) {
+		unit = g.weekstartName(u)
+	}
 
 	var concat, dateFormat string
 	switch unit {
@@ -126,6 +129,20 @@ func customizeMySQLGenerator(d *Dialect) {
 	G.AFTER_HAVING_MODIFIER_TRANSFORMS_KEYS = keys
 
 	T := G.TRANSFORMS
+	T[KWhere] = func(g *Generator, e *Expr) string {
+		if e.This().ArgB("conditional_where") {
+			return g.seg(e.This().ThisS())
+		}
+		return g.whereSQL(e)
+	}
+	T[KCommand] = func(g *Generator, e *Expr) string {
+		if e.ArgB("conditional_where") {
+			// The version controls the WHERE keyword too, so it cannot be
+			// embedded as a predicate in a larger conjunction.
+			panic(&UnsupportedError{Msg: "Cannot combine a versioned MySQL WHERE with another condition"})
+		}
+		return g.commandSQL(e)
+	}
 	T[KArrayAgg] = renameFunc("GROUP_CONCAT")
 	T[KStddev] = renameFunc("STDDEV_SAMP")
 	T[KVariancePop] = renameFunc("VAR_POP")
@@ -145,7 +162,8 @@ func customizeMySQLGenerator(d *Dialect) {
 	T[KDateTrunc] = mysqlDateTruncSQL
 	T[KDay] = mysqlRemoveTsOrDsToDate(nil)
 	T[KDayOfMonth] = mysqlRemoveTsOrDsToDate(renameFunc("DAYOFMONTH"))
-	T[KDayOfWeek] = mysqlRemoveTsOrDsToDate(renameFunc("DAYOFWEEK"))
+	T[KDayOfWeek] = mysqlRemoveTsOrDsToDate(dayOfWeekSQL(false, dayOfWeekFunc("DAYOFWEEK")))
+	T[KDayOfWeekIso] = dayOfWeekIsoSQL(false)
 	T[KDayOfYear] = mysqlRemoveTsOrDsToDate(renameFunc("DAYOFYEAR"))
 	T[KGroupConcat] = func(g *Generator, e *Expr) string {
 		sep := g.sqlKey(e, "separator")
@@ -536,7 +554,10 @@ func mysqlOldstyleLimitSQL(g *Generator, e *Expr) string {
 // mysqlTimestamptruncSQL renders TIMESTAMP_TRUNC as DATE_ADD(start, INTERVAL
 // TIMESTAMPDIFF(unit, start, x) unit) from an old fixed start date.
 func mysqlTimestamptruncSQL(g *Generator, e *Expr) string {
-	unit := e.Arg("unit")
+	var unit any = e.Arg("unit")
+	if u := e.ArgE("unit"); u.IsA(KWeekStart) {
+		unit = VarExpr(g.weekstartName(u))
+	}
 
 	// Pick an old-enough date to avoid negative timestamp diffs
 	startTS := "'0000-01-01 00:00:00'"

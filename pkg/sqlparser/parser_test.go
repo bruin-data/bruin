@@ -684,6 +684,40 @@ GROUP BY 1`,
 				},
 			},
 		},
+		{
+			name: "using column from the one joined table with unknown columns",
+			sql: `
+			WITH latest AS (
+				SELECT p.updated_at, asset, m.model_name, p.value, LAG(p.value) OVER (PARTITION BY asset ORDER BY p.updated_at) AS lag
+				FROM predictions p
+				JOIN runs r ON r.run_id = p.run_id
+				JOIN models m USING (model_id)
+			)
+			SELECT * FROM latest
+			`,
+			dialect: "bigquery",
+			schema: Schema{
+				"predictions": {"updated_at": "timestamp", "asset": "str", "value": "float64", "run_id": "str"},
+				"models":      {"model_id": "str", "model_name": "str"},
+			},
+			want: &Lineage{
+				Columns: []ColumnLineage{
+					{Name: "asset", Upstream: []UpstreamColumn{{Column: "asset", Table: "predictions"}}, Type: "TEXT"},
+					{Name: "lag", Upstream: []UpstreamColumn{
+						{Column: "asset", Table: "predictions"},
+						{Column: "updated_at", Table: "predictions"},
+						{Column: "value", Table: "predictions"},
+					}, Type: "DOUBLE"},
+					{Name: "model_name", Upstream: []UpstreamColumn{{Column: "model_name", Table: "models"}}, Type: "TEXT"},
+					{Name: "updated_at", Upstream: []UpstreamColumn{{Column: "updated_at", Table: "predictions"}}, Type: "TIMESTAMPTZ"},
+					{Name: "value", Upstream: []UpstreamColumn{{Column: "value", Table: "predictions"}}, Type: "DOUBLE"},
+				},
+				NonSelectedColumns: []ColumnLineage{
+					{Name: "model_id", Upstream: []UpstreamColumn{{Column: "model_id", Table: "models"}, {Column: "model_id", Table: "runs"}}, Type: ""},
+					{Name: "run_id", Upstream: []UpstreamColumn{{Column: "run_id", Table: "predictions"}, {Column: "run_id", Table: "runs"}}, Type: ""},
+				},
+			},
+		},
 	}
 
 	for _, tt := range tests { //nolint
@@ -988,7 +1022,7 @@ join t2
 			tableMappings: map[string]string{
 				"raw.mytable": "raw_dev.mytable",
 			},
-			want: "SELECT d FROM `mytable` CROSS JOIN UNNEST(JSON_EXTRACT_ARRAY(values.domains, '$')) AS d",
+			want: "SELECT d FROM `raw_dev.mytable` CROSS JOIN UNNEST(JSON_EXTRACT_ARRAY(values.domains, '$')) AS d",
 		},
 	}
 
@@ -1382,6 +1416,28 @@ func TestSqlParser_RenameTablesClearsStaleCatalog(t *testing.T) { //nolint
 	}
 }
 
+// A Dremio dev rename keeps the branch the query reads.
+func TestDremioRenameKeepsBranch(t *testing.T) {
+	t.Parallel()
+
+	dialect, err := AssetTypeToDialect(pipeline.AssetTypeDremioQuery)
+	require.NoError(t, err)
+	renamed, err := sharedSQLParser.RenameTables("SELECT * FROM nessie.sch.t AT BRANCH main LIMIT 7 OFFSET 2", dialect, map[string]string{"nessie.sch.t": "nessie.dev_sch.t"})
+	require.NoError(t, err)
+	require.Equal(t, "SELECT * FROM nessie.dev_sch.t AT BRANCH main LIMIT 7 OFFSET 2", renamed)
+}
+
+// A Vertica dev rename keeps the CTAS layout clauses and Vertica's DATEDIFF.
+func TestVerticaRenameKeepsLayout(t *testing.T) {
+	t.Parallel()
+
+	dialect, err := AssetTypeToDialect(pipeline.AssetTypeVerticaQuery)
+	require.NoError(t, err)
+	renamed, err := sharedSQLParser.RenameTables("CREATE TABLE s.t AS SELECT a, DATEDIFF('day', b, c) AS d FROM s.src SEGMENTED BY HASH(a) ALL NODES", dialect, map[string]string{"s.src": "dev_s.src"})
+	require.NoError(t, err)
+	require.Equal(t, "CREATE TABLE s.t AS SELECT a, DATEDIFF(DAY, b, c) AS d FROM dev_s.src SEGMENTED BY HASH(a) ALL NODES", renamed)
+}
+
 func TestAssetTypeToDialect(t *testing.T) {
 	t.Parallel()
 
@@ -1392,7 +1448,7 @@ func TestAssetTypeToDialect(t *testing.T) {
 		pipeline.AssetTypeDatabricksQuery:   "databricks",
 		pipeline.AssetTypeDorisQuery:        "doris",
 		pipeline.AssetTypeStarRocksQuery:    "starrocks",
-		pipeline.AssetTypeDremioQuery:       "trino",
+		pipeline.AssetTypeDremioQuery:       "dremio",
 		pipeline.AssetTypeDuckDBQuery:       "duckdb",
 		pipeline.AssetTypeFabricQuery:       "fabric",
 		pipeline.AssetTypeFabricSparkQuery:  "spark",
@@ -1403,12 +1459,12 @@ func TestAssetTypeToDialect(t *testing.T) {
 		pipeline.AssetTypeOracleQuery:       "oracle",
 		pipeline.AssetTypePostgresQuery:     "postgres",
 		pipeline.AssetTypeRedshiftQuery:     "redshift",
-		pipeline.AssetTypeSailQuery:         "trino",
+		pipeline.AssetTypeSailQuery:         "spark",
 		pipeline.AssetTypeSparkQuery:        "spark",
 		pipeline.AssetTypeSnowflakeQuery:    "snowflake",
-		pipeline.AssetTypeSynapseQuery:      "tsql",
+		pipeline.AssetTypeSynapseQuery:      "synapse",
 		pipeline.AssetTypeTrinoQuery:        "trino",
-		pipeline.AssetTypeVerticaQuery:      "postgres",
+		pipeline.AssetTypeVerticaQuery:      "vertica",
 	}
 	require.Equal(t, tests, assetTypeDialectMap, "every registered asset must have an explicit dialect expectation")
 
@@ -1435,7 +1491,7 @@ func TestConnectionTypeToDialect(t *testing.T) {
 		"athena":                "athena",
 		"clickhouse":            "clickhouse",
 		"databricks":            "databricks",
-		"dremio":                "trino",
+		"dremio":                "dremio",
 		"duckdb":                "duckdb",
 		"fabric":                "fabric",
 		"doris":                 "doris",
@@ -1447,12 +1503,12 @@ func TestConnectionTypeToDialect(t *testing.T) {
 		"oracle":                "oracle",
 		"postgres":              "postgres",
 		"redshift":              "redshift",
-		"sail":                  "trino",
+		"sail":                  "spark",
 		"spark":                 "spark",
 		"snowflake":             "snowflake",
-		"synapse":               "tsql",
+		"synapse":               "synapse",
 		"trino":                 "trino",
-		"vertica":               "postgres",
+		"vertica":               "vertica",
 	}
 	require.Equal(t, tests, connectionTypeDialectMap, "every registered connection must have an explicit dialect expectation")
 
@@ -1471,6 +1527,32 @@ func TestDorisDialectUsedTables(t *testing.T) {
 	got, err := sharedSQLParser.UsedTables("SELECT * FROM `bruin_test`.`orders` WHERE order_id > 0", "doris")
 	require.NoError(t, err)
 	require.Equal(t, []string{"bruin_test.orders"}, got)
+}
+
+// Sail speaks Spark SQL: backticks quote identifiers and double quotes are strings.
+func TestSailDialectUsedTables(t *testing.T) {
+	t.Parallel()
+
+	dialect, err := AssetTypeToDialect(pipeline.AssetTypeSailQuery)
+	require.NoError(t, err)
+	got, err := sharedSQLParser.UsedTables("SELECT `a` FROM `db`.`orders` o JOIN db.users u ON o.id = u.id WHERE name = \"bob\"", dialect)
+	require.NoError(t, err)
+	require.Equal(t, []string{"db.orders", "db.users"}, got)
+
+	renamed, err := sharedSQLParser.RenameTables("SELECT `a` FROM `db`.`orders` WHERE name = \"bob\"", dialect, map[string]string{"db.orders": "dev_db.orders"})
+	require.NoError(t, err)
+	require.Equal(t, "SELECT `a` FROM `dev_db`.`orders` WHERE name = 'bob'", renamed)
+}
+
+// A Synapse dev rename keeps the CTAS and its options; T-SQL rewrote it to SELECT ... INTO.
+func TestSynapseRenameKeepsCTAS(t *testing.T) {
+	t.Parallel()
+
+	dialect, err := AssetTypeToDialect(pipeline.AssetTypeSynapseQuery)
+	require.NoError(t, err)
+	renamed, err := sharedSQLParser.RenameTables("CREATE TABLE dbo.t WITH (DISTRIBUTION = ROUND_ROBIN, HEAP) AS SELECT a FROM dbo.s", dialect, map[string]string{"dbo.s": "dev_dbo.s"})
+	require.NoError(t, err)
+	require.Equal(t, "CREATE TABLE dbo.t WITH (DISTRIBUTION=ROUND_ROBIN, HEAP) AS SELECT a FROM dev_dbo.s", renamed)
 }
 
 func TestGetMissingDependenciesForAsset(t *testing.T) {

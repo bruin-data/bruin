@@ -29,7 +29,6 @@ func (p *Parser) parsePartitionedByBucketOrTruncate() *Expr {
 }
 
 func (p *Parser) parseCommand() *Expr {
-	p.warnUnsupported()
 	comments := p.prevComments
 	this := upperText(p.prev)
 	return p.expressionC(New(KCommand, "this", this, "expression", p.parseString()), comments)
@@ -121,18 +120,21 @@ func (p *Parser) parseTtl() *Expr {
 	))
 }
 
+// parseCondition parses the condition of an IF or WHILE statement. It takes no alias, so the
+// statement that follows is never read as one (IF @x = 1 EXEC ...), and a leading parenthesis
+// may group only part of it (IF (a) OR (b) ...).
 func (p *Parser) parseCondition() *Expr {
-	return p.parseWrapped(p.parseExpression, true)
+	return p.parseDisjunction()
 }
 
-func (p *Parser) parseBlock() *Expr {
+func (p *Parser) baseParseBlock() *Expr {
 	return p.expression(New(
 		KBlock,
 		"expressions", p.parseBatchStatements(func(p *Parser) *Expr { return p.parseStatement() }, true),
 	))
 }
 
-func (p *Parser) parseWhileblock() *Expr {
+func (p *Parser) baseParseWhileblock() *Expr {
 	return p.expression(New(KWhileBlock, "this", p.parseCondition(), "body", p.parseBlock()))
 }
 
@@ -151,6 +153,12 @@ func (p *Parser) parseStatement() *Expr {
 		return stmt
 	}
 
+	return p.parseUnkeyedStatement()
+}
+
+// parseUnkeyedStatement parses a statement whose first token has no STATEMENT_PARSERS entry: a
+// command, a WHILE block, a query or an expression.
+func (p *Parser) parseUnkeyedStatement() *Expr {
 	if p.matchSet(p.d.T.COMMANDS) {
 		return p.parseCommand()
 	}
@@ -550,6 +558,10 @@ func (p *Parser) baseParseCreate() *Expr {
 			}
 		} else {
 			expression = p.parseDdlSelect()
+			// BigQuery AS requires a query. A bare source table belongs after LIKE or CLONE.
+			if expression == nil && hasAlias && createTokenType == TK_TABLE && p.d.Name == "bigquery" {
+				p.raiseError("Expected a query after CREATE TABLE AS", nil)
+			}
 
 			// Some dialects also support using a table as an alias instead of a SELECT.
 			// Here we fallback to this as an alternative.
@@ -596,7 +608,7 @@ func (p *Parser) baseParseCreate() *Expr {
 		}
 	}
 
-	if p.curr.ok() && !p.matchAnyNoAdvance(TK_R_PAREN, TK_COMMA) {
+	if p.curr.ok() && !p.matchAnyNoAdvance(TK_R_PAREN, TK_COMMA) && (p.blockDepth == 0 || p.curr.Type != TK_END) {
 		return p.parseAsCommand(start)
 	}
 

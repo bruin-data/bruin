@@ -21,6 +21,7 @@ const (
 // around it.
 type ParseErrorDetail struct {
 	Description    string
+	Start          int // zero-based rune offset in the input SQL
 	Line           int
 	Col            int
 	StartContext   string
@@ -45,7 +46,10 @@ type ValueError struct{ Msg string }
 
 func (e *ValueError) Error() string { return e.Msg }
 
-type OptimizeError struct{ Msg string }
+type OptimizeError struct {
+	Msg         string
+	ColumnIssue string
+}
 
 func (e *OptimizeError) Error() string { return e.Msg }
 

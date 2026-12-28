@@ -433,7 +433,7 @@ func customizeStarRocksGenerator(d *Dialect) {
 		return g.fn("UNIX_TIMESTAMP", e.Arg("this"), mysqlFormatTimeArg(g, e))
 	}
 	T[KTimestampTrunc] = func(g *Generator, e *Expr) string {
-		return g.fn("DATE_TRUNC", unitToStr(e, "DAY"), e.Arg("this"))
+		return g.fn("DATE_TRUNC", g.truncUnitToStr(e, "DAY"), e.Arg("this"))
 	}
 	T[KTimeStrToDate] = renameFunc("TO_DATE")
 	T[KUnixToStr] = func(g *Generator, e *Expr) string {

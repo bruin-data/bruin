@@ -299,6 +299,7 @@ func typingBigQueryMetadata() ExprMetadataType {
 		KGrouping,
 		KLaxInt64,
 		KLength,
+		KRtrimmedLength,
 		KRangeBucket,
 		KRegexpInstr,
 		KUnixDate,

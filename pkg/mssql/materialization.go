@@ -6,8 +6,11 @@ import (
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlengine"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/bruin-data/bruin/pkg/tablename"
 )
 
@@ -102,7 +105,7 @@ func buildCreateReplaceQueryWithTypedColumns(asset *pipeline.Asset, query string
 }
 
 func buildAppendQuery(asset *pipeline.Asset, query string) (string, error) {
-	return fmt.Sprintf("INSERT INTO %s %s", asset.Name, query), nil
+	return byname.InsertInto(asset, query)
 }
 
 func buildIncrementalQuery(task *pipeline.Asset, query string) (string, error) {
@@ -125,11 +128,15 @@ func buildIncrementalQuery(task *pipeline.Asset, query string) (string, error) {
 		deleteQuery = fmt.Sprintf("DELETE target FROM %s AS target WHERE %s", task.Name, strings.Join(conditions, " AND "))
 	}
 
+	insert, err := byname.InsertInto(task, "SELECT * FROM "+tempTableName)
+	if err != nil {
+		return "", err
+	}
 	queries := []string{
 		"BEGIN TRANSACTION",
 		fmt.Sprintf("SELECT alias.* INTO %s FROM (%s\n) AS alias", tempTableName, query),
 		deleteQuery,
-		fmt.Sprintf("INSERT INTO %s SELECT * FROM %s", task.Name, tempTableName),
+		insert,
 		"DROP TABLE IF EXISTS " + tempTableName,
 		"COMMIT",
 	}
@@ -148,7 +155,10 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 	}
 
 	mergeColumns := ansisql.GetColumnsWithMergeLogic(asset)
-	columnNames := asset.ColumnNames()
+	columnNames, err := byname.WriteColumns(asset) // with schema evolution on, the query's columns, new ones included
+	if err != nil {
+		return "", err
+	}
 
 	on := make([]string, 0, len(primaryKeys))
 	for _, key := range primaryKeys {
@@ -205,6 +215,10 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 		endVar = "{{end_date}}"
 	}
 
+	insert, err := byname.InsertInto(asset, strings.TrimSuffix(query, ";"))
+	if err != nil {
+		return "", err
+	}
 	queries := []string{
 		"BEGIN TRANSACTION",
 		fmt.Sprintf(`DELETE FROM %s WHERE %s BETWEEN '%s' AND '%s'`,
@@ -212,9 +226,7 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 			asset.Materialization.IncrementalKey,
 			startVar,
 			endVar),
-		fmt.Sprintf(`INSERT INTO %s %s`,
-			asset.Name,
-			strings.TrimSuffix(query, ";")),
+		insert,
 		"COMMIT",
 	}
 
@@ -330,4 +342,45 @@ func buildDDLQuery(asset *pipeline.Asset, query string) (string, error) {
 	queries = append(queries, createTable)
 
 	return strings.Join(queries, ";\n") + ";", nil
+}
+
+// AddColumnsSQL adds all the new columns in one ALTER, nullable, in ingestr's shape (ADD without COLUMN). T-SQL
+// has no IF NOT EXISTS here; a rerun finds the added columns in the table, so it doesn't add them again.
+func (db *DB) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]string, error) {
+	dialect, longest := "tsql", StringLengths{Varchar: "MAX", Nvarchar: "MAX"}
+	if asset.Type == pipeline.AssetTypeSynapseQuery {
+		dialect, longest = "synapse", StringLengths{Varchar: "8000", Nvarchar: "4000"}
+	}
+	defs := make([]string, len(cols))
+	for i, col := range cols {
+		def, err := ColumnDefinition(col, dialect, longest)
+		if err != nil {
+			return nil, err
+		}
+		defs[i] = def
+	}
+	return []string{fmt.Sprintf("ALTER TABLE %s ADD %s", asset.Name, strings.Join(defs, ", "))}, nil
+}
+
+// StringLengths are the longest VARCHAR and NVARCHAR lengths a T-SQL platform takes in a column.
+type StringLengths struct{ Varchar, Nvarchar string }
+
+// ColumnDefinition writes a nullable column for ALTER TABLE ... ADD. A string type without a length, as the SQL
+// types give it, means one character here, so it gets the longest length instead.
+func ColumnDefinition(col sqlparser.Column, dialect string, longest StringLengths) (string, error) {
+	name, err := byname.QuoteColumn(col.Name, dialect)
+	if err != nil {
+		return "", err
+	}
+	typ := col.Type
+	if dt := byname.ParseColumnType(typ, dialect); dt != nil && len(dt.Expressions()) == 0 {
+		switch dt.DTypeOf() {
+		case sqlengine.DT_VARCHAR, sqlengine.DT_CHAR:
+			typ = "VARCHAR(" + longest.Varchar + ")"
+		case sqlengine.DT_NVARCHAR, sqlengine.DT_NCHAR:
+			typ = "NVARCHAR(" + longest.Nvarchar + ")"
+		default:
+		}
+	}
+	return fmt.Sprintf("%s %s NULL", name, typ), nil
 }

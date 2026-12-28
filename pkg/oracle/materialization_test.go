@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -129,8 +130,7 @@ func TestMaterializer_Render(t *testing.T) {
    DELETE FROM my.asset t WHERE EXISTS (
       SELECT 1 FROM (SELECT 1 as dt) s WHERE s.dt = t.dt
    );
-   INSERT INTO my.asset
-SELECT 1 as dt
+   INSERT INTO my.asset SELECT 1 as dt
 ;
 END;`,
 		},
@@ -150,8 +150,7 @@ END;`,
    DELETE FROM my.asset target WHERE EXISTS (
       SELECT 1 FROM (SELECT 1 as batch_id) s WHERE s.batch_id = target.batch_id
    ) AND (target.dt >= DATE '2026-07-01');
-   INSERT INTO my.asset
-SELECT 1 as batch_id
+   INSERT INTO my.asset SELECT 1 as batch_id
 ;
 END;`,
 		},
@@ -279,8 +278,7 @@ END;`,
 			query: "SELECT 1",
 			want: `BEGIN
    EXECUTE IMMEDIATE 'TRUNCATE TABLE my.asset';
-   INSERT INTO my.asset
-SELECT 1
+   INSERT INTO my.asset SELECT 1
 ;
 END;`,
 		},
@@ -298,8 +296,7 @@ END;`,
 			query: "SELECT 1 as ts",
 			want: `BEGIN
    DELETE FROM my.asset WHERE ts BETWEEN '{{start_timestamp}}' AND '{{end_timestamp}}';
-   INSERT INTO my.asset
-SELECT 1 as ts
+   INSERT INTO my.asset SELECT 1 as ts
 ;
 END;`,
 		},
@@ -317,8 +314,7 @@ END;`,
 			query: "SELECT 1 as dt",
 			want: `BEGIN
    DELETE FROM my.asset WHERE dt BETWEEN '{{start_date}}' AND '{{end_date}}';
-   INSERT INTO my.asset
-SELECT 1 as dt
+   INSERT INTO my.asset SELECT 1 as dt
 ;
 END;`,
 		},
@@ -631,4 +627,54 @@ END;`,
 			}
 		})
 	}
+}
+
+func TestMergeAndSCD2WriteTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
+	t.Parallel()
+	on := true
+	asset := func(strategy pipeline.MaterializationStrategy) *pipeline.Asset {
+		return &pipeline.Asset{
+			Name:            "SE.T",
+			Type:            pipeline.AssetTypeOracleQuery,
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: strategy, IncrementalKey: "TS", SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
+			Columns: []pipeline.Column{
+				{Name: "ID", PrimaryKey: true},
+				{Name: "NAME", UpdateOnMerge: true},
+				{Name: "TS", Type: "TIMESTAMP"},
+			},
+		}
+	}
+	query := "SELECT id, name, ts, signup_date FROM raw.src"
+	names := []string{"ID", "NAME", "TS", "SIGNUP_DATE", "BRUIN_VALID_FROM"}
+
+	merge, err := buildMergeQuery(asset(pipeline.MaterializationStrategyMerge).WithInsertColumns(names[:4]), query)
+	require.NoError(t, err)
+	assert.Contains(t, merge, `INSERT ("ID", "NAME", "TS", "SIGNUP_DATE") VALUES (source."ID", source."NAME", source."TS", source."SIGNUP_DATE")`)
+	before, err := buildMergeQuery(asset(pipeline.MaterializationStrategyMerge), query)
+	require.NoError(t, err)
+	assert.Contains(t, before, "INSERT (ID, NAME, TS) VALUES (source.ID, source.NAME, source.TS)", "without the check's names: the declared columns")
+
+	// the query's BRUIN_VALID_FROM is left out: SCD2 writes its own, once
+	scd2, err := buildSCD2ByTimeQuery(asset(pipeline.MaterializationStrategySCD2ByTime).WithInsertColumns(names), query)
+	require.NoError(t, err)
+	assert.Contains(t, scd2, `("ID", "NAME", "TS", "SIGNUP_DATE", bruin_valid_from, bruin_valid_until, bruin_is_current)`)
+	before, err = buildSCD2ByTimeQuery(asset(pipeline.MaterializationStrategySCD2ByTime), query)
+	require.NoError(t, err)
+	assert.Contains(t, before, "(ID, NAME, TS, bruin_valid_from, bruin_valid_until, bruin_is_current)", "without the check's names: the declared columns")
+}
+
+func TestAddColumnsSQL(t *testing.T) {
+	t.Parallel()
+	got, err := (&Client{}).AddColumnsSQL(&pipeline.Asset{Name: "SE.T"}, []sqlparser.Column{
+		{Name: "SIGNUP_DATE", Type: "DATE"},
+		{Name: "AMOUNT", Type: "NUMBER(10, 2)"},
+		{Name: "NOTE", Type: "VARCHAR2"},
+		{Name: "CODE", Type: "VARCHAR2(20)"},
+		{Name: "C", Type: "CHAR"},
+		{Name: "NV", Type: "NVARCHAR2"},
+		{Name: "PAYLOAD", Type: "CLOB"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{`ALTER TABLE SE.T ADD ("SIGNUP_DATE" DATE, "AMOUNT" NUMBER(10, 2), "NOTE" VARCHAR2(4000), "CODE" VARCHAR2(20), "C" VARCHAR2(4000), "NV" NVARCHAR2(2000), "PAYLOAD" CLOB)`}, got,
+		"one ALTER for all; a string without a length gets the longest standard one, one with a length keeps it, CLOB stays CLOB")
 }

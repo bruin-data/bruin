@@ -489,7 +489,7 @@ func TestGitHubSourceTables(t *testing.T) {
 	for _, table := range source.Tables {
 		byName[table.Name] = table
 	}
-	for _, name := range []string{"commits", "commits:<repo>,<owner>/<repo>,<owner>/*", "repositories"} {
+	for _, name := range []string{"commits", "commits:<repo>,<owner>/<repo>,<owner>/*", "pull_requests", "pull_requests:<repo>,<owner>/<repo>,<owner>/*", "repositories"} {
 		require.Contains(t, byName, name)
 	}
 
@@ -498,6 +498,11 @@ func TestGitHubSourceTables(t *testing.T) {
 	require.Equal(t, "committed_at", byName["commits:<repo>,<owner>/<repo>,<owner>/*"].IncKey)
 	require.Equal(t, "id", byName["repositories"].PrimaryKey)
 	require.Equal(t, "replace", byName["repositories"].IncStrategy)
+	for _, name := range []string{"pull_requests", "pull_requests:<repo>,<owner>/<repo>,<owner>/*"} {
+		require.Equal(t, "url", byName[name].PrimaryKey)
+		require.Equal(t, "updated_at", byName[name].IncKey)
+		require.Equal(t, "merge", byName[name].IncStrategy)
+	}
 }
 
 func TestOdooSourceTables(t *testing.T) {
@@ -603,6 +608,8 @@ func TestNewIngestrSourceTables(t *testing.T) {
 		{"pitchapi", 17, "match_stats", "match_id,period,group_name,key", "date", "delete+insert"},
 		{"vitally", 14, "custom_fields", "", "", "replace"},
 		{"jira", 12, "worklogs", "id", "updated", "merge"},
+		{"taskade", 4, "tasks", "projectId,id", "", "replace"},
+		{"concur", 7, "purchase_order_receipts", "PurchaseOrderNumber,LineItemExternalID,GoodsReceiptNumber", "", "replace"},
 	}
 
 	for _, tt := range tests {

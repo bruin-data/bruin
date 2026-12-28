@@ -13,6 +13,7 @@ default_environment: <environment_name>
 environments:
   <environment_name>:
     schema_prefix: <optional_prefix>
+    table_prefix: <optional_prefix>
     config:
       full_refresh_restricted: true
     connections:
@@ -61,6 +62,7 @@ Each environment contains:
 |-------|------|----------|-------------|
 | `connections` | object | Yes | Connection definitions grouped by type. |
 | `schema_prefix` | string | No | Prefix added to schema names (useful for dev/staging environments). |
+| `table_prefix` | string | No | Prefix added to table names, for dev environments that cannot create schemas. Can be combined with `schema_prefix`. |
 | `config.full_refresh_restricted` | boolean | No | Prevents `--full-refresh` from dropping and recreating tables for all assets in this environment. |
 
 ## Environment Variables

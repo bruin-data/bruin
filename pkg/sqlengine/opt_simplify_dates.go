@@ -751,3 +751,15 @@ func smpInterval(unit string, n *big.Int) smpRelDelta {
 }
 
 func smpIntervalOne(unit string) smpRelDelta { return smpInterval(unit, big.NewInt(1)) }
+
+// smpTruncUnit returns a truncation unit's lowercase name. A WEEK(day) unit is "week" when day is
+// the dialect's own week start, and unsupported otherwise.
+func smpTruncUnit(unit *Expr, dialect *Dialect) string {
+	if unit.IsA(KWeekStart) {
+		if dow, ok := WEEK_START_DAY_TO_DOW[pyUpper(unit.Name())]; !ok || dow != weekOffsetToDow(dialect.S.WEEK_OFFSET) {
+			panic(&smpUnsupportedUnit{msg: "Unsupported unit: " + unit.Name()})
+		}
+		return "week"
+	}
+	return pyLower(unit.Name())
+}

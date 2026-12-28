@@ -167,7 +167,7 @@ With this prefix, the connection `my-postgres` is read from the secret `bruin-pr
 `bruin connections list --secrets-backend gcp` lists the connections stored in the project without a local `.bruin.yml`:
 
 ```bash
-bruin connections list --secrets-backend gcp -o json
+bruin connections list --secrets-backend gcp
 ```
 
 Bruin lists the secrets in the project (only those starting with `BRUIN_GCP_SECRET_PREFIX`, if set) and reads the configured version of each. Secrets without that version, with the version disabled or destroyed, and secrets that aren't in the Bruin [format](#storing-secrets-in-gcp-secret-manager) are skipped.

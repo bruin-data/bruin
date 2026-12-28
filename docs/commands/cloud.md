@@ -105,7 +105,7 @@ Use `--api-key` or `--team` to inspect an explicit override. This checks local c
 
 ### `act-as`
 
-Run cloud commands as one of your team's agents, with its permissions instead of your login's; Cloud logs the actions as the agent. Needs a global login with "Allow acting as agents" ticked on the login page; in a terminal, `act-as` opens that login page for you when your login lacks it.
+Run cloud commands as one of your team's agents, with its permissions instead of your login's; Cloud logs the actions as the agent. Needs a global login with the `agent:act-as` permission (choose Full access, or Custom with `agent:act-as` ticked, on the login page); in a terminal, `act-as` opens that login page for you when your login lacks it.
 
 ```bash
 bruin cloud act-as --agent-id 12   # start
@@ -114,6 +114,18 @@ bruin cloud act-as --stop          # use your own login again
 ```
 
 The session stays on the team it started on and renews automatically with your own login. When the agent isn't allowed to do something, the error names the missing permission; add it to the agent's Cloud CLI permissions rather than stopping the session, since stopping switches back to your own login. `--api-key` and `BRUIN_CLOUD_API_KEY` still take precedence, and `bruin cloud logout --global` ends the session. Add `--output json` for machine-readable output.
+
+### `permissions`
+
+Show what your token can do on the team: its permissions limited to your current role, plus the team, role and group roles. Use it to find which permission is missing when a command is refused. It needs no particular permission. During an `act-as` session it shows the agent's permissions.
+
+```bash
+bruin cloud permissions
+bruin cloud permissions --output json   # adds role_permissions, the most your role allows
+bruin cloud permissions catalog         # every permission there is, with what it allows
+```
+
+The Bruin Cloud MCP server has the same information in `permission-list-tool`.
 
 ### `teams`
 
@@ -133,7 +145,7 @@ bruin cloud teams list
 +----+--------+----------------+
 ```
 
-See the team's roles (built-in and custom, with their permissions) and who has which. Both are read-only: create roles and change members in Team Settings. Both need **View team settings**; `members` also needs a personal API key, since it shows email addresses.
+See the team's roles (built-in and custom, with their permissions) and who has which. Both need **View team settings**; `members` also needs a personal API key, since it shows email addresses. Create roles in Team Settings.
 
 ```bash
 bruin cloud teams roles
@@ -142,6 +154,13 @@ bruin cloud teams roles --output json   # each role's full permission list
 ```
 
 `members` also shows the roles someone gets through groups, e.g. `Operator (Finance)`.
+
+Add people with `members add`, the same as Team Settings → Members → Add. It needs the same personal API key as `teams groups` below, and you can only give roles whose permissions you have yourself. People without a Bruin account get an email to set their password. It exits with an error if anyone wasn't added, or was added but not put into the groups.
+
+```bash
+bruin cloud teams members add --email alex@example.com --email sam@example.com --role viewer
+bruin cloud teams members add --email alex@example.com --role viewer --group-id 4 --expires-in-days 30
+```
 
 #### `teams groups`
 
@@ -152,6 +171,7 @@ bruin cloud teams groups list
 bruin cloud teams groups create --name Finance --member alex@example.com --member sam@example.com --role operator
 bruin cloud teams groups update --group-id 4 --name "Finance team"        # only what you pass changes
 bruin cloud teams groups update --group-id 4 --member alex@example.com    # replaces the member list
+bruin cloud teams groups update --group-id 4 --add-member sam@example.com --remove-member alex@example.com   # keeps everyone else
 bruin cloud teams groups update --group-id 4 --no-role                    # take the team role away
 bruin cloud teams groups delete --group-id 4
 ```
@@ -633,6 +653,16 @@ Get details for a specific asset:
 
 ```bash
 bruin cloud assets get --project-id <project-id> --pipeline <pipeline-name> --asset <asset-name>
+```
+
+#### `skip-external-dependencies`
+
+Start an asset in a running run without waiting for its external dependencies (upstream assets from other pipelines). This applies only to that run. The asset's upstreams in the same pipeline must have succeeded, and the asset must not have started yet. Requires `--yes`:
+
+```bash
+bruin cloud assets skip-external-dependencies \
+  --project-id <project-id> --pipeline <pipeline-name> \
+  --run-id <run-id> --asset <asset-name> --yes
 ```
 
 ---
@@ -1405,6 +1435,8 @@ bruin cloud data-apps push --data-app-id 42 --html report.html --queries queries
 
 After a `pull`, the push sends the version it was based on: if someone saved the app since, it fails instead of overwriting their change. Pull again, re-apply your change and push — or pass `--force` to overwrite.
 
+A push is published. Pass `--draft` to save it as a draft instead and publish it from Bruin Cloud.
+
 #### `update`
 
 Rename an app or set its agent. Changing the agent is limited to the app's creator and team admins, and an agent can be changed but not removed.
@@ -1471,6 +1503,94 @@ bruin cloud semantic-layers delete --semantic-layer-id 3
 ```
 
 ---
+
+### `semantic-models`
+
+Manage the semantic models synced from your repositories.
+
+#### `prune`
+
+A sync keeps a semantic model in Bruin Cloud after its file is removed from the repo. `prune` lists those removed models with what still uses each one, and deletes the ones nothing uses.
+
+A model is still used when a dashboard uses it, live or in a draft, or when a model that stays joins it. Used models are never deleted.
+
+```bash
+# Preview: list removed models and what uses them, without deleting
+bruin cloud semantic-models prune --dry-run
+
+# Delete the removed models nothing uses
+bruin cloud semantic-models prune --yes
+```
+
+| Flag | Description |
+|------|-------------|
+| `--dry-run` | List removed models and what still uses them, without deleting. Wins when passed with `--yes`. |
+| `--yes` | Delete the removed models nothing uses. |
+
+One of the two flags is required; a bare `prune` changes nothing and exits with an error. The API key needs the `semantic:list` and `semantic:delete` permissions. If a dashboard or model can't be read, nothing is deleted.
+
+---
+
+### `tasks`
+
+Manage one-time and recurring tasks in Bruin Cloud. The CLI registers these commands when `BRUIN_SCHEDULED_TASKS_ENABLED=true`. Cloud separately checks team availability and permissions. Enabling the commands locally does not grant access.
+
+Use `bruin cloud login` for personal tasks. In an enabled agent conversation, the current run's credentials scope commands to that conversation. Reading tasks requires `scheduled-agent:list`. Creating, updating, running and deleting require `scheduled-agent:manage`.
+
+```bash
+bruin cloud tasks list --page 1 --output json
+bruin cloud tasks get --task-id 42
+bruin cloud tasks create --title "Daily check" --instructions "Summarize yesterday's sales" \
+  --timezone Europe/Istanbul --schedule "2030-01-01T09:00 FREQ=DAILY"
+bruin cloud tasks update --task-id 42 --instructions "Summarize yesterday's sales by region"
+bruin cloud tasks update --task-id 42 --status paused
+bruin cloud tasks update --task-id 42 --status active
+bruin cloud tasks trigger --task-id 42
+bruin cloud tasks delete --task-id 42 --yes
+```
+
+`trigger` runs a task once now. It does not move the schedule or count toward `max_runs`, and it works on a paused task. Only the person who created the task can run it, because a run uses their connections. Cloud answers 409 while a run is due or in progress, and for a task that has ended or has no instructions.
+
+#### Schedule
+
+`create` needs `--title`, `--instructions`, `--timezone` and `--schedule`. Each `--schedule` is the first run's wall-clock time in `--timezone`, such as `2030-01-01T09:00`, and must be in the future. A schedule with only a time runs once. Add an [RFC 5545](https://icalendar.org/iCalendar-RFC-5545/3-8-5-3-recurrence-rule.html) repeat rule after a space to repeat it. The CLI supports `FREQ`, `INTERVAL`, `UNTIL`, `BYDAY`, `BYMONTHDAY`, `BYMONTH`, `BYHOUR`, `BYMINUTE` and `BYSETPOS`:
+
+```bash
+--schedule "2030-01-01T09:00"                                    # once
+--schedule "2030-01-01T09:00 FREQ=DAILY"                         # every day at 09:00
+--schedule "2030-01-01T09:00 FREQ=WEEKLY;BYDAY=MO,FR"            # Mondays and Fridays
+--schedule "2030-01-01T09:00 FREQ=MONTHLY;BYDAY=MO;BYSETPOS=1"   # first Monday of each month
+--schedule "2030-01-01T09:00 FREQ=HOURLY;INTERVAL=4"             # every 4 hours
+--schedule "2030-01-01T09:00 FREQ=DAILY;UNTIL=20301231T000000Z"  # daily until the end of 2030 (UTC)
+```
+
+Repeat `--schedule` for a task that follows several patterns. For example, three check-ins five minutes apart, then one more ten minutes later:
+
+```bash
+bruin cloud tasks create --title "Check-in" --instructions "Send a short check-in" --timezone Etc/UTC \
+  --schedule "2030-01-01T12:46 FREQ=MINUTELY;INTERVAL=5;UNTIL=20300101T125600Z" \
+  --schedule "2030-01-01T13:06"
+```
+
+`--max-runs` stops the task after that many scheduled runs, and `--ends-at` stops it at an RFC 3339 time. On `update`, `--no-end` removes both.
+
+`update` changes only the flags you pass. `--schedule` replaces the whole schedule, so pass every rule the task should keep. To restart a task that has ended, pass `--status active` with a new `--schedule`.
+
+Results reply to the conversation that creates the task. To post each run as a new message in a Slack channel instead, pass `--channel` on `create` with the channel's name (`sales` or `#sales`) or ID (`C0123ABCD`). Channel posts work only from an agent's Slack conversation.
+
+#### SQL queries
+
+Put the SQL a task should run in `--sql`, and the output format in `--instructions`. Repeat `--sql` for several queries. Each `--sql-description` describes the `--sql` at the same position; pass one for every query or none:
+
+```bash
+bruin cloud tasks update --task-id 42 \
+  --sql "SELECT count(*) FROM orders WHERE status = 'paid'" --sql-description "Paid orders" \
+  --sql "SELECT count(*) FROM refunds" --sql-description "Refunds"
+```
+
+Passing `--sql` replaces every query on the task. `--clear-sql` removes them all.
+
+Existing `scheduled-agents` commands remain callable by name when `tasks` appears in help. Use them for existing scheduled agents and pipeline triggers.
 
 ### `scheduled-agents`
 

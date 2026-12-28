@@ -76,6 +76,9 @@ type RuleDefinition struct {
 	Name        string     `yaml:"name"`
 	Description string     `yaml:"description"`
 	Criteria    string     `yaml:"criteria"`
+	Prompt      string     `yaml:"prompt"`
+	Connection  string     `yaml:"connection"`
+	Model       string     `yaml:"model"`
 	RuleTarget  RuleTarget `yaml:"target"`
 
 	evalutor *vm.Program
@@ -91,7 +94,17 @@ func (def *RuleDefinition) validate() error {
 	if strings.TrimSpace(def.Description) == "" {
 		return errEmptyDesc
 	}
-	if strings.TrimSpace(def.Criteria) == "" {
+	switch {
+	case def.Prompt != "":
+		if strings.TrimSpace(def.Prompt) == "" || strings.TrimSpace(def.Connection) == "" {
+			return errors.New("agent rules require a non-empty prompt and connection")
+		}
+		if def.Criteria != "" {
+			return errors.New("specify either criteria or prompt, not both")
+		}
+	case def.Connection != "" || def.Model != "":
+		return errors.New("connection and model require a prompt")
+	case strings.TrimSpace(def.Criteria) == "":
 		return errEmptyCriteria
 	}
 	if def.RuleTarget == "" {
@@ -105,6 +118,9 @@ func (def *RuleDefinition) validate() error {
 }
 
 func (def *RuleDefinition) compile() error {
+	if def.Prompt != "" {
+		return nil
+	}
 	var env any = assetValidatorEnv{}
 	if def.RuleTarget == RuleTargetPipeline {
 		env = pipelineValidatorEnv{}
@@ -188,9 +204,10 @@ func (spec *PolicySpecification) Rules(sqlParser sqlparser.Parser) ([]Rule, erro
 				return nil, fmt.Errorf("no such rule: %s", ruleName)
 			}
 			validators = withSelector(ruleSet.Selector, validators)
+			def := spec.compiledRules[ruleName]
 			rules = append(rules, &SimpleRule{
 				Identifier:       fmt.Sprintf("policy:%s:%s", ruleSet.Name, ruleName),
-				Fast:             true,
+				Fast:             def == nil || def.Prompt == "",
 				Severity:         ValidatorSeverityCritical,
 				Validator:        validators.Pipeline,
 				AssetValidator:   validators.Asset,
@@ -210,6 +227,15 @@ func (spec *PolicySpecification) getValidators(name string, sqlParser sqlparser.
 			validators.Asset = QueryColumnsMatchColumnsPolicy(sqlParser)
 		}
 		return validators, found
+	}
+
+	if def.Prompt != "" {
+		if def.RuleTarget == RuleTargetPipeline {
+			return validators{Pipeline: func(ctx context.Context, p *pipeline.Pipeline) ([]*Issue, error) {
+				return def.validateWithAgent(ctx, p, nil)
+			}}, true
+		}
+		return validators{Asset: def.validateWithAgent}, true
 	}
 
 	v := validators{}

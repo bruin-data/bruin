@@ -7,8 +7,11 @@ import (
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlengine"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
 type (
@@ -46,7 +49,11 @@ func viewMaterializer(asset *pipeline.Asset, query string) ([]string, error) {
 }
 
 func buildAppendQuery(asset *pipeline.Asset, query string) ([]string, error) {
-	return []string{fmt.Sprintf("INSERT INTO %s %s", asset.Name, query)}, nil
+	insert, err := byname.InsertInto(asset, query)
+	if err != nil {
+		return nil, err
+	}
+	return []string{insert}, nil
 }
 
 func buildIncrementalQuery(task *pipeline.Asset, query string) ([]string, error) {
@@ -81,6 +88,10 @@ func buildIncrementalQuery(task *pipeline.Asset, query string) ([]string, error)
 		tempTableName = "__bruin_tmp_" + helpers.PrefixGenerator()
 	}
 
+	insert, err := byname.InsertIntoWithSettings(task, "insert_deduplicate = 0", "SELECT * FROM "+tempTableName)
+	if err != nil {
+		return nil, err
+	}
 	queries := []string{
 		fmt.Sprintf(
 			"CREATE TABLE %s ENGINE = MergeTree() PRIMARY KEY %s AS %s",
@@ -91,7 +102,7 @@ func buildIncrementalQuery(task *pipeline.Asset, query string) ([]string, error)
 		fmt.Sprintf("DELETE FROM %s WHERE %s in (SELECT DISTINCT %s FROM %s)", task.Name, mat.IncrementalKey, mat.IncrementalKey, tempTableName),
 		// An identical rerun must replace rows deleted above instead of being
 		// discarded by ClickHouse's block-level insert deduplication.
-		fmt.Sprintf("INSERT INTO %s SETTINGS insert_deduplicate = 0 SELECT * FROM %s", task.Name, tempTableName),
+		insert,
 		"DROP TABLE IF EXISTS " + tempTableName,
 	}
 
@@ -148,11 +159,19 @@ func buildMergeQuery(task *pipeline.Asset, query string) ([]string, error) {
 
 	// Validate that ClickHouse can plan an insert from the staged schema before
 	// deleting target rows. LIMIT 0 performs no write and avoids deduplication.
+	probe, err := byname.InsertInto(task, fmt.Sprintf("SELECT * FROM %s LIMIT 0", tempTableName))
+	if err != nil {
+		return nil, err
+	}
+	insert, err := byname.InsertIntoWithSettings(task, "insert_deduplicate = 0", "SELECT * FROM "+tempTableName)
+	if err != nil {
+		return nil, err
+	}
 	queries := []string{
 		fmt.Sprintf("CREATE TABLE %s ENGINE = MergeTree() PRIMARY KEY (%s) AS %s", tempTableName, keys, query),
-		fmt.Sprintf("INSERT INTO %s SELECT * FROM %s LIMIT 0", task.Name, tempTableName),
+		probe,
 		fmt.Sprintf("DELETE FROM %s WHERE %s", task.Name, deleteCondition),
-		fmt.Sprintf("INSERT INTO %s SETTINGS insert_deduplicate = 0 SELECT * FROM %s", task.Name, tempTableName),
+		insert,
 		"DROP TABLE IF EXISTS " + tempTableName,
 	}
 
@@ -161,11 +180,11 @@ func buildMergeQuery(task *pipeline.Asset, query string) ([]string, error) {
 
 func buildTruncateInsertQuery(task *pipeline.Asset, query string) ([]string, error) {
 	// ClickHouse doesn't support transactions, so we return individual statements
-	queries := []string{
-		"TRUNCATE TABLE " + task.Name,
-		fmt.Sprintf("INSERT INTO %s %s", task.Name, strings.TrimSuffix(query, ";")),
+	insert, err := byname.InsertInto(task, strings.TrimSuffix(query, ";"))
+	if err != nil {
+		return nil, err
 	}
-	return queries, nil
+	return []string{"TRUNCATE TABLE " + task.Name, insert}, nil
 }
 
 func buildCreateReplaceQuery(task *pipeline.Asset, query string) ([]string, error) {
@@ -243,13 +262,19 @@ func scd2SourceQuery(asset *pipeline.Asset, query string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	columns := make([]string, 0, len(asset.Columns)+3)
 	for _, column := range asset.Columns {
 		switch strings.ToLower(unquoteKey(column.Name)) {
 		case "_valid_from", "_valid_until", "_is_current":
 			return "", fmt.Errorf("column name %s is reserved for SCD-2 and cannot be used", column.Name)
 		}
-		columns = append(columns, "src."+column.Name)
+	}
+	written, err := byname.WriteColumns(asset, byname.SCD2Columns...) // with schema evolution on, the query's columns
+	if err != nil {
+		return "", err
+	}
+	columns := make([]string, 0, len(written)+3)
+	for _, name := range written {
+		columns = append(columns, "src."+name)
 	}
 	if len(asset.ColumnNamesWithPrimaryKey()) == 0 {
 		return "", fmt.Errorf("materialization strategy %s requires the primary_key field to be set on at least one column", asset.Materialization.Strategy)
@@ -314,14 +339,20 @@ func buildSCD2Query(asset *pipeline.Asset, query string) ([]string, error) {
 		joinConditions = append(joinConditions, "t."+key+" = s."+key)
 	}
 	joinCondition := strings.Join(joinConditions, " AND ")
-	columns := make([]string, 0, len(asset.Columns)+3)
-	targetColumns := make([]string, 0, len(asset.Columns)+3)
-	sourceColumns := make([]string, 0, len(asset.Columns)+3)
+	written, err := byname.WriteColumns(asset, byname.SCD2Columns...) // with schema evolution on, the query's columns
+	if err != nil {
+		return nil, err
+	}
+	columns := make([]string, 0, len(written)+3)
+	targetColumns := make([]string, 0, len(written)+3)
+	sourceColumns := make([]string, 0, len(written)+3)
+	for _, name := range written {
+		columns = append(columns, name)
+		targetColumns = append(targetColumns, "t."+name)
+		sourceColumns = append(sourceColumns, "s."+name)
+	}
 	changeConditions := make([]string, 0, len(asset.Columns))
 	for _, column := range asset.Columns {
-		columns = append(columns, column.Name)
-		targetColumns = append(targetColumns, "t."+column.Name)
-		sourceColumns = append(sourceColumns, "s."+column.Name)
 		if !column.PrimaryKey {
 			changeConditions = append(changeConditions, fmt.Sprintf("(ifNull(t.%[1]s != s.%[1]s, FALSE) OR isNull(t.%[1]s) != isNull(s.%[1]s))", column.Name))
 		}
@@ -523,13 +554,11 @@ func buildTimeIntervalQueryForCluster(asset *pipeline.Asset, query, clusterClaus
 	if clusterClause != "" {
 		deleteQuery = fmt.Sprintf("ALTER TABLE %s%s DELETE WHERE %s SETTINGS mutations_sync = 2", asset.Name, clusterClause, predicate)
 	}
-	queries := []string{
-		deleteQuery,
-		fmt.Sprintf(`INSERT INTO %s SETTINGS insert_deduplicate = 0 %s`,
-			asset.Name, query),
+	insert, err := byname.InsertIntoWithSettings(asset, "insert_deduplicate = 0", query)
+	if err != nil {
+		return nil, err
 	}
-
-	return queries, nil
+	return []string{deleteQuery, insert}, nil
 }
 
 func buildDDLQuery(asset *pipeline.Asset, query string) ([]string, error) {
@@ -573,7 +602,7 @@ func buildDDLQueryForCluster(asset *pipeline.Asset, clusterClause string) ([]str
 }
 
 func buildClusterQuery(asset *pipeline.Asset, query string, strategy pipeline.MaterializationStrategy, cluster string, fallback MaterializerFunc) ([]string, error) {
-	clusterClause := " ON CLUSTER `" + strings.NewReplacer("\\", "\\\\", "`", "\\`").Replace(cluster) + "`"
+	clusterClause := onClusterClause(cluster)
 	if asset.Materialization.Type == pipeline.MaterializationTypeView && strategy == pipeline.MaterializationStrategyNone {
 		return []string{fmt.Sprintf("CREATE OR REPLACE VIEW %s%s AS\n%s", asset.Name, clusterClause, query)}, nil
 	}
@@ -618,10 +647,11 @@ func buildClusterQuery(asset *pipeline.Asset, query string, strategy pipeline.Ma
 		if strategy == pipeline.MaterializationStrategyTimeInterval {
 			return buildTimeIntervalQueryForCluster(asset, query, clusterClause)
 		}
-		return []string{
-			fmt.Sprintf("TRUNCATE TABLE %s%s SYNC", asset.Name, clusterClause),
-			fmt.Sprintf("INSERT INTO %s %s", asset.Name, query),
-		}, nil
+		insert, err := byname.InsertInto(asset, query)
+		if err != nil {
+			return nil, err
+		}
+		return []string{fmt.Sprintf("TRUNCATE TABLE %s%s SYNC", asset.Name, clusterClause), insert}, nil
 	default:
 		return fallback(asset, query)
 	}
@@ -631,4 +661,76 @@ func isReplicatedMergeTree(engine string) bool {
 	name, _, _ := strings.Cut(strings.TrimSpace(engine), "(")
 	name = strings.TrimSpace(name)
 	return strings.HasPrefix(name, "Replicated") && strings.HasSuffix(name, "MergeTree")
+}
+
+// AddColumnsSQL adds all the new columns in one ALTER, ON CLUSTER when the connection has a cluster, nullable as
+// ingestr adds them, so existing rows get NULL instead of the type's default. IF NOT EXISTS keeps a concurrent run
+// that found the same column from failing.
+func (c *Client) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]string, error) {
+	clauses := make([]string, len(cols))
+	for i, col := range cols {
+		name, err := byname.QuoteColumn(col.Name, "clickhouse")
+		if err != nil {
+			return nil, err
+		}
+		typ := col.Type
+		if nullable := nullableType(typ); nullable != "" {
+			typ = nullable
+		}
+		clauses[i] = fmt.Sprintf("ADD COLUMN IF NOT EXISTS %s %s", name, typ)
+	}
+	onCluster := ""
+	if cluster := c.GetCluster(); cluster != "" {
+		onCluster = onClusterClause(cluster)
+	}
+	return []string{fmt.Sprintf("ALTER TABLE %s%s %s", asset.Name, onCluster, strings.Join(clauses, ", "))}, nil
+}
+
+func onClusterClause(cluster string) string {
+	return " ON CLUSTER `" + strings.NewReplacer("\\", "\\\\", "`", "\\`").Replace(cluster) + "`"
+}
+
+// nullableType wraps a ClickHouse type so it takes NULL, with main's parser and generator; "" for types that can't be
+// Nullable: the generator's NON_NULLABLE_TYPES, and the ones ingestr also keeps that the list misses.
+func nullableType(t string) string {
+	dt := byname.ParseColumnType(t, "clickhouse")
+	if dt == nil {
+		return ""
+	}
+	if nullable, _ := dt.Arg("nullable").(bool); nullable {
+		return t
+	}
+	switch dt.DTypeOf() {
+	case sqlengine.DT_LOWCARDINALITY: // LowCardinality(Nullable(T)), never Nullable(LowCardinality(T))
+		if inner := dt.Expressions(); len(inner) == 1 {
+			inner[0].Set("nullable", true)
+			return generateClickHouseType(dt)
+		}
+		return ""
+	case sqlengine.DT_AGGREGATEFUNCTION, sqlengine.DT_SIMPLEAGGREGATEFUNCTION, sqlengine.DT_NESTED,
+		sqlengine.DT_JSON, sqlengine.DT_DYNAMIC, sqlengine.DT_VARIANT, sqlengine.DT_OBJECT:
+		return ""
+	default:
+	}
+	d, err := sqlengine.GetDialect("clickhouse")
+	if err != nil {
+		return ""
+	}
+	nonNullable := []any{}
+	for _, kind := range d.G.NON_NULLABLE_TYPES.Items() {
+		nonNullable = append(nonNullable, kind)
+	}
+	if sqlengine.DataTypeIsType(dt, nonNullable, false) {
+		return ""
+	}
+	dt.Set("nullable", true)
+	return generateClickHouseType(dt)
+}
+
+func generateClickHouseType(dt *sqlengine.Expr) string {
+	out, err := dt.SQL("clickhouse", nil)
+	if err != nil {
+		return ""
+	}
+	return out
 }

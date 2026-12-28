@@ -2528,7 +2528,7 @@ func fillDependenciesForImportedAssets(ctx context.Context, pipelinePath string,
 		return nil
 	}
 
-	foundPipeline, err := DefaultPipelineBuilder.CreatePipelineFromPath(ctx, pipelinePath, pipeline.WithMutate())
+	foundPipeline, err := DefaultPipelineBuilder.CreatePipelineFromPath(ctx, pipelinePath, pipeline.WithMutate(), pipeline.WithoutSQLDependencyInference())
 	if err != nil {
 		return errors2.Wrapf(err, "failed to build pipeline at '%s'", pipelinePath)
 	}

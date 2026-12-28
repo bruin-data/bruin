@@ -9,8 +9,10 @@ import (
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/pkg/errors"
 )
 
@@ -136,10 +138,14 @@ func buildTruncateInsertQuery(task *pipeline.Asset, query string) (string, error
 			truncate = fmt.Sprintf("DELETE FROM %s WHERE `%s` IS NULL OR `%s` IS NOT NULL", task.Name, column, column)
 		}
 	}
+	insert, err := byname.InsertInto(task, strings.TrimSuffix(query, ";"))
+	if err != nil {
+		return "", err
+	}
 	queries := []string{
 		"BEGIN TRANSACTION",
 		truncate,
-		fmt.Sprintf("INSERT INTO %s %s", task.Name, strings.TrimSuffix(query, ";")),
+		insert,
 		"COMMIT TRANSACTION",
 	}
 	return strings.Join(queries, ";\n") + ";", nil
@@ -160,7 +166,10 @@ func mergeMaterializer(asset *pipeline.Asset, query string) (string, error) {
 	}
 
 	mergeColumns := ansisql.GetColumnsWithMergeLogic(asset)
-	columnNames := asset.ColumnNames()
+	columnNames, err := byname.WriteColumns(asset)
+	if err != nil {
+		return "", err
+	}
 
 	on := make([]string, 0, len(primaryKeys))
 	for _, key := range primaryKeys {
@@ -394,7 +403,7 @@ func buildAppendQuery(asset *pipeline.Asset, query string) (string, error) {
 		return "", err
 	}
 
-	return fmt.Sprintf("INSERT INTO %s %s", asset.Name, query), nil
+	return byname.InsertInto(asset, query)
 }
 
 func buildIncrementalQuery(asset *pipeline.Asset, query string) (string, error) {
@@ -415,13 +424,17 @@ func buildIncrementalQuery(asset *pipeline.Asset, query string) (string, error) 
 	tempTableName := "__bruin_tmp_" + randPrefix
 
 	declaredVarName := "distinct_keys_" + randPrefix
+	insert, err := byname.InsertInto(asset, "SELECT * FROM "+tempTableName)
+	if err != nil {
+		return "", err
+	}
 	queries := []string{
 		fmt.Sprintf("DECLARE %s array<%s>", declaredVarName, foundCol.Type),
 		"BEGIN TRANSACTION",
 		fmt.Sprintf("CREATE TEMP TABLE %s AS %s", tempTableName, strings.TrimSuffix(query, ";")),
 		fmt.Sprintf("SET %s = (SELECT array_agg(distinct %s) FROM %s)", declaredVarName, mat.IncrementalKey, tempTableName),
 		ansisql.BuildIncrementalDelete(asset.Name, fmt.Sprintf("%s in unnest(%s)", mat.IncrementalKey, declaredVarName), mat.IncrementalPredicate),
-		fmt.Sprintf("INSERT INTO %s SELECT * FROM %s", asset.Name, tempTableName),
+		insert,
 		"COMMIT TRANSACTION",
 	}
 
@@ -431,12 +444,16 @@ func buildIncrementalQuery(asset *pipeline.Asset, query string) (string, error) 
 func buildIncrementalQueryWithoutTempVariable(asset *pipeline.Asset, query string) (string, error) {
 	mat := asset.Materialization
 	tempTableName := "__bruin_tmp_" + helpers.PrefixGenerator()
+	insert, err := byname.InsertInto(asset, "SELECT * FROM "+tempTableName)
+	if err != nil {
+		return "", err
+	}
 
 	queries := []string{
 		"BEGIN TRANSACTION",
 		fmt.Sprintf("CREATE TEMP TABLE %s AS %s", tempTableName, strings.TrimSuffix(query, ";")),
 		ansisql.BuildIncrementalDelete(asset.Name, fmt.Sprintf("%s in (SELECT DISTINCT %s FROM %s)", mat.IncrementalKey, mat.IncrementalKey, tempTableName), mat.IncrementalPredicate),
-		fmt.Sprintf("INSERT INTO %s SELECT * FROM %s", asset.Name, tempTableName),
+		insert,
 		"COMMIT TRANSACTION",
 	}
 
@@ -907,6 +924,11 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 		return "", err
 	}
 
+	insert, err := byname.InsertInto(asset, strings.TrimSuffix(query, ";"))
+	if err != nil {
+		return "", err
+	}
+
 	startVar := "{{start_timestamp}}"
 	endVar := "{{end_timestamp}}"
 	if asset.Materialization.TimeGranularity == pipeline.MaterializationTimeGranularityDate {
@@ -921,9 +943,7 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 			asset.Materialization.IncrementalKey,
 			startVar,
 			endVar),
-		fmt.Sprintf(`INSERT INTO %s %s`,
-			asset.Name,
-			strings.TrimSuffix(query, ";")),
+		insert,
 		"COMMIT TRANSACTION",
 	}
 
@@ -1027,12 +1047,20 @@ func buildSCD2QueryByTime(asset *pipeline.Asset, query string) (string, error) {
 				return "", errors.New("incremental_key must be TIMESTAMP or DATE in SCD2_by_time strategy")
 			}
 		}
-		insertCols = append(insertCols, col.Name)
-		insertValues = append(insertValues, "source."+col.Name)
 
 		if col.PrimaryKey {
 			primaryKeys = append(primaryKeys, col.Name)
 		}
+	}
+
+	// with schema evolution on, the query's columns, new ones included; SCD2 writes its own columns itself
+	written, err := byname.WriteColumns(asset, byname.SCD2Columns...)
+	if err != nil {
+		return "", err
+	}
+	for _, c := range written {
+		insertCols = append(insertCols, c)
+		insertValues = append(insertValues, "source."+c)
 	}
 
 	if len(primaryKeys) == 0 {
@@ -1128,14 +1156,22 @@ func buildSCD2ByColumnQuery(asset *pipeline.Asset, query string) (string, error)
 		case "_is_current", "_valid_from", "_valid_until":
 			return "", fmt.Errorf("column name %s is reserved for SCD-2 and cannot be used", col.Name)
 		}
-		insertCols = append(insertCols, col.Name)
-		insertValues = append(insertValues, "source."+col.Name)
 		if !col.PrimaryKey {
 			compareConds = append(compareConds,
 				fmt.Sprintf("target.%[1]s != source.%[1]s", col.Name))
 			compareCondsS1T1 = append(compareCondsS1T1,
 				fmt.Sprintf("t1.%[1]s != s1.%[1]s", col.Name))
 		}
+	}
+
+	// with schema evolution on, the query's columns, new ones included; SCD2 writes its own columns itself
+	written, err := byname.WriteColumns(asset, byname.SCD2Columns...)
+	if err != nil {
+		return "", err
+	}
+	for _, c := range written {
+		insertCols = append(insertCols, c)
+		insertValues = append(insertValues, "source."+c)
 	}
 
 	if len(primaryKeys) == 0 {
@@ -1336,4 +1372,18 @@ FROM (
 		return "", err
 	}
 	return appendGrantStatements(strings.TrimSpace(stmt), grantsClause), nil
+}
+
+// AddColumnsSQL adds all the new columns in one ALTER, as ingestr does: BigQuery allows few metadata updates
+// per table at a time.
+func (d *Client) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]string, error) {
+	clauses := make([]string, len(cols))
+	for i, col := range cols {
+		name, err := byname.QuoteColumn(col.Name, "bigquery")
+		if err != nil {
+			return nil, err
+		}
+		clauses[i] = fmt.Sprintf("ADD COLUMN IF NOT EXISTS %s %s", name, col.Type)
+	}
+	return []string{fmt.Sprintf("ALTER TABLE %s %s", asset.Name, strings.Join(clauses, ", "))}, nil
 }

@@ -195,6 +195,16 @@ func withSnowflakeRequestID(ctx context.Context, requestID *gosnowflake.UUID) co
 	return gosnowflake.WithRequestID(ctx, *requestID)
 }
 
+// withAnnotationQueryTag sends a query's annotations as its QUERY_TAG, because Snowflake drops the
+// leading SQL comment that carries them (column and custom checks, table sensors).
+func withAnnotationQueryTag(ctx context.Context, q *query.Query) context.Context {
+	tag := FitQueryTag(q.AnnotationJSON)
+	if tag == "" {
+		return ctx
+	}
+	return gosnowflake.WithQueryTag(ctx, tag)
+}
+
 func (db *DB) RunQueryWithoutResult(ctx context.Context, query *query.Query) error {
 	_, err := db.selectOnce(ctx, query, nil)
 	return err
@@ -229,6 +239,7 @@ func (db *DB) selectOnce(ctx context.Context, query *query.Query, requestID *gos
 	ctx = withSnowflakeRequestID(ctx, requestID)
 	ctx = gosnowflake.WithQueryIDChan(ctx, qidChan)
 	ctx = gosnowflake.WithMultiStatement(ctx, 0)
+	ctx = withAnnotationQueryTag(ctx, query)
 
 	queryString := query.String()
 	rows, err := db.conn.QueryContext(ctx, queryString)
@@ -301,6 +312,7 @@ func (db *DB) selectOnlyLastResultOnce(ctx context.Context, query *query.Query, 
 	ctx = withSnowflakeRequestID(ctx, requestID)
 	ctx = gosnowflake.WithQueryIDChan(ctx, qidChan)
 	ctx = gosnowflake.WithMultiStatement(ctx, 0)
+	ctx = withAnnotationQueryTag(ctx, query)
 
 	queryString := query.String()
 	rows, err := db.conn.QueryContext(ctx, queryString)
@@ -490,6 +502,7 @@ func (db *DB) streamWithSchemaOnce(ctx context.Context, queryObj *query.Query, h
 	ctx = withSnowflakeRequestID(ctx, requestID)
 	ctx = gosnowflake.WithQueryIDChan(ctx, qidChan)
 	ctx = gosnowflake.WithMultiStatement(ctx, 0)
+	ctx = withAnnotationQueryTag(ctx, queryObj)
 
 	// Convert query object to string and execute it
 	queryString := queryObj.String()
@@ -560,7 +573,8 @@ func (db *DB) CreateSchemaIfNotExist(ctx context.Context, asset *pipeline.Asset)
 }
 
 // existingObject looks up the object that holds the asset's name. objectType is the keyword for DROP:
-// "TABLE" for base tables, otherwise the raw TABLE_TYPE such as "VIEW", or empty when nothing exists.
+// "TABLE" for base tables, "DYNAMIC TABLE" for dynamic tables, otherwise the raw TABLE_TYPE such as
+// "VIEW", or empty when nothing exists.
 func (db *DB) existingObject(ctx context.Context, asset *pipeline.Asset) (fqn string, objectType string, materializationType pipeline.MaterializationType, isIceberg bool, err error) {
 	tableComponents := strings.Split(asset.Name, ".")
 	var databaseName string
@@ -581,7 +595,7 @@ func (db *DB) existingObject(ctx context.Context, asset *pipeline.Asset) (fqn st
 	fqn = fmt.Sprintf("%s.%s.%s", databaseName, schemaName, tableName)
 
 	queryStr := fmt.Sprintf(
-		`SELECT TABLE_TYPE, IS_ICEBERG FROM %s.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '%s' AND TABLE_NAME = '%s'`,
+		`SELECT TABLE_TYPE, IS_ICEBERG, IS_DYNAMIC FROM %s.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '%s' AND TABLE_NAME = '%s'`,
 		databaseName, schemaName, tableName,
 	)
 
@@ -607,12 +621,21 @@ func (db *DB) existingObject(ctx context.Context, asset *pipeline.Asset) (fqn st
 			isIceberg = strings.EqualFold(icebergField, "YES")
 		}
 	}
+	// Snowflake reports dynamic tables as TABLE_TYPE = 'BASE TABLE' with IS_DYNAMIC = 'YES',
+	// and they can only be dropped with DROP DYNAMIC TABLE.
+	if len(result[0]) > 2 {
+		if dynamicField, ok := result[0][2].(string); ok && strings.EqualFold(dynamicField, "YES") {
+			objectType = "DYNAMIC TABLE"
+		}
+	}
 	switch objectType {
 	case "BASE TABLE":
 		materializationType = pipeline.MaterializationTypeTable
 		objectType = "TABLE"
 	case "VIEW":
 		materializationType = pipeline.MaterializationTypeView
+	case "DYNAMIC TABLE":
+		materializationType = pipeline.MaterializationTypeDynamicTable
 	default:
 		materializationType = pipeline.MaterializationTypeNone
 	}

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 )
 
@@ -61,9 +62,15 @@ func viewMaterializer(asset *pipeline.Asset, query string) (string, error) {
 	return fmt.Sprintf("CREATE OR REPLACE VIEW %s AS\n%s", quoteIdentifier(asset.Name), query), nil
 }
 
+// insertInto is byname.InsertInto with the table name backtick-quoted, as the other statements write it.
+func insertInto(asset *pipeline.Asset, source string) (string, error) {
+	named := *asset
+	named.Name = quoteIdentifier(asset.Name)
+	return byname.InsertInto(&named, source)
+}
+
 func buildAppendQuery(asset *pipeline.Asset, query string) (string, error) {
-	query = strings.TrimSuffix(query, ";")
-	return fmt.Sprintf("INSERT INTO %s %s", quoteIdentifier(asset.Name), query), nil
+	return insertInto(asset, strings.TrimSuffix(query, ";"))
 }
 
 func buildCreateReplaceQuery(asset *pipeline.Asset, query string) (string, error) {
@@ -88,6 +95,10 @@ func buildIncrementalQuery(asset *pipeline.Asset, query string) (string, error) 
 	query = strings.TrimSuffix(query, ";")
 	key := mat.IncrementalKey
 	name := quoteIdentifier(asset.Name)
+	insert, err := insertInto(asset, fmt.Sprintf("SELECT * FROM (%s) AS new_data", query))
+	if err != nil {
+		return "", err
+	}
 
 	return fmt.Sprintf(
 		`
@@ -97,16 +108,17 @@ WHERE %s IN (
     FROM (%s) AS new_data
 );
 
-INSERT INTO %s
-SELECT * FROM (%s) AS new_data;`,
-		name, key, key, query, name, query,
+%s;`,
+		name, key, key, query, insert,
 	), nil
 }
 
 func buildTruncateInsertQuery(asset *pipeline.Asset, query string) (string, error) {
-	query = strings.TrimSuffix(query, ";")
-	name := quoteIdentifier(asset.Name)
-	return fmt.Sprintf("TRUNCATE TABLE %s;\nINSERT INTO %s %s;", name, name, query), nil
+	insert, err := insertInto(asset, strings.TrimSuffix(query, ";"))
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("TRUNCATE TABLE %s;\n%s;", quoteIdentifier(asset.Name), insert), nil
 }
 
 func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error) {
@@ -134,14 +146,18 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 		endVar = "{{end_date}}"
 	}
 
+	insert, err := insertInto(asset, query)
+	if err != nil {
+		return "", err
+	}
+
 	return fmt.Sprintf(
 		`
 DELETE FROM %s
 WHERE %s BETWEEN %s '%s' AND %s '%s';
 
-INSERT INTO %s
 %s;`,
-		name, key, timePrefix, startVar, timePrefix, endVar, name, query,
+		name, key, timePrefix, startVar, timePrefix, endVar, insert,
 	), nil
 }
 

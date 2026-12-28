@@ -383,7 +383,7 @@ func TestCloudCommand_Help(t *testing.T) {
 	cmd := Cloud(&isDebug)
 	require.NotNil(t, cmd)
 	assert.Equal(t, "cloud", cmd.Name)
-	assert.Len(t, cmd.Commands, 26)
+	assert.Len(t, cmd.Commands, 27)
 
 	subNames := make([]string, len(cmd.Commands))
 	for i, sub := range cmd.Commands {
@@ -393,6 +393,7 @@ func TestCloudCommand_Help(t *testing.T) {
 	assert.Contains(t, subNames, "logout")
 	assert.Contains(t, subNames, "auth")
 	assert.Contains(t, subNames, "act-as")
+	assert.Contains(t, subNames, "permissions")
 	assert.Contains(t, subNames, "teams")
 	assert.Contains(t, subNames, "cost")
 	assert.Contains(t, subNames, "queries")
@@ -751,7 +752,7 @@ func TestCloudAssetsCommand_Help(t *testing.T) {
 	cmd := CloudAssets()
 	require.NotNil(t, cmd)
 	assert.Equal(t, "assets", cmd.Name)
-	require.Len(t, cmd.Commands, 9)
+	require.Len(t, cmd.Commands, 10)
 }
 
 func TestCloudInstancesCommand_Help(t *testing.T) {
@@ -2303,6 +2304,7 @@ func TestCloudOperationalCommands(t *testing.T) {
 		{"metrics", append([]string{"instances", "metrics", "--run-id", "r", "--step-id", "step"}, scope...), "GET", "/asset-instance-metrics", map[string]string{"try_number": "1"}, nil},
 		{"health", append([]string{"assets", "health-create", "--asset", "orders", "--start", "2026-01-01", "--end", "2026-01-02", "--status", "failed", "--yes"}, scope...), "POST", "/asset-health/manual-entries", nil, map[string]any{"confirm": true, "status": "failed", "asset": "orders"}},
 		{"rerun", append([]string{"assets", "rerun", "--asset", "orders", "--run-id", "r", "--step-id", "query", "--downstream=false", "--yes"}, scope...), "POST", "/rerun-asset", nil, map[string]any{"confirm": true, "downstream": false, "step_ids": []any{"query"}}},
+		{"skip external dependencies", append([]string{"assets", "skip-external-dependencies", "--asset", "orders", "--run-id", "r", "--yes"}, scope...), "POST", "/skip-external-dependencies", nil, map[string]any{"confirm": true, "asset": "orders", "run_id": "r"}},
 		{"delete run", append([]string{"runs", "delete", "--run-id", "r", "--reason", "test", "--yes"}, scope...), "DELETE", "/pipeline-run", nil, map[string]any{"confirm": true, "run_id": "r", "reason": "test"}},
 		{"edit note", append([]string{"runs", "set-note", "--run-id", "r", "--note", "", "--yes"}, scope...), "PATCH", "/pipeline-run", nil, map[string]any{"note": ""}},
 		{"delete backfill", []string{"backfills", "delete", "--id", "group", "--yes"}, "DELETE", "/backfills/group", nil, map[string]any{"confirm": true}},
@@ -2353,6 +2355,46 @@ func TestCloudMutationNeedsConfirmation(t *testing.T) {
 	t.Chdir(t.TempDir())
 	_, err := runCloudCLI(t, "runs", "delete", "-p", "p", "--pipeline", "daily", "--run-id", "r")
 	require.ErrorContains(t, err, "--yes")
+}
+
+func TestCloudSemanticModelsPruneConfirmsOnlyWithYes(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		args        []string
+		wantConfirm bool
+		wantErr     string
+	}{
+		{"dry run", []string{"--dry-run"}, false, ""},
+		{"dry run wins over yes", []string{"--dry-run", "--yes"}, false, ""},
+		{"yes deletes", []string{"--yes"}, true, ""},
+		{"neither", nil, false, "--dry-run"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				called = true
+				assert.Equal(t, "POST", r.Method)
+				assert.Equal(t, "/semantic-models/prune", r.URL.Path)
+				var body map[string]any
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+				_, confirm := body["confirm"]
+				assert.Equal(t, tc.wantConfirm, confirm)
+				_, _ = w.Write([]byte(`{"dry_run":true,"complete":true,"models":[]}`))
+			}))
+			defer server.Close()
+			t.Setenv("BRUIN_CLOUD_BASE_URL", server.URL)
+			t.Setenv("BRUIN_CLOUD_API_KEY", "test-key")
+			t.Chdir(t.TempDir())
+			_, err := runCloudCLI(t, append([]string{"semantic-models", "prune"}, tc.args...)...)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				require.False(t, called)
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, called)
+		})
+	}
 }
 
 func TestCloudSemanticQueryUsesGovernedEndpoint(t *testing.T) {

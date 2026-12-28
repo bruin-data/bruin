@@ -238,6 +238,7 @@ type AthenaConnection struct { //nolint:recvcheck
 	QueryResultsPath   string `yaml:"query_results_path,omitempty" json:"query_results_path" mapstructure:"query_results_path"`
 	Region             string `yaml:"region,omitempty" json:"region,omitempty" mapstructure:"region"`
 	Database           string `yaml:"database,omitempty" json:"database,omitempty" mapstructure:"database"`
+	Workgroup          string `yaml:"workgroup,omitempty" json:"workgroup,omitempty" mapstructure:"workgroup"`
 	Profile            string `yaml:"profile,omitempty" json:"profile,omitempty" mapstructure:"profile"`
 	EndpointURL        string `yaml:"endpoint_url,omitempty" json:"endpoint_url,omitempty" mapstructure:"endpoint_url"`
 
@@ -297,6 +298,10 @@ func (c AthenaConnection) MarshalYAML() (interface{}, error) {
 
 	if c.Database != "" {
 		m["database"] = c.Database
+	}
+
+	if c.Workgroup != "" {
+		m["workgroup"] = c.Workgroup
 	}
 
 	if c.Region != "" && !c.regionSetFromProfile {
@@ -1123,6 +1128,44 @@ type BrevoConnection struct {
 }
 
 func (c BrevoConnection) GetName() string {
+	return c.Name
+}
+
+type TaskadeConnection struct {
+	ConnectionMetadata `yaml:",inline" mapstructure:",squash"`
+	APIKey             string `yaml:"api_key,omitempty" json:"api_key" mapstructure:"api_key" sensitive:"true"`
+}
+
+func (c TaskadeConnection) GetName() string {
+	return c.Name
+}
+
+type IggyConnection struct {
+	ConnectionMetadata `yaml:",inline" mapstructure:",squash"`
+	Host               string `yaml:"host,omitempty" json:"host" mapstructure:"host"`
+	Port               int    `yaml:"port,omitempty" json:"port,omitempty" mapstructure:"port" jsonschema:"default=8090"`
+	Username           string `yaml:"username,omitempty" json:"username" mapstructure:"username"`
+	Password           string `yaml:"password,omitempty" json:"password" mapstructure:"password" sensitive:"true"`
+	Stream             string `yaml:"stream,omitempty" json:"stream" mapstructure:"stream"`
+	GroupID            string `yaml:"group_id,omitempty" json:"group_id,omitempty" mapstructure:"group_id"`
+}
+
+func (c IggyConnection) GetName() string {
+	return c.Name
+}
+
+type ConcurConnection struct {
+	ConnectionMetadata `yaml:",inline" mapstructure:",squash"`
+	ClientID           string `yaml:"client_id,omitempty" json:"client_id,omitempty" mapstructure:"client_id"`
+	ClientSecret       string `yaml:"client_secret,omitempty" json:"client_secret,omitempty" mapstructure:"client_secret" sensitive:"true"`
+	RefreshToken       string `yaml:"refresh_token,omitempty" json:"refresh_token,omitempty" mapstructure:"refresh_token" sensitive:"true"`
+	AccessToken        string `yaml:"access_token,omitempty" json:"access_token,omitempty" mapstructure:"access_token" sensitive:"true"`
+	Geolocation        string `yaml:"geolocation,omitempty" json:"geolocation,omitempty" mapstructure:"geolocation"`
+	Lang               string `yaml:"lang,omitempty" json:"lang,omitempty" mapstructure:"lang"`
+	BaseURL            string `yaml:"base_url,omitempty" json:"base_url,omitempty" mapstructure:"base_url"`
+}
+
+func (c ConcurConnection) GetName() string {
 	return c.Name
 }
 
@@ -2483,6 +2526,17 @@ type RedditAdsConnection struct {
 }
 
 func (c RedditAdsConnection) GetName() string {
+	return c.Name
+}
+
+// CloudflareConnection holds a Cloudflare API token. Bruin runs nothing on Cloudflare itself: assets
+// get the token through `secrets`, and Bruin Cloud uses it for agents' Cloudflare MCP server.
+type CloudflareConnection struct {
+	ConnectionMetadata `yaml:",inline" mapstructure:",squash"`
+	APIToken           string `yaml:"api_token,omitempty" json:"api_token" mapstructure:"api_token" sensitive:"true"`
+}
+
+func (c CloudflareConnection) GetName() string {
 	return c.Name
 }
 

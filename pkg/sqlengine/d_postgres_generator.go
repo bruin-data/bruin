@@ -3,10 +3,16 @@ package sqlengine
 import (
 	"encoding/hex"
 	"math/big"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode/utf8"
 )
+
+// Keep strftime directives intact and quote literal words so T followed by HH24
+// cannot be read as Postgres's ordinal suffix TH.
+var postgresFormatParts = regexp.MustCompile(`%%|%f_three|%-?[a-zA-Z]|[a-zA-Z\\]+|"`)
 
 func postgresBytesHex(s string) string {
 	var b []byte
@@ -81,23 +87,46 @@ func postgresDayMonthYearSQL(g *Generator, e *Expr) string {
 
 // postgresDateDiffSQL renders DATEDIFF with DATE subtraction, an EXTRACT(epoch ...) factor or
 // AGE(), depending on the unit.
+// postgresDateDiffBoundaryUnits are the units whose boundary-counting differences (Snowflake's
+// DATEDIFF, BigQuery's DATE_DIFF) truncate both operands to the unit first.
+var postgresDateDiffBoundaryUnits = newStrSet("MICROSECOND", "MILLISECOND", "SECOND", "MINUTE", "HOUR", "WEEK", "MONTH", "QUARTER", "YEAR")
+
 func postgresDateDiffSQL(g *Generator, expression *Expr) string {
+	// A week unit with a start day, such as BigQuery's WEEK (Sunday), counts weeks too.
+	weekStart, _ := weekUnitToDow(expression.ArgE("unit"))
 	unit := pyUpper(expression.Text("unit"))
+	if weekStart != 0 {
+		unit = "WEEK"
+	}
 	if unit == "" {
 		unit = "DAY"
 	}
+	boundary := expression.ArgB("date_part_boundary")
 
 	// Dialects like MySQL count crossed day boundaries, which maps to DATE subtraction
-	if unit == "DAY" && expression.ArgB("date_part_boundary") {
+	if unit == "DAY" && boundary {
 		this := CastExpr(expression.This(), DT_DATE, true, nil)
 		expr := CastExpr(expression.Expression(), DT_DATE, true, nil)
 		return g.sql(ParenExpr(dhBinop(KSub, this, expr), true))
 	}
 
+	timestampSQL := func(operand *Expr) string {
+		value := CastExpr(operand, DT_TIMESTAMP, true, nil)
+		if boundary && postgresDateDiffBoundaryUnits.Has(unit) {
+			if weekStart != 0 && weekStart != 1 {
+				// Shift the requested week start onto Monday before truncating both operands.
+				shift := ((1-weekStart)%7 + 7) % 7
+				value = dhBinop(KAdd, value, New(KInterval, "this", LiteralString(strconv.Itoa(shift)), "unit", VarExpr("DAY")))
+			}
+			value = New(KDateTrunc, "this", value, "unit", LiteralString(unit))
+		}
+		return g.sql(value)
+	}
+
 	factor, hasFactor := postgresDateDiffFactor[unit]
 
-	end := "CAST(" + g.sqlKey(expression, "this") + " AS TIMESTAMP)"
-	start := "CAST(" + g.sqlKey(expression, "expression") + " AS TIMESTAMP)"
+	end := timestampSQL(expression.This())
+	start := timestampSQL(expression.Expression())
 
 	if hasFactor {
 		return "CAST(EXTRACT(epoch FROM " + end + " - " + start + ")" + factor + " AS BIGINT)"
@@ -125,6 +154,29 @@ func postgresSubstringSQL(g *Generator, expression *Expr) string {
 	this := g.sqlKey(expression, "this")
 	start := g.sqlKey(expression, "start")
 	length := g.sqlKey(expression, "length")
+	if start != "" && expression.MetaGet("end_relative_start") == true {
+		pos := expression.ArgE("start").Unnest()
+		// A position before the string reduces the returned length in both engines.
+		// Leave it below 1 rather than clamping it to the first character.
+		negative := pos.IsInt() && pos.IsA(KNeg) && strings.Trim(pos.This().ThisS(), "0") != ""
+		computed := !expression.This().IsA(KColumn, KLiteral) || !pos.IsInt() && !pos.IsA(KColumn)
+		if computed && (!pos.IsInt() || negative) {
+			// Bind computed arguments once before inspecting the sign or length.
+			args := this + ", " + start
+			cols, size := "s, i", ""
+			if length != "" {
+				args += ", " + length
+				cols += ", n"
+				size = " FOR n"
+			}
+			return "(SELECT SUBSTRING(s FROM CASE WHEN i < 0 THEN LENGTH(s) + 1 + i ELSE i END" + size + ") FROM (VALUES (" + args + ")) AS inputs(" + cols + "))"
+		}
+		if negative {
+			start = "LENGTH(" + this + ") + 1 - " + g.sql(pos.This())
+		} else if !pos.IsInt() {
+			start = "CASE WHEN " + start + " < 0 THEN LENGTH(" + this + ") + 1 + (" + start + ") ELSE " + start + " END"
+		}
+	}
 
 	fromPart := ""
 	if start != "" {
@@ -277,13 +329,27 @@ func postgresVersionedAnyvalueSQL(g *Generator, expression *Expr) string {
 func postgresRoundSQL(g *Generator, expression *Expr) string {
 	this := g.sqlKey(expression, "this")
 	decimals := g.sqlKey(expression, "decimals")
-
-	if decimals == "" {
-		return g.fn("ROUND", this)
-	}
+	halfEven, _ := roundMode(expression)
+	// The parser decides the same way whether ROUND of one argument rounds halves to even.
+	isDouble := isFloatValue(expression.This())
 
 	if expression.Type() == nil {
 		expression = annotateTypes(expression, g.d)
+	}
+
+	if decimals == "" {
+		// ROUND of a double rounds halves to even; of a numeric, away from zero.
+		switch {
+		case halfEven && !isDouble:
+			g.unsupported("Postgres rounds a numeric half away from zero only")
+		case !halfEven && isDouble:
+			this = g.sql(New(KCast, "this", this, "to", New(KDataType, "this", DT_DECIMAL)))
+		}
+		return g.fn("ROUND", this)
+	}
+
+	if halfEven {
+		g.unsupported("Postgres rounds to decimal places half away from zero only")
 	}
 
 	// ROUND(double precision, integer) is not permitted in Postgres
@@ -315,8 +381,28 @@ func customizePostgresGenerator(d *Dialect) {
 
 	T := G.TRANSFORMS
 	delete(T, KCommentColumnConstraint)
+	T[KTemporaryProperty] = func(_ *Generator, e *Expr) string {
+		if e.Text("this") == "LOCAL" {
+			return "LOCAL TEMPORARY"
+		}
+		return "TEMPORARY"
+	}
 
 	T[KAnyValue] = postgresVersionedAnyvalueSQL
+	T[KDayOfWeek] = dayOfWeekSQL(true, func(g *Generator, this *Expr) string {
+		// EXTRACT takes no text, which Snowflake's DAYOFWEEK accepts.
+		if this.IsString() || dhIsType(this, DataType_TEXT_TYPES.Items()...) {
+			this = CastExpr(this, DT_DATE, false, nil)
+		}
+		return g.sql(New(KExtract, "this", VarExpr("DOW"), "expression", this))
+	})
+	T[KDayOfWeekIso] = func(g *Generator, e *Expr) string {
+		this := e.This()
+		if this.IsString() || dhIsType(this, DataType_TEXT_TYPES.Items()...) {
+			this = CastExpr(this, DT_DATE, false, nil)
+		}
+		return g.sql(New(KExtract, "this", VarExpr("ISODOW"), "expression", this))
+	}
 	T[KArrayConcat] = arrayConcatSQL("ARRAY_CAT")
 	T[KArrayFilter] = filterArrayUsingUnnest
 	T[KArrayAppend] = arrayAppendSQL("ARRAY_APPEND", false)
@@ -348,6 +434,12 @@ func customizePostgresGenerator(d *Dialect) {
 		return groupconcatSQL(g, e, "STRING_AGG", ",", false, false)
 	}
 	T[KIntDiv] = renameFunc("DIV")
+	T[KLength] = func(g *Generator, e *Expr) string {
+		if e.MetaGet("counts_string_bytes") == true && !e.This().IsA(KArray, KArrayConcat) {
+			return g.fn("OCTET_LENGTH", e.This())
+		}
+		return g.functionFallbackSQL(e)
+	}
 	T[KJSONArrayAgg] = func(g *Generator, e *Expr) string {
 		return g.funcFull("JSON_AGG", "(", g.sqlKey(e, "order")+")", true, g.sqlKey(e, "this"))
 	}
@@ -376,14 +468,38 @@ func customizePostgresGenerator(d *Dialect) {
 	T[KPercentileDisc] = transformPreprocess([]func(*Expr) *Expr{transformAddWithinGroupForPercentiles}, nil)
 	T[KPivot] = noPivotSQL
 	T[KRand] = renameFunc("RANDOM")
+	T[KArraySize] = func(g *Generator, e *Expr) string {
+		// ARRAY_LENGTH(arr, 1) is NULL for an empty array, CARDINALITY is 0.
+		if e.Expression() == nil {
+			return g.fn("CARDINALITY", e.This())
+		}
+		return g.arraysizeSQL(e)
+	}
 	T[KRegexpLike] = func(g *Generator, e *Expr) string { return g.binary(e, "~") }
+	T[KRegexpExtract] = func(g *Generator, e *Expr) string {
+		if e.MetaGet("empty_on_miss") != true || g.d.Name != "postgres" {
+			return g.functionFallbackSQL(e)
+		}
+		group := e.ArgE("group").Unnest()
+		if !group.IsInt() || e.ArgB("parameters") {
+			panic(&UnsupportedError{Msg: "Postgres REGEXP_SUBSTR requires a numeric capture group and compatible regex flags"})
+		}
+		// REGEXP_SUBSTR returns NULL for both a miss and a NULL input. Only
+		// the former is an empty string in DuckDB.
+		s, pattern := g.sql(e.This()), g.sql(e.Expression())
+		match := g.fn("REGEXP_SUBSTR", s, pattern)
+		if group.Name() != "0" {
+			match = g.fn("REGEXP_SUBSTR", s, pattern, LiteralInt(1), LiteralInt(1), LiteralString(""), group)
+		}
+		return "CASE WHEN (" + s + ") IS NULL OR (" + pattern + ") IS NULL THEN NULL ELSE COALESCE(" + match + ", '') END"
+	}
 	T[KRegexpILike] = func(g *Generator, e *Expr) string { return g.binary(e, "~*") }
 	T[KRegexpReplace] = func(g *Generator, e *Expr) string {
 		return g.fn(
 			"REGEXP_REPLACE",
 			e.Arg("this"),
 			e.Arg("expression"),
-			e.ArgE("replacement"),
+			regexpReplacement(e),
 			e.ArgE("position"),
 			e.ArgE("occurrence"),
 			regexpReplaceGlobalModifier(e),
@@ -414,10 +530,33 @@ func customizePostgresGenerator(d *Dialect) {
 	T[KTimestampSub] = postgresDateAddSQL("-")
 	T[KTimeStrToTime] = func(g *Generator, e *Expr) string { return timestrtotimeSQL(g, e, false) }
 	T[KTimeToStr] = func(g *Generator, e *Expr) string {
+		if f := e.ArgE("format"); f.IsString() {
+			if f.MetaGet("sqlite_format") == "%s" {
+				return g.sql(CastExpr(New(KFloor, "this", New(KTimeToUnix, "this", e.This())), DT_TEXT, true, nil))
+			}
+			if original, ok := f.MetaGet("to_char_template").(string); ok {
+				return g.fn("TO_CHAR", e.This(), LiteralString(original))
+			}
+			if f.MetaGet("strftime") == true {
+				template := postgresFormatParts.ReplaceAllStringFunc(f.ThisS(), func(part string) string {
+					if part == "%%" {
+						return "%"
+					}
+					if part == `"` {
+						return `\"`
+					}
+					if part[0] != '%' {
+						return `"` + strings.ReplaceAll(part, `\`, `\\`) + `"`
+					}
+					return part
+				})
+				e.Set("format", LiteralString(template))
+			}
+		}
 		return g.fn("TO_CHAR", e.Arg("this"), postgresOptStr(g.formatTime(e, nil, nil)))
 	}
 	T[KToChar] = func(g *Generator, e *Expr) string {
-		if e.ArgB("format") {
+		if e.ArgB("format") && e.MetaGet("temporal_format") == nil {
 			return g.functionFallbackSQL(e)
 		}
 		return g.tocharSQL(e)
@@ -530,6 +669,7 @@ func postgresUnnestSQL(g *Generator, expression *Expr) string {
 		this := annotateTypes(arg, g.d)
 		postgresArrayJSONTypeOnce.Do(func() {
 			postgresArrayJSONType = DataTypeBuild("array<json>", nil, true, true)
+			postgresArrayJSONType.Hash() // Cache the hash now; Equal would cache it lazily from concurrent generators.
 		})
 		if dhIsTypeAny(this, postgresArrayJSONType) {
 			for this.IsA(KCast) {
@@ -674,6 +814,9 @@ func postgresIsasciiSQL(g *Generator, expression *Expr) string {
 }
 
 func postgresIgnorenullsSQL(g *Generator, expression *Expr) string {
+	if sql, ok := arrayAggIgnoreNullsSQL(g, expression); ok {
+		return sql
+	}
 	// https://www.postgresql.org/docs/current/functions-window.html
 	g.unsupported("PostgreSQL does not support IGNORE NULLS.")
 	return g.sql(expression.Arg("this"))
@@ -694,6 +837,13 @@ func postgresIntervalSQL(g *Generator, expression *Expr) string {
 	unit := pyLower(expression.Text("unit"))
 
 	this := expression.This()
+	if g.d.Name == "postgres" && (unit == "day" || unit == "days") && expression.MetaGet("duckdb_unit_constructor") == true {
+		// DuckDB truncates the quantity before constructing a whole-day interval.
+		if this.IsString() {
+			this = CastExpr(this, DT_DECIMAL, true, nil)
+		}
+		expression.Set("this", New(KTrunc, "this", this.Unnest()))
+	}
 	if strings.HasPrefix(unit, "quarter") && this.IsA(KLiteral) {
 		n := postgresPyInt(this)
 		n = new(big.Int).Mul(n, postgresBigInt3)

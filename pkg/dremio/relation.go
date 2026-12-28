@@ -49,6 +49,12 @@ func (c *Client) RelationExists(ctx context.Context, tableName string) (bool, er
 	return listed, nil
 }
 
+// CanCheckRelation reports whether RelationExists can resolve the asset name.
+func CanCheckRelation(tableName string) bool {
+	_, err := relationPath(tableName)
+	return err == nil
+}
+
 // relationPath splits tableName into the path the materializer writes to. A bare
 // table name has no folder, and Dremio places it relative to a context Bruin does
 // not control, so it cannot be checked.

@@ -845,7 +845,7 @@ func (p *Parser) baseParseLambda(alias bool) *Expr {
 	var this *Expr
 
 	if p.match(TK_DISTINCT) {
-		this = p.expression(New(KDistinct, "expressions", p.parseCSV(func() *Expr { return p.parsePer(p.parseDisjunction()) }, TK_COMMA)))
+		this = p.expression(New(KDistinct, "expressions", p.parseCSV(func() *Expr { return p.parsePer(p.parseAssignment()) }, TK_COMMA)))
 	} else {
 		p.match(TK_ALL) // ALL is the default/no-op aggregate modifier (SQL-92)
 		this = p.parsePer(p.parseSelectOrExpression(alias))

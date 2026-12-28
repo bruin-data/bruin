@@ -232,14 +232,15 @@ func (a *clusterBy) UnmarshalYAML(value *yaml.Node) error {
 }
 
 type materialization struct {
-	Type                 string    `yaml:"type"`
-	Strategy             string    `yaml:"strategy"`
-	PartitionBy          string    `yaml:"partition_by"`
-	ClusterBy            clusterBy `yaml:"cluster_by"`
-	IncrementalKey       string    `yaml:"incremental_key"`
-	IncrementalPredicate string    `yaml:"incremental_predicate"`
-	TimeGranularity      string    `yaml:"time_granularity,omitempty"`
-	TableFormat          string    `yaml:"table_format,omitempty"`
+	Type                 string           `yaml:"type"`
+	Strategy             string           `yaml:"strategy"`
+	PartitionBy          string           `yaml:"partition_by"`
+	ClusterBy            clusterBy        `yaml:"cluster_by"`
+	IncrementalKey       string           `yaml:"incremental_key"`
+	IncrementalPredicate string           `yaml:"incremental_predicate"`
+	TimeGranularity      string           `yaml:"time_granularity,omitempty"`
+	TableFormat          string           `yaml:"table_format,omitempty"`
+	SchemaEvolution      *SchemaEvolution `yaml:"schema_evolution,omitempty"`
 }
 
 type columnCheckValue struct {
@@ -424,6 +425,7 @@ type unitTestExpected struct {
 type unitTest struct {
 	Name          string                 `yaml:"name"`
 	Description   string                 `yaml:"description"`
+	Engine        string                 `yaml:"engine"`
 	Inputs        []unitTestInput        `yaml:"inputs"`
 	Fixtures      []string               `yaml:"fixtures"`
 	Variables     map[string]interface{} `yaml:"variables"`
@@ -447,14 +449,37 @@ func convertUnitTestExpected(e unitTestExpected) UnitTestExpected {
 	return out
 }
 
-type snowflake struct {
-	Warehouse      string `yaml:"warehouse"`
-	ExternalVolume string `yaml:"external_volume"`
-	BaseLocation   string `yaml:"base_location"`
+type athena struct {
+	Location         string            `yaml:"location"`
+	QueryResultsPath string            `yaml:"query_results_path"`
+	TableType        string            `yaml:"table_type"`
+	Format           string            `yaml:"format"`
+	WriteCompression string            `yaml:"write_compression"`
+	BucketedBy       []string          `yaml:"bucketed_by"`
+	BucketCount      int               `yaml:"bucket_count"`
+	TableProperties  map[string]string `yaml:"table_properties"`
+	Workgroup        string            `yaml:"workgroup"`
+	Optimize         *bool             `yaml:"optimize"`
+	Vacuum           *bool             `yaml:"vacuum"`
 }
 
-type athena struct {
-	QueryResultsPath string `yaml:"query_results_path"`
+func (a athena) toConfig() AthenaConfig {
+	loc := a.Location
+	if loc == "" {
+		loc = a.QueryResultsPath
+	}
+	return AthenaConfig{
+		Location:         loc,
+		TableType:        a.TableType,
+		Format:           a.Format,
+		WriteCompression: a.WriteCompression,
+		BucketedBy:       a.BucketedBy,
+		BucketCount:      a.BucketCount,
+		TableProperties:  a.TableProperties,
+		Workgroup:        a.Workgroup,
+		Optimize:         a.Optimize,
+		Vacuum:           a.Vacuum,
+	}
 }
 
 type doris struct {
@@ -462,14 +487,6 @@ type doris struct {
 	DistributedBy []string          `yaml:"distributed_by"`
 	Buckets       int               `yaml:"buckets"`
 	Properties    map[string]string `yaml:"properties"`
-}
-
-type starrocks struct {
-	TableModel string            `yaml:"table_model"`
-	Keys       []string          `yaml:"keys"`
-	Buckets    int               `yaml:"buckets"`
-	OrderBy    []string          `yaml:"order_by"`
-	Properties map[string]string `yaml:"properties"`
 }
 
 func notificationsOrNil(n Notifications) *Notifications {
@@ -502,12 +519,14 @@ type taskDefinition struct {
 	UnitTests             []unitTest          `yaml:"unit_tests"`
 	Hooks                 Hooks               `yaml:"hooks"`
 	Tags                  []string            `yaml:"tags"`
-	Snowflake             snowflake           `yaml:"snowflake"`
+	Snowflake             SnowflakeConfig     `yaml:"snowflake"`
 	Athena                athena              `yaml:"athena"`
 	BigQuery              BigQueryConfig      `yaml:"bigquery"`
+	Databricks            DatabricksConfig    `yaml:"databricks"`
+	DuckDB                DuckDBConfig        `yaml:"duckdb"`
 	ClickHouse            ClickHouseConfig    `yaml:"clickhouse"`
 	Doris                 doris               `yaml:"doris"`
-	StarRocks             starrocks           `yaml:"starrocks"`
+	StarRocks             StarRocksConfig     `yaml:"starrocks"`
 	Routing               *RoutingConfig      `yaml:"routing"`
 	IntervalModifiers     IntervalModifiers   `yaml:"interval_modifiers"`
 	Domains               []string            `yaml:"domains"`
@@ -587,6 +606,7 @@ func taskDefinitionToAsset(definition taskDefinition) (*Asset, error) {
 		IncrementalPredicate: definition.Materialization.IncrementalPredicate,
 		TimeGranularity:      MaterializationTimeGranularity(strings.ToLower(definition.Materialization.TimeGranularity)),
 		TableFormat:          MaterializationTableFormat(strings.ToLower(definition.Materialization.TableFormat)),
+		SchemaEvolution:      definition.Materialization.SchemaEvolution,
 	}
 
 	columns := make([]Column, len(definition.Columns))
@@ -689,6 +709,8 @@ func taskDefinitionToAsset(definition taskDefinition) (*Asset, error) {
 	}
 
 	task := Asset{
+		explicitEmptyDepends: definition.Depends != nil && len(definition.Depends) == 0,
+
 		ID:              hash(definition.Name),
 		URI:             definition.URI,
 		Name:            definition.Name,
@@ -711,27 +733,19 @@ func taskDefinitionToAsset(definition taskDefinition) (*Asset, error) {
 		Columns:         columns,
 		CustomChecks:    make([]CustomCheck, len(definition.CustomChecks)),
 		Hooks:           definition.Hooks,
-		Snowflake: SnowflakeConfig{
-			Warehouse:      definition.Snowflake.Warehouse,
-			ExternalVolume: definition.Snowflake.ExternalVolume,
-			BaseLocation:   definition.Snowflake.BaseLocation,
-		},
-		Athena:     AthenaConfig{Location: definition.Athena.QueryResultsPath},
-		BigQuery:   definition.BigQuery,
-		ClickHouse: definition.ClickHouse,
+		Snowflake:       definition.Snowflake,
+		Athena:          definition.Athena.toConfig(),
+		BigQuery:        definition.BigQuery,
+		Databricks:      definition.Databricks,
+		DuckDB:          definition.DuckDB,
+		ClickHouse:      definition.ClickHouse,
 		Doris: DorisConfig{
 			TableModel:    definition.Doris.TableModel,
 			DistributedBy: definition.Doris.DistributedBy,
 			Buckets:       definition.Doris.Buckets,
 			Properties:    definition.Doris.Properties,
 		},
-		StarRocks: StarRocksConfig{
-			TableModel: definition.StarRocks.TableModel,
-			Keys:       definition.StarRocks.Keys,
-			Buckets:    definition.StarRocks.Buckets,
-			OrderBy:    definition.StarRocks.OrderBy,
-			Properties: definition.StarRocks.Properties,
-		},
+		StarRocks:         definition.StarRocks,
 		Routing:           definition.Routing,
 		IntervalModifiers: definition.IntervalModifiers,
 		Domains:           definition.Domains,
@@ -773,6 +787,7 @@ func taskDefinitionToAsset(definition taskDefinition) (*Asset, error) {
 			task.UnitTests[index] = UnitTest{
 				Name:          ut.Name,
 				Description:   ut.Description,
+				Engine:        ut.Engine,
 				Inputs:        inputs,
 				Fixtures:      ut.Fixtures,
 				Variables:     ut.Variables,

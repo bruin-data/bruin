@@ -6,8 +6,11 @@ import (
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlengine"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
 var matMap = pipeline.AssetMaterializationMap{
@@ -62,7 +65,7 @@ func buildCreateReplaceQuery(task *pipeline.Asset, query string) (string, error)
 }
 
 func buildAppendQuery(asset *pipeline.Asset, query string) (string, error) {
-	return fmt.Sprintf("INSERT INTO %s %s", asset.Name, query), nil
+	return byname.InsertInto(asset, query)
 }
 
 func buildIncrementalQuery(task *pipeline.Asset, query string) (string, error) {
@@ -78,6 +81,10 @@ func buildIncrementalQuery(task *pipeline.Asset, query string) (string, error) {
 	}
 
 	tempTableName := "__bruin_tmp_" + helpers.PrefixGenerator()
+	insert, err := byname.InsertInto(task, "SELECT * FROM "+tempTableName)
+	if err != nil {
+		return "", err
+	}
 
 	// CTAS for temp table must be outside transaction (DDL auto-commits in Vertica).
 	// The DELETE+INSERT is wrapped in a transaction for atomicity.
@@ -85,7 +92,7 @@ func buildIncrementalQuery(task *pipeline.Asset, query string) (string, error) {
 		fmt.Sprintf("CREATE LOCAL TEMPORARY TABLE %s ON COMMIT PRESERVE ROWS AS (%s)", tempTableName, query),
 		"BEGIN TRANSACTION",
 		fmt.Sprintf("DELETE FROM %s WHERE %s IN (SELECT DISTINCT %s FROM %s)", task.Name, mat.IncrementalKey, mat.IncrementalKey, tempTableName),
-		fmt.Sprintf("INSERT INTO %s SELECT * FROM %s", task.Name, tempTableName),
+		insert,
 		"COMMIT",
 		"DROP TABLE IF EXISTS " + tempTableName,
 	}
@@ -104,7 +111,10 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 	}
 
 	mergeColumns := ansisql.GetColumnsWithMergeLogic(asset)
-	columnNames := asset.ColumnNames()
+	columnNames, err := byname.WriteColumns(asset) // with schema evolution on, the query's columns, new ones included
+	if err != nil {
+		return "", err
+	}
 
 	on := make([]string, 0, len(primaryKeys))
 	for _, key := range primaryKeys {
@@ -167,6 +177,10 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 		endVar = "{{end_date}}"
 	}
 
+	insert, err := byname.InsertInto(asset, strings.TrimSuffix(query, ";"))
+	if err != nil {
+		return "", err
+	}
 	queries := []string{
 		"BEGIN TRANSACTION",
 		fmt.Sprintf(`DELETE FROM %s WHERE %s BETWEEN '%s' AND '%s'`,
@@ -174,9 +188,7 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 			asset.Materialization.IncrementalKey,
 			startVar,
 			endVar),
-		fmt.Sprintf(`INSERT INTO %s %s`,
-			asset.Name,
-			strings.TrimSuffix(query, ";")),
+		insert,
 		"COMMIT",
 	}
 
@@ -238,4 +250,42 @@ func buildDDLQuery(asset *pipeline.Asset, _ string) (string, error) {
 	queries = append(queries, columnComments...)
 
 	return strings.Join(queries, ";\n") + ";", nil
+}
+
+// AddColumnsSQL adds the query's new columns, one ALTER per column as Vertica's docs write them.
+func (db *DB) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]string, error) {
+	stmts := make([]string, len(cols))
+	for i, col := range cols {
+		name, err := byname.QuoteColumn(col.Name, "vertica")
+		if err != nil {
+			return nil, err
+		}
+		stmts[i] = fmt.Sprintf("ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s %s", asset.Name, name, verticaColumnType(col.Type))
+	}
+	return stmts, nil
+}
+
+// verticaColumnType gives a string type without a length, as the SQL types give a literal's, Vertica's longest
+// VARCHAR: a bare VARCHAR is VARCHAR(80) there, and a bare CHAR holds one character. An array is written as Vertica's
+// column types write it, ARRAY[T]; main's Vertica generator writes T[].
+func verticaColumnType(t string) string {
+	dt := byname.ParseColumnType(t, "vertica")
+	if dt == nil {
+		return t
+	}
+	if dt.DTypeOf() == sqlengine.DT_ARRAY {
+		elems := dt.Expressions()
+		if len(elems) != 1 {
+			return t
+		}
+		elem, err := elems[0].SQL("vertica", nil)
+		if err != nil {
+			return t
+		}
+		return "ARRAY[" + verticaColumnType(elem) + "]"
+	}
+	if !byname.IsUnsizedText(t, "vertica") {
+		return t
+	}
+	return "VARCHAR(65000)"
 }

@@ -120,6 +120,21 @@ func duckdbLastDaySQL(g *Generator, e *Expr) string {
 	dateExpr := e.This()
 	unit := e.Text("unit")
 
+	if weekStart := duckdbWeekTruncStartDow(e.ArgE("unit")); weekStart != 0 {
+		// DuckDB DAYOFWEEK: Sunday=0, Monday=1, ..., Saturday=6. Days to the last day of the
+		// week: (lastDow + 7 - dayofweek) % 7. A bare WEEK starts on Monday and ends on Sunday
+		// (Snowflake); BigQuery's WEEK is WEEK(SUNDAY) and ends on Saturday.
+		lastDow := weekStart - 1
+		dow := duckdbFunc("EXTRACT", "DAYOFWEEK", dateExpr)
+		daysToLast := New(
+			KMod,
+			"this", New(KParen, "this", New(KSub, "this", LiteralInt(lastDow+7), "expression", dow)),
+			"expression", LiteralInt(7),
+		)
+		intervalExpr := New(KInterval, "this", daysToLast, "unit", VarExpr("DAY"))
+		return g.sql(CastExpr(New(KAdd, "this", dateExpr, "expression", intervalExpr), DT_DATE, true, nil))
+	}
+
 	if unit == "" || pyUpper(unit) == "MONTH" {
 		return g.fn("LAST_DAY", dateExpr)
 	}
@@ -141,24 +156,20 @@ func duckdbLastDaySQL(g *Generator, e *Expr) string {
 		return g.sql(lastDayExpr)
 	}
 
-	if pyUpper(unit) == "WEEK" {
-		// DuckDB DAYOFWEEK: Sunday=0, Monday=1, ..., Saturday=6
-		dow := duckdbFunc("EXTRACT", "DAYOFWEEK", dateExpr)
-		// Days to the last day of week: (7 - dayofweek) % 7, assuming the last day of week is Sunday (Snowflake)
-		// Wrap in parentheses to ensure correct precedence
-		daysToSundayExpr := New(
-			KMod,
-			"this", New(KParen, "this", New(KSub, "this", LiteralInt(7), "expression", dow)),
-			"expression", LiteralInt(7),
-		)
-		intervalExpr := New(KInterval, "this", daysToSundayExpr, "unit", VarExpr("DAY"))
-		addExpr := New(KAdd, "this", dateExpr, "expression", intervalExpr)
-		castExpr := CastExpr(addExpr, DT_DATE, true, nil)
-		return g.sql(castExpr)
-	}
-
 	g.unsupported(fmt.Sprintf("Unsupported date part '%s' in LAST_DAY function", unit))
 	return g.functionFallbackSQL(e)
+}
+
+// duckdbWeekTruncStartDow returns the ISO day a week unit starts on (Monday=1, Sunday=7), or 0
+// when the unit is not a week. DuckDB's weeks are ISO weeks, so ISOWEEK is its plain WEEK.
+func duckdbWeekTruncStartDow(unit *Expr) int {
+	if unit.IsA(KLiteral, KVar) && pyUpper(unit.Name()) == "ISOWEEK" {
+		return 1
+	}
+	if dow, ok := weekUnitToDow(unit); ok {
+		return dow
+	}
+	return 0
 }
 
 func duckdbIsNanosecondUnit(unit *Expr) bool {
@@ -538,6 +549,9 @@ func duckdbDatatypeSQL(g *Generator, e *Expr) string {
 	if duckdbIsType(e, DT_TIME, DT_TIMETZ, DT_TIMESTAMPTZ) {
 		return dtypeValues[e.DTypeOf()]
 	}
+	if duckdbIsType(e, DT_TIMESTAMPLTZ) {
+		return "TIMESTAMPTZ"
+	}
 
 	return g.datatypeSQL(e)
 }
@@ -823,8 +837,9 @@ func duckdbImplicitDatetimeCast(arg *Expr, typ DType) *Expr {
 // custom start day.
 // DuckDB's DATE_TRUNC('WEEK', ...) always returns Monday. To align to a different
 // start day, we shift the date before truncating.
-// Shift formula: Sunday (7) gets +1, others get (1 - startDow).
-func duckdbBuildWeekTruncExpression(dateExpr *Expr, startDow int, preserveStartDay bool) *Expr {
+// Shift formula: Sunday (7) gets +1, others get (1 - startDow). castToDate casts the shifted-back
+// result to DATE; timestamp inputs pass false so the result stays a timestamp.
+func duckdbBuildWeekTruncExpression(dateExpr *Expr, startDow int, preserveStartDay, castToDate bool) *Expr {
 	shiftDays := 1 - startDow
 	if startDow == 7 {
 		shiftDays = 1
@@ -841,7 +856,11 @@ func duckdbBuildWeekTruncExpression(dateExpr *Expr, startDow int, preserveStartD
 
 	if preserveStartDay {
 		interval := New(KInterval, "this", LiteralString(strconv.Itoa(-shiftDays)), "unit", VarExpr("DAY"))
-		return CastExpr(New(KDateAdd, "this", truncated, "expression", interval), DT_DATE, false, nil)
+		shiftedBack := New(KDateAdd, "this", truncated, "expression", interval)
+		if !castToDate {
+			return shiftedBack
+		}
+		return CastExpr(shiftedBack, DT_DATE, false, nil)
 	}
 
 	return truncated
@@ -870,8 +889,8 @@ func duckdbDateDiffSQL(g *Generator, e *Expr) string {
 		e.Set("unit", LiteralString("WEEK"))
 
 		// Truncate both dates to week boundaries to respect input dialect semantics
-		this = duckdbBuildWeekTruncExpression(this, weekStart, false)
-		expr = duckdbBuildWeekTruncExpression(expr, weekStart, false)
+		this = duckdbBuildWeekTruncExpression(this, weekStart, false, true)
+		expr = duckdbBuildWeekTruncExpression(expr, weekStart, false, true)
 	}
 
 	return g.fn("DATE_DIFF", unitToStr(e, "DAY"), expr, this)

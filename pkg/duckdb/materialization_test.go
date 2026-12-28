@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -220,7 +221,7 @@ COMMIT;`,
 			query: "SELECT 1 as id, 'abc' as name",
 			want: "^BEGIN TRANSACTION;\n" +
 				"CREATE TEMP TABLE __bruin_merge_tmp_.+ AS SELECT 1 as id, 'abc' as name;\n" +
-				"INSERT INTO my\\.asset \\(id, name\\) SELECT id, name FROM __bruin_merge_tmp_.+ AS source WHERE NOT EXISTS \\(SELECT 1 FROM my\\.asset AS target WHERE target\\.id = source\\.id\\);\n" +
+				"INSERT INTO my\\.asset \\(id, name\\) SELECT id, name FROM __bruin_merge_tmp_.+ AS source WHERE NOT EXISTS \\(SELECT 1 FROM my\\.asset AS target WHERE target\\.id IS NOT DISTINCT FROM source\\.id\\);\n" +
 				"DROP TABLE __bruin_merge_tmp_.+;\n" +
 				"COMMIT;$",
 		},
@@ -240,8 +241,8 @@ COMMIT;`,
 			query: "SELECT 1 as id, 'abc' as name",
 			want: "^BEGIN TRANSACTION;\n" +
 				"CREATE TEMP TABLE __bruin_merge_tmp_.+ AS SELECT 1 as id, 'abc' as name;\n" +
-				"UPDATE my\\.asset AS target SET name = source\\.name FROM __bruin_merge_tmp_.+ AS source WHERE target\\.id = source\\.id;\n" +
-				"INSERT INTO my\\.asset \\(id, name\\) SELECT id, name FROM __bruin_merge_tmp_.+ AS source WHERE NOT EXISTS \\(SELECT 1 FROM my\\.asset AS target WHERE target\\.id = source\\.id\\);\n" +
+				"UPDATE my\\.asset AS target SET name = source\\.name FROM __bruin_merge_tmp_.+ AS source WHERE target\\.id IS NOT DISTINCT FROM source\\.id;\n" +
+				"INSERT INTO my\\.asset \\(id, name\\) SELECT id, name FROM __bruin_merge_tmp_.+ AS source WHERE NOT EXISTS \\(SELECT 1 FROM my\\.asset AS target WHERE target\\.id IS NOT DISTINCT FROM source\\.id\\);\n" +
 				"DROP TABLE __bruin_merge_tmp_.+;\n" +
 				"COMMIT;$",
 		},
@@ -263,8 +264,8 @@ COMMIT;`,
 			query: "SELECT 1 as id, 15 as col_a, 50 as col_b, 'updated' as col_c",
 			want: "^BEGIN TRANSACTION;\n" +
 				"CREATE TEMP TABLE __bruin_merge_tmp_.+ AS SELECT 1 as id, 15 as col_a, 50 as col_b, 'updated' as col_c;\n" +
-				"UPDATE my\\.asset AS target SET col_a = GREATEST\\(target\\.col_a, source\\.col_a\\), col_b = target\\.col_b \\+ source\\.col_b, col_c = source\\.col_c FROM __bruin_merge_tmp_.+ AS source WHERE target\\.id = source\\.id;\n" +
-				"INSERT INTO my\\.asset \\(id, col_a, col_b, col_c\\) SELECT id, col_a, col_b, col_c FROM __bruin_merge_tmp_.+ AS source WHERE NOT EXISTS \\(SELECT 1 FROM my\\.asset AS target WHERE target\\.id = source\\.id\\);\n" +
+				"UPDATE my\\.asset AS target SET col_a = GREATEST\\(target\\.col_a, source\\.col_a\\), col_b = target\\.col_b \\+ source\\.col_b, col_c = source\\.col_c FROM __bruin_merge_tmp_.+ AS source WHERE target\\.id IS NOT DISTINCT FROM source\\.id;\n" +
+				"INSERT INTO my\\.asset \\(id, col_a, col_b, col_c\\) SELECT id, col_a, col_b, col_c FROM __bruin_merge_tmp_.+ AS source WHERE NOT EXISTS \\(SELECT 1 FROM my\\.asset AS target WHERE target\\.id IS NOT DISTINCT FROM source\\.id\\);\n" +
 				"DROP TABLE __bruin_merge_tmp_.+;\n" +
 				"COMMIT;$",
 		},
@@ -284,8 +285,8 @@ COMMIT;`,
 			query: "SELECT 1 as id, 15 as col_a",
 			want: "^BEGIN TRANSACTION;\n" +
 				"CREATE TEMP TABLE __bruin_merge_tmp_.+ AS SELECT 1 as id, 15 as col_a;\n" +
-				"UPDATE my\\.asset AS target SET col_a = LEAST\\(target\\.col_a, source\\.col_a\\) FROM __bruin_merge_tmp_.+ AS source WHERE target\\.id = source\\.id;\n" +
-				"INSERT INTO my\\.asset \\(id, col_a\\) SELECT id, col_a FROM __bruin_merge_tmp_.+ AS source WHERE NOT EXISTS \\(SELECT 1 FROM my\\.asset AS target WHERE target\\.id = source\\.id\\);\n" +
+				"UPDATE my\\.asset AS target SET col_a = LEAST\\(target\\.col_a, source\\.col_a\\) FROM __bruin_merge_tmp_.+ AS source WHERE target\\.id IS NOT DISTINCT FROM source\\.id;\n" +
+				"INSERT INTO my\\.asset \\(id, col_a\\) SELECT id, col_a FROM __bruin_merge_tmp_.+ AS source WHERE NOT EXISTS \\(SELECT 1 FROM my\\.asset AS target WHERE target\\.id IS NOT DISTINCT FROM source\\.id\\);\n" +
 				"DROP TABLE __bruin_merge_tmp_.+;\n" +
 				"COMMIT;$",
 		},
@@ -305,8 +306,8 @@ COMMIT;`,
 			query: "SELECT 1 as id, 15 as col_a",
 			want: "^BEGIN TRANSACTION;\n" +
 				"CREATE TEMP TABLE __bruin_merge_tmp_.+ AS SELECT 1 as id, 15 as col_a;\n" +
-				"UPDATE my\\.asset AS target SET col_a = COALESCE\\(source\\.col_a, target\\.col_a\\) FROM __bruin_merge_tmp_.+ AS source WHERE target\\.id = source\\.id;\n" +
-				"INSERT INTO my\\.asset \\(id, col_a\\) SELECT id, col_a FROM __bruin_merge_tmp_.+ AS source WHERE NOT EXISTS \\(SELECT 1 FROM my\\.asset AS target WHERE target\\.id = source\\.id\\);\n" +
+				"UPDATE my\\.asset AS target SET col_a = COALESCE\\(source\\.col_a, target\\.col_a\\) FROM __bruin_merge_tmp_.+ AS source WHERE target\\.id IS NOT DISTINCT FROM source\\.id;\n" +
+				"INSERT INTO my\\.asset \\(id, col_a\\) SELECT id, col_a FROM __bruin_merge_tmp_.+ AS source WHERE NOT EXISTS \\(SELECT 1 FROM my\\.asset AS target WHERE target\\.id IS NOT DISTINCT FROM source\\.id\\);\n" +
 				"DROP TABLE __bruin_merge_tmp_.+;\n" +
 				"COMMIT;$",
 		},
@@ -327,8 +328,8 @@ COMMIT;`,
 			query: "SELECT 1 as id, 'A' as category, 'abc' as name",
 			want: "^BEGIN TRANSACTION;\n" +
 				"CREATE TEMP TABLE __bruin_merge_tmp_.+ AS SELECT 1 as id, 'A' as category, 'abc' as name;\n" +
-				"UPDATE my\\.asset AS target SET name = source\\.name FROM __bruin_merge_tmp_.+ AS source WHERE target\\.id = source\\.id AND target\\.category = source\\.category;\n" +
-				"INSERT INTO my\\.asset \\(id, category, name\\) SELECT id, category, name FROM __bruin_merge_tmp_.+ AS source WHERE NOT EXISTS \\(SELECT 1 FROM my\\.asset AS target WHERE target\\.id = source\\.id AND target\\.category = source\\.category\\);\n" +
+				"UPDATE my\\.asset AS target SET name = source\\.name FROM __bruin_merge_tmp_.+ AS source WHERE target\\.id IS NOT DISTINCT FROM source\\.id AND target\\.category IS NOT DISTINCT FROM source\\.category;\n" +
+				"INSERT INTO my\\.asset \\(id, category, name\\) SELECT id, category, name FROM __bruin_merge_tmp_.+ AS source WHERE NOT EXISTS \\(SELECT 1 FROM my\\.asset AS target WHERE target\\.id IS NOT DISTINCT FROM source\\.id AND target\\.category IS NOT DISTINCT FROM source\\.category\\);\n" +
 				"DROP TABLE __bruin_merge_tmp_.+;\n" +
 				"COMMIT;$",
 		},
@@ -1520,4 +1521,62 @@ func TestColumnMetadataDDL(t *testing.T) {
 	assert.Contains(t, render, "DEFAULT 0")
 	assert.Contains(t, render, "COLLATE")
 	assert.Contains(t, render, "REFERENCES")
+}
+
+func TestMergeWritesTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
+	t.Parallel()
+	on := true
+	asset := &pipeline.Asset{
+		Name:            "ds.t",
+		Type:            pipeline.AssetTypeDuckDBQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyMerge, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
+		Columns: []pipeline.Column{
+			{Name: "id", PrimaryKey: true},
+			{Name: "name", UpdateOnMerge: true},
+		},
+	}
+	got, err := buildMergeQuery(asset.WithInsertColumns([]string{"id", "name", "signup_date"}), "SELECT id, name, signup_date FROM raw.src")
+	require.NoError(t, err)
+	assert.Contains(t, got, `INSERT INTO ds.t ("id", "name", "signup_date") SELECT "id", "name", "signup_date" FROM`)
+	assert.Contains(t, got, "SET name = source.name", "only update_on_merge columns are updated, as before")
+}
+
+func TestSCD2WritesTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
+	t.Parallel()
+	on := true
+	for _, strategy := range []pipeline.MaterializationStrategy{pipeline.MaterializationStrategySCD2ByColumn, pipeline.MaterializationStrategySCD2ByTime} {
+		t.Run(string(strategy), func(t *testing.T) {
+			t.Parallel()
+			asset := &pipeline.Asset{
+				Name:            "ds.t",
+				Type:            pipeline.AssetTypeDuckDBQuery,
+				Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: strategy, IncrementalKey: "ts", SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
+				Columns:         []pipeline.Column{{Name: "id", PrimaryKey: true}, {Name: "name"}, {Name: "ts", Type: "timestamp"}},
+			}
+			build := buildSCD2ByColumnQuery
+			if strategy == pipeline.MaterializationStrategySCD2ByTime {
+				build = buildSCD2ByTimeQuery
+			}
+			got, err := build(asset.WithInsertColumns([]string{"id", "name", "ts", "signup_date"}), "SELECT id, name, ts, signup_date FROM raw.src")
+			require.NoError(t, err)
+			assert.Contains(t, got, `SELECT "id", "name", "ts", "signup_date", _valid_from, _valid_until, _is_current FROM to_insert;`)
+			assert.NotContains(t, got, `"signup_date" != `, "a new column isn't a change until it's declared")
+
+			// a query over another SCD2 table returns its history columns too; SCD2 writes its own, once
+			history, err := build(asset.WithInsertColumns([]string{"id", "name", "ts", "_valid_from", "_VALID_UNTIL", "_is_current"}), "SELECT * FROM raw.scd")
+			require.NoError(t, err)
+			assert.Contains(t, history, `SELECT "id", "name", "ts", _valid_from, _valid_until, _is_current FROM to_insert;`)
+		})
+	}
+}
+
+func TestAddColumnsSQL(t *testing.T) {
+	t.Parallel()
+	c := &Client{}
+	got, err := c.AddColumnsSQL(&pipeline.Asset{Name: "ds.target"}, []sqlparser.Column{{Name: "Total", Type: "DECIMAL(38, 2)"}, {Name: "note", Type: "VARCHAR"}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		`ALTER TABLE ds.target ADD COLUMN IF NOT EXISTS "Total" DECIMAL(38, 2)`,
+		`ALTER TABLE ds.target ADD COLUMN IF NOT EXISTS "note" VARCHAR`,
+	}, got, "one change per ALTER, the table named as the insert names it")
 }

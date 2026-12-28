@@ -2,6 +2,7 @@ package sqlparser
 
 import (
 	"encoding/json"
+	"errors"
 	"math"
 	"unicode/utf8"
 )
@@ -52,7 +53,7 @@ func (s *SQLParser) call(command string, contents map[string]any, out any) (send
 		if err != nil {
 			return err, nil
 		}
-		return nil, json.Unmarshal([]byte(payload), out)
+		return nil, unmarshalResponse([]byte(payload), out)
 	}
 	s.mutex.Lock()
 	result := runCommand(command, norm)
@@ -60,7 +61,7 @@ func (s *SQLParser) call(command string, contents map[string]any, out any) (send
 	if decodeResponse(result, out) {
 		return nil, nil
 	}
-	return nil, json.Unmarshal(encodeResponse(result), out)
+	return nil, unmarshalResponse(encodeResponse(result), out)
 }
 
 // callDirect runs a command function under the parser lock and decodes its response into out,
@@ -73,7 +74,26 @@ func (s *SQLParser) callDirect(out any, run func() (any, error)) (decodeErr erro
 	if decodeResponse(result, out) {
 		return nil
 	}
-	return json.Unmarshal(encodeResponse(result), out)
+	return unmarshalResponse(encodeResponse(result), out)
+}
+
+func unmarshalResponse(payload []byte, out any) error {
+	// Lineage.Errors describes analysis issues. A command failure instead has
+	// a singular error and no analysis result, including after panic recovery.
+	if lineage, ok := out.(*Lineage); ok {
+		response := struct {
+			*Lineage
+			Error string `json:"error"`
+		}{Lineage: lineage}
+		if err := json.Unmarshal(payload, &response); err != nil {
+			return err
+		}
+		if response.Error != "" {
+			return errors.New(response.Error)
+		}
+		return nil
+	}
+	return json.Unmarshal(payload, out)
 }
 
 func validUTF8(ss ...string) bool {
@@ -245,6 +265,9 @@ func decodeResponse(result any, out any) bool {
 	}
 	switch o := out.(type) {
 	case *Lineage:
+		if m["error"] != nil {
+			return false
+		}
 		cols, ok1 := jsonColumns(m, "columns")
 		nonSel, ok2 := jsonColumns(m, "non_selected_columns")
 		errs, ok3 := jsonStrings(m, "errors")

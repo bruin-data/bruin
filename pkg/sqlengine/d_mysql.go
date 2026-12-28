@@ -96,8 +96,53 @@ func mysqlShowParser(this string, target any, full any, global any) parseFn {
 	}
 }
 
+// Scan unconditional /*! ... */ SQL in place so its tokens keep their original
+// offsets and interact normally with expressions outside the delimiters.
+func (t *tokenizerCore) scanMySQLExecutableComment() {
+	t.advance(2, false)
+	start := t.current
+	end := start
+	for end+1 < t.size && (t.sql[end] != '*' || t.sql[end+1] != '/') {
+		end++
+	}
+	if end+1 >= t.size {
+		t.fail("Unterminated MySQL executable comment")
+	}
+	// A five- or six-digit server version makes execution conditional. Keep
+	// the whole fragment, including the guard, rather than assuming a version.
+	i := start
+	for i < end && isDigitRune(t.sql[i]) {
+		i++
+	}
+	if i-start >= 5 {
+		for t.current < end+2 {
+			t.advance(1, false)
+		}
+		t.add0(TK_MYSQL_CONDITIONAL)
+		return
+	}
+	// A command spanning the comment captures both delimiters by source offset.
+	t.sql[start-3], t.sql[start-2], t.sql[start-1] = ' ', ' ', ' '
+	t.sql[end], t.sql[end+1] = ' ', ' '
+	// Command capture must read the edited rune buffer, not the original ASCII input.
+	t.ascii = false
+	t.peek = t.sql[start]
+}
+
 func customizeMySQL(d *Dialect) {
 	P := d.P
+	d.tok.mysqlComments = true
+	P.STATEMENT_PARSERS[TK_MYSQL_CONDITIONAL] = func(p *Parser) *Expr { return VarExpr(p.prev.Text) }
+	P.QUERY_MODIFIER_PARSERS[TK_MYSQL_CONDITIONAL] = func(p *Parser) (string, any) {
+		// A conditional WHERE must remain before GROUP BY, ORDER BY and LIMIT.
+		body := strings.TrimSpace(strings.TrimLeft(p.curr.Text[3:], "0123456789"))
+		if len(body) >= 5 && strings.EqualFold(body[:5], "WHERE") {
+			p.advance(1)
+			guard := New(KCommand, "this", p.prev.Text, "conditional_where", true)
+			return "where", p.expression(New(KWhere, "this", guard))
+		}
+		return "", nil
+	}
 
 	P.RANGE_PARSERS[TK_MEMBER_OF] = func(p *Parser, this *Expr) *Expr {
 		return p.expression(New(
@@ -151,7 +196,11 @@ func customizeMySQL(d *Dialect) {
 	P.FUNCTIONS["FROM_UNIXTIME"] = buildFormattedTime(KUnixToTime, "", nil)
 	P.FUNCTIONS["ISNULL"] = isnullToIsNull
 	P.FUNCTIONS["LENGTH"] = func(args []*Expr, d *Dialect) *Expr {
-		return New(KLength, "this", seqGet(args, 0), "binary", true)
+		e := New(KLength, "this", seqGet(args, 0), "binary", true)
+		if d.Name == "mysql" {
+			e.Meta()["counts_string_bytes"] = true
+		}
+		return e
 	}
 	P.FUNCTIONS["MAKETIME"] = fromArgList(KTimeFromParts)
 	P.FUNCTIONS["MONTH"] = func(args []*Expr, d *Dialect) *Expr { return New(KMonth, "this", tsOrDsToDate0(args)) }
@@ -289,6 +338,7 @@ func customizeMySQL(d *Dialect) {
 
 	P.h.parseAlterTableRename = mysqlParseAlterTableRename
 	P.h.parseRange = mysqlParseRange
+	P.h.parseBitwise = mysqlParseBitwise
 	P.h.parseColumnConstraint = mysqlParseColumnConstraint
 	P.h.parseAlterDropAction = mysqlParseAlterDropAction
 	P.h.parseGeneratedAsIdentity = mysqlParseGeneratedAsIdentity
@@ -845,4 +895,39 @@ func mysqlParsePrimaryKey(p *Parser, wrappedOptional bool, inProps bool, namedPr
 	}
 	this.Set("options", options)
 	return this
+}
+
+// mysqlParseBitwise parses MySQL's bitwise operators by their precedence, from loosest to
+// tightest: |, then &, then << and >>, all above + and -. The base parser reads them as one
+// left-to-right level, so 1 & 2 << 1 was (1 & 2) << 1 instead of 1 & (2 << 1).
+func mysqlParseBitwise(p *Parser) *Expr {
+	this := mysqlParseBitwiseAnd(p)
+	for p.match(TK_PIPE) {
+		this = p.expression(New(KBitwiseOr, "this", this, "expression", mysqlParseBitwiseAnd(p)))
+	}
+	return this
+}
+
+func mysqlParseBitwiseAnd(p *Parser) *Expr {
+	this := mysqlParseBitwiseShift(p)
+	for p.match(TK_AMP) {
+		this = p.expression(New(KBitwiseAnd, "this", this, "expression", mysqlParseBitwiseShift(p)))
+	}
+	return this
+}
+
+func mysqlParseBitwiseShift(p *Parser) *Expr {
+	this := p.parseTerm()
+	for {
+		var kind Kind
+		switch {
+		case p.matchPair(TK_LT, TK_LT):
+			kind = KBitwiseLeftShift
+		case p.matchPair(TK_GT, TK_GT):
+			kind = KBitwiseRightShift
+		default:
+			return this
+		}
+		this = p.expression(New(kind, "this", this, "expression", p.parseTerm()))
+	}
 }

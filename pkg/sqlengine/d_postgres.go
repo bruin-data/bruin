@@ -1,6 +1,7 @@
 package sqlengine
 
 import (
+	"maps"
 	"math/big"
 	"regexp"
 	"strings"
@@ -155,10 +156,47 @@ func postgresBuildLevenshteinLessEqual(args []*Expr, d *Dialect) *Expr {
 	), args)
 }
 
+// postgresBuildRound builds ROUND. ROUND of a double precision or real rounds halves to even,
+// unlike ROUND of a numeric.
+func postgresBuildRound(args []*Expr, _ *Dialect) *Expr {
+	round := FromArgList(KRound, args)
+	if len(args) == 1 && isFloatValue(args[0]) {
+		round.Set("truncate", LiteralString("HALF_TO_EVEN"))
+	}
+	return round
+}
+
+// Bare casts and parentheses preserve a PostgreSQL column's output name.
+func postgresOutputIdentifier(item *Expr) *Expr {
+	for item.IsA(KCast, KParen) {
+		item = item.This()
+	}
+	if item.IsA(KColumn) {
+		return item.This()
+	}
+	return item.ArgE("alias")
+}
+
+var postgresTitleField = regexp.MustCompile(`(?:FM|TM)?(?:Month|Mon|Day|Dy)`)
+
 func customizePostgresParser(d *Dialect) {
 	P := d.P
+	if d.Name == "postgres" {
+		P.TYPE_CONVERTERS[DT_DECIMAL] = func(t *Expr) *Expr {
+			if len(t.Expressions()) == 0 {
+				t.Meta()["unconstrained_numeric"] = true
+			}
+			return t
+		}
+	}
 
 	delete(P.PROPERTY_PARSERS, "INPUT")
+	P.h.parseProperty = func(p *Parser) any {
+		if p.matchTextSeq("LOCAL", "TEMP") || p.matchTextSeq("LOCAL", "TEMPORARY") {
+			return p.expression(New(KTemporaryProperty, "this", "LOCAL"))
+		}
+		return p.baseParseProperty()
+	}
 	P.PROPERTY_PARSERS["SET"] = noKwargsE(func(p *Parser) *Expr {
 		return p.expression(New(KSetConfigProperty, "this", p.parseSet(false, false)))
 	})
@@ -171,6 +209,9 @@ func customizePostgresParser(d *Dialect) {
 	}
 	P.PLACEHOLDER_PARSERS[TK_MOD] = func(p *Parser) *Expr { return postgresParseQueryParameter(p) }
 
+	P.FUNCTIONS["ROUND"] = postgresBuildRound
+	P.EXTRACT_FUNCTIONS["DOW"] = buildDayOfWeekZeroBased
+	P.EXTRACT_FUNCTIONS["ISODOW"] = fromArgList(KDayOfWeekIso)
 	P.FUNCTIONS["ARRAY_PREPEND"] = func(args []*Expr, _ *Dialect) *Expr {
 		return New(KArrayPrepend, "this", seqGet(args, 1), "expression", seqGet(args, 0))
 	}
@@ -196,8 +237,47 @@ func customizePostgresParser(d *Dialect) {
 	P.FUNCTIONS["MAKE_TIME"] = fromArgList(KTimeFromParts)
 	P.FUNCTIONS["MAKE_TIMESTAMP"] = fromArgList(KTimestampFromParts)
 	P.FUNCTIONS["NOW"] = fromArgList(KCurrentTimestamp)
+	P.FUNCTIONS["REGEXP_MATCHES"] = func(args []*Expr, d *Dialect) *Expr {
+		e := New(KAnonymous, "this", "REGEXP_MATCHES", "expressions", args)
+		if d.Name == "postgres" {
+			e.Meta()["set_returning_matches"] = true
+		}
+		return e
+	}
 	P.FUNCTIONS["REGEXP_REPLACE"] = postgresBuildRegexpReplace
-	P.FUNCTIONS["TO_CHAR"] = buildFormattedTime(KTimeToStr, "", nil)
+	fields := maps.Clone(d.S.TIME_MAPPING)
+	maps.Copy(fields, map[string]string{"Mon": "%b", "Dy": "%a", "Month": "%B", "Day": "%A", "FMMonth": "%B", "FMDay": "%A"})
+	fieldTrie := newTrieFromStrings(mapKeys(fields)...)
+	P.FUNCTIONS["TO_CHAR"] = func(args []*Expr, d *Dialect) *Expr {
+		f := seqGet(args, 1)
+		if !f.IsString() || !strings.Contains(f.ThisS(), `"`) && !postgresTitleField.MatchString(f.ThisS()) {
+			return buildFormattedTime(KTimeToStr, "", nil)(args, d)
+		}
+		// Quoted text is literal even when it spells a field like YYYY.
+		mapping, trie := fields, fieldTrie
+		if d.Name != "postgres" {
+			mapping, trie = d.S.TIME_MAPPING, d.timeTrie
+		}
+		var b strings.Builder
+		var padded []bool
+		for i, part := range strings.Split(f.ThisS(), `"`) {
+			if i%2 == 0 {
+				for _, field := range postgresTitleField.FindAllString(part, -1) {
+					if strings.HasSuffix(field, "Month") || strings.HasSuffix(field, "Day") {
+						padded = append(padded, field == "Month" || field == "Day")
+					}
+				}
+				mapped, _ := formatTime(part, mapping, trie)
+				b.WriteString(mapped)
+			} else {
+				b.WriteString(strings.ReplaceAll(part, "%", "%%"))
+			}
+		}
+		format := LiteralString(b.String())
+		format.Meta()["to_char_template"] = f.ThisS()
+		format.Meta()["pg_padding"] = padded
+		return New(KTimeToStr, "this", seqGet(args, 0), "format", format)
+	}
 	P.FUNCTIONS["TO_DATE"] = buildFormattedTime(KStrToDate, "", nil)
 	P.FUNCTIONS["TO_TIMESTAMP"] = postgresBuildToTimestamp
 	P.FUNCTIONS["UNNEST"] = fromArgList(KExplode)
@@ -243,6 +323,19 @@ func customizePostgresParser(d *Dialect) {
 	P.FUNCTION_PARSERS["JSON_VALUE"] = func(p *Parser) *Expr { return p.parseJsonValue(false) }
 
 	P.RANGE_PARSERS[TK_DAMP] = binaryRangeParser(KArrayOverlaps, false)
+	for _, token := range []TokenType{TK_LIKE, TK_ILIKE} {
+		parse := P.RANGE_PARSERS[token]
+		P.RANGE_PARSERS[token] = func(p *Parser, this *Expr) *Expr {
+			e := parse(p, this)
+			if p.d.Name == "postgres" && e.IsA(KLike, KILike) {
+				pattern := e.Expression()
+				if !pattern.IsString() || strings.Contains(pattern.ThisS(), `\`) {
+					e.Meta()["implicit_backslash_escape"] = true
+				}
+			}
+			return e
+		}
+	}
 	P.RANGE_PARSERS[TK_DAT] = func(p *Parser, this *Expr) *Expr {
 		return p.expression(New(KMatchAgainst, "this", p.parseBitwise(), "expressions", []*Expr{this}))
 	}
@@ -284,8 +377,27 @@ func customizePostgresParser(d *Dialect) {
 	}
 
 	P.h.parseFunctionParameter = postgresParseFunctionParameter
+	P.h.parseProjections = func(p *Parser) ([]*Expr, []*Expr) {
+		items, exclude := p.baseParseProjections()
+		if p.d.Name == "postgres" && len(items) > 1 {
+			for _, item := range items {
+				id := postgresOutputIdentifier(item)
+				if id != nil && id.ArgB("quoted") && strings.ToLower(id.Name()) != id.Name() {
+					item.Meta()["case_sensitive_output"] = true
+				}
+			}
+		}
+		return items, exclude
+	}
 	P.h.parseUnique = postgresParseUnique
 	P.h.parseConvert = postgresParseConvert
+	P.h.buildCast = func(p *Parser, strict bool, kv ...any) *Expr {
+		e := p.baseBuildCast(strict, kv...)
+		if p.d.Name == "postgres" && genDIsType(e, DT_CHAR, DT_VARCHAR) && len(e.ArgE("to").Expressions()) == 1 {
+			e.Meta()["bounded_text"] = true
+		}
+		return e
+	}
 	P.h.parsePrimaryKey = postgresParsePrimaryKey
 	P.h.parseGeneratedAsIdentity = postgresParseGeneratedAsIdentity
 	P.h.parseUserDefinedType = postgresParseUserDefinedType
@@ -381,7 +493,7 @@ func postgresParseDatePart(p *Parser) *Expr {
 		part = VarChecked(pyUpper(part.Name()))
 	}
 
-	return p.expression(New(KExtract, "this", part, "expression", value))
+	return p.buildExtract(part, value)
 }
 
 func postgresParseConvert(p *Parser, _ bool, _ bool) *Expr {

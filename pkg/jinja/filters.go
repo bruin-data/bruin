@@ -160,7 +160,7 @@ func formatDate(e *exec.Evaluator, in *exec.Value, params *exec.VarArgs) *exec.V
 	// add the days
 	format := params.Args[0].String()
 
-	return exec.AsValue(parsed.Format(date.ConvertPythonDateFormatToGolang(format)))
+	return exec.AsValue(date.FormatTimeWithPythonFormat(parsed, format))
 }
 
 func truncateYear(e *exec.Evaluator, in *exec.Value, params *exec.VarArgs) *exec.Value {

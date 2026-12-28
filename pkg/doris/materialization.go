@@ -1,6 +1,7 @@
 package doris
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -11,7 +12,10 @@ import (
 	"time"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/query"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
 const (
@@ -70,11 +74,24 @@ func viewMaterializer(asset *pipeline.Asset, query string) (string, error) {
 }
 
 func buildAppendQuery(asset *pipeline.Asset, query string) (string, error) {
-	return fmt.Sprintf(
-		"INSERT INTO %s %s;",
-		quoteIdentifier(asset.Name),
-		strings.TrimSuffix(strings.TrimSpace(query), ";"),
-	), nil
+	insert, err := insertInto(asset, query)
+	if err != nil {
+		return "", err
+	}
+	return insert + ";", nil
+}
+
+// insertInto inserts the query into the asset's table: by column name when the run found the query's names,
+// otherwise by position as before.
+func insertInto(asset *pipeline.Asset, query string) (string, error) {
+	list, selected, ok, err := byname.ByName(asset, query)
+	if err != nil {
+		return "", err
+	}
+	if ok {
+		return fmt.Sprintf("INSERT INTO %s %s %s", quoteIdentifier(asset.Name), list, selected), nil
+	}
+	return fmt.Sprintf("INSERT INTO %s %s", quoteIdentifier(asset.Name), strings.TrimSuffix(strings.TrimSpace(query), ";")), nil
 }
 
 func buildIncrementalQuery(asset *pipeline.Asset, query string) (string, error) {
@@ -105,6 +122,16 @@ func buildIncrementalQuery(asset *pipeline.Asset, query string) (string, error) 
 		incrementalKey,
 	)
 
+	list, selected, byName, err := byname.ByName(asset, "SELECT * FROM "+quoteIdentifier(newRowsTable))
+	if err != nil {
+		return "", err
+	}
+	newRows := "\nUNION ALL\nSELECT * FROM " + quoteIdentifier(newRowsTable)
+	if byName {
+		// the replacement takes the target's columns from its kept rows; the new rows then go in by name
+		newRows = fmt.Sprintf(";\nINSERT INTO %s %s %s", quoteIdentifier(replacementTable), list, selected)
+	}
+
 	queries := []string{
 		"DROP TABLE IF EXISTS " + quoteIdentifier(newRowsTable),
 		fmt.Sprintf(`CREATE TABLE %s
@@ -122,9 +149,7 @@ WHERE NOT EXISTS (
   SELECT 1
   FROM %s AS %s
   WHERE %s
-)
-UNION ALL
-SELECT * FROM %s`,
+)%s`,
 			quoteIdentifier(replacementTable),
 			targetAlias,
 			quoteIdentifier(asset.Name),
@@ -132,7 +157,7 @@ SELECT * FROM %s`,
 			quoteIdentifier(newRowsTable),
 			newRowsAlias,
 			nullSafeJoin,
-			quoteIdentifier(newRowsTable),
+			newRows,
 		),
 		replaceTableQuery(asset.Name, replacementTable),
 		"DROP TABLE IF EXISTS " + quoteIdentifier(newRowsTable),
@@ -225,14 +250,22 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 		mergeLines = append(mergeLines, "WHEN MATCHED THEN UPDATE SET "+strings.Join(matchedUpdateStatements, ", "))
 	}
 
-	sourceColumnValues := make([]string, 0, len(columnNames))
-	for _, columnName := range columnNames {
-		sourceColumnValues = append(sourceColumnValues, "source."+quoteColumnName(columnName))
+	insertColumns := quoteColumnNames(columnNames)
+	if byname.WritesQueryColumns(asset) { // schema evolution on: the query's columns, new ones included, already quoted
+		written, err := byname.WriteColumns(asset)
+		if err != nil {
+			return "", err
+		}
+		insertColumns = written
+	}
+	sourceColumnValues := make([]string, 0, len(insertColumns))
+	for _, column := range insertColumns {
+		sourceColumnValues = append(sourceColumnValues, "source."+column)
 	}
 
 	mergeLines = append(
 		mergeLines,
-		fmt.Sprintf("WHEN NOT MATCHED THEN INSERT (%s) VALUES (%s)", strings.Join(quoteColumnNames(columnNames), ", "), strings.Join(sourceColumnValues, ", ")),
+		fmt.Sprintf("WHEN NOT MATCHED THEN INSERT (%s) VALUES (%s)", strings.Join(insertColumns, ", "), strings.Join(sourceColumnValues, ", ")),
 	)
 
 	return strings.Join(mergeLines, "\n") + ";", nil
@@ -258,6 +291,10 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 		startVar = "{{start_date}}"
 		endVar = "{{end_date}}"
 	}
+	insert, err := insertInto(asset, query)
+	if err != nil {
+		return "", err
+	}
 
 	queries := []string{
 		fmt.Sprintf(
@@ -267,7 +304,7 @@ func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error)
 			startVar,
 			endVar,
 		),
-		fmt.Sprintf("INSERT INTO %s %s", quoteIdentifier(asset.Name), strings.TrimSuffix(strings.TrimSpace(query), ";")),
+		insert,
 	}
 
 	return strings.Join(queries, ";\n") + ";", nil
@@ -636,4 +673,28 @@ func temporaryTableName(assetName, runID, suffix string) string {
 
 	parts[len(parts)-1] = prefix + base + "_" + runID + "_" + suffix
 	return strings.Join(parts, ".")
+}
+
+// AddColumnsSQL adds the query's new columns, one ALTER per column as ingestr writes them (main's parser, which a dev
+// run rewrites them with, doesn't read ADD COLUMN (...)), the table quoted as the insert quotes it. A string type
+// without a length, as the SQL types give a literal's, is STRING: a bare VARCHAR is short.
+func (c *Client) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]string, error) {
+	stmts := make([]string, len(cols))
+	for i, col := range cols {
+		name, err := byname.QuoteColumn(col.Name, "doris")
+		if err != nil {
+			return nil, err
+		}
+		typ := col.Type
+		if byname.IsUnsizedText(typ, "doris") {
+			typ = "STRING"
+		}
+		stmts[i] = fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s NULL", quoteIdentifier(asset.Name), name, typ)
+	}
+	return stmts, nil
+}
+
+// RunSchemaChange runs the ALTER that adds the new columns and waits for its schema change job, so the insert sees them.
+func (c *Client) RunSchemaChange(ctx context.Context, q *query.Query) error {
+	return query.RunSchemaChange(ctx, c.RunQueryWithoutResult, c.SelectWithSchema, "doris", "CreateTime", q)
 }

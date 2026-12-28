@@ -11,6 +11,10 @@ import (
 // moves into a wrapping derived table for STAR_EXCLUDE_REQUIRES_DERIVED_TABLE dialects.
 func (g *Generator) baseSelectSQL(expression *Expr) string {
 	into := expression.ArgE("into")
+	// INTO :a, :b assigns variables; only a table target becomes CREATE TABLE ... AS.
+	if into.ArgB("variables") {
+		into = nil
+	}
 	if !g.s.SUPPORTS_SELECT_INTO && into != nil {
 		into.Pop()
 	}
@@ -450,8 +454,22 @@ func (g *Generator) anySQL(expression *Expr) string {
 	return "ANY " + this
 }
 
+// baseExistsSQL renders EXISTS (subquery). Spark's EXISTS(array, x -> predicate) becomes
+// ARRAY_SIZE(FILTER(array, predicate)) <> 0 where the target can write that, and is otherwise
+// kept as written and reported, never written without its predicate.
 func (g *Generator) baseExistsSQL(expression *Expr) string {
-	return "EXISTS" + g.wrap(expression)
+	predicate := expression.Expression()
+	if predicate == nil {
+		return "EXISTS" + g.wrap(expression)
+	}
+
+	if g.s.CAN_IMPLEMENT_ARRAY_ANY {
+		filtered := New(KArrayFilter, "this", expression.This(), "expression", predicate)
+		return g.sql(Paren(genEBinop(KNEQ, New(KArraySize, "this", filtered), LiteralInt(0))))
+	}
+
+	g.unsupported("EXISTS with a lambda predicate is unsupported")
+	return g.functionFallbackSQL(expression)
 }
 
 // caseSQL generates a CASE expression, one clause per line in pretty mode when it is too wide.

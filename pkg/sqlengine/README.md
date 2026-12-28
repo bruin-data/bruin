@@ -69,8 +69,12 @@ Where the engine deliberately differs from sqlglot:
   is dropped.
 - **A modifier a property does not take is a parse error** (`DEFAULT ENGINE=x` gives "Cannot
   parse property 'ENGINE'"); sqlglot fails with a Python `TypeError` on some of these paths.
-- **No logging**: parse errors collected under `ErrorLevelWarn` go to `Logger`, a no-op hook by
-  default; the generator's unsupported-feature warnings are dropped.
+- **No logging**: parse errors and the generator's unsupported-feature warnings collected under
+  `ErrorLevelWarn` go to `Logger`, a no-op hook by default; `Generator.Warnings` also returns the
+  generator's.
+- **Output verification**: with `GenerateOptions.Verify`, the generator re-parses its output with
+  the target dialect and reports SQL that does not parse, or parses only as an opaque `Command`,
+  as an unsupported-feature warning. sqlglot has no such check.
 
 Other behavior to know about:
 

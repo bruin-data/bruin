@@ -23,6 +23,34 @@ type TeamRole struct {
 	Permissions []string `json:"permissions"`
 }
 
+// TokenPermissions is what the calling token can do on the team, clamped to the user's live role.
+type TokenPermissions struct {
+	Abilities       []string         `json:"abilities"`
+	CanAll          bool             `json:"can_all"`
+	ActingUser      *PermissionsUser `json:"acting_user"`
+	Team            *Team            `json:"team"`
+	Role            *PermissionsRole `json:"role"`
+	GroupRoles      []GroupRoleLine  `json:"group_roles"`
+	RolePermissions []string         `json:"role_permissions"`
+}
+
+type PermissionsUser struct {
+	ID    int    `json:"id"`
+	Email string `json:"email"`
+	Name  string `json:"name"`
+}
+
+type PermissionsRole struct {
+	Key  string `json:"key"`
+	Name string `json:"name"`
+}
+
+type Permission struct {
+	Key   string  `json:"key"`
+	Label string  `json:"label"`
+	Hint  *string `json:"hint"`
+}
+
 // TeamMember is someone in the team and the role they have.
 type TeamMember struct {
 	ID            int     `json:"id"`
@@ -35,6 +63,19 @@ type TeamMember struct {
 	ExpiresAt     *string `json:"expires_at"`
 	// GroupRoles are the team roles they get through groups, on top of Role.
 	GroupRoles []GroupRoleLine `json:"group_roles"`
+}
+
+// AddTeamMembersResult says, per address, who was added and who wasn't, and why.
+type AddTeamMembersResult struct {
+	Added      []string        `json:"added"`
+	Failed     []MemberFailure `json:"failed"`
+	NotGrouped []MemberFailure `json:"not_grouped,omitempty"`
+}
+
+// MemberFailure is an address that couldn't be added, or added but not put into the groups.
+type MemberFailure struct {
+	Email   string `json:"email"`
+	Message string `json:"message"`
 }
 
 // GroupRoleLine is a team role someone gets through a group.
@@ -689,6 +730,7 @@ type DataAppSaveInput struct {
 	Queries         json.RawMessage `json:"queries,omitempty"`
 	HTTPRequests    json.RawMessage `json:"http_requests,omitempty"`
 	ExpectedVersion string          `json:"expected_version,omitempty"`
+	Draft           bool            `json:"draft,omitempty"`
 }
 
 // DataAppSaveResult is the response to a push.
@@ -697,6 +739,7 @@ type DataAppSaveResult struct {
 	Title     *string          `json:"title"`
 	UpdatedAt *string          `json:"updated_at"`
 	Version   string           `json:"version"`
+	HasDraft  bool             `json:"has_draft"`
 	Warnings  []string         `json:"warnings,omitempty"`
 	Guide     *DataAppGuideRef `json:"guide,omitempty"`
 }

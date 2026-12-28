@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1902,3 +1903,68 @@ func intp(i int) *int { return &i }
 func boolp(value bool) *bool { return &value }
 
 func floatp(value float64) *float64 { return &value }
+
+func TestMergeWritesTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
+	t.Parallel()
+	on := true
+	asset := &pipeline.Asset{
+		Name:            "ds.t",
+		Type:            pipeline.AssetTypeBigqueryQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyMerge, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
+		Columns: []pipeline.Column{
+			{Name: "id", PrimaryKey: true},
+			{Name: "name", UpdateOnMerge: true},
+		},
+	}
+	got, err := mergeMaterializer(asset.WithInsertColumns([]string{"id", "name", "signup_date"}), "SELECT id, name, signup_date FROM raw.src")
+	require.NoError(t, err)
+	assert.Contains(t, got, "WHEN MATCHED THEN UPDATE SET target.name = source.name\n", "only update_on_merge columns are updated, as before")
+	assert.Contains(t, got, "WHEN NOT MATCHED THEN INSERT(`id`, `name`, `signup_date`) VALUES(`id`, `name`, `signup_date`)")
+
+	before, err := mergeMaterializer(asset, "SELECT id, name, signup_date FROM raw.src")
+	require.NoError(t, err)
+	assert.Contains(t, before, "WHEN NOT MATCHED THEN INSERT(id, name) VALUES(id, name)", "without the check's names: the declared columns")
+}
+
+func TestSCD2WritesTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
+	t.Parallel()
+	on := true
+	for _, strategy := range []pipeline.MaterializationStrategy{pipeline.MaterializationStrategySCD2ByColumn, pipeline.MaterializationStrategySCD2ByTime} {
+		t.Run(string(strategy), func(t *testing.T) {
+			t.Parallel()
+			asset := &pipeline.Asset{
+				Name:            "ds.t",
+				Type:            pipeline.AssetTypeBigqueryQuery,
+				Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: strategy, IncrementalKey: "ts", SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
+				Columns:         []pipeline.Column{{Name: "id", PrimaryKey: true}, {Name: "name"}, {Name: "ts", Type: "timestamp"}},
+			}
+			build := buildSCD2ByColumnQuery
+			if strategy == pipeline.MaterializationStrategySCD2ByTime {
+				build = buildSCD2QueryByTime
+			}
+			got, err := build(asset.WithInsertColumns([]string{"id", "name", "ts", "signup_date"}), "SELECT id, name, ts, signup_date FROM raw.src")
+			require.NoError(t, err)
+			assert.Contains(t, got, "INSERT (`id`, `name`, `ts`, `signup_date`, _valid_from, _valid_until, _is_current)")
+			assert.Contains(t, got, "VALUES (source.`id`, source.`name`, source.`ts`, source.`signup_date`, ")
+			assert.NotContains(t, got, "signup_date != ", "a new column isn't a change until it's declared")
+
+			before, err := build(asset, "SELECT id, name, ts, signup_date FROM raw.src")
+			require.NoError(t, err)
+			assert.Contains(t, before, "INSERT (id, name, ts, _valid_from, _valid_until, _is_current)", "without the check's names: the declared columns")
+
+			// a query over another SCD2 table returns its history columns too; SCD2 writes its own, once
+			history, err := build(asset.WithInsertColumns([]string{"id", "name", "ts", "_valid_from", "_VALID_UNTIL", "_is_current"}), "SELECT * FROM raw.scd")
+			require.NoError(t, err)
+			assert.Contains(t, history, "INSERT (`id`, `name`, `ts`, _valid_from, _valid_until, _is_current)")
+		})
+	}
+}
+
+func TestAddColumnsSQL(t *testing.T) {
+	t.Parallel()
+	d := &Client{}
+	got, err := d.AddColumnsSQL(&pipeline.Asset{Name: "ds.target"}, []sqlparser.Column{{Name: "signup_date", Type: "DATE"}, {Name: "event.name", Type: "STRING"}, {Name: "select", Type: "STRUCT<`lat` FLOAT64>"}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ALTER TABLE ds.target ADD COLUMN IF NOT EXISTS `signup_date` DATE, ADD COLUMN IF NOT EXISTS `event.name` STRING, " +
+		"ADD COLUMN IF NOT EXISTS `select` STRUCT<`lat` FLOAT64>"}, got, "one ALTER for all, each name quoted as the insert quotes it")
+}

@@ -130,6 +130,41 @@ func GetRules(fs afero.Fs, finder repoFinder, excludeWarnings bool, parser sqlpa
 			ApplicableLevels: []Level{LevelAsset},
 		},
 		&SimpleRule{
+			Identifier:       "snowflake-table-options",
+			Fast:             true,
+			Severity:         ValidatorSeverityCritical,
+			AssetValidator:   EnsureSnowflakeTableOptionsAreValid,
+			ApplicableLevels: []Level{LevelAsset},
+		},
+		&SimpleRule{
+			Identifier:       "databricks-table-options",
+			Fast:             true,
+			Severity:         ValidatorSeverityCritical,
+			AssetValidator:   EnsureDatabricksTableOptionsAreValid,
+			ApplicableLevels: []Level{LevelAsset},
+		},
+		&SimpleRule{
+			Identifier:       "starrocks-table-options",
+			Fast:             true,
+			Severity:         ValidatorSeverityCritical,
+			AssetValidator:   EnsureStarRocksTableOptionsAreValid,
+			ApplicableLevels: []Level{LevelAsset},
+		},
+		&SimpleRule{
+			Identifier:       "duckdb-table-options",
+			Fast:             true,
+			Severity:         ValidatorSeverityCritical,
+			AssetValidator:   EnsureDuckDBTableOptionsAreValid,
+			ApplicableLevels: []Level{LevelAsset},
+		},
+		&SimpleRule{
+			Identifier:       "athena-table-options",
+			Fast:             true,
+			Severity:         ValidatorSeverityCritical,
+			AssetValidator:   EnsureAthenaTableOptionsAreValid,
+			ApplicableLevels: []Level{LevelAsset},
+		},
+		&SimpleRule{
 			Identifier:       "valid-snowflake-query-sensor",
 			Fast:             true,
 			Severity:         ValidatorSeverityCritical,
@@ -361,6 +396,13 @@ func GetRules(fs afero.Fs, finder repoFinder, excludeWarnings bool, parser sqlpa
 			ApplicableLevels: []Level{LevelAsset},
 		},
 		&SimpleRule{
+			Identifier:       "insert-by-name-columns",
+			Fast:             true,
+			Severity:         ValidatorSeverityWarning,
+			AssetValidator:   WarnColumnsWithoutNames(jinja.NewRendererWithYesterday("your-pipeline", "some-run-id")),
+			ApplicableLevels: []Level{LevelAsset},
+		},
+		&SimpleRule{
 			Identifier:       "semantic-layer-valid",
 			Fast:             true,
 			Severity:         ValidatorSeverityCritical,
@@ -372,8 +414,9 @@ func GetRules(fs afero.Fs, finder repoFinder, excludeWarnings bool, parser sqlpa
 
 	if parser != nil {
 		rules = append(rules, UsedTableValidatorRule{
-			renderer: jinja.NewRendererWithYesterday("your-pipeline", "some-run-id"),
-			parser:   parser,
+			renderer:        jinja.NewRendererWithYesterday("your-pipeline", "some-run-id"),
+			parser:          parser,
+			excludeWarnings: excludeWarnings,
 		})
 	}
 

@@ -35,7 +35,11 @@ type propKwargs struct {
 type ParserSettings struct {
 	*ParserData
 
-	FUNCTIONS                     map[string]FuncBuilder
+	FUNCTIONS map[string]FuncBuilder
+	// EXTRACT_FUNCTIONS builds the function a date part of EXTRACT reads as, keyed by the part's
+	// name as written or as mapped by DATE_PART_MAPPING, such as a day of the week, whose
+	// numbering differs between dialects.
+	EXTRACT_FUNCTIONS             map[string]FuncBuilder
 	LAMBDAS                       map[TokenType]lambdaParseFn
 	COLUMN_OPERATORS              map[TokenType]columnOperatorFn
 	JSON_OPERATORS                map[TokenType]columnOperatorFn
@@ -98,6 +102,9 @@ type Parser struct {
 
 	// depth counts nested entries into the recursive parse methods (see enter).
 	depth int
+	// blockDepth counts the procedural blocks being parsed. Inside one, END closes the block, so
+	// a statement that would otherwise take it as text stops before it.
+	blockDepth int
 	// maxIndex and stall implement the no-progress guard (see tick).
 	maxIndex int
 	stall    int
@@ -436,10 +443,11 @@ func (p *Parser) raiseError(message string, tok *Token) {
 			}
 		}
 	}
-	formatted, startCtx, highlight, endCtx := highlightSQL(p.runes(), [][2]int{{int(tok.Start), int(tok.End)}}, p.errorMessageContext)
-	msg := fmt.Sprintf("%s. Line %d, Col: %d.\n  %s", message, tok.Line, tok.Col, formatted)
+	_, startCtx, highlight, endCtx := highlightSQL(p.runes(), [][2]int{{int(tok.Start), int(tok.End)}}, p.errorMessageContext)
+	msg := fmt.Sprintf("%s. Line %d, Col: %d.\n  %s%s%s", message, tok.Line, tok.Col, startCtx, highlight, endCtx)
 	err := &ParseError{Msg: msg, Errors: []ParseErrorDetail{{
 		Description:  message,
+		Start:        int(tok.Start),
 		Line:         int(tok.Line),
 		Col:          int(tok.Col),
 		StartContext: startCtx,
@@ -450,6 +458,9 @@ func (p *Parser) raiseError(message string, tok *Token) {
 		panic(parsePanic{err})
 	}
 	p.errors = append(p.errors, err)
+	if p.errorLevel == ErrorLevelRaise && len(p.errors) >= p.maxErrors {
+		p.checkErrors()
+	}
 }
 
 func (p *Parser) validateExpression(e *Expr, args []*Expr) *Expr {
@@ -464,6 +475,9 @@ func (p *Parser) validateExpression(e *Expr, args []*Expr) *Expr {
 			panic(&ValueError{Msg: "'NoneType' object has no attribute 'error_messages'"})
 		}
 		for _, m := range e.ErrorMessages(args) {
+			if e.IsA(KWhere) && e.This() == nil {
+				m = "[SQL001] Expected a condition after WHERE"
+			}
 			p.raiseError(m, nil)
 		}
 	}
@@ -563,19 +577,47 @@ func (p *Parser) parseBatchStatements(parseMethod func(p *Parser) *Expr, sepFirs
 	for p.chunkIndex < chunksLength {
 		p.advanceChunk()
 		if p.matchNoAdvance(TK_ELSE) {
-			return expressions
+			// Inside a block (T-SQL IF ... ELSE), ELSE ends the block. At the top level it is
+			// a statement of its own: keep it, and every statement after it.
+			if sepFirstStatement {
+				return expressions
+			}
+			// Where IF ... THEN statements are commands, so is the ELSE that continues one.
+			if !p.s.NO_PAREN_IF_COMMANDS {
+				p.raiseError("ELSE without a matching IF", p.curr)
+			}
+			expressions = append(expressions, p.parseAsCommand(p.curr))
+			continue
 		}
 		if len(expressions) > 0 && !p.next.ok() && p.match(TK_END) {
 			expressions = append(expressions, New(KEndStatement))
 			continue
 		}
 		expressions = append(expressions, parseMethod(p))
+		// A statement may follow a block or a T-SQL BEGIN TRAN without a semicolon.
+		for p.index < p.tokensSize {
+			last := expressions[len(expressions)-1]
+			afterBlock := isProceduralBlock(last) && (p.prev.Type == TK_END || upperText(p.prev) == "CATCH")
+			if !afterBlock && !(last.IsA(KTransaction) && p.d.Is("tsql") && tsqlStartsStatement(p)) {
+				break
+			}
+			index := p.index
+			expressions = append(expressions, parseMethod(p))
+			if p.index == index {
+				break
+			}
+		}
 		if p.index < p.tokensSize {
 			p.raiseError("Invalid expression / Unexpected token", nil)
 		}
-		p.checkErrors()
 	}
 	return expressions
+}
+
+// isProceduralBlock reports whether e is a block statement, such as BEGIN ... END, IF or WHILE:
+// when it ends with END, the next statement needs no semicolon before it.
+func isProceduralBlock(e *Expr) bool {
+	return e.IsA(KBlock, KIfBlock, KWhileBlock)
 }
 
 func (p *Parser) parseImpl(parseMethod func(p *Parser) *Expr, rawTokens []*Token, sql string) []*Expr {
@@ -607,11 +649,13 @@ func (p *Parser) parseImpl(parseMethod func(p *Parser) *Expr, rawTokens []*Token
 		chunks[i] = all[sp.a:sp.b:sp.b]
 	}
 	p.chunks = chunks
-	return p.parseBatchStatements(parseMethod, false)
+	expressions := p.parseBatchStatements(parseMethod, false)
+	p.checkErrors()
+	return expressions
 }
 
-// Logger receives log messages (parse errors under ErrorLevelWarn). It discards them by default;
-// embedders can replace it.
+// Logger receives log messages: parse errors and generator unsupported-feature messages under
+// ErrorLevelWarn. It discards them by default; embedders can replace it.
 var Logger = func(msg string) {}
 
 func (p *Parser) checkErrors() {
@@ -755,17 +799,6 @@ func (d *Dialect) ParseOneInto(kind Kind, sql string, opts *ParseOptions) (*Expr
 		return New(KBlock, "expressions", result), nil
 	}
 	return result[0], nil
-}
-
-func (p *Parser) warnUnsupported() {
-	if p.tokensSize <= 1 {
-		return
-	}
-	sql := []rune(p.findSQL(p.tokens[0], p.tokens[len(p.tokens)-1]))
-	if len(sql) > p.errorMessageContext {
-		sql = sql[:p.errorMessageContext]
-	}
-	_ = sql // No warning is logged.
 }
 
 func upperText(t *Token) string { return pyUpper(t.Text) }

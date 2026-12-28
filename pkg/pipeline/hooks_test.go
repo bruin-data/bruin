@@ -103,6 +103,15 @@ func TestWrapHooks_TrimsAndSkipsEmpty(t *testing.T) {
 			},
 			want: "select 1;\nselect 2;\nselect 3;",
 		},
+		{
+			name:  "trailing line comments do not swallow the separator",
+			query: "select 2 # main",
+			hooks: Hooks{
+				Pre:  []Hook{{Query: "select 1 -- before"}, {Query: "select 1; -- done"}},
+				Post: []Hook{{Query: "-- after\nselect 3"}},
+			},
+			want: "select 1 -- before\n;\nselect 1; -- done\n;\nselect 2 # main\n;\n-- after\nselect 3;",
+		},
 	}
 
 	for _, tt := range tests {

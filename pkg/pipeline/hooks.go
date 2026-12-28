@@ -130,10 +130,21 @@ func formatStatement(query string) string {
 	if trimmed == "" {
 		return ""
 	}
-	if strings.HasSuffix(trimmed, ";") {
-		return trimmed
+	return TerminateStatement(trimmed)
+}
+
+// TerminateStatement ends a trimmed SQL statement with a semicolon. If its last line may hold a
+// line comment, the semicolon goes on a new line, since the comment would swallow it and join the
+// statement with the next one.
+func TerminateStatement(stmt string) string {
+	lastLine := stmt[strings.LastIndexByte(stmt, '\n')+1:]
+	if strings.Contains(lastLine, "--") || strings.Contains(lastLine, "#") || strings.Contains(lastLine, "//") {
+		return stmt + "\n;"
 	}
-	return trimmed + ";"
+	if strings.HasSuffix(stmt, ";") {
+		return stmt
+	}
+	return stmt + ";"
 }
 
 // ResolveHookTemplatesToNew renders hook query templates with the provided renderer and returns a new hooks value.

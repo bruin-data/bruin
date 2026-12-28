@@ -1,0 +1,12 @@
+0c47020d3423723c70773736dbd800369f2b487328becbf339450d1ae5020961 TSB-AD-U.zip https://thedatum.org/datasets/TSB-AD-U.zip
+6f4e1d4ddbde195f9687f2c5a951b51faff54dda4b658d85f0c07e3e2879615a TSB-AD-U-Eva.csv https://raw.githubusercontent.com/TheDatumOrg/TSB-AD/303dffbfc11612995b17b06633f8c9d0ea0e38e5/Datasets/File_List/TSB-AD-U-Eva.csv
+29912f202cb81c782a33b16691eac2afc70c2fb7c68592409c4d3358b25b0e48 wikipedia.zip https://zenodo.org/records/4656075/files/kaggle_web_traffic_dataset_without_missing_values.zip?download=1
+0f07fc3b67a93be1865de7853e06d8ad212f1a8cb8436ba859920cfe5625d889 realdata/m4_daily_dataset.zip https://zenodo.org/records/4656548/files/m4_daily_dataset.zip?download=1
+5144147e7e02830f6afb9543e798a06caa9e7dc10db00cc7502af23a51f45942 realdata/m4_weekly_dataset.zip https://zenodo.org/records/4656522/files/m4_weekly_dataset.zip?download=1
+473aa4fc814b625174be2b5615959f35f85f566fbed09c30acf44c350b2a1efe realdata/m4_monthly_dataset.zip https://zenodo.org/records/4656480/files/m4_monthly_dataset.zip?download=1
+6e434ad8a0ef6acb55ebee0e1d1ffe22707ea4e62c05e091326267f3a5b4a93c realdata/tourism_monthly_dataset.zip https://zenodo.org/records/4656096/files/tourism_monthly_dataset.zip?download=1
+3025a5e6abc152b700b13cc84d9056c99398651e508803b20f2fe76156f7bd96 realdata/dominick_dataset.zip https://zenodo.org/records/4654802/files/dominick_dataset.zip?download=1
+14d504384a97f7730a4b2595da9f35f77ee82b1974ffcf515eb17d607f7a07bb realdata/nn5_daily_dataset_without_missing_values.zip https://zenodo.org/records/4656117/files/nn5_daily_dataset_without_missing_values.zip?download=1
+baf11e0982c307f2dae25ff0a6faeb70ac14db8f2dcc71da75ff57563008f1b2 realdata/covid_deaths_dataset.zip https://zenodo.org/records/4656009/files/covid_deaths_dataset.zip?download=1
+eff447075dde68dca0105ab7e2851c5637967ae3bb21556fd8b931f196d5968c realdata/electricity_hourly_dataset.zip https://zenodo.org/records/4656140/files/electricity_hourly_dataset.zip?download=1
+3db12ba866a9c9d3c8109b7b6d189a990c38d0e5002fa2617022157358d08299 realdata/traffic_hourly_dataset.zip https://zenodo.org/records/4656132/files/traffic_hourly_dataset.zip?download=1

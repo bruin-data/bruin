@@ -40,10 +40,8 @@ func (o BasicOperator) PreHookBlocker(ctx context.Context, p *pipeline.Pipeline,
 			return "its pre hooks could not be rendered to check them"
 		}
 		for _, queryObj := range rendered {
-			for _, statement := range splitStatements(queryObj.Query) {
-				if !setsOnlyVariables(statement) {
-					return reason
-				}
+			if !SetsOnlyVariables(queryObj.Query) {
+				return reason
 			}
 		}
 	}
@@ -51,8 +49,14 @@ func (o BasicOperator) PreHookBlocker(ctx context.Context, p *pipeline.Pipeline,
 	return ""
 }
 
-func setsOnlyVariables(statement string) bool {
-	return sessionVariableAssignment.MatchString(statement) && !catalogAssignment.MatchString(statement)
+// SetsOnlyVariables reports whether a rendered pre-hook allows a first run.
+func SetsOnlyVariables(sql string) bool {
+	for _, statement := range splitStatements(sql) {
+		if !sessionVariableAssignment.MatchString(statement) || catalogAssignment.MatchString(statement) {
+			return false
+		}
+	}
+	return true
 }
 
 // splitStatements splits SQL into statements at the semicolons that are outside

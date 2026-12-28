@@ -83,6 +83,9 @@ func (p *Parser) parseGroup(skipGroupByToken bool) *Expr {
 		}
 	}
 
+	if p.d.Name == "duckdb" && elements.get("all") != true && len(elements.list("expressions")) == 0 {
+		p.raiseError("Expected a grouping key after GROUP BY", nil)
+	}
 	return p.expressionC(New(KGroup, elements.kv()...), comments)
 }
 
@@ -331,16 +334,9 @@ func (p *Parser) parseLimit(this *Expr, top bool, skipLimitToken bool) *Expr {
 			if p.d.S.SUPPORTS_LIMIT_ALL && p.match(TK_ALL) {
 				expression = VarExpr("ALL")
 			} else {
-				// Parsing LIMIT x% (i.e x PERCENT) as a term leads to an error, since
-				// we try to build a Mod expression. For that matter, we backtrack and instead
-				// consume the factor plus parse the percentage separately
-				index := p.index
-				expression = p.tryParseExpr(p.parseTerm, false)
-				if expression.IsA(KMod) {
-					p.retreat(index)
-					expression = p.parseFactor()
-				} else if expression == nil {
-					expression = p.parseFactor()
+				expression = p.tryParseExpr(func() *Expr { return p.parseTermWithPercentSuffix(true) }, false)
+				if expression == nil {
+					expression = p.parseFactor(true)
 				}
 			}
 		}

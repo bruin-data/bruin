@@ -16,6 +16,7 @@ import (
 
 	"github.com/bruin-data/bruin/pkg/bruincloud"
 	"github.com/bruin-data/bruin/pkg/config"
+	"github.com/bruin-data/bruin/pkg/mask"
 	"github.com/manifoldco/promptui"
 	"github.com/urfave/cli/v3"
 )
@@ -104,7 +105,7 @@ func printErrorJSON(err error) {
 		Error: errors.New("something went wrong").Error(),
 	}
 	if err != nil {
-		errResponse.Error = err.Error()
+		errResponse.Error = mask.String(err.Error())
 	}
 	js, err := marshal[ErrorResponse](errResponse)
 	if err != nil {
@@ -118,7 +119,7 @@ func printErrors(errs []error, output string, message string) {
 	if output == "json" {
 		errorList := make([]string, 0, len(errs))
 		for _, v := range errs {
-			errorList = append(errorList, v.Error())
+			errorList = append(errorList, mask.String(v.Error()))
 		}
 
 		js, err := marshal[ErrorResponses](ErrorResponses{

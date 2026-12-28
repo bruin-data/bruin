@@ -3317,6 +3317,30 @@ func TestApplyAllFilters_SelectorAllowsExcludeTagWithoutDownstream(t *testing.T)
 	assert.Equal(t, []string{"stg_orders", "int_orders", "fct_orders"}, names)
 }
 
+func TestGetPendingMainAssetsSkipsAssetsWhoseMainTaskWontRun(t *testing.T) {
+	t.Parallel()
+
+	p := &pipeline.Pipeline{
+		Name: "TestPipeline",
+		Assets: []*pipeline.Asset{
+			{
+				Name:    "orders",
+				Type:    pipeline.AssetTypeSnowflakeQuery,
+				Columns: []pipeline.Column{{Name: "id", Checks: []pipeline.ColumnCheck{{Name: "not_null"}}}},
+			},
+		},
+	}
+
+	s := scheduler.NewScheduler(zap.NewNop().Sugar(), p, "test")
+	require.NoError(t, ApplyAllFilters(t.Context(), &Filter{OnlyTaskTypes: []string{"checks"}}, s, p))
+	assert.Len(t, getPendingAssets(s), 1, "the check is pending")
+	assert.Empty(t, getPendingMainAssets(s), "the asset's own query won't run")
+
+	s = scheduler.NewScheduler(zap.NewNop().Sugar(), p, "test")
+	require.NoError(t, ApplyAllFilters(t.Context(), &Filter{}, s, p))
+	assert.Equal(t, []*pipeline.Asset{p.Assets[0]}, getPendingMainAssets(s))
+}
+
 func TestExistingExcludeTagsSeparatesMissingTags(t *testing.T) {
 	t.Parallel()
 

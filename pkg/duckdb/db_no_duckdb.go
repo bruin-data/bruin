@@ -50,6 +50,10 @@ func NewClient(c DuckDBConfig) (*Client, error) {
 	return nil, errDuckDBNotSupported
 }
 
+func NewUnitTestClient() (*Client, error) {
+	return nil, errDuckDBNotSupported
+}
+
 func (c *Client) RunQueryWithoutResult(ctx context.Context, query *query.Query) error {
 	return errDuckDBNotSupported
 }

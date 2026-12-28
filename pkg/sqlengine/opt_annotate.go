@@ -2,6 +2,9 @@ package sqlengine
 
 import (
 	"fmt"
+	"math"
+	"math/big"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -32,6 +35,9 @@ type AnnotateOptions struct {
 	CoercesTo map[DType]DTypeSet
 	// OverwriteTypes re-annotates already annotated nodes. nil means true.
 	OverwriteTypes *bool
+	// ResolveUnqualified resolves unqualified columns (and SELECT * expansions)
+	// against in-scope CTEs/subqueries without running QualifyColumns first.
+	ResolveUnqualified bool
 }
 
 func AnnotateTypes(expression *Expr, o AnnotateOptions) *Expr {
@@ -39,6 +45,7 @@ func AnnotateTypes(expression *Expr, o AnnotateOptions) *Expr {
 	overwriteTypes := o.OverwriteTypes == nil || *o.OverwriteTypes
 
 	a := newTypeAnnotator(schema, o.ExpressionMetadata, o.CoercesTo, nil, overwriteTypes)
+	a.resolveUnqualified = o.ResolveUnqualified
 	if expression != nil {
 		// Every node ends up visited; presize the set.
 		a.visited = make(map[*Expr]struct{}, expression.nodeCount())
@@ -260,6 +267,9 @@ type TypeAnnotator struct {
 
 	// Maps (scope, source name) to its column projections and types
 	scopeSourceSelects map[annScopeSourceKey]*omap[any]
+
+	// When true, resolves unqualified columns and SELECT * across in-scope sources.
+	resolveUnqualified bool
 }
 
 // annNamedType is an output column of a set operation: its name and type (a DType or a DataType).
@@ -503,6 +513,16 @@ func (a *TypeAnnotator) getSourceScopeSelects(source *Scope) *omap[any] {
 		var values []*Expr
 
 		if expression.IsA(KLateral) {
+			if a.resolveUnqualified && expression.This().IsA(KSubquery) {
+				if inner := expression.This().This(); inner.IsA(KSelectable) {
+					for _, s := range inner.Selects() {
+						if s.Type() != nil {
+							selects.Set(s.AliasOrName(), s.Type())
+						}
+					}
+					return selects
+				}
+			}
 			if expression.This().IsA(KExplode) {
 				values = []*Expr{expression.This().This()}
 			}
@@ -567,6 +587,10 @@ func (a *TypeAnnotator) getSourceScopeSelects(source *Scope) *omap[any] {
 		}
 	case expression.IsA(KSelectable):
 		for _, s := range expression.Selects() {
+			if a.resolveUnqualified && s.IsStar() {
+				a.expandStarSelects(source, s, selects)
+				continue
+			}
 			if s.Type() != nil {
 				selects.Set(s.AliasOrName(), s.Type())
 			}
@@ -574,6 +598,88 @@ func (a *TypeAnnotator) getSourceScopeSelects(source *Scope) *omap[any] {
 	}
 
 	return selects
+}
+
+func (a *TypeAnnotator) expandStarSelects(scope *Scope, star *Expr, dst *omap[any]) {
+	if scope == nil {
+		return
+	}
+	table := ""
+	if star.IsA(KColumn) {
+		table = star.TableName()
+	}
+	for _, srcName := range scope.SelectedSources().Keys() {
+		if table != "" && !strings.EqualFold(srcName, table) {
+			continue
+		}
+		srcCols := a.getScopeSourceSelects(scope, srcName)
+		for _, col := range srcCols.Keys() {
+			if _, exists := dst.Get(col); !exists {
+				v, _ := srcCols.Get(col)
+				dst.Set(col, v)
+			}
+		}
+	}
+}
+
+func lookupSelectType(selects *omap[any], colName string, caseInsensitive bool) (any, bool) {
+	if v, ok := selects.Get(colName); ok && v != nil {
+		return v, true
+	}
+	if !caseInsensitive {
+		return nil, false
+	}
+	for _, k := range selects.Keys() {
+		if strings.EqualFold(k, colName) {
+			if v, ok := selects.Get(k); ok && v != nil {
+				return v, true
+			}
+		}
+	}
+	return nil, false
+}
+
+func (a *TypeAnnotator) resolveUnqualifiedColumn(expr *Expr, scope *Scope) any {
+	colName := expr.Name()
+	if colName == "" {
+		return nil
+	}
+	for s := scope; s != nil; s = s.Parent {
+		var matched any
+		matchedDType := DT_UNKNOWN
+		found := false
+		for _, srcName := range s.SelectedSources().Keys() {
+			v, ok := lookupSelectType(a.getScopeSourceSelects(s, srcName), colName, true)
+			if !ok {
+				continue
+			}
+			dt := annDTypeOf(v)
+			if dt == DT_UNKNOWN {
+				continue
+			}
+			if found && dt != matchedDType {
+				return DT_UNKNOWN
+			}
+			matched = v
+			matchedDType = dt
+			found = true
+		}
+		if found {
+			return matched
+		}
+	}
+	return nil
+}
+
+func annDTypeOf(v any) DType {
+	switch t := v.(type) {
+	case DType:
+		return t
+	case *Expr:
+		return t.DTypeOf()
+	default:
+		return DT_UNKNOWN
+	}
 }
 
 // annotateScope annotates one scope: table columns as STRUCTs of their schema, then every node in
@@ -706,12 +812,29 @@ func (a *TypeAnnotator) annotateExpression(expression *Expr, scope *Scope) {
 			continue
 		}
 
+		if scope != nil && expr.IsA(KColumn) && expr.TableName() == "" && !expr.IsStar() && a.resolveUnqualified {
+			if colType := a.resolveUnqualifiedColumn(expr, scope); colType != nil {
+				a.setType(expr, colType)
+				continue
+			}
+		}
+
 		if scope != nil && expr.IsA(KColumn) && expr.TableName() != "" && !expr.IsStar() {
 			var source Source
 			found := false
 			sourceScope := scope
+			matchedSrcName := expr.TableName()
 			for sourceScope != nil && !found {
-				source, found = sourceScope.Sources.Get(expr.TableName())
+				source, found = sourceScope.Sources.Get(matchedSrcName)
+				if !found && a.resolveUnqualified {
+					for _, k := range sourceScope.Sources.Keys() {
+						if strings.EqualFold(k, matchedSrcName) {
+							source, found = sourceScope.Sources.Get(k)
+							matchedSrcName = k
+							break
+						}
+					}
+				}
 				if !found {
 					sourceScope = sourceScope.Parent
 				}
@@ -743,7 +866,7 @@ func (a *TypeAnnotator) annotateExpression(expression *Expr, scope *Scope) {
 
 				a.setType(expr, tableColType)
 			} else if found && sourceScope != nil {
-				colType, _ := a.getScopeSourceSelects(sourceScope, expr.TableName()).Get(expr.Name())
+				colType, _ := lookupSelectType(a.getScopeSourceSelects(sourceScope, matchedSrcName), expr.Name(), a.resolveUnqualified)
 				if colType != nil {
 					a.setType(expr, colType)
 				} else if srcExpr := annSourceExpression(source); srcExpr.IsA(KUnnest) {
@@ -788,6 +911,17 @@ func (a *TypeAnnotator) annotateExpression(expression *Expr, scope *Scope) {
 		}
 
 		spec := a.expressionMetadata[expr.Kind()]
+		// A function parsed from EXTRACT, such as a day of the week, has the type of EXTRACT.
+		if part, ok := expr.MetaGet("extract_part").(*Expr); ok && part != nil {
+			if extract := a.expressionMetadata[KExtract]; extract != nil && extract.Annotator != nil {
+				e := New(KExtract, "this", part.Copy(), "expression", expr.This().Copy())
+				extract.Annotator(a, e)
+				a.setType(expr, e.Type())
+				continue
+			} else if extract != nil {
+				spec = extract
+			}
+		}
 
 		if spec != nil && spec.Annotator != nil {
 			spec.Annotator(a, expr)
@@ -1132,7 +1266,7 @@ func (a *TypeAnnotator) annotateLiteral(expression *Expr) *Expr {
 	if expression.IsString() {
 		a.setType(expression, DT_VARCHAR)
 	} else if expression.IsInt() {
-		a.setType(expression, DT_INT)
+		a.setType(expression, intLiteralType(expression.Name()))
 	} else {
 		a.setType(expression, DT_DOUBLE)
 	}
@@ -1140,6 +1274,16 @@ func (a *TypeAnnotator) annotateLiteral(expression *Expr) *Expr {
 	expression.Meta()["nonnull"] = true
 
 	return expression
+}
+
+// intLiteralType is the smallest integer type that holds an integer literal, as databases type it: DuckDB makes
+// 3000000000 a BIGINT, not an INT. Past BIGINT dialects differ, so it stays INT, as sqlglot types it. A negative
+// literal is a KNeg over a positive one.
+func intLiteralType(digits string) DType {
+	if v, ok := new(big.Int).SetString(digits, 10); ok && v.IsInt64() && v.Int64() > math.MaxInt32 {
+		return DT_BIGINT
+	}
+	return DT_INT
 }
 
 // annotateByArgs types expression by coercing the types of args, without promotion or array

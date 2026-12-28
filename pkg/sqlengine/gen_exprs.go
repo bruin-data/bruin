@@ -358,6 +358,13 @@ func (g *Generator) baseIntervalSQL(expression *Expr) string {
 	}
 
 	if g.s.SINGLE_STRING_INTERVAL {
+		// The single string holds only constants: a column or expression would be quoted as text
+		// (INTERVAL 'n DAY') or dropped (INTERVAL DAY). Multiply one unit by the value instead.
+		if value := expression.This(); value != nil && !value.IsA(KLiteral) &&
+			unitExpression != nil && !unitExpression.IsA(KIntervalSpan) {
+			one := New(KInterval, "this", LiteralString("1"), "unit", unitExpression.Copy())
+			return g.sql(New(KParen, "this", dhBinop(KMul, one, value)))
+		}
 		this := ""
 		if expression.This() != nil {
 			this = expression.This().Name()
