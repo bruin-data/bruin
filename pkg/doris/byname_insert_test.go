@@ -22,8 +22,8 @@ func TestBuildersInsertByName(t *testing.T) {
 			Materialization: pipeline.Materialization{
 				Type: pipeline.MaterializationTypeTable, Strategy: strategy, IncrementalKey: "id",
 				TimeGranularity: pipeline.MaterializationTimeGranularityDate,
+				SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
 			},
-			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
 		}
 	}
 	const source = "SELECT 'b' AS City, 2 AS id"
@@ -66,8 +66,7 @@ func TestTruncateInsertDoesNotSwitch(t *testing.T) {
 	a := &pipeline.Asset{
 		Name:            "ds.t",
 		Type:            pipeline.AssetTypeDorisQuery,
-		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyTruncateInsert},
-		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyTruncateInsert, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
 	}
 	got, err := NewMaterializer(false).Render(a.WithInsertColumns([]string{"City", "id"}), "SELECT 1 AS id")
 	require.NoError(t, err)

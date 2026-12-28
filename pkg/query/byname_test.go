@@ -26,8 +26,7 @@ func TestAddNewColumns(t *testing.T) {
 	asset := &pipeline.Asset{
 		Name:            "ds.target",
 		Type:            pipeline.AssetTypeDuckDBQuery,
-		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
-		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
 	}
 	setup := func(t *testing.T, query string) (context.Context, *int) {
 		t.Helper()

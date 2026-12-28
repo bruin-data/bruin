@@ -612,8 +612,7 @@ func TestQueryValidatorRule_ByNameWithoutMaterializer(t *testing.T) {
 		return &pipeline.Asset{
 			Name:            "ds.t",
 			Type:            pipeline.AssetTypeMySQLQuery,
-			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
-			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: flag},
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: flag}},
 			ExecutableFile:  pipeline.ExecutableFile{Content: q},
 		}
 	}
@@ -681,8 +680,7 @@ func TestQueryValidatorRule_ByNameOnly(t *testing.T) {
 	asset := &pipeline.Asset{
 		Name:            "ds.t",
 		Type:            pipeline.AssetTypeClickHouse,
-		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
-		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off},
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off}},
 		ExecutableFile:  pipeline.ExecutableFile{Content: "SELECT 'b' AS city, 1 AS id"},
 	}
 	for _, level := range []string{"asset", "pipeline"} {
@@ -722,8 +720,7 @@ func TestQueryValidatorRule_ByNameOnlyChecksEvolvingMerge(t *testing.T) {
 	asset := &pipeline.Asset{
 		Name:            "ds.t",
 		Type:            pipeline.AssetTypeSnowflakeQuery,
-		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyMerge},
-		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyMerge, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
 		ExecutableFile:  pipeline.ExecutableFile{Content: "SELECT id, count(*) FROM t GROUP BY id"},
 	}
 	ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
@@ -752,8 +749,7 @@ func TestQueryValidatorRule_ByNameOnlyAthena(t *testing.T) {
 	asset := &pipeline.Asset{
 		Name:            "ds.t",
 		Type:            pipeline.AssetTypeAthenaQuery,
-		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
-		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off},
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off}},
 		ExecutableFile:  pipeline.ExecutableFile{Content: "SELECT 'b' AS city, 1 AS id"},
 	}
 	ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
@@ -782,8 +778,7 @@ func TestQueryValidatorRule_ByNameOnlyOracle(t *testing.T) {
 	asset := &pipeline.Asset{
 		Name:            "ds.t",
 		Type:            pipeline.AssetTypeOracleQuery,
-		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
-		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off},
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off}},
 		ExecutableFile:  pipeline.ExecutableFile{Content: "SELECT 'b' AS city, 1 AS id FROM dual"},
 	}
 	ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
@@ -812,8 +807,7 @@ func TestQueryValidatorRule_ByNameOnlyDatabricks(t *testing.T) {
 	asset := &pipeline.Asset{
 		Name:            "ds.t",
 		Type:            pipeline.AssetTypeDatabricksQuery,
-		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
-		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off},
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off}},
 		ExecutableFile:  pipeline.ExecutableFile{Content: "SELECT 'b' AS city, 1 AS id"},
 	}
 	ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
@@ -845,8 +839,7 @@ func TestQueryValidatorRule_ByNameOnlyTrinoDremio(t *testing.T) {
 			asset := &pipeline.Asset{
 				Name:            "ds.t",
 				Type:            typ,
-				Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
-				SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off},
+				Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off}},
 				ExecutableFile:  pipeline.ExecutableFile{Content: "SELECT 'b' AS city, 1 AS id"},
 			}
 			ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
@@ -914,8 +907,7 @@ func TestQueryValidatorRule_ByNameOnlyVertica(t *testing.T) {
 	asset := &pipeline.Asset{
 		Name:            "ds.t",
 		Type:            pipeline.AssetTypeVerticaQuery,
-		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
-		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off},
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off}},
 		ExecutableFile:  pipeline.ExecutableFile{Content: "SELECT 'b' AS city, 1 AS id"},
 	}
 	ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
@@ -945,8 +937,7 @@ func TestQueryValidatorRule_ByNameOnlyReadsMainQueryAfterSessionStatements(t *te
 	asset := &pipeline.Asset{
 		Name:            "lake.ds.t",
 		Type:            pipeline.AssetTypeSparkQuery,
-		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
-		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off},
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off}},
 		ExecutableFile:  pipeline.ExecutableFile{Content: "SET spark.sql.ansi.enabled = true;\nSELECT 'b' AS city, 1 AS id"},
 	}
 	for _, oneAsset := range []bool{true, false} {
@@ -1004,8 +995,7 @@ func TestQueryValidatorRule_ByNameOnlyTSQL(t *testing.T) {
 			asset := &pipeline.Asset{
 				Name:            "dbo.t",
 				Type:            tt.assetType,
-				Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
-				SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off},
+				Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off}},
 				ExecutableFile:  pipeline.ExecutableFile{Content: tt.query},
 			}
 			ctx := byname.WithCache(t.Context(), byname.NewCache(func(context.Context, string, string) ([]string, error) {
@@ -1041,8 +1031,7 @@ func TestQueryValidatorRule_ReportsNewColumns(t *testing.T) {
 		return &pipeline.Asset{
 			Name:            "ds.t",
 			Type:            pipeline.AssetTypeBigqueryQuery,
-			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
-			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
 			ExecutableFile:  pipeline.ExecutableFile{Content: content},
 		}
 	}
@@ -1134,8 +1123,7 @@ func TestQueryValidatorRule_NewColumnsDontLeakBetweenAssets(t *testing.T) {
 		return &pipeline.Asset{
 			Name:            "ds.t",
 			Type:            pipeline.AssetTypeBigqueryQuery,
-			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
-			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: enabled},
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: enabled}},
 			ExecutableFile:  pipeline.ExecutableFile{Content: content},
 		}
 	}

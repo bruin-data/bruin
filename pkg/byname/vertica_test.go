@@ -16,8 +16,7 @@ func TestCheckVerticaIgnoresCase(t *testing.T) {
 	on := true
 	a := &pipeline.Asset{
 		Name: "ds.t", Type: pipeline.AssetTypeVerticaQuery,
-		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
-		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
 	}
 	ctx := WithCache(context.Background(), NewCache(func(context.Context, string, string) ([]string, error) {
 		return []string{"id", "MyId"}, nil

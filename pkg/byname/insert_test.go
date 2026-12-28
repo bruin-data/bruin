@@ -16,7 +16,7 @@ func TestInsertInto(t *testing.T) {
 		if enabled {
 			e = on
 		}
-		return &pipeline.Asset{Name: "ds.cities", Type: typ, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &e}}
+		return &pipeline.Asset{Name: "ds.cities", Type: typ, Materialization: pipeline.Materialization{SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &e}}}
 	}
 	duck := pipeline.AssetTypeDuckDBQuery
 
@@ -95,7 +95,7 @@ func TestWriteColumns(t *testing.T) {
 		a := &pipeline.Asset{
 			Name:            "ds.t",
 			Type:            typ,
-			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: enabled},
+			Materialization: pipeline.Materialization{SchemaEvolution: &pipeline.SchemaEvolution{Enabled: enabled}},
 			Columns:         []pipeline.Column{{Name: "id"}, {Name: "name"}},
 		}
 		return a.WithInsertColumns(insert)

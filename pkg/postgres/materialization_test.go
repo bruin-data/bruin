@@ -1953,8 +1953,7 @@ func TestMergeAndSCD2WriteTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
 		return &pipeline.Asset{
 			Name:            "ds.t",
 			Type:            typ,
-			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
-			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: strategy, IncrementalKey: "ts"},
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: strategy, IncrementalKey: "ts", SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
 			Columns: []pipeline.Column{
 				{Name: "id", PrimaryKey: true},
 				{Name: "name", UpdateOnMerge: true},
