@@ -2978,7 +2978,6 @@ type DefaultValues struct { //nolint:recvcheck
 	Retries           *int                   `json:"retries,omitempty" yaml:"retries,omitempty" mapstructure:"retries"`
 	SmartRetries      *SmartRetriesConfig    `json:"smart_retries,omitempty" yaml:"smart_retries,omitempty" mapstructure:"smart_retries"`
 	Timeout           DurationSeconds        `json:"timeout,omitempty" yaml:"timeout,omitempty" mapstructure:"timeout"`
-	StartDelay        DurationSeconds        `json:"start_delay,omitempty" yaml:"start_delay,omitempty" mapstructure:"start_delay"`
 	RefreshRestricted *bool                  `json:"refresh_restricted,omitempty" yaml:"refresh_restricted,omitempty" mapstructure:"refresh_restricted"`
 	Notifications     *Notifications         `json:"notifications,omitempty" yaml:"notifications,omitempty" mapstructure:"notifications"`
 }
@@ -2987,6 +2986,9 @@ func (d *DefaultValues) UnmarshalYAML(value *yaml.Node) error {
 	var definition taskDefinition
 	if err := value.Decode(&definition); err != nil {
 		return err
+	}
+	if definition.StartDelay != 0 {
+		return errors.New("start_delay is not supported under 'default', set it on the assets that need it")
 	}
 
 	asset, err := taskDefinitionToAsset(definition)
@@ -3029,7 +3031,6 @@ func (d *DefaultValues) UnmarshalYAML(value *yaml.Node) error {
 		Retries:           asset.Retries,
 		SmartRetries:      asset.SmartRetries,
 		Timeout:           asset.Timeout,
-		StartDelay:        asset.StartDelay,
 		RefreshRestricted: asset.RefreshRestricted,
 		Notifications:     asset.Notifications,
 	}
@@ -4084,9 +4085,6 @@ func (b *Builder) SetupDefaultsFromPipeline(ctx context.Context, asset *Asset, f
 	mergeSmartRetriesDefaults(asset, defaults.SmartRetries)
 	if asset.Timeout == 0 {
 		asset.Timeout = defaults.Timeout
-	}
-	if asset.StartDelay == 0 {
-		asset.StartDelay = defaults.StartDelay
 	}
 	if asset.RefreshRestricted == nil && defaults.RefreshRestricted != nil {
 		asset.RefreshRestricted = cloneBoolPtr(defaults.RefreshRestricted)

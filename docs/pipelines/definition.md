@@ -482,12 +482,11 @@ Fields:
 | retries            | Integer                    | —       | Default asset retries            |
 | smart_retries      | Object                     | —       | Default for [smart retries](#smart-retries) |
 | timeout            | String (Go duration)       | —       | Default asset timeout (for example, `1h30m`) |
-| start_delay        | String (Go duration)       | —       | Default [start delay](../assets/definition-schema.md#start-delay) (for example, `9h`). Bruin Cloud only |
 | rerun_cooldown     | Integer                    | —       | Default retry delay/cooldown     |
 | refresh_restricted | Boolean                    | —       | Default full-refresh restriction |
 | notifications      | Object                     | —       | Default asset notifications      |
 
-Asset identity/runtime fields such as `name`, `uri`, executable file metadata, definition file metadata, and `retries_delay` are not supported in pipeline defaults.
+Asset identity/runtime fields such as `name`, `uri`, executable file metadata, definition file metadata, and `retries_delay` are not supported in pipeline defaults. Neither is `start_delay`.
 
 Secrets item:
 

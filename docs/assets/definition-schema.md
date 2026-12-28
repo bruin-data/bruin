@@ -344,7 +344,7 @@ With `schedule: daily`, this asset starts at 09:00 UTC. It still waits for its u
 - **Limits:** at least `1s` and less than `24h`. The value uses Go duration syntax, such as `9h`, `45m` or `1h30m`; days (`d`) aren't supported.
 - **Frequent schedules:** the run stays open while the asset waits. `bruin validate` warns if the delay is as long as the time between runs, or longer, because the next run can be skipped or late.
 
-If omitted, the asset inherits `default.start_delay` from `pipeline.yml` when one is configured.
+Set it on each asset that needs it. It isn't supported in the pipeline's `default`.
 
 - **Type:** `String` (Go duration)
 

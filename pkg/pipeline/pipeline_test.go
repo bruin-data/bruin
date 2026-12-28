@@ -2881,30 +2881,6 @@ func TestBuilder_SetupDefaultsFromPipeline(t *testing.T) {
 			},
 		},
 		{
-			name:  "should set start delay from pipeline defaults",
-			asset: &pipeline.Asset{Name: "test-asset"},
-			foundPipeline: &pipeline.Pipeline{
-				DefaultValues: &pipeline.DefaultValues{StartDelay: pipeline.DurationSeconds(9 * time.Hour)},
-			},
-			want: &pipeline.Asset{
-				Name:       "test-asset",
-				Parameters: pipeline.ParameterMap{},
-				StartDelay: pipeline.DurationSeconds(9 * time.Hour),
-			},
-		},
-		{
-			name:  "should not override existing start delay",
-			asset: &pipeline.Asset{Name: "test-asset", StartDelay: pipeline.DurationSeconds(2 * time.Hour)},
-			foundPipeline: &pipeline.Pipeline{
-				DefaultValues: &pipeline.DefaultValues{StartDelay: pipeline.DurationSeconds(9 * time.Hour)},
-			},
-			want: &pipeline.Asset{
-				Name:       "test-asset",
-				Parameters: pipeline.ParameterMap{},
-				StartDelay: pipeline.DurationSeconds(2 * time.Hour),
-			},
-		},
-		{
 			name: "should apply default hooks when missing",
 			asset: &pipeline.Asset{
 				Name: "test-asset",
@@ -3185,6 +3161,8 @@ func TestDefaultValues_CoversAssetConfigFields(t *testing.T) {
 		// Unit tests are inherently per-asset (they pin one asset's logic against
 		// specific inputs), so they are not inherited from pipeline-level defaults.
 		"UnitTests": true,
+		// Delays only make sense for the assets whose data arrives late.
+		"StartDelay": true,
 	}
 
 	for i := range assetType.NumField() {
@@ -4052,6 +4030,14 @@ default:
 	assert.True(t, *p.DefaultValues.BigQuery.PartitionKeyImmutable)
 }
 
+func TestPipeline_RejectsDefaultStartDelay(t *testing.T) {
+	t.Parallel()
+
+	var p pipeline.Pipeline
+	err := yaml.Unmarshal([]byte("name: p\ndefault:\n  start_delay: 9h\n"), &p)
+	require.ErrorContains(t, err, "start_delay is not supported under 'default'")
+}
+
 func TestPipeline_UnmarshalDefaultTimeout(t *testing.T) {
 	t.Parallel()
 
@@ -4060,12 +4046,10 @@ func TestPipeline_UnmarshalDefaultTimeout(t *testing.T) {
 name: timeout-pipeline
 default:
   timeout: 2h45m
-  start_delay: 9h
 `), &p)
 	require.NoError(t, err)
 	require.NotNil(t, p.DefaultValues)
 	assert.Equal(t, 2*time.Hour+45*time.Minute, p.DefaultValues.Timeout.Duration())
-	assert.Equal(t, 9*time.Hour, p.DefaultValues.StartDelay.Duration())
 }
 
 func TestAsset_FormatContent_DeduplicatesTags(t *testing.T) {
