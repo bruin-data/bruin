@@ -221,7 +221,7 @@ COMMIT;`,
 			query: "SELECT 1 as id, 'abc' as name",
 			want: "^BEGIN TRANSACTION;\n" +
 				"CREATE TEMP TABLE __bruin_merge_tmp_.+ AS SELECT 1 as id, 'abc' as name;\n" +
-				"INSERT INTO my\\.asset \\(id, name\\) SELECT id, name FROM __bruin_merge_tmp_.+ AS source WHERE NOT EXISTS \\(SELECT 1 FROM my\\.asset AS target WHERE target\\.id = source\\.id\\);\n" +
+				"INSERT INTO my\\.asset \\(id, name\\) SELECT id, name FROM __bruin_merge_tmp_.+ AS source WHERE NOT EXISTS \\(SELECT 1 FROM my\\.asset AS target WHERE target\\.id IS NOT DISTINCT FROM source\\.id\\);\n" +
 				"DROP TABLE __bruin_merge_tmp_.+;\n" +
 				"COMMIT;$",
 		},
@@ -241,8 +241,8 @@ COMMIT;`,
 			query: "SELECT 1 as id, 'abc' as name",
 			want: "^BEGIN TRANSACTION;\n" +
 				"CREATE TEMP TABLE __bruin_merge_tmp_.+ AS SELECT 1 as id, 'abc' as name;\n" +
-				"UPDATE my\\.asset AS target SET name = source\\.name FROM __bruin_merge_tmp_.+ AS source WHERE target\\.id = source\\.id;\n" +
-				"INSERT INTO my\\.asset \\(id, name\\) SELECT id, name FROM __bruin_merge_tmp_.+ AS source WHERE NOT EXISTS \\(SELECT 1 FROM my\\.asset AS target WHERE target\\.id = source\\.id\\);\n" +
+				"UPDATE my\\.asset AS target SET name = source\\.name FROM __bruin_merge_tmp_.+ AS source WHERE target\\.id IS NOT DISTINCT FROM source\\.id;\n" +
+				"INSERT INTO my\\.asset \\(id, name\\) SELECT id, name FROM __bruin_merge_tmp_.+ AS source WHERE NOT EXISTS \\(SELECT 1 FROM my\\.asset AS target WHERE target\\.id IS NOT DISTINCT FROM source\\.id\\);\n" +
 				"DROP TABLE __bruin_merge_tmp_.+;\n" +
 				"COMMIT;$",
 		},
@@ -264,8 +264,8 @@ COMMIT;`,
 			query: "SELECT 1 as id, 15 as col_a, 50 as col_b, 'updated' as col_c",
 			want: "^BEGIN TRANSACTION;\n" +
 				"CREATE TEMP TABLE __bruin_merge_tmp_.+ AS SELECT 1 as id, 15 as col_a, 50 as col_b, 'updated' as col_c;\n" +
-				"UPDATE my\\.asset AS target SET col_a = GREATEST\\(target\\.col_a, source\\.col_a\\), col_b = target\\.col_b \\+ source\\.col_b, col_c = source\\.col_c FROM __bruin_merge_tmp_.+ AS source WHERE target\\.id = source\\.id;\n" +
-				"INSERT INTO my\\.asset \\(id, col_a, col_b, col_c\\) SELECT id, col_a, col_b, col_c FROM __bruin_merge_tmp_.+ AS source WHERE NOT EXISTS \\(SELECT 1 FROM my\\.asset AS target WHERE target\\.id = source\\.id\\);\n" +
+				"UPDATE my\\.asset AS target SET col_a = GREATEST\\(target\\.col_a, source\\.col_a\\), col_b = target\\.col_b \\+ source\\.col_b, col_c = source\\.col_c FROM __bruin_merge_tmp_.+ AS source WHERE target\\.id IS NOT DISTINCT FROM source\\.id;\n" +
+				"INSERT INTO my\\.asset \\(id, col_a, col_b, col_c\\) SELECT id, col_a, col_b, col_c FROM __bruin_merge_tmp_.+ AS source WHERE NOT EXISTS \\(SELECT 1 FROM my\\.asset AS target WHERE target\\.id IS NOT DISTINCT FROM source\\.id\\);\n" +
 				"DROP TABLE __bruin_merge_tmp_.+;\n" +
 				"COMMIT;$",
 		},
@@ -285,8 +285,8 @@ COMMIT;`,
 			query: "SELECT 1 as id, 15 as col_a",
 			want: "^BEGIN TRANSACTION;\n" +
 				"CREATE TEMP TABLE __bruin_merge_tmp_.+ AS SELECT 1 as id, 15 as col_a;\n" +
-				"UPDATE my\\.asset AS target SET col_a = LEAST\\(target\\.col_a, source\\.col_a\\) FROM __bruin_merge_tmp_.+ AS source WHERE target\\.id = source\\.id;\n" +
-				"INSERT INTO my\\.asset \\(id, col_a\\) SELECT id, col_a FROM __bruin_merge_tmp_.+ AS source WHERE NOT EXISTS \\(SELECT 1 FROM my\\.asset AS target WHERE target\\.id = source\\.id\\);\n" +
+				"UPDATE my\\.asset AS target SET col_a = LEAST\\(target\\.col_a, source\\.col_a\\) FROM __bruin_merge_tmp_.+ AS source WHERE target\\.id IS NOT DISTINCT FROM source\\.id;\n" +
+				"INSERT INTO my\\.asset \\(id, col_a\\) SELECT id, col_a FROM __bruin_merge_tmp_.+ AS source WHERE NOT EXISTS \\(SELECT 1 FROM my\\.asset AS target WHERE target\\.id IS NOT DISTINCT FROM source\\.id\\);\n" +
 				"DROP TABLE __bruin_merge_tmp_.+;\n" +
 				"COMMIT;$",
 		},
@@ -306,8 +306,8 @@ COMMIT;`,
 			query: "SELECT 1 as id, 15 as col_a",
 			want: "^BEGIN TRANSACTION;\n" +
 				"CREATE TEMP TABLE __bruin_merge_tmp_.+ AS SELECT 1 as id, 15 as col_a;\n" +
-				"UPDATE my\\.asset AS target SET col_a = COALESCE\\(source\\.col_a, target\\.col_a\\) FROM __bruin_merge_tmp_.+ AS source WHERE target\\.id = source\\.id;\n" +
-				"INSERT INTO my\\.asset \\(id, col_a\\) SELECT id, col_a FROM __bruin_merge_tmp_.+ AS source WHERE NOT EXISTS \\(SELECT 1 FROM my\\.asset AS target WHERE target\\.id = source\\.id\\);\n" +
+				"UPDATE my\\.asset AS target SET col_a = COALESCE\\(source\\.col_a, target\\.col_a\\) FROM __bruin_merge_tmp_.+ AS source WHERE target\\.id IS NOT DISTINCT FROM source\\.id;\n" +
+				"INSERT INTO my\\.asset \\(id, col_a\\) SELECT id, col_a FROM __bruin_merge_tmp_.+ AS source WHERE NOT EXISTS \\(SELECT 1 FROM my\\.asset AS target WHERE target\\.id IS NOT DISTINCT FROM source\\.id\\);\n" +
 				"DROP TABLE __bruin_merge_tmp_.+;\n" +
 				"COMMIT;$",
 		},
@@ -328,8 +328,8 @@ COMMIT;`,
 			query: "SELECT 1 as id, 'A' as category, 'abc' as name",
 			want: "^BEGIN TRANSACTION;\n" +
 				"CREATE TEMP TABLE __bruin_merge_tmp_.+ AS SELECT 1 as id, 'A' as category, 'abc' as name;\n" +
-				"UPDATE my\\.asset AS target SET name = source\\.name FROM __bruin_merge_tmp_.+ AS source WHERE target\\.id = source\\.id AND target\\.category = source\\.category;\n" +
-				"INSERT INTO my\\.asset \\(id, category, name\\) SELECT id, category, name FROM __bruin_merge_tmp_.+ AS source WHERE NOT EXISTS \\(SELECT 1 FROM my\\.asset AS target WHERE target\\.id = source\\.id AND target\\.category = source\\.category\\);\n" +
+				"UPDATE my\\.asset AS target SET name = source\\.name FROM __bruin_merge_tmp_.+ AS source WHERE target\\.id IS NOT DISTINCT FROM source\\.id AND target\\.category IS NOT DISTINCT FROM source\\.category;\n" +
+				"INSERT INTO my\\.asset \\(id, category, name\\) SELECT id, category, name FROM __bruin_merge_tmp_.+ AS source WHERE NOT EXISTS \\(SELECT 1 FROM my\\.asset AS target WHERE target\\.id IS NOT DISTINCT FROM source\\.id AND target\\.category IS NOT DISTINCT FROM source\\.category\\);\n" +
 				"DROP TABLE __bruin_merge_tmp_.+;\n" +
 				"COMMIT;$",
 		},
