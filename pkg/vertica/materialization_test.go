@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -395,4 +396,36 @@ func TestDeleteInsertRejectsIncrementalPredicate(t *testing.T) {
 
 	_, err := buildIncrementalQuery(asset, "SELECT 1")
 	require.EqualError(t, err, "incremental_predicate is not supported for Vertica delete+insert materialization")
+}
+
+func TestMergeWritesTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
+	t.Parallel()
+	on := true
+	asset := &pipeline.Asset{
+		Name:            "ds.t",
+		Type:            pipeline.AssetTypeVerticaQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyMerge, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
+		Columns:         []pipeline.Column{{Name: "id", PrimaryKey: true}, {Name: "name", UpdateOnMerge: true}},
+	}
+	query := "SELECT id, name, signup_date FROM raw.src"
+	merge, err := buildMergeQuery(asset.WithInsertColumns([]string{"id", "name", "signup_date"}), query)
+	require.NoError(t, err)
+	assert.Contains(t, merge, `INSERT("id", "name", "signup_date") VALUES(source."id", source."name", source."signup_date")`)
+	before, err := buildMergeQuery(asset, query)
+	require.NoError(t, err)
+	assert.Contains(t, before, "INSERT(id, name) VALUES(source.id, source.name)", "without the check's names: the declared columns")
+}
+
+func TestAddColumnsSQL(t *testing.T) {
+	t.Parallel()
+	got, err := (&DB{}).AddColumnsSQL(&pipeline.Asset{Name: "ds.t"}, []sqlparser.Column{
+		{Name: "signup_date", Type: "DATE"}, {Name: "note", Type: "VARCHAR"}, {Name: "code", Type: "VARCHAR(20)"}, {Name: "c", Type: "CHAR"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		`ALTER TABLE ds.t ADD COLUMN IF NOT EXISTS "signup_date" DATE`,
+		`ALTER TABLE ds.t ADD COLUMN IF NOT EXISTS "note" VARCHAR(65000)`,
+		`ALTER TABLE ds.t ADD COLUMN IF NOT EXISTS "code" VARCHAR(20)`,
+		`ALTER TABLE ds.t ADD COLUMN IF NOT EXISTS "c" VARCHAR(65000)`,
+	}, got, "one ALTER per column; a string without a length (VARCHAR(80) on Vertica) gets the longest")
 }

@@ -9,6 +9,8 @@ import (
 	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlengine"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
 var matMap = pipeline.AssetMaterializationMap{
@@ -109,7 +111,10 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 	}
 
 	mergeColumns := ansisql.GetColumnsWithMergeLogic(asset)
-	columnNames := asset.ColumnNames()
+	columnNames, err := byname.WriteColumns(asset) // with schema evolution on, the query's columns, new ones included
+	if err != nil {
+		return "", err
+	}
 
 	on := make([]string, 0, len(primaryKeys))
 	for _, key := range primaryKeys {
@@ -245,4 +250,27 @@ func buildDDLQuery(asset *pipeline.Asset, _ string) (string, error) {
 	queries = append(queries, columnComments...)
 
 	return strings.Join(queries, ";\n") + ";", nil
+}
+
+// AddColumnsSQL adds the query's new columns, one ALTER per column as Vertica's docs write them.
+func (db *DB) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]string, error) {
+	stmts := make([]string, len(cols))
+	for i, col := range cols {
+		name, err := byname.QuoteColumn(col.Name, "vertica")
+		if err != nil {
+			return nil, err
+		}
+		stmts[i] = fmt.Sprintf("ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s %s", asset.Name, name, verticaColumnType(col.Type))
+	}
+	return stmts, nil
+}
+
+// verticaColumnType gives a string type without a length, as the SQL types give a literal's, Vertica's longest
+// VARCHAR: a bare VARCHAR is VARCHAR(80) there, and a bare CHAR holds one character.
+func verticaColumnType(t string) string {
+	dt := byname.ParseColumnType(t, "vertica")
+	if dt == nil || len(dt.Expressions()) > 0 || !sqlengine.DataType_TEXT_TYPES.Has(dt.DTypeOf()) {
+		return t
+	}
+	return "VARCHAR(65000)"
 }

@@ -9,6 +9,8 @@ import (
 	"github.com/bruin-data/bruin/pkg/ansisql"
 	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlengine"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
 // validIdentifierRe matches Oracle unquoted identifiers.
@@ -320,6 +322,10 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 			return "", err
 		}
 	}
+	columnNames, err := byname.WriteColumns(asset) // with schema evolution on, the query's columns, quoted, new ones included
+	if err != nil {
+		return "", err
+	}
 	query = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(query), ";"))
 
 	on := ansisql.AddIncrementalPredicate(buildPKConditions(primaryKeys, "target", "source"), asset.Materialization.IncrementalPredicate)
@@ -432,6 +438,10 @@ func buildSCD2ByTimeQuery(asset *pipeline.Asset, query string) (string, error) {
 		)
 	}
 
+	insertCols, insertValues, err := byname.SCD2InsertColumns(asset, insertCols, insertValues, "source")
+	if err != nil {
+		return "", err
+	}
 	insertCols = append(insertCols, "bruin_valid_from", "bruin_valid_until", "bruin_is_current")
 	insertValues = append(
 		insertValues,
@@ -505,4 +515,34 @@ END;`,
 	)
 
 	return strings.TrimSpace(queryStr), nil
+}
+
+// AddColumnsSQL adds the query's new columns in one ALTER; Oracle has no ADD IF NOT EXISTS before 23ai.
+func (db *Client) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]string, error) {
+	defs := make([]string, len(cols))
+	for i, col := range cols {
+		name, err := byname.QuoteColumn(col.Name, "oracle")
+		if err != nil {
+			return nil, err
+		}
+		defs[i] = name + " " + oracleColumnType(col.Type)
+	}
+	return []string{fmt.Sprintf("ALTER TABLE %s ADD (%s)", asset.Name, strings.Join(defs, ", "))}, nil
+}
+
+// oracleColumnType gives a string type without a length, as the SQL types give a literal's, the longest standard
+// length: Oracle rejects a VARCHAR2 without one, and a bare CHAR holds one character.
+func oracleColumnType(t string) string {
+	dt := byname.ParseColumnType(t, "oracle")
+	if dt == nil || len(dt.Expressions()) > 0 {
+		return t
+	}
+	switch dt.DTypeOf() {
+	case sqlengine.DT_VARCHAR, sqlengine.DT_CHAR, sqlengine.DT_TEXT:
+		return "VARCHAR2(4000)"
+	case sqlengine.DT_NVARCHAR, sqlengine.DT_NCHAR:
+		return "NVARCHAR2(2000)"
+	default:
+		return t
+	}
 }
