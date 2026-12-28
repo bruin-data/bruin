@@ -150,7 +150,7 @@ func TestCheckKeepsNewColumns(t *testing.T) {
 	}{
 		{name: "append: kept, inserted by name after the ALTER", asset: asset(on, pipeline.MaterializationStrategyAppend), query: "SELECT id, city, country FROM raw.src", wantNames: []string{"id", "city", "country"}, wantNew: []string{"country"}},
 		{name: "merge: kept, and the merge writes the query's columns", asset: asset(on, pipeline.MaterializationStrategyMerge), query: "SELECT id, Country, zip FROM raw.src", wantNames: []string{"id", "Country", "zip"}, wantNew: []string{"Country", "zip"}},
-		{name: "scd2: kept, and it writes the query's columns", asset: asset(on, pipeline.MaterializationStrategySCD2ByColumn), query: "SELECT id, country FROM raw.src", wantNames: []string{"id", "country"}, wantNew: []string{"country"}},
+		{name: "scd2: kept, and it writes the query's columns", asset: asset(on, pipeline.MaterializationStrategySCD2ByColumn), query: "SELECT id, city, country FROM raw.src", wantNames: []string{"id", "city", "country"}, wantNew: []string{"country"}},
 		{name: "merge without new columns: nothing kept", asset: asset(on, pipeline.MaterializationStrategyMerge), query: "SELECT city, id FROM raw.src", wantNames: []string{"city", "id"}},
 		{name: "merge on a platform that can't add columns: no names, as before", asset: func() *pipeline.Asset {
 			a := asset(on, pipeline.MaterializationStrategyMerge)
@@ -345,4 +345,34 @@ func TestCheckDropsEarlierNewColumns(t *testing.T) {
 	got, untyped := c.NewColumns("bq", "ds.target")
 	assert.Empty(t, got, "a check that stops early never leaves an earlier check's columns behind")
 	require.NoError(t, untyped)
+}
+
+func TestCheckStopsAnSCD2RebuildFromDroppingAColumn(t *testing.T) {
+	t.Parallel()
+	on := true
+	asset := func(typ pipeline.AssetType, strategy pipeline.MaterializationStrategy) *pipeline.Asset {
+		return &pipeline.Asset{
+			Name:            "ds.target",
+			Type:            typ,
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: strategy, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
+		}
+	}
+	check := func(a *pipeline.Asset, query string) error {
+		c := NewCache(func(_ context.Context, _, table string) ([]string, error) {
+			return map[string][]string{"ds.target": {"id", "City", "_valid_from", "_valid_until", "_is_current"}}[table], nil
+		})
+		ctx := WithCache(context.Background(), c)
+		_, err := Check(ctx, nil, Upstreams{}, "conn", a, func(context.Context) (string, error) { return query, nil })
+		return err
+	}
+
+	for _, typ := range []pipeline.AssetType{pipeline.AssetTypeDuckDBQuery, pipeline.AssetTypeAthenaQuery} {
+		err := check(asset(typ, pipeline.MaterializationStrategySCD2ByTime), "SELECT id, signup_date FROM raw.src")
+		require.ErrorContains(t, err, `leaves out the table's column "City"`, "%s: the rebuild would drop City and its history", typ)
+		require.ErrorContains(t, err, "CAST(NULL AS <its type>) AS City")
+		require.NoError(t, check(asset(typ, pipeline.MaterializationStrategySCD2ByColumn), "SELECT id, city, signup_date FROM raw.src"),
+			"%s: every column kept, case ignored; SCD2's own columns aren't the query's", typ)
+	}
+	require.NoError(t, check(asset(pipeline.AssetTypeDuckDBQuery, pipeline.MaterializationStrategyAppend), "SELECT id FROM raw.src"), "append doesn't rebuild: a missing column gets NULL")
+	require.NoError(t, check(asset(pipeline.AssetTypeBigqueryQuery, pipeline.MaterializationStrategySCD2ByTime), "SELECT id FROM raw.src"), "BigQuery's SCD2 doesn't rebuild the table")
 }
