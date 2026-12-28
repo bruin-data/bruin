@@ -75,6 +75,13 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 	}
 	m := Compare(names, dest, exactNamesFor(dialect))
 	if a.Materialization.SchemaEvolution.IsEnabled() {
+		if dropped := droppedBySCD2(a, names, dest, exactNamesFor(dialect)); len(dropped) > 0 {
+			return nil, fail(&ProblemError{
+				What: fmt.Sprintf("the query leaves out the table's column %s, and this SCD2 rebuilds the table from the query's columns, so the column and its history would be dropped",
+					quoteList(dropped)),
+				Todo: fmt.Sprintf("Keep it in the query, for example CAST(NULL AS <its type>) AS %s.", dropped[0]),
+			})
+		}
 		var added []string
 		if m != nil {
 			added = m.NotInTable
@@ -105,6 +112,22 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 		fmt.Fprintf(w, "warning: %s\n", m.Warning())
 	}
 	return nil, nil
+}
+
+// rebuildsForSCD2 are the platforms whose incremental SCD2 rebuilds the table from the query's columns.
+var rebuildsForSCD2 = map[pipeline.AssetType]bool{pipeline.AssetTypeDuckDBQuery: true, pipeline.AssetTypeAthenaQuery: true}
+
+// droppedBySCD2 are the table's columns an SCD2 rebuild would drop: the ones the query leaves out.
+func droppedBySCD2(a *pipeline.Asset, names, dest []string, exact bool) []string {
+	switch a.Materialization.Strategy {
+	case pipeline.MaterializationStrategySCD2ByColumn, pipeline.MaterializationStrategySCD2ByTime:
+	default:
+		return nil
+	}
+	if !rebuildsForSCD2[a.Type] {
+		return nil
+	}
+	return notInQuery(names, dest, exact, scd2Columns(a)...)
 }
 
 // describeUntyped asks the database for the types of the new columns the SQL couldn't type, filling them in. It

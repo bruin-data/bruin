@@ -8,6 +8,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/ansisql"
 	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
 func quoteIdentifier(identifier string) string {
@@ -230,4 +231,18 @@ func buildSCD2ByColumnQuery(asset *pipeline.Asset, query string) (string, error)
 
 func buildSCD2QueryByTime(asset *pipeline.Asset, query string) (string, error) {
 	return errorMaterializer(asset, query)
+}
+
+// AddColumnsSQL adds the query's new columns, one ALTER per column as Trino takes them (and ingestr writes them), the
+// table quoted as the insert quotes it.
+func (c *Client) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]string, error) {
+	stmts := make([]string, len(cols))
+	for i, col := range cols {
+		name, err := byname.QuoteColumn(col.Name, "trino")
+		if err != nil {
+			return nil, err
+		}
+		stmts[i] = fmt.Sprintf("ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s %s", quoteIdentifier(asset.Name), name, col.Type)
+	}
+	return stmts, nil
 }

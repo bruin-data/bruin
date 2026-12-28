@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -135,4 +136,12 @@ func TestDeleteInsertRejectsIncrementalPredicate(t *testing.T) {
 
 	_, err := buildIncrementalQuery(asset, "SELECT 1")
 	require.EqualError(t, err, "incremental_predicate is not supported for Dremio delete+insert materialization")
+}
+
+func TestAddColumnsSQL(t *testing.T) {
+	t.Parallel()
+	got, err := (&Client{}).AddColumnsSQL(&pipeline.Asset{Name: "nas.ds.t"}, []sqlparser.Column{{Name: "signup_date", Type: "DATE"}, {Name: "Note", Type: "DECIMAL(10, 2)"}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{`ALTER TABLE "nas"."ds"."t" ADD COLUMNS ("signup_date" DATE, "Note" DECIMAL(10, 2))`}, got,
+		"one ALTER for all, the table quoted as the insert quotes it")
 }
