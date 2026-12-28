@@ -71,12 +71,12 @@ func WritesQueryColumns(a *pipeline.Asset) bool {
 var SCD2Columns = []string{"_valid_from", "_valid_until", "_is_current"}
 
 // SCD2InsertColumns gives the columns an SCD2 insert writes and their values: with schema evolution on, the query's
-// columns (history columns left out) read from source; otherwise cols and values as given.
+// columns (the platform's history columns left out) read from source; otherwise cols and values as given.
 func SCD2InsertColumns(a *pipeline.Asset, cols, values []string, source string) ([]string, []string, error) {
 	if !WritesQueryColumns(a) {
 		return cols, values, nil
 	}
-	written, err := WriteColumns(a, SCD2Columns...)
+	written, err := WriteColumns(a, scd2Columns(a)...)
 	if err != nil {
 		return nil, nil, err
 	}

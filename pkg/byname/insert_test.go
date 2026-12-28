@@ -152,3 +152,17 @@ func TestSCD2InsertColumns(t *testing.T) {
 		assert.Equal(t, values, vals, name)
 	}
 }
+
+func TestSCD2InsertColumnsLeavesOutThePlatformsHistoryColumns(t *testing.T) {
+	t.Parallel()
+	on := true
+	oracle := (&pipeline.Asset{
+		Name:            "SE.T",
+		Type:            pipeline.AssetTypeOracleQuery,
+		Materialization: pipeline.Materialization{SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
+		Columns:         []pipeline.Column{{Name: "ID"}},
+	}).WithInsertColumns([]string{"ID", "NOTE", "BRUIN_VALID_FROM", "_valid_from"})
+	cols, _, err := SCD2InsertColumns(oracle, nil, nil, "source")
+	require.NoError(t, err)
+	assert.Equal(t, []string{`"ID"`, `"NOTE"`, `"_valid_from"`}, cols, "Oracle's SCD2 writes bruin_valid_from itself; _valid_from is an ordinary column there")
+}
