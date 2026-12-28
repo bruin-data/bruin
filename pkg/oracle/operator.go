@@ -140,6 +140,10 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, asset 
 			q.Query = renderedQueries[0].Query
 		}
 
+		if err := query.AddNewColumns(ctx, o.devEnv, p, asset, connName, conn.RunQueryWithoutResult); err != nil {
+			return err
+		}
+
 		ansisql.LogQueryIfVerbose(ctx, writer, q.Query)
 		if err := conn.RunQueryWithoutResult(ctx, q); err != nil {
 			return err
