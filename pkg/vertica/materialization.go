@@ -284,7 +284,7 @@ func verticaColumnType(t string) string {
 		}
 		return "ARRAY[" + verticaColumnType(elem) + "]"
 	}
-	if len(dt.Expressions()) > 0 || !sqlengine.DataType_TEXT_TYPES.Has(dt.DTypeOf()) {
+	if !byname.IsUnsizedText(t, "vertica") {
 		return t
 	}
 	return "VARCHAR(65000)"

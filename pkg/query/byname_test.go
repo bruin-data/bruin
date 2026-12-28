@@ -102,6 +102,9 @@ func TestRunSchemaChange(t *testing.T) {
 	jobs := func(states ...string) (func(context.Context, *Query) (*QueryResult, error), *int) {
 		calls := 0
 		return func(_ context.Context, q *Query) (*QueryResult, error) {
+			if q.Query != "SHOW ALTER TABLE COLUMN FROM `db` WHERE TableName = 't' ORDER BY JobId DESC LIMIT 1" {
+				return nil, errors.New("unexpected query: " + q.Query)
+			}
 			state := states[min(calls, len(states)-1)]
 			calls++
 			if state == "" {
@@ -115,22 +118,22 @@ func TestRunSchemaChange(t *testing.T) {
 	run := func(context.Context, *Query) error { ran++; return nil }
 
 	sel, calls := jobs("", "")
-	require.NoError(t, RunSchemaChange(context.Background(), run, sel, "SHOW", alter), "no job before or after: the ALTER finished inside it")
+	require.NoError(t, RunSchemaChange(context.Background(), run, sel, "starrocks", "JobId", alter), "no job before or after: the ALTER finished inside it")
 	assert.Equal(t, 2, *calls)
 
 	sel, calls = jobs("7:FINISHED", "7:FINISHED")
-	require.NoError(t, RunSchemaChange(context.Background(), run, sel, "SHOW", alter), "the same job as before: an earlier one, not this ALTER's")
+	require.NoError(t, RunSchemaChange(context.Background(), run, sel, "starrocks", "JobId", alter), "the same job as before: an earlier one, not this ALTER's")
 	assert.Equal(t, 2, *calls)
 
 	sel, calls = jobs("7:FINISHED", "8:RUNNING", "8:RUNNING", "8:FINISHED")
-	require.NoError(t, RunSchemaChange(context.Background(), run, sel, "SHOW", alter), "a new job: waited for until it finishes")
+	require.NoError(t, RunSchemaChange(context.Background(), run, sel, "starrocks", "JobId", alter), "a new job: waited for until it finishes")
 	assert.Equal(t, 4, *calls)
 
 	sel, _ = jobs("", "8:CANCELLED")
-	require.ErrorContains(t, RunSchemaChange(context.Background(), run, sel, "SHOW", alter), "was cancelled: out of memory")
+	require.ErrorContains(t, RunSchemaChange(context.Background(), run, sel, "starrocks", "JobId", alter), "was cancelled: out of memory")
 	assert.Equal(t, 4, ran, "the ALTER runs once each time")
 
-	err := RunSchemaChange(context.Background(), func(context.Context, *Query) error { return errors.New("syntax error") }, func(context.Context, *Query) (*QueryResult, error) { return nil, nil }, "SHOW", alter)
+	err := RunSchemaChange(context.Background(), func(context.Context, *Query) error { return errors.New("syntax error") }, func(context.Context, *Query) (*QueryResult, error) { return nil, nil }, "starrocks", "JobId", alter)
 	require.ErrorContains(t, err, "syntax error")
 }
 
@@ -155,4 +158,19 @@ func TestDescribeQueryColumns(t *testing.T) {
 		return [][]interface{}{{"id"}}, nil
 	}, "SELECT 1")
 	require.ErrorContains(t, err, "want col_name and data_type")
+}
+
+func TestSchemaChangeShow(t *testing.T) {
+	t.Parallel()
+	got, err := schemaChangeShow("ALTER TABLE `my db`.`it's` ADD COLUMN `c` INT NULL", "doris", "CreateTime")
+	require.NoError(t, err)
+	assert.Equal(t, "SHOW ALTER TABLE COLUMN FROM `my db` WHERE TableName = 'it''s' ORDER BY CreateTime DESC LIMIT 1", got)
+	got, err = schemaChangeShow("ALTER TABLE `a\\b` ADD COLUMN `c` INT NULL", "starrocks", "JobId")
+	require.NoError(t, err)
+	assert.Contains(t, got, "TableName = 'a\\\\b'", "a backslash escaped, as StarRocks reads one")
+	got, err = schemaChangeShow("ALTER TABLE `t` ADD COLUMN `c` INT NULL", "starrocks", "JobId")
+	require.NoError(t, err)
+	assert.Equal(t, "SHOW ALTER TABLE COLUMN WHERE TableName = 't' ORDER BY JobId DESC LIMIT 1", got, "no database: the session's")
+	_, err = schemaChangeShow("SELECT 1", "starrocks", "JobId")
+	require.Error(t, err)
 }

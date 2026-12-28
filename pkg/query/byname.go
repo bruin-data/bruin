@@ -9,6 +9,7 @@ import (
 
 	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlengine"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
@@ -66,9 +67,13 @@ func AddNewColumns(ctx context.Context, dev Modifier, p *pipeline.Pipeline, t *p
 }
 
 // RunSchemaChange runs an ALTER that StarRocks and Doris may finish as a background job, and waits for that job, as
-// ingestr does. show reads the table's latest column change job: one that wasn't there before the ALTER is this one,
-// and none means the ALTER finished inside it (fast or light schema change).
-func RunSchemaChange(ctx context.Context, run func(context.Context, *Query) error, sel func(context.Context, *Query) (*QueryResult, error), show string, q *Query) error {
+// ingestr does. It reads the table's latest column change job, newest by orderBy: one that wasn't there before the
+// ALTER is this one, and none means the ALTER finished inside it (fast or light schema change).
+func RunSchemaChange(ctx context.Context, run func(context.Context, *Query) error, sel func(context.Context, *Query) (*QueryResult, error), dialect, orderBy string, q *Query) error {
+	show, err := schemaChangeShow(q.Query, dialect, orderBy)
+	if err != nil {
+		return err
+	}
 	latest := func() (map[string]string, error) {
 		res, err := sel(ctx, &Query{Query: show})
 		if err != nil || res == nil || len(res.Rows) == 0 {
@@ -130,4 +135,26 @@ func DescribeQueryColumns(ctx context.Context, sel func(context.Context, *Query)
 		cols = append(cols, sqlparser.Column{Name: name, Type: typ})
 	}
 	return cols, nil
+}
+
+// schemaChangeShow reads the latest column change job of the table the ALTER changes, as it runs after a dev run's
+// rename.
+func schemaChangeShow(alter, dialect, orderBy string) (string, error) {
+	db, table, err := byname.AlterTarget(alter, dialect)
+	if err != nil {
+		return "", fmt.Errorf("failed to read the table the new columns go to: %w", err)
+	}
+	from := ""
+	if db != "" {
+		quoted, err := byname.QuoteColumn(db, dialect)
+		if err != nil {
+			return "", err
+		}
+		from = " FROM " + quoted
+	}
+	name, err := sqlengine.LiteralString(table).SQL(dialect, nil)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("SHOW ALTER TABLE COLUMN%s WHERE TableName = %s ORDER BY %s DESC LIMIT 1", from, name, orderBy), nil
 }
