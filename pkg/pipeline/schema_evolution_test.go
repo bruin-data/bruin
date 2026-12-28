@@ -20,9 +20,9 @@ func TestSchemaEvolutionParsing(t *testing.T) {
 		enabled bool
 		isNil   bool
 	}{
-		{name: "enabled", yaml: "schema_evolution:\n  enabled: true\n", enabled: true},
-		{name: "disabled", yaml: "schema_evolution:\n  enabled: false\n"},
-		{name: "empty object", yaml: "schema_evolution: {}\n"},
+		{name: "enabled", yaml: "  schema_evolution:\n    enabled: true\n", enabled: true},
+		{name: "disabled", yaml: "  schema_evolution:\n    enabled: false\n"},
+		{name: "empty object", yaml: "  schema_evolution: {}\n"},
 		{name: "not set", isNil: true},
 	}
 	for _, tt := range tests {
@@ -35,8 +35,8 @@ func TestSchemaEvolutionParsing(t *testing.T) {
 
 			asset, err := pipeline.CreateTaskFromFileComments(fs)("t.sql")
 			require.NoError(t, err)
-			assert.Equal(t, tt.isNil, asset.SchemaEvolution == nil)
-			assert.Equal(t, tt.enabled, asset.SchemaEvolution.IsEnabled())
+			assert.Equal(t, tt.isNil, asset.Materialization.SchemaEvolution == nil)
+			assert.Equal(t, tt.enabled, asset.Materialization.SchemaEvolution.IsEnabled())
 		})
 	}
 }
@@ -56,33 +56,42 @@ func TestPipelineSchemaEvolutionDefault(t *testing.T) {
 	t.Parallel()
 
 	var p pipeline.Pipeline
-	require.NoError(t, yaml.Unmarshal([]byte("name: p\ndefault:\n  schema_evolution:\n    enabled: true\n"), &p))
+	require.NoError(t, yaml.Unmarshal([]byte("name: p\ndefault:\n  materialization:\n    schema_evolution:\n      enabled: true\n"), &p))
 	builder := &pipeline.Builder{}
 
 	inherited, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{Name: "a"}, &p)
 	require.NoError(t, err)
-	assert.True(t, inherited.SchemaEvolution.IsEnabled(), "the pipeline default applies")
+	assert.True(t, inherited.Materialization.SchemaEvolution.IsEnabled(), "the pipeline default applies")
 
 	off := false
-	own, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{Name: "b", SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off}}, &p)
+	own, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{Name: "b", Materialization: pipeline.Materialization{SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &off}}}, &p)
 	require.NoError(t, err)
-	assert.False(t, own.SchemaEvolution.IsEnabled(), "the asset's own setting wins")
+	assert.False(t, own.Materialization.SchemaEvolution.IsEnabled(), "the asset's own setting wins")
 
 	other, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{Name: "c"}, &p)
 	require.NoError(t, err)
-	*inherited.SchemaEvolution.Enabled = false
-	assert.True(t, other.SchemaEvolution.IsEnabled(), "changing one asset's value leaves the others")
+	*inherited.Materialization.SchemaEvolution.Enabled = false
+	assert.True(t, other.Materialization.SchemaEvolution.IsEnabled(), "changing one asset's value leaves the others")
 	again, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{Name: "e"}, &p)
 	require.NoError(t, err)
-	assert.True(t, again.SchemaEvolution.IsEnabled(), "and leaves the pipeline default")
+	assert.True(t, again.Materialization.SchemaEvolution.IsEnabled(), "and leaves the pipeline default")
 
-	empty, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{Name: "f", SchemaEvolution: &pipeline.SchemaEvolution{}}, &p)
+	empty, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{Name: "f", Materialization: pipeline.Materialization{SchemaEvolution: &pipeline.SchemaEvolution{}}}, &p)
 	require.NoError(t, err)
-	assert.True(t, empty.SchemaEvolution.IsEnabled(), "an empty schema_evolution inherits the default")
+	assert.True(t, empty.Materialization.SchemaEvolution.IsEnabled(), "an empty schema_evolution inherits the default")
 
 	var none pipeline.Pipeline
 	require.NoError(t, yaml.Unmarshal([]byte("name: p\n"), &none))
 	unset, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{Name: "d"}, &none)
 	require.NoError(t, err)
-	assert.Nil(t, unset.SchemaEvolution)
+	assert.Nil(t, unset.Materialization.SchemaEvolution)
+}
+
+func TestSchemaEvolutionAtTheAssetLevel(t *testing.T) {
+	t.Parallel()
+	content := "/* @bruin\nname: ds.t\ntype: duckdb.sql\nmaterialization:\n  type: table\n  strategy: append\nschema_evolution:\n  enabled: true\n@bruin */\nSELECT 1 AS id"
+	fs := afero.NewMemMapFs()
+	require.NoError(t, afero.WriteFile(fs, "t.sql", []byte(content), 0o644))
+	err := pipeline.ValidateAssetYAML(fs, "t.sql", pipeline.CommentTask)
+	require.ErrorContains(t, err, "schema_evolution", "it belongs under materialization")
 }

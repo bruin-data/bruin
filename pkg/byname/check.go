@@ -23,12 +23,12 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 	if c == nil || !types[a.Type] || !isSQL(a) || !switching && !Evolving(ctx, a) {
 		return nil, nil
 	}
-	if a.SchemaEvolution.IsEnabled() {
+	if a.Materialization.SchemaEvolution.IsEnabled() {
 		c.setNewColumns(connection, a.Name, nil, nil) // only this check's result is kept, never an earlier one's
 	}
 	dialect, _ := sqlparser.AssetTypeToDialect(a.Type)
 	fail := func(p *ProblemError) error {
-		if a.SchemaEvolution.IsEnabled() {
+		if a.Materialization.SchemaEvolution.IsEnabled() {
 			return p
 		}
 		if w != nil {
@@ -74,7 +74,7 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 		return nil, fail(Explain(err))
 	}
 	m := Compare(names, dest, exactNamesFor(dialect))
-	if a.SchemaEvolution.IsEnabled() {
+	if a.Materialization.SchemaEvolution.IsEnabled() {
 		var added []string
 		if m != nil {
 			added = m.NotInTable

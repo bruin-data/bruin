@@ -16,9 +16,9 @@ func TestBuildersInsertByName(t *testing.T) {
 			Type: pipeline.AssetTypeFabricQuery,
 			Materialization: pipeline.Materialization{
 				Type: pipeline.MaterializationTypeTable, Strategy: strategy,
+				SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &enabled},
 			},
-			Columns:         []pipeline.Column{{Name: "id", PrimaryKey: true}, {Name: "city"}},
-			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &enabled},
+			Columns: []pipeline.Column{{Name: "id", PrimaryKey: true}, {Name: "city"}},
 		}
 	}
 	const source = "SELECT 'b' AS city, 2 AS id"

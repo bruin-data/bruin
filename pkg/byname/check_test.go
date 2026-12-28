@@ -24,7 +24,7 @@ func TestCheck(t *testing.T) {
 			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: strategy},
 		}
 		if enabled != nil {
-			a.SchemaEvolution = &pipeline.SchemaEvolution{Enabled: enabled}
+			a.Materialization.SchemaEvolution = &pipeline.SchemaEvolution{Enabled: enabled}
 		}
 		return a
 	}
@@ -137,8 +137,7 @@ func TestCheckKeepsNewColumns(t *testing.T) {
 		return &pipeline.Asset{
 			Name:            "ds.target",
 			Type:            pipeline.AssetTypeDuckDBQuery,
-			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &enabled},
-			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: strategy},
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: strategy, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &enabled}},
 		}
 	}
 	tests := []struct {
@@ -179,7 +178,7 @@ func TestCheckKeepsNewColumns(t *testing.T) {
 			}
 			assert.Equal(t, tt.wantNames, names)
 			want := tt.wantNew
-			if !tt.asset.SchemaEvolution.IsEnabled() {
+			if !tt.asset.Materialization.SchemaEvolution.IsEnabled() {
 				want = []string{"stale"} // the setting-off path doesn't touch it
 			}
 			var got []string
@@ -199,8 +198,7 @@ func TestCheckTypesNewColumns(t *testing.T) {
 		return &pipeline.Asset{
 			Name:            name,
 			Type:            pipeline.AssetTypeBigqueryQuery,
-			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
-			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyMerge},
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyMerge, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
 			ExecutableFile:  pipeline.ExecutableFile{Content: query},
 		}
 	}
@@ -339,8 +337,7 @@ func TestCheckDropsEarlierNewColumns(t *testing.T) {
 	a := &pipeline.Asset{
 		Name:            "ds.target",
 		Type:            pipeline.AssetTypeBigqueryQuery,
-		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
-		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
 	}
 	adding(c, a)
 	_, err := Check(WithCache(context.Background(), c), nil, Upstreams{}, "bq", a, func(context.Context) (string, error) { return "SELECT 1 AS id", nil })

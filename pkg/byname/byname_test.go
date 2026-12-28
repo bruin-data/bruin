@@ -150,7 +150,7 @@ func TestPrefetchSchemaEvolutionReadsEveryTableStrategy(t *testing.T) {
 	t.Parallel()
 	on := func(a *pipeline.Asset) *pipeline.Asset {
 		enabled := true
-		a.SchemaEvolution = &pipeline.SchemaEvolution{Enabled: &enabled}
+		a.Materialization.SchemaEvolution = &pipeline.SchemaEvolution{Enabled: &enabled}
 		return a
 	}
 	bq := func(name string, strategy pipeline.MaterializationStrategy) *pipeline.Asset {
@@ -176,7 +176,7 @@ func TestEvolving(t *testing.T) {
 	t.Parallel()
 	enabled, disabled := true, false
 	merge := func(se *pipeline.SchemaEvolution) *pipeline.Asset {
-		return &pipeline.Asset{Type: pipeline.AssetTypeBigqueryQuery, SchemaEvolution: se, Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyMerge}}
+		return &pipeline.Asset{Type: pipeline.AssetTypeBigqueryQuery, Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyMerge, SchemaEvolution: se}}
 	}
 	ctx := context.Background()
 	assert.True(t, Evolving(ctx, merge(&pipeline.SchemaEvolution{Enabled: &enabled})))

@@ -33,7 +33,7 @@ func TestNamesClickHouse(t *testing.T) {
 func TestInsertIntoWithSettings(t *testing.T) {
 	t.Parallel()
 	on := true
-	a := &pipeline.Asset{Name: "ds.t", Type: pipeline.AssetTypeClickHouse, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}}
+	a := &pipeline.Asset{Name: "ds.t", Type: pipeline.AssetTypeClickHouse, Materialization: pipeline.Materialization{SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}}}
 
 	got, err := InsertIntoWithSettings(a, "insert_deduplicate = 0", "SELECT 1 AS id")
 	require.NoError(t, err)

@@ -232,14 +232,15 @@ func (a *clusterBy) UnmarshalYAML(value *yaml.Node) error {
 }
 
 type materialization struct {
-	Type                 string    `yaml:"type"`
-	Strategy             string    `yaml:"strategy"`
-	PartitionBy          string    `yaml:"partition_by"`
-	ClusterBy            clusterBy `yaml:"cluster_by"`
-	IncrementalKey       string    `yaml:"incremental_key"`
-	IncrementalPredicate string    `yaml:"incremental_predicate"`
-	TimeGranularity      string    `yaml:"time_granularity,omitempty"`
-	TableFormat          string    `yaml:"table_format,omitempty"`
+	Type                 string           `yaml:"type"`
+	Strategy             string           `yaml:"strategy"`
+	PartitionBy          string           `yaml:"partition_by"`
+	ClusterBy            clusterBy        `yaml:"cluster_by"`
+	IncrementalKey       string           `yaml:"incremental_key"`
+	IncrementalPredicate string           `yaml:"incremental_predicate"`
+	TimeGranularity      string           `yaml:"time_granularity,omitempty"`
+	TableFormat          string           `yaml:"table_format,omitempty"`
+	SchemaEvolution      *SchemaEvolution `yaml:"schema_evolution,omitempty"`
 }
 
 type columnCheckValue struct {
@@ -538,7 +539,6 @@ type taskDefinition struct {
 	RefreshRestricted     *bool               `yaml:"refresh_restricted,omitempty"`
 	FullRefreshRestricted *bool               `yaml:"full_refresh_restricted,omitempty"`
 	Notifications         Notifications       `yaml:"notifications"`
-	SchemaEvolution       *SchemaEvolution    `yaml:"schema_evolution"`
 }
 
 func (d taskDefinition) refreshRestricted() *bool {
@@ -606,6 +606,7 @@ func taskDefinitionToAsset(definition taskDefinition) (*Asset, error) {
 		IncrementalPredicate: definition.Materialization.IncrementalPredicate,
 		TimeGranularity:      MaterializationTimeGranularity(strings.ToLower(definition.Materialization.TimeGranularity)),
 		TableFormat:          MaterializationTableFormat(strings.ToLower(definition.Materialization.TableFormat)),
+		SchemaEvolution:      definition.Materialization.SchemaEvolution,
 	}
 
 	columns := make([]Column, len(definition.Columns))
@@ -756,7 +757,6 @@ func taskDefinitionToAsset(definition taskDefinition) (*Asset, error) {
 		RerunCooldown:     definition.RerunCooldown,
 		RefreshRestricted: definition.refreshRestricted(),
 		Notifications:     notificationsOrNil(definition.Notifications),
-		SchemaEvolution:   definition.SchemaEvolution,
 	}
 
 	for index, check := range definition.CustomChecks {
