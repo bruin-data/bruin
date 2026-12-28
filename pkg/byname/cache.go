@@ -18,8 +18,12 @@ type Fetcher func(ctx context.Context, connection, table string) ([]string, erro
 // TypedFetcher reads a table's columns in table order with their types ("" when the client gives none).
 type TypedFetcher func(ctx context.Context, connection, table string) ([]sqlparser.Column, error)
 
-// requestTimeout bounds one read, including the database client's own retries.
+// requestTimeout bounds one read, including the database client's own retries, from when it gets its turn.
 const requestTimeout = 30 * time.Second
+
+// readsPerConnection is how many reads run at once on one connection; the others wait their turn, so a big
+// pipeline's prefetch doesn't take every pooled connection at once.
+const readsPerConnection = 8
 
 // Cache holds the table columns read during one run: each table is read once, and concurrent
 // callers wait for that read (as pkg/inference's result cache). Failed reads are not kept.
@@ -29,6 +33,8 @@ type Cache struct {
 	mu       sync.Mutex
 	entries  map[cacheKey][]sqlparser.Column
 	inflight singleflight.Group
+	// turns holds, per connection, a slot for each read running on it (readsPerConnection).
+	turns map[string]chan struct{}
 	// versions counts the Forgets per table name: a read started before one is neither joined nor stored.
 	versions map[string]int
 	// Validating is set by bruin validate: a table another pipeline asset builds may not exist yet.
@@ -65,7 +71,7 @@ func NewCache(fetch Fetcher) *Cache {
 
 // NewTypedCache is NewCache for a client that also reads the columns' types, from the same request.
 func NewTypedCache(fetch TypedFetcher) *Cache {
-	return &Cache{fetch: fetch, timeout: requestTimeout, entries: map[cacheKey][]sqlparser.Column{}, versions: map[string]int{}}
+	return &Cache{fetch: fetch, timeout: requestTimeout, entries: map[cacheKey][]sqlparser.Column{}, versions: map[string]int{}, turns: map[string]chan struct{}{}}
 }
 
 // Prefetch starts reading all the tables at once and returns without waiting.
@@ -125,6 +131,9 @@ func (c *Cache) read(ctx context.Context, connection, table string) <-chan singl
 		if ok {
 			return cols, nil
 		}
+		turn := c.turn(connection)
+		turn <- struct{}{}
+		defer func() { <-turn }()
 		reqCtx, cancel := context.WithTimeout(fetchCtx, c.timeout)
 		defer cancel()
 		cols, err := c.fetch(reqCtx, connection, table)
@@ -138,6 +147,18 @@ func (c *Cache) read(ctx context.Context, connection, table string) <-chan singl
 		c.mu.Unlock()
 		return cols, nil
 	})
+}
+
+// turn is the connection's slots for running reads.
+func (c *Cache) turn(connection string) chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	t, ok := c.turns[connection]
+	if !ok {
+		t = make(chan struct{}, readsPerConnection)
+		c.turns[connection] = t
+	}
+	return t
 }
 
 func (c *Cache) setNewColumns(connection, table string, cols []sqlparser.Column, untyped *ProblemError) {

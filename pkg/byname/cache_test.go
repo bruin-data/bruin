@@ -107,8 +107,14 @@ func TestCache_ManyTablesAtOnce(t *testing.T) {
 		tables[i] = fmt.Sprintf("ds.t%d", i)
 	}
 	c.Prefetch(context.Background(), "duck", tables)
-	require.Eventually(t, func() bool { return f.inFlight.Load() == 300 }, time.Second, time.Millisecond)
+	require.Eventually(t, func() bool { return f.inFlight.Load() == readsPerConnection }, time.Second, time.Millisecond)
+	time.Sleep(20 * time.Millisecond)
+	assert.EqualValues(t, readsPerConnection, f.inFlight.Load(), "the others wait their turn")
 	close(f.release)
+	for _, table := range tables {
+		_, err := c.Columns(context.Background(), "duck", table)
+		require.NoError(t, err)
+	}
 }
 
 func TestCache_MissFetchesAndConnectionsAreSeparate(t *testing.T) {
@@ -290,4 +296,53 @@ func TestCache_KeepsTypes(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, want, prefetched, "a prefetched table keeps its types")
 	assert.Equal(t, int32(2), calls.Load())
+}
+
+func TestCache_PrefetchRunsAFewReadsAtATimePerConnection(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	running, most := map[string]int{}, map[string]int{}
+	c := NewCache(func(_ context.Context, connection, _ string) ([]string, error) {
+		mu.Lock()
+		running[connection]++
+		most[connection] = max(most[connection], running[connection])
+		mu.Unlock()
+		time.Sleep(5 * time.Millisecond)
+		mu.Lock()
+		running[connection]--
+		mu.Unlock()
+		return []string{"a"}, nil
+	})
+	tables := make([]string, 0, 40)
+	for i := range 40 {
+		tables = append(tables, fmt.Sprintf("s.t%d", i))
+	}
+	c.Prefetch(context.Background(), "one", tables)
+	c.Prefetch(context.Background(), "two", tables)
+	for _, table := range tables {
+		_, err := c.Columns(context.Background(), "one", table)
+		require.NoError(t, err)
+		_, err = c.Columns(context.Background(), "two", table)
+		require.NoError(t, err)
+	}
+	assert.Equal(t, readsPerConnection, most["one"], "the others wait their turn")
+	assert.Equal(t, readsPerConnection, most["two"], "each connection has its own turns")
+}
+
+func TestCache_TimeoutStartsOnTheReadsTurn(t *testing.T) {
+	t.Parallel()
+	c := NewCache(func(context.Context, string, string) ([]string, error) {
+		time.Sleep(20 * time.Millisecond)
+		return []string{"a"}, nil
+	})
+	c.timeout = 60 * time.Millisecond
+	tables := make([]string, 0, 4*readsPerConnection)
+	for i := range 4 * readsPerConnection {
+		tables = append(tables, fmt.Sprintf("s.t%d", i))
+	}
+	c.Prefetch(context.Background(), "c", tables) // the last ones wait ~80ms, longer than the timeout
+	for _, table := range tables {
+		_, err := c.Columns(context.Background(), "c", table)
+		require.NoError(t, err, "waiting for a turn doesn't count toward the read's timeout")
+	}
 }
