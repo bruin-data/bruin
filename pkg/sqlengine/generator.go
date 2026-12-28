@@ -314,7 +314,8 @@ func (g *Generator) preprocess(e *Expr) *Expr {
 }
 
 func (g *Generator) moveCtesToTopLevel(e *Expr) *Expr {
-	if e.parent == nil && g.s.EXPRESSIONS_WITHOUT_NESTED_CTES.Has(e.kind) {
+	// The statements in the body of a procedure keep their own CTEs.
+	if e.parent == nil && g.s.EXPRESSIONS_WITHOUT_NESTED_CTES.Has(e.kind) && !e.ArgE("expression").IsA(KBlock) {
 		nested := false
 		for w := range e.FindAll(KWith) {
 			if w.parent != e {

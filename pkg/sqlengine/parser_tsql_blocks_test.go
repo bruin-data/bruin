@@ -46,6 +46,35 @@ func TestTSQLBlocks(t *testing.T) {
 		{"IF EXISTS (SELECT 1 FROM t) BEGIN SELECT 1 END ELSE BEGIN SELECT 2 END", "IF EXISTS(SELECT 1 FROM t) BEGIN SELECT 1; END ELSE BEGIN SELECT 2; END"},
 		{"WHILE @i < 10 BEGIN SET @i = @i + 1; INSERT INTO t SELECT * FROM u END", "WHILE @i < 10 BEGIN SET @i = @i + 1; INSERT INTO t SELECT * FROM u; END"},
 		{"CREATE PROCEDURE p AS BEGIN SELECT * FROM t END", "CREATE PROCEDURE p AS BEGIN SELECT * FROM t; END"},
+		// A statement ends where the next one starts, and a procedure needs no BEGIN.
+		{
+			"CREATE PROCEDURE p AS DECLARE @n BIGINT = 1 SELECT @n += MAX(a) FROM t WITH (NOLOCK) DELETE FROM t OUTPUT deleted.a INTO @old (a) WHERE a = @n RETURN 0",
+			"CREATE PROCEDURE p AS DECLARE @n BIGINT = 1; SELECT @n += MAX(a) FROM t WITH (NOLOCK); DELETE FROM t OUTPUT deleted.a INTO @old (a) WHERE a = @n; RETURN 0",
+		},
+		{
+			"CREATE PROCEDURE p AS WITH s AS (SELECT a AS a FROM u) INSERT INTO t SELECT a FROM s SELECT 1",
+			"CREATE PROCEDURE p AS WITH s AS (SELECT a AS a FROM u) INSERT INTO t SELECT a FROM s; SELECT 1",
+		},
+		// Without AS, a query after CREATE TABLE is the next statement.
+		{"BEGIN CREATE TABLE #t (a VARCHAR(10)) SELECT a FROM #t END", "BEGIN CREATE TABLE #t (a VARCHAR(10)); SELECT a FROM #t; END"},
+		{
+			"BEGIN CREATE TABLE #t (a VARCHAR(10)) WITH s AS (SELECT a AS a FROM u) INSERT INTO #t SELECT a FROM s END",
+			"BEGIN CREATE TABLE #t (a VARCHAR(10)); WITH s AS (SELECT a AS a FROM u) INSERT INTO #t SELECT a FROM s; END",
+		},
+		// The CTEs of the body moved in front of CREATE PROCEDURE.
+		{
+			"CREATE PROCEDURE p AS SET NOCOUNT ON; WITH s AS (SELECT a AS a FROM u) INSERT INTO t SELECT a FROM s",
+			"CREATE PROCEDURE p AS SET NOCOUNT ON; WITH s AS (SELECT a AS a FROM u) INSERT INTO t SELECT a FROM s",
+		},
+		{
+			"CREATE PROCEDURE p AS BEGIN WITH s AS (SELECT a AS a FROM u) INSERT INTO t SELECT a FROM s; END",
+			"CREATE PROCEDURE p AS BEGIN WITH s AS (SELECT a AS a FROM u) INSERT INTO t SELECT a FROM s; END",
+		},
+		{"BEGIN EXEC('DELETE FROM t') UPDATE t SET a = 1 END", "BEGIN EXECUTE ('DELETE FROM t'); UPDATE t SET a = 1; END"},
+		{
+			"BEGIN DECLARE c CURSOR FAST_FORWARD FOR SELECT a FROM t OPEN c FETCH NEXT FROM c INTO @a END",
+			"BEGIN DECLARE c CURSOR FAST_FORWARD FOR SELECT a FROM t; OPEN c; FETCH NEXT FROM c INTO @a; END",
+		},
 		// An IF without BEGIN runs one statement: no BEGIN is added and no END is lost.
 		{"IF @x = 1 INSERT INTO t SELECT * FROM u; ELSE DELETE FROM t", "IF @x = 1 INSERT INTO t SELECT * FROM u ELSE DELETE FROM t"},
 		{"IF @a = 1 IF @b = 1 SELECT 1 ELSE SELECT 2", "IF @a = 1 IF @b = 1 SELECT 1 ELSE SELECT 2"},
@@ -161,6 +190,15 @@ func TestTSQLBlocks(t *testing.T) {
 		"BEGIN SELECT 1; END SELECT * FROM dbo.t":                  {"BEGIN SELECT 1; END", "SELECT * FROM dbo.t"},
 		"IF @x = 1 BEGIN SELECT 1 END SELECT * FROM dbo.t":         {"IF @x = 1 BEGIN SELECT 1; END", "SELECT * FROM dbo.t"},
 		"WHILE @i < 3 BEGIN SET @i = @i + 1 END DELETE FROM dbo.t": {"WHILE @i < 3 BEGIN SET @i = @i + 1; END", "DELETE FROM dbo.t"},
+		// Nor does any other statement need one, even where the next word could continue it.
+		"UPDATE x SET a = 1 FROM dbo.t AS x SET @v = 0":                         {"UPDATE x SET a = 1 FROM dbo.t AS x", "SET @v = 0"},
+		"SELECT a FROM dbo.t FETCH NEXT FROM c INTO @v":                         {"SELECT a FROM dbo.t", "FETCH NEXT FROM c INTO @v"},
+		"SELECT a FROM dbo.t ORDER BY a OFFSET 5 ROWS FETCH NEXT FROM c":        {"SELECT a FROM dbo.t ORDER BY a OFFSET 5 ROWS", "FETCH NEXT FROM c"},
+		"SELECT a FROM dbo.t ORDER BY a OFFSET 5 ROWS FETCH NEXT 9 ROWS ONLY":   {"SELECT a FROM dbo.t ORDER BY a OFFSET 5 ROWS FETCH NEXT 9 ROWS ONLY"},
+		"DELETE FROM dbo.t USE db":                                              {"DELETE FROM dbo.t", "USE db"},
+		"ALTER TABLE dbo.t ADD c INT TRUNCATE TABLE dbo.u":                      {"ALTER TABLE dbo.t ADD c INTEGER", "TRUNCATE TABLE dbo.u"},
+		"ALTER TABLE dbo.t ALTER COLUMN c INT NOT NULL DELETE FROM dbo.u":       {"ALTER TABLE dbo.t ALTER COLUMN c INT NOT NULL", "DELETE FROM dbo.u"},
+		"CREATE INDEX i ON dbo.t (a) WITH c AS (SELECT 1 AS a) SELECT a FROM c": {"CREATE INDEX i ON dbo.t(a)", "WITH c AS (SELECT 1 AS a) SELECT a FROM c"},
 	} {
 		stmts, err := MustDialect("tsql").Parse(sql, nil)
 		if err != nil {
@@ -175,6 +213,23 @@ func TestTSQLBlocks(t *testing.T) {
 		if strings.Join(got, " | ") != strings.Join(want, " | ") {
 			t.Errorf("%s: got %q, want %q", sql, got, want)
 		}
+	}
+
+	// Synapse has the assignment operators too.
+	for _, sql := range []string{"SET @n += 1", "SELECT @n -= MAX(a) FROM t", "UPDATE t SET a *= 2"} {
+		e, err := MustDialect("synapse").ParseOne(sql, nil)
+		if err != nil {
+			t.Errorf("synapse: %s: %v", sql, err)
+			continue
+		}
+		if got, _ := MustDialect("synapse").Generate(e, nil); got != sql {
+			t.Errorf("synapse: got %s, want %s", got, sql)
+		}
+	}
+
+	// The query after DEFAULT VALUES is not what the INSERT writes.
+	if stmts, err := MustDialect("tsql").Parse("INSERT INTO dbo.t DEFAULT VALUES SELECT a FROM dbo.u", nil); err != nil || len(stmts) != 2 {
+		t.Errorf("INSERT ... DEFAULT VALUES and a SELECT: got %d statements, %v", len(stmts), err)
 	}
 
 	// A command in a block keeps its trailing comment.

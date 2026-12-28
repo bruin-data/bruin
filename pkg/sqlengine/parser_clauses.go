@@ -366,7 +366,7 @@ func (p *Parser) parseLimit(this *Expr, top bool, skipLimitToken bool) *Expr {
 		return limitExp
 	}
 
-	if p.match(TK_FETCH) {
+	if !(p.d.Is("tsql") && tsqlStartsStatement(p)) && p.match(TK_FETCH) {
 		direction := "FIRST"
 		if p.matchAny(TK_FIRST, TK_NEXT) {
 			direction = upperText(p.prev)

@@ -384,21 +384,24 @@ func (p *Parser) baseParseCreate() *Expr {
 			overloadMode = false
 		}
 
-		extendProps(p.parseFunctionProperties())
+		// In T-SQL, CREATE PROCEDURE p AS WITH s AS (...) starts the body.
+		if !(p.d.Is("tsql") && p.prev.Type == TK_ALIAS && p.curr.Type == TK_WITH && tsqlStartsStatement(p)) {
+			extendProps(p.parseFunctionProperties())
+		}
 
 		if expression == nil {
-			if p.match(TK_COMMAND) {
+			if !p.d.Is("tsql") && p.match(TK_COMMAND) {
 				expression = p.parseAsCommand(p.prev)
 			} else {
 				begin = p.match(TK_BEGIN)
-				return_ := p.matchTextSeq("RETURN")
+				return_ := !(begin == true && p.d.Is("tsql")) && p.matchTextSeq("RETURN")
 
 				if p.matchNoAdvance(TK_STRING) {
 					// Takes care of BigQuery's JavaScript UDF definitions that end in an OPTIONS property
 					// https://cloud.google.com/bigquery/docs/reference/standard-sql/data-definition-language#create_function_statement
 					expression = p.parseString()
 					extendProps(p.parseProperties(false))
-				} else if createTokenType == TK_FUNCTION {
+				} else if createTokenType == TK_FUNCTION && !(p.d.Is("tsql") && begin == true) {
 					expression = p.parseUserDefinedFunctionExpression()
 				} else {
 					expression = p.parseBlock()
@@ -556,7 +559,7 @@ func (p *Parser) baseParseCreate() *Expr {
 				props.Append("expressions", sequenceProps)
 				extendProps(props)
 			}
-		} else {
+		} else if hasAlias || !p.d.Is("tsql") || createTokenType != TK_TABLE { // or the query is the next statement
 			expression = p.parseDdlSelect()
 			// BigQuery AS requires a query. A bare source table belongs after LIKE or CLONE.
 			if expression == nil && hasAlias && createTokenType == TK_TABLE && p.d.Name == "bigquery" {
@@ -608,7 +611,7 @@ func (p *Parser) baseParseCreate() *Expr {
 		}
 	}
 
-	if p.curr.ok() && !p.matchAnyNoAdvance(TK_R_PAREN, TK_COMMA) && (p.blockDepth == 0 || p.curr.Type != TK_END) {
+	if !p.atStatementEnd() && !p.matchAnyNoAdvance(TK_R_PAREN, TK_COMMA) {
 		return p.parseAsCommand(start)
 	}
 

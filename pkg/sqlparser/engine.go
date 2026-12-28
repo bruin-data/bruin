@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -191,7 +192,8 @@ func firstWord(s string) string {
 }
 
 // isDeclareStatement reports whether query parses as a DECLARE statement in dialect or, failing
-// that, in BigQuery.
+// that, in BigQuery. A cursor isn't one: moved ahead of the statements before it, it could read a
+// table that they have yet to create.
 func isDeclareStatement(query, dialect string) bool {
 	tried := map[string]bool{}
 	for _, rd := range []string{dialect, "bigquery"} {
@@ -205,7 +207,9 @@ func isDeclareStatement(query, dialect string) bool {
 		}
 		e, err := d.ParseOne(query, nil)
 		if err == nil && e.IsA(sqlengine.KDeclare) {
-			return true
+			return !slices.ContainsFunc(e.Expressions(), func(item *sqlengine.Expr) bool {
+				return strings.HasPrefix(item.ArgE("kind").Name(), "CURSOR")
+			})
 		}
 	}
 	return false

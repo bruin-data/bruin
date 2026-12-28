@@ -554,6 +554,13 @@ func customizeTSQLParser(d *Dialect) {
 	// END TRY / END CATCH outside a block parser stays a command, as before.
 	P.STATEMENT_PARSERS[TK_END] = func(p *Parser) *Expr { return p.parseAsCommand(p.prev) }
 	P.STATEMENT_PARSERS[TK_COMMAND] = tsqlParseCommand
+	P.STATEMENT_PARSERS[TK_FETCH] = tsqlParseCommand
+	P.TRANSACTION_CHARACTERISTICS = OptionsType{"ISOLATION": {
+		{"LEVEL", "READ", "UNCOMMITTED"}, {"LEVEL", "READ", "COMMITTED"}, {"LEVEL", "REPEATABLE", "READ"}, {"LEVEL", "SNAPSHOT"}, {"LEVEL", "SERIALIZABLE"},
+	}}
+	delete(P.PROPERTY_PARSERS, "SET")        // CREATE PROCEDURE p AS SET NOCOUNT ON starts the body
+	delete(P.CONSTRAINT_PARSERS, "TRUNCATE") // ALTER TABLE t ADD c INT TRUNCATE TABLE u is two statements
+	P.h.parseInsertTable = tsqlParseInsertTable
 	tsqlReserveEnd(d)
 	P.h.parseUnique = tsqlParseUnique
 	P.h.parseUpdate = tsqlParseUpdate
@@ -583,7 +590,17 @@ func tsqlParseExecute(p *Parser) *Expr {
 	} else {
 		this = p.parseTable(true, false, nil, false, false, false, false)
 	}
-	expressions := p.parseCSV(p.parseExpression, TK_COMMA)
+	expressions := p.parseCSV(func() *Expr {
+		if p.atStatementEnd() {
+			return nil
+		}
+		start := p.curr
+		argument := p.parseExpression()
+		if argument != nil && (p.match(TK_RETURNING) || p.match(TK_OUT)) { // the procedure sets it
+			return VarExpr(p.findSQL(start, p.prev))
+		}
+		return argument
+	}, TK_COMMA)
 	execute := p.expression(New(
 		KExecute,
 		"this", this,
@@ -744,7 +761,7 @@ func tsqlParseCommitOrRollback(p *Parser) *Expr {
 	p.matchTexts("TRAN", "TRANSACTION")
 	// The END that closes a block is not a transaction name: BEGIN ... COMMIT END.
 	var this *Expr
-	if !p.matchNoAdvance(TK_END) {
+	if !p.matchNoAdvance(TK_END) && !p.atStatementEnd() {
 		this = p.parseIdVar(true, nil)
 	}
 
@@ -777,13 +794,41 @@ func tsqlStartsStatement(p *Parser) bool {
 		return p.d.Is("synapse") && p.next.Type == TK_INTO
 	case TK_RENAME:
 		return p.d.Is("synapse") && pyUpperEq(p.next.Text, "OBJECT")
-	case TK_SELECT, TK_INSERT, TK_UPDATE, TK_DELETE, TK_MERGE, TK_WITH,
-		TK_BEGIN, TK_COMMIT, TK_ROLLBACK, TK_DECLARE, TK_SET, TK_EXECUTE, TK_COMMAND,
+	case TK_WITH:
+		// WITH also starts the options of a statement: WITH (...), WITH NOWAIT.
+		after := p.index + 2
+		return p.next.Type != TK_L_PAREN && !tsqlMODULE_OPTIONS.Has(pyUpper(p.next.Text)) && after < len(p.tokens) &&
+			(p.tokens[after].Type == TK_ALIAS || p.tokens[after].Type == TK_L_PAREN)
+	case TK_COMMAND:
+		return tsqlCOMMANDS.Has(pyUpper(p.curr.Text))
+	case TK_FETCH:
+		// FETCH NEXT FROM c and FETCH c INTO @v read a cursor. FETCH NEXT 5 ROWS ONLY limits the rows of a query.
+		word, after := pyUpper(p.next.Text), p.index+2
+		if word == "ABSOLUTE" || word == "RELATIVE" {
+			return true
+		}
+		return p.next.Type == TK_FROM || after >= len(p.tokens) || p.tokens[after].Type == TK_FROM || p.tokens[after].Type == TK_INTO
+	case TK_SELECT, TK_INSERT, TK_UPDATE, TK_DELETE, TK_MERGE,
+		TK_BEGIN, TK_COMMIT, TK_ROLLBACK, TK_DECLARE, TK_SET, TK_EXECUTE,
 		TK_CREATE, TK_ALTER, TK_DROP, TK_TRUNCATE, TK_GRANT, TK_REVOKE, TK_USE, TK_KILL:
 		return true
 	}
-	return p.matchTextSeqNoAdvance("IF") || p.matchTextSeqNoAdvance("WHILE")
+	return false
 }
+
+// tsqlEndsBatch reports whether the next token is the GO that ends a batch, and any procedure body in it.
+func tsqlEndsBatch(p *Parser) bool {
+	return p.d.Is("tsql") && p.curr.Type == TK_COMMAND && pyUpperEq(p.curr.Text, "GO")
+}
+
+// tsqlMODULE_OPTIONS lists what CREATE PROCEDURE, FUNCTION and VIEW can have between WITH and AS.
+var tsqlMODULE_OPTIONS = newStrSet("RECOMPILE", "ENCRYPTION", "SCHEMABINDING", "VIEW_METADATA", "NATIVE_COMPILATION")
+
+// tsqlCOMMANDS lists the reserved words that start a statement and have no token type of their own.
+var tsqlCOMMANDS = newStrSet(
+	"IF", "WHILE", "RETURN", "BREAK", "CONTINUE", "GOTO", "PRINT", "THROW", "RAISERROR", "WAITFOR", "OPEN", "CLOSE", "DEALLOCATE",
+	"CHECKPOINT", "SAVE", "GO", "UPDATE STATISTICS",
+)
 
 // tsqlParseTransaction parses BEGIN TRAN[SACTION] and a BEGIN ... END block; any other BEGIN
 // (TRY, CATCH, DISTRIBUTED TRANSACTION, a lone BEGIN) is kept as a Command.
@@ -1103,6 +1148,10 @@ func tsqlParseBlock(p *Parser) *Expr {
 			return p.baseParseBlock()
 		}
 	}
+	// CREATE PROCEDURE p AS without a BEGIN ... END block around it runs to the end of the batch too.
+	if p.prev.Type == TK_ALIAS && !p.matchNoAdvance(TK_BEGIN) {
+		return p.baseParseBlock()
+	}
 	if !consumed && !(p.matchNoAdvance(TK_BEGIN) && !tsqlBlockStartsTransaction(p)) {
 		return p.expression(New(KBlock, "expressions", []*Expr{p.parseStatement()}))
 	}
@@ -1128,8 +1177,29 @@ func tsqlParseBlockBody(p *Parser, begin bool) *Expr {
 // also ends before an END or ELSE outside a CASE: IF @x = 1 BEGIN PRINT 'a' END ELSE PRINT 'b'.
 func tsqlParseCommand(p *Parser) *Expr {
 	start := p.prev
-	depth := 0
+	switch word := pyUpper(start.Text); word {
+	case "IF":
+		return p.parseIf()
+	case "WHILE":
+		return p.parseWhileblock()
+	case "RETURN":
+		if p.atStatementEnd() {
+			return p.expression(New(KReturn, "this", VarExpr("")))
+		}
+		return p.expression(New(KReturn, "this", p.parseDisjunction()))
+	}
+	// The commands of T-SQL end where the next statement starts.
+	return tsqlParseCommandRest(p, start, start.Type == TK_FETCH || tsqlCOMMANDS.Has(pyUpper(start.Text)))
+}
+
+// tsqlParseCommandRest keeps the statement that started at start as a command. With ends, it stops
+// where the next statement starts.
+func tsqlParseCommandRest(p *Parser, start *Token, ends bool) *Expr {
+	depth, parens := 0, 0
 	for p.curr.ok() {
+		if ends && depth == 0 && parens == 0 && tsqlStartsStatement(p) {
+			return tsqlCommand(p, start)
+		}
 		switch p.curr.Type {
 		case TK_CASE:
 			depth++
@@ -1142,6 +1212,10 @@ func tsqlParseCommand(p *Parser) *Expr {
 			if depth == 0 {
 				return tsqlCommand(p, start)
 			}
+		case TK_L_PAREN:
+			parens++
+		case TK_R_PAREN:
+			parens--
 		}
 		p.advance(1)
 	}
@@ -1201,6 +1275,33 @@ func tsqlParseStatementsUntil(p *Parser, word string) []*Expr {
 		}
 		statements = append(statements, statement)
 	}
+}
+
+// tsqlParseInsertTable also reads the hints between the table and its columns: INSERT INTO t WITH (TABLOCK) (a).
+func tsqlParseInsertTable(p *Parser) *Expr {
+	table := p.baseParseInsertTable()
+	if table.IsA(KTable) && p.matchNoAdvance(TK_WITH) && p.next.Type == TK_L_PAREN {
+		table.Set("hints", p.parseTableHints())
+		return p.parseSchema(table)
+	}
+	return table
+}
+
+// tsqlParseCursor parses the rest of DECLARE name CURSOR [options] FOR query.
+func tsqlParseCursor(p *Parser, names []*Expr) *Expr {
+	kind := "CURSOR"
+	for p.curr.ok() && !p.match(TK_FOR) {
+		kind += " " + pyUpper(p.curr.Text)
+		p.advance(1)
+	}
+	return p.expression(New(KDeclareItem, "this", names, "kind", VarExpr(kind+" FOR"), "default", p.parseStatement()))
+}
+
+func tsqlDeclareItemSQL(g *Generator, e *Expr) string {
+	if kind := e.ArgE("kind"); kind.IsA(KVar) && strings.HasPrefix(kind.Name(), "CURSOR") && e.ArgB("default") {
+		return g.expressions(e, exprsOpts{key: "this"}) + " " + kind.Name() + " " + g.sqlKey(e, "default")
+	}
+	return g.declareitemSQL(e)
 }
 
 func tsqlParseUnique(p *Parser) *Expr {
@@ -1280,11 +1381,20 @@ func tsqlReserveEnd(d *Dialect) {
 	P.UPDATE_ALIAS_TOKENS = P.UPDATE_ALIAS_TOKENS.Without(TK_END)
 	P.WINDOW_ALIAS_TOKENS = P.WINDOW_ALIAS_TOKENS.Without(TK_END)
 
+	// The other words that start a statement are reserved too: in SELECT 1 SET @x = 2, SET is no alias.
+	starts := []TokenType{
+		TK_SET, TK_UPDATE, TK_DELETE, TK_MERGE, TK_TRUNCATE, TK_BEGIN, TK_COMMIT, TK_DECLARE, TK_EXECUTE, TK_USE, TK_KILL, TK_COMMAND,
+	}
+	for _, aliases := range []*TokenSet{&P.ALIAS_TOKENS, &P.COMMENT_TABLE_ALIAS_TOKENS, &P.TABLE_ALIAS_TOKENS, &P.UPDATE_ALIAS_TOKENS, &P.WINDOW_ALIAS_TOKENS} {
+		*aliases = aliases.Without(starts...)
+	}
+
 	// Nor does it read the rest of a statement after PRINT, THROW, ... as raw text, which would
 	// swallow the END after it (BEGIN PRINT 'x' END); tsqlParseCommand finds where it ends.
-	d.T.COMMANDS = d.T.COMMANDS.Without(TK_END, TK_COMMAND)
-	// THROW, like PRINT, is a statement kept as a command.
-	d.T.KEYWORDS["THROW"] = TK_COMMAND
+	d.T.COMMANDS = d.T.COMMANDS.Without(TK_END, TK_COMMAND, TK_FETCH)
+	for word := range tsqlCOMMANDS {
+		d.T.KEYWORDS[word] = TK_COMMAND
+	}
 	d.tok = newTokenizerConfig(d.T, d.S)
 }
 

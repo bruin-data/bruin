@@ -989,9 +989,12 @@ func (g *Generator) baseDeleteSQL(expression *Expr) string {
 		tables = " " + tables
 	}
 	var expressionSQL string
-	if g.s.RETURNING_END {
+	switch {
+	case g.s.RETURNING_END:
 		expressionSQL = this + using + cluster + where + returning + order + limit
-	} else {
+	case tables == "": // T-SQL's OUTPUT follows the table that the rows are deleted from
+		expressionSQL = this + returning + using + cluster + where + order + limit
+	default:
 		expressionSQL = returning + this + using + cluster + where + order + limit
 	}
 	return g.prependCtes(expression, "DELETE"+hint+tables+expressionSQL)

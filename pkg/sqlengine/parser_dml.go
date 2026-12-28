@@ -218,11 +218,15 @@ func (p *Parser) parseInsert() *Expr {
 	settings := chunkBAndE(p.matchTextSeq("SETTINGS"), p.parseSettingsProperty)
 	default_ := p.matchTextSeq("DEFAULT", "VALUES")
 	expression := setValues
-	if expression == nil {
+	complete := default_ && p.d.Is("tsql") // a query after DEFAULT VALUES is the next statement
+	if expression == nil && !complete {
 		expression = p.parseDerivedTableValues(true)
 	}
-	if expression == nil {
+	if expression == nil && !complete {
 		expression = p.parseDdlSelect()
+	}
+	if expression == nil && !complete && p.d.Is("tsql") && p.match(TK_EXECUTE) {
+		expression = tsqlParseExecute(p)
 	}
 	conflict := p.parseOnConflict()
 	if returning == nil {
@@ -331,7 +335,15 @@ func (p *Parser) parseReturning() *Expr {
 		return nil
 	}
 	expressions := p.parseCSV(p.parseExpression, TK_COMMA)
-	into := chunkBAndE(p.match(TK_INTO), func() *Expr { return p.parseTablePart(false) })
+	into := chunkBAndE(p.match(TK_INTO), func() *Expr {
+		if !p.d.Is("tsql") {
+			return p.parseTablePart(false)
+		}
+		if p.curr.Type == TK_PARAMETER { // a table variable
+			return p.parseSchema(p.parseTablePart(false))
+		}
+		return p.parseTable(true, false, nil, false, false, false, false)
+	})
 	return p.expression(New(KReturning, "expressions", expressions, "into", into))
 }
 
@@ -457,6 +469,15 @@ func (p *Parser) parseDelete() *Expr {
 	this := chunkBAndE(p.match(TK_FROM), func() *Expr {
 		return p.parseTable(false, true, nil, false, false, false, false)
 	})
+	if p.d.Is("tsql") {
+		if returning == nil {
+			returning = p.parseReturning()
+		}
+		// DELETE FROM x FROM t AS x is DELETE x FROM t AS x.
+		if target, ok := this.(*Expr); ok && tables == nil && p.match(TK_FROM) {
+			tables, this = []*Expr{target}, p.parseTable(false, true, nil, false, false, false, false)
+		}
+	}
 	var using any = false
 	if p.match(TK_USING) {
 		using = p.parseCSV(func() *Expr {
@@ -507,8 +528,13 @@ func (p *Parser) baseParseUpdate() *Expr {
 	kwargs := &chunkBKwargs{}
 	kwargs.set("hint", hint)
 	kwargs.set("this", p.parseTable(false, true, &p.s.UPDATE_ALIAS_TOKENS, false, false, false, false))
+	assigned := false
 	for p.curr.ok() {
+		if assigned && p.d.Is("tsql") && p.curr.Type == TK_SET {
+			break // the next statement
+		}
 		if p.match(TK_SET) {
+			assigned = true
 			kwargs.set("expressions", p.parseCSV(p.parseUpdateAssignment, TK_COMMA))
 		} else if p.matchNoAdvance(TK_RETURNING) {
 			kwargs.set("returning", p.parseReturning())
