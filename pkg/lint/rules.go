@@ -3113,7 +3113,7 @@ func WarnStartDelayReachesNextRun(ctx context.Context, p *pipeline.Pipeline, ass
 	}
 
 	previous := schedule.Next(time.Date(2023, 12, 31, 23, 59, 59, 0, time.UTC)) // Includes a run at midnight.
-	end := previous.AddDate(0, 0, 7)
+	end := previous.AddDate(1, 0, 0)
 	for next := schedule.Next(previous); !next.IsZero() && next.Before(end); next = schedule.Next(next) {
 		if gap := next.Sub(previous); gap <= delay {
 			issues = append(issues, &Issue{

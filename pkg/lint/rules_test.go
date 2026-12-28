@@ -6142,6 +6142,7 @@ func TestWarnStartDelayReachesNextRun(t *testing.T) {
 		{name: "uneven gaps use the shortest", schedule: "0 6,8 * * *", delay: 3 * time.Hour, wantGap: "2h0m0s"},
 		{name: "runs only on one day of the month", schedule: "0,30 9 15 * *", delay: time.Hour, wantGap: "30m0s"},
 		{name: "midnight run on one day of the month", schedule: "0 0,23 1 * *", delay: 23 * time.Hour, wantGap: "23h0m0s"},
+		{name: "short gap between two months", schedule: "0 0,23 1,31 * *", delay: 2 * time.Hour, wantGap: "1h0m0s"},
 		{name: "no delay", schedule: "* * * * *"},
 		{name: "no schedule", delay: 9 * time.Hour},
 		{name: "continuous", schedule: "continuous", delay: 9 * time.Hour},
