@@ -1278,4 +1278,22 @@ func TestAddColumnsSQL(t *testing.T) {
 	ice, err := (&DB{}).AddColumnsSQL(iceberg, cols[:1])
 	require.NoError(t, err)
 	assert.Equal(t, []string{`ALTER ICEBERG TABLE TESTING.TARGET ADD COLUMN IF NOT EXISTS "SIGNUP_DATE" DATE`}, ice, "Iceberg tables reject plain ALTER TABLE")
+
+	sized := []sqlparser.Column{
+		{Name: "A", Type: "VARCHAR(16777216)"},
+		{Name: "B", Type: "varchar (20)"},
+		{Name: "C", Type: "CHAR(5)"},
+		{Name: "D", Type: "STRING(20)"},
+		{Name: "E", Type: "BINARY(10)"},
+		{Name: "F", Type: "NUMBER(10,2)"},
+		{Name: "G", Type: "TIMESTAMP_NTZ(6)"},
+	}
+	widened, err := (&DB{}).AddColumnsSQL(iceberg, sized)
+	require.NoError(t, err)
+	assert.Equal(t, []string{`ALTER ICEBERG TABLE TESTING.TARGET ADD COLUMN IF NOT EXISTS "A" VARCHAR, "B" VARCHAR, "C" VARCHAR, "D" VARCHAR, ` +
+		`"E" BINARY, "F" NUMBER(10,2), "G" TIMESTAMP_NTZ(6)`}, widened, "Iceberg takes strings and binaries at their maximum length only")
+
+	native, err := (&DB{}).AddColumnsSQL(&pipeline.Asset{Name: "TESTING.TARGET"}, sized[:1])
+	require.NoError(t, err)
+	assert.Equal(t, []string{`ALTER TABLE TESTING.TARGET ADD COLUMN IF NOT EXISTS "A" VARCHAR(16777216)`}, native, "native tables keep the length")
 }

@@ -2,6 +2,7 @@ package snowflake
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -988,7 +989,11 @@ func (db *DB) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]s
 		if err != nil {
 			return nil, err
 		}
-		defs[i] = name + " " + col.Type
+		typ := col.Type
+		if asset.Materialization.IsIceberg() {
+			typ = icebergType(typ)
+		}
+		defs[i] = name + " " + typ
 	}
 	// Iceberg tables reject plain ALTER TABLE
 	alter := "ALTER TABLE"
@@ -996,4 +1001,22 @@ func (db *DB) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]s
 		alter = "ALTER ICEBERG TABLE"
 	}
 	return []string{fmt.Sprintf("%s %s ADD COLUMN IF NOT EXISTS %s", alter, asset.Name, strings.Join(defs, ", "))}, nil
+}
+
+var (
+	icebergStringType = regexp.MustCompile(`(?i)^\s*(N?VARCHAR2?|STRING|TEXT|N?CHAR(ACTER)?|(N?CHAR|CHARACTER) VARYING)\s*(\(\s*\d+\s*\))?\s*$`)
+	icebergBinaryType = regexp.MustCompile(`(?i)^\s*(VAR)?BINARY\s*(\(\s*\d+\s*\))?\s*$`)
+)
+
+// icebergType writes a string or binary type at the only length Iceberg tables take, the maximum, as a CREATE
+// ICEBERG TABLE ... AS SELECT does; their ALTER rejects VARCHAR(n), BINARY(n) and CHAR.
+func icebergType(t string) string {
+	switch {
+	case icebergStringType.MatchString(t):
+		return "VARCHAR"
+	case icebergBinaryType.MatchString(t):
+		return "BINARY"
+	default:
+		return t
+	}
 }
