@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/bruin-data/bruin/pkg/byname"
+	"github.com/bruin-data/bruin/pkg/query"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/databricks/databricks-sql-go/auth"
 	"github.com/databricks/databricks-sql-go/auth/oauth/m2m"
 	"github.com/databricks/databricks-sql-go/auth/pat"
@@ -106,4 +108,9 @@ func (db *DB) authenticator() auth.Authenticator {
 		return m2m.NewAuthenticator(db.config.ClientID, db.config.ClientSecret, db.config.Host)
 	}
 	return &pat.PATAuth{AccessToken: db.config.Token}
+}
+
+// QueryColumns describes the query's output columns and their types without running it.
+func (db *DB) QueryColumns(ctx context.Context, q string) ([]sqlparser.Column, error) {
+	return query.DescribeQueryColumns(ctx, db.Select, q)
 }
