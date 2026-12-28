@@ -46,6 +46,9 @@ func (w *walk) typedColumns(ctx context.Context, query, dialect, namespace strin
 		return own
 	}
 	tables := w.queryTables(query, dialect)
+	if reads && w.u.ReadSchema != nil {
+		w.prefetch(ctx, tables, dialect, namespace)
+	}
 	var sources []sqlparser.TableColumns
 	for _, table := range tables {
 		if table == "" {

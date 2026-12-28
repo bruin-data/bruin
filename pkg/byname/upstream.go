@@ -68,6 +68,9 @@ type Upstreams struct {
 	ReadTable func(ctx context.Context, table string) ([]string, error)
 	// ReadSchema is ReadTable with the columns' types, for Types.
 	ReadSchema func(ctx context.Context, table string) ([]sqlparser.Column, error)
+	// Prefetch starts reading tables without waiting, so a query's reads run together; ReadTable and ReadSchema
+	// then join them. Nil: each table is read when the loop gets to it.
+	Prefetch func(ctx context.Context, tables []string)
 	// Namespace is the asset's USE before its query: its one-part table names are read in it.
 	Namespace string
 }
@@ -109,6 +112,9 @@ func (w *walk) columns(ctx context.Context, query, dialect, namespace string) ([
 	var missing []string
 	var upstreamErr, readErr error
 	tables, _ := sqlparser.QueryTables(query, dialect)
+	if w.u.ReadTable != nil {
+		w.prefetch(ctx, tables, dialect, namespace)
+	}
 	for _, table := range tables {
 		if table == "" {
 			continue // a table function such as range(3): nothing to read
@@ -219,6 +225,27 @@ func (w *walk) assetColumns(ctx context.Context, a *pipeline.Asset) ([]string, e
 
 // source is the table name the database knows a query's table by (a one-part name in the USE namespace), and
 // the pipeline asset that builds it, if any.
+// prefetch starts the database reads of the query's tables that have no SQL in the pipeline, the ones the loop
+// over them reads, so they run together instead of one after another.
+func (w *walk) prefetch(ctx context.Context, tables []string, dialect, namespace string) {
+	if w.u.Prefetch == nil {
+		return
+	}
+	var reads []string
+	for _, table := range tables {
+		if table == "" {
+			continue
+		}
+		name, a := w.source(table, dialect, namespace)
+		if (a == nil || w.onPath[a] || !isSQL(a)) && !slices.Contains(reads, name) {
+			reads = append(reads, name)
+		}
+	}
+	if len(reads) > 1 {
+		w.u.Prefetch(ctx, reads)
+	}
+}
+
 func (w *walk) source(table, dialect, namespace string) (string, *pipeline.Asset) {
 	name := storedTable(table, dialect)
 	if namespace != "" && !strings.Contains(table, ".") {
