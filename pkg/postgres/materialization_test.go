@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1944,3 +1945,81 @@ func TestRedshiftSCD2InsertSkipsOnlyKeysWithCurrentVersion(t *testing.T) {
 }
 
 func intp(i int) *int { return &i }
+
+func TestMergeAndSCD2WriteTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
+	t.Parallel()
+	on := true
+	asset := func(typ pipeline.AssetType, strategy pipeline.MaterializationStrategy) *pipeline.Asset {
+		return &pipeline.Asset{
+			Name:            "ds.t",
+			Type:            typ,
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: strategy, IncrementalKey: "ts", SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
+			Columns: []pipeline.Column{
+				{Name: "id", PrimaryKey: true},
+				{Name: "name", UpdateOnMerge: true},
+				{Name: "ts", Type: "timestamp"},
+			},
+		}
+	}
+	query := "SELECT id, name, ts, signup_date FROM raw.src"
+	names := []string{"id", "name", "ts", "signup_date", "_valid_from"}
+	newCols := `"id", "name", "ts", "signup_date"`
+
+	for _, typ := range []pipeline.AssetType{pipeline.AssetTypePostgresQuery, pipeline.AssetTypeRedshiftQuery} {
+		t.Run(string(typ)+" merge", func(t *testing.T) {
+			t.Parallel()
+			got, err := buildMergeQuery(asset(typ, pipeline.MaterializationStrategyMerge).WithInsertColumns(names[:4]), query)
+			require.NoError(t, err)
+			assert.Contains(t, got, `UPDATE SET "name" = source."name"`, "only update_on_merge columns are updated, as before")
+			assert.Contains(t, got, "INSERT("+newCols+")")
+			before, err := buildMergeQuery(asset(typ, pipeline.MaterializationStrategyMerge), query)
+			require.NoError(t, err)
+			assert.Contains(t, before, `INSERT("id", "name", "ts")`, "without the check's names: the declared columns")
+		})
+	}
+
+	builders := map[string]func(*pipeline.Asset, string) (string, error){
+		"postgres by column": buildSCD2ByColumnQuery,
+		"postgres by time":   buildSCD2QueryByTime,
+		"redshift by column": buildRedshiftSCD2ByColumnQuery,
+		"redshift by time":   buildRedshiftSCD2QueryByTime,
+	}
+	for name, build := range builders {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			typ := pipeline.AssetTypePostgresQuery
+			if strings.HasPrefix(name, "redshift") {
+				typ = pipeline.AssetTypeRedshiftQuery
+			}
+			strategy := pipeline.MaterializationStrategySCD2ByColumn
+			if strings.HasSuffix(name, "by time") {
+				strategy = pipeline.MaterializationStrategySCD2ByTime
+			}
+			// the query's _valid_from is left out: SCD2 writes its own, once
+			got, err := build(asset(typ, strategy).WithInsertColumns(names), query)
+			require.NoError(t, err)
+			assert.Contains(t, got, "("+newCols+", _valid_from, _valid_until, _is_current)")
+			assert.Contains(t, got, `source."signup_date"`)
+			assert.NotContains(t, got, "signup_date IS DISTINCT", "a new column isn't a change until it's declared")
+			assert.NotContains(t, got, `"signup_date" IS DISTINCT`, "a new column isn't a change until it's declared")
+			before, err := build(asset(typ, strategy), query)
+			require.NoError(t, err)
+			assert.NotContains(t, before, "signup_date,", "without the check's names: the declared columns")
+			assert.NotContains(t, before, `"signup_date"`, "without the check's names: the declared columns")
+		})
+	}
+}
+
+func TestAddColumnsSQL(t *testing.T) {
+	t.Parallel()
+	cols := []sqlparser.Column{{Name: "amount", Type: "numeric(10,2)"}, {Name: "note", Type: "text"}}
+	got, err := (&Client{config: Config{}}).AddColumnsSQL(&pipeline.Asset{Name: "ds.target"}, cols)
+	require.NoError(t, err)
+	assert.Equal(t, []string{`ALTER TABLE "ds"."target" ADD COLUMN IF NOT EXISTS "amount" numeric(10,2), ADD COLUMN IF NOT EXISTS "note" text`}, got,
+		"one ALTER for all, the table quoted per part as the insert writes it")
+
+	redshift, err := (&Client{config: RedShiftConfig{}}).AddColumnsSQL(&pipeline.Asset{Name: "ds.target"}, cols)
+	require.NoError(t, err)
+	assert.Equal(t, []string{`ALTER TABLE "ds"."target" ADD COLUMN "amount" numeric(10,2)`, `ALTER TABLE "ds"."target" ADD COLUMN "note" text`}, redshift,
+		"Redshift: one ALTER per column, no IF NOT EXISTS")
+}

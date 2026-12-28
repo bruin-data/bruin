@@ -16,7 +16,7 @@ func TestInsertInto(t *testing.T) {
 		if enabled {
 			e = on
 		}
-		return &pipeline.Asset{Name: "ds.cities", Type: typ, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &e}}
+		return &pipeline.Asset{Name: "ds.cities", Type: typ, Materialization: pipeline.Materialization{SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &e}}}
 	}
 	duck := pipeline.AssetTypeDuckDBQuery
 
@@ -95,7 +95,7 @@ func TestWriteColumns(t *testing.T) {
 		a := &pipeline.Asset{
 			Name:            "ds.t",
 			Type:            typ,
-			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: enabled},
+			Materialization: pipeline.Materialization{SchemaEvolution: &pipeline.SchemaEvolution{Enabled: enabled}},
 			Columns:         []pipeline.Column{{Name: "id"}, {Name: "name"}},
 		}
 		return a.WithInsertColumns(insert)
@@ -109,7 +109,6 @@ func TestWriteColumns(t *testing.T) {
 		{name: "DuckDB, setting on: the query's columns, quoted", asset: asset(pipeline.AssetTypeDuckDBQuery, &on, []string{"id", "Signup Date"}), want: []string{`"id"`, `"Signup Date"`}},
 		{name: "setting off: the declared columns, as before", asset: asset(pipeline.AssetTypeBigqueryQuery, &off, []string{"id", "name", "extra"}), want: []string{"id", "name"}},
 		{name: "no names from the check: the declared columns", asset: asset(pipeline.AssetTypeBigqueryQuery, &on, nil), want: []string{"id", "name"}},
-		{name: "a platform that doesn't add columns: the declared columns", asset: asset(pipeline.AssetTypeSnowflakeQuery, &on, []string{"id", "name", "extra"}), want: []string{"id", "name"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

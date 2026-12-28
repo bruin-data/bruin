@@ -722,6 +722,7 @@ type Materialization struct {
 	IncrementalPredicate string                         `json:"incremental_predicate" yaml:"incremental_predicate,omitempty" mapstructure:"incremental_predicate"`
 	TimeGranularity      MaterializationTimeGranularity `json:"time_granularity" yaml:"time_granularity,omitempty" mapstructure:"time_granularity"`
 	TableFormat          MaterializationTableFormat     `json:"table_format,omitempty" yaml:"table_format,omitempty" mapstructure:"table_format"`
+	SchemaEvolution      *SchemaEvolution               `json:"schema_evolution,omitempty" yaml:"schema_evolution,omitempty" mapstructure:"schema_evolution"`
 }
 
 func (m Materialization) IsSCD2() bool {
@@ -755,7 +756,7 @@ func (m Materialization) IsIceberg() bool {
 }
 
 func (m Materialization) MarshalJSON() ([]byte, error) {
-	if m.Type == "" && m.Strategy == "" && m.PartitionBy == "" && len(m.ClusterBy) == 0 && m.IncrementalKey == "" && m.IncrementalPredicate == "" && m.TimeGranularity == "" && m.TableFormat == "" {
+	if m.Type == "" && m.Strategy == "" && m.PartitionBy == "" && len(m.ClusterBy) == 0 && m.IncrementalKey == "" && m.IncrementalPredicate == "" && m.TimeGranularity == "" && m.TableFormat == "" && m.SchemaEvolution == nil {
 		return []byte("null"), nil
 	}
 
@@ -1813,7 +1814,6 @@ type Asset struct { //nolint:recvcheck
 	RetriesDelay      *int                `json:"retries_delay,omitempty" yaml:"-" mapstructure:"-"`
 	RefreshRestricted *bool               `json:"refresh_restricted,omitempty" yaml:"refresh_restricted,omitempty" mapstructure:"refresh_restricted"`
 	Notifications     *Notifications      `json:"notifications,omitempty" yaml:"notifications,omitempty" mapstructure:"notifications"`
-	SchemaEvolution   *SchemaEvolution    `json:"schema_evolution,omitempty" yaml:"schema_evolution,omitempty" mapstructure:"schema_evolution"`
 
 	explicitEmptyDepends bool
 	nameTemplate         string     // Name before variant rendering, including names derived from paths.
@@ -1871,7 +1871,7 @@ func (a *Asset) FullRefreshEnabled(runFullRefresh bool) bool {
 	return a == nil || a.RefreshRestricted == nil || !*a.RefreshRestricted
 }
 
-// SchemaEvolution is the asset's schema evolution setting; when enabled, rows are inserted by column name.
+// SchemaEvolution is the materialization's schema evolution setting; when enabled, rows are inserted by column name.
 type SchemaEvolution struct {
 	Enabled *bool `json:"enabled,omitempty" yaml:"enabled,omitempty" mapstructure:"enabled"`
 }
@@ -2978,7 +2978,6 @@ type DefaultValues struct { //nolint:recvcheck
 	SmartRetries      *SmartRetriesConfig    `json:"smart_retries,omitempty" yaml:"smart_retries,omitempty" mapstructure:"smart_retries"`
 	Timeout           DurationSeconds        `json:"timeout,omitempty" yaml:"timeout,omitempty" mapstructure:"timeout"`
 	RefreshRestricted *bool                  `json:"refresh_restricted,omitempty" yaml:"refresh_restricted,omitempty" mapstructure:"refresh_restricted"`
-	SchemaEvolution   *SchemaEvolution       `json:"schema_evolution,omitempty" yaml:"schema_evolution,omitempty" mapstructure:"schema_evolution"`
 	Notifications     *Notifications         `json:"notifications,omitempty" yaml:"notifications,omitempty" mapstructure:"notifications"`
 }
 
@@ -3030,7 +3029,6 @@ func (d *DefaultValues) UnmarshalYAML(value *yaml.Node) error {
 		Timeout:           asset.Timeout,
 		RefreshRestricted: asset.RefreshRestricted,
 		Notifications:     asset.Notifications,
-		SchemaEvolution:   asset.SchemaEvolution,
 	}
 
 	return nil
@@ -4088,10 +4086,6 @@ func (b *Builder) SetupDefaultsFromPipeline(ctx context.Context, asset *Asset, f
 		asset.RefreshRestricted = cloneBoolPtr(defaults.RefreshRestricted)
 	}
 	asset.Notifications = mergeNotificationDefaults(asset.Notifications, defaults.Notifications)
-	if defaults.SchemaEvolution != nil && (asset.SchemaEvolution == nil || asset.SchemaEvolution.Enabled == nil) {
-		// an asset's own enabled wins; each asset gets its own copy of the default's value
-		asset.SchemaEvolution = &SchemaEvolution{Enabled: cloneBoolPtr(defaults.SchemaEvolution.Enabled)}
-	}
 
 	return asset, nil
 }
@@ -4564,6 +4558,10 @@ func mergeMaterializationDefaults(target *Materialization, defaults Materializat
 	}
 	if target.TimeGranularity == "" {
 		target.TimeGranularity = defaults.TimeGranularity
+	}
+	if defaults.SchemaEvolution != nil && (target.SchemaEvolution == nil || target.SchemaEvolution.Enabled == nil) {
+		// an asset's own enabled wins; each asset gets its own copy of the default's value
+		target.SchemaEvolution = &SchemaEvolution{Enabled: cloneBoolPtr(defaults.SchemaEvolution.Enabled)}
 	}
 }
 

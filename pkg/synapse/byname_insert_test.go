@@ -18,8 +18,8 @@ func TestBuildersInsertByName(t *testing.T) {
 			Materialization: pipeline.Materialization{
 				Type: pipeline.MaterializationTypeTable, Strategy: strategy, IncrementalKey: "id",
 				TimeGranularity: pipeline.MaterializationTimeGranularityDate,
+				SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &enabled},
 			},
-			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &enabled},
 		}
 	}
 	const source = "SELECT 'b' AS city, 2 AS id"

@@ -38,6 +38,8 @@ type Cache struct {
 	Describe func(ctx context.Context, connection, query string) ([]sqlparser.Column, error)
 	// AssetContext adds what Prefetch's read of an asset's table needs from the asset, such as Snowflake's QUERY_TAG.
 	AssetContext func(ctx context.Context, p *pipeline.Pipeline, a *pipeline.Asset) context.Context
+	// Adder finds the connection's ColumnAdder; nil, or a nil result, when its platform can't add columns.
+	Adder func(connection string) ColumnAdder
 	// added holds, per destination, the query's columns the table doesn't have yet, with their types ("" when
 	// the SQL and the sources can't tell) (schema evolution on).
 	added map[cacheKey][]sqlparser.Column

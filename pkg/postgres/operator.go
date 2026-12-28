@@ -135,6 +135,9 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		}
 	}
 
+	if err := query.AddNewColumns(ctx, o.devEnv, p, t, connName, conn.RunQueryWithoutResult); err != nil {
+		return err
+	}
 	if o.devEnv == nil {
 		ansisql.LogQueryIfVerbose(ctx, writer, q.Query)
 		return conn.RunQueryWithoutResult(ctx, q)

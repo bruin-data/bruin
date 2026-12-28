@@ -17,8 +17,8 @@ func TestBuildersInsertByName(t *testing.T) {
 			Materialization: pipeline.Materialization{
 				Type: pipeline.MaterializationTypeTable, Strategy: strategy, IncrementalKey: "id",
 				TimeGranularity: pipeline.MaterializationTimeGranularityDate,
+				SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &enabled},
 			},
-			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &enabled},
 		}
 	}
 	const source = `SELECT 'b' AS city, 2 AS id, 3 AS "MyId" FROM dual`
@@ -65,8 +65,7 @@ func TestInsertByNameKeepsSequenceOutsideSubquery(t *testing.T) {
 	a := (&pipeline.Asset{
 		Name:            "ds.t",
 		Type:            pipeline.AssetTypeOracleQuery,
-		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
-		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &enabled},
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &enabled}},
 	}).WithInsertColumns([]string{"ID", "CITY"})
 	got, err := NewMaterializer(false).Render(a, "SELECT my_seq.NEXTVAL AS id, city FROM raw.cities")
 	require.NoError(t, err)

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1909,8 +1910,7 @@ func TestMergeWritesTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
 	asset := &pipeline.Asset{
 		Name:            "ds.t",
 		Type:            pipeline.AssetTypeBigqueryQuery,
-		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
-		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyMerge},
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyMerge, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
 		Columns: []pipeline.Column{
 			{Name: "id", PrimaryKey: true},
 			{Name: "name", UpdateOnMerge: true},
@@ -1935,8 +1935,7 @@ func TestSCD2WritesTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
 			asset := &pipeline.Asset{
 				Name:            "ds.t",
 				Type:            pipeline.AssetTypeBigqueryQuery,
-				SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
-				Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: strategy, IncrementalKey: "ts"},
+				Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: strategy, IncrementalKey: "ts", SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
 				Columns:         []pipeline.Column{{Name: "id", PrimaryKey: true}, {Name: "name"}, {Name: "ts", Type: "timestamp"}},
 			}
 			build := buildSCD2ByColumnQuery
@@ -1959,4 +1958,13 @@ func TestSCD2WritesTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
 			assert.Contains(t, history, "INSERT (`id`, `name`, `ts`, _valid_from, _valid_until, _is_current)")
 		})
 	}
+}
+
+func TestAddColumnsSQL(t *testing.T) {
+	t.Parallel()
+	d := &Client{}
+	got, err := d.AddColumnsSQL(&pipeline.Asset{Name: "ds.target"}, []sqlparser.Column{{Name: "signup_date", Type: "DATE"}, {Name: "event.name", Type: "STRING"}, {Name: "select", Type: "STRUCT<`lat` FLOAT64>"}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ALTER TABLE ds.target ADD COLUMN IF NOT EXISTS `signup_date` DATE, ADD COLUMN IF NOT EXISTS `event.name` STRING, " +
+		"ADD COLUMN IF NOT EXISTS `select` STRUCT<`lat` FLOAT64>"}, got, "one ALTER for all, each name quoted as the insert quotes it")
 }

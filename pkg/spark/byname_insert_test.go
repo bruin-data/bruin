@@ -34,8 +34,8 @@ func TestBuildersInsertByName(t *testing.T) {
 				Materialization: pipeline.Materialization{
 					Type: pipeline.MaterializationTypeTable, Strategy: tt.strategy, IncrementalKey: "id",
 					TimeGranularity: pipeline.MaterializationTimeGranularityDate,
+					SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
 				},
-				SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
 			}
 			positional, err := m.Render(asset, source)
 			require.NoError(t, err)

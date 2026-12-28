@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/postgres"
+	"github.com/bruin-data/bruin/pkg/snowflake"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/snowflakedb/gosnowflake/v2"
 	"github.com/stretchr/testify/assert"
@@ -87,4 +89,13 @@ func TestSnowflakeAssetContextTagsOnlySnowflakeAssets(t *testing.T) {
 	assert.JSONEq(t, `{"asset":"my.sf","pipeline":"my_pipeline","type":"main"}`,
 		tag(&pipeline.Asset{Name: "my.sf", Type: pipeline.AssetTypeSnowflakeQuery}).(string))
 	assert.Nil(t, tag(&pipeline.Asset{Name: "my.bq", Type: pipeline.AssetTypeBigqueryQuery}))
+}
+
+func TestColumnAdder(t *testing.T) {
+	t.Parallel()
+	adder := columnAdder(fakeConnections{"sf": &snowflake.DB{}, "pg": &postgres.Client{}, "my": struct{}{}})
+	assert.NotNil(t, adder("sf"), "Snowflake's client writes ADD COLUMN")
+	assert.NotNil(t, adder("pg"), "Postgres's client writes ADD COLUMN")
+	assert.Nil(t, adder("my"), "a client that can't add columns")
+	assert.Nil(t, adder("missing"), "an unknown connection")
 }

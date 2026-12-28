@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1528,8 +1529,7 @@ func TestMergeWritesTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
 	asset := &pipeline.Asset{
 		Name:            "ds.t",
 		Type:            pipeline.AssetTypeDuckDBQuery,
-		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
-		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyMerge},
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyMerge, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
 		Columns: []pipeline.Column{
 			{Name: "id", PrimaryKey: true},
 			{Name: "name", UpdateOnMerge: true},
@@ -1550,8 +1550,7 @@ func TestSCD2WritesTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
 			asset := &pipeline.Asset{
 				Name:            "ds.t",
 				Type:            pipeline.AssetTypeDuckDBQuery,
-				SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
-				Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: strategy, IncrementalKey: "ts"},
+				Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: strategy, IncrementalKey: "ts", SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
 				Columns:         []pipeline.Column{{Name: "id", PrimaryKey: true}, {Name: "name"}, {Name: "ts", Type: "timestamp"}},
 			}
 			build := buildSCD2ByColumnQuery
@@ -1569,4 +1568,15 @@ func TestSCD2WritesTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
 			assert.Contains(t, history, `SELECT "id", "name", "ts", _valid_from, _valid_until, _is_current FROM to_insert;`)
 		})
 	}
+}
+
+func TestAddColumnsSQL(t *testing.T) {
+	t.Parallel()
+	c := &Client{}
+	got, err := c.AddColumnsSQL(&pipeline.Asset{Name: "ds.target"}, []sqlparser.Column{{Name: "Total", Type: "DECIMAL(38, 2)"}, {Name: "note", Type: "VARCHAR"}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		`ALTER TABLE ds.target ADD COLUMN IF NOT EXISTS "Total" DECIMAL(38, 2)`,
+		`ALTER TABLE ds.target ADD COLUMN IF NOT EXISTS "note" VARCHAR`,
+	}, got, "one change per ALTER, the table named as the insert names it")
 }
