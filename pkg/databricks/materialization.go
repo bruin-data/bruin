@@ -10,6 +10,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/bruin-data/bruin/pkg/tablename"
 )
 
@@ -490,7 +491,10 @@ func buildMergeQuery(asset *pipeline.Asset, query string) ([]string, error) {
 	}
 
 	mergeColumns := ansisql.GetColumnsWithMergeLogic(asset)
-	columnNames := asset.ColumnNames()
+	columnNames, err := byname.WriteColumns(asset) // with schema evolution on, the query's columns, new ones included
+	if err != nil {
+		return nil, err
+	}
 
 	on := make([]string, 0, len(primaryKeys))
 	for _, key := range primaryKeys {
@@ -791,6 +795,10 @@ func buildSCD2ByColumnQuery(asset *pipeline.Asset, query string) ([]string, erro
 		}
 	}
 
+	insertCols, insertValues, err := byname.SCD2InsertColumns(asset, insertCols, insertValues, "source")
+	if err != nil {
+		return nil, err
+	}
 	insertCols = append(insertCols, "_valid_from", "_valid_until", "_is_current")
 
 	validFromExpr := "CURRENT_TIMESTAMP()"
@@ -909,6 +917,10 @@ func buildSCD2QueryByTime(asset *pipeline.Asset, query string) ([]string, error)
 	pkListUsing := strings.Join(primaryKeys, ", ")
 
 	incrementalKey := asset.Materialization.IncrementalKey
+	insertCols, insertValues, err := byname.SCD2InsertColumns(asset, insertCols, insertValues, "source")
+	if err != nil {
+		return nil, err
+	}
 	insertCols = append(insertCols, "_valid_from", "_valid_until", "_is_current")
 	insertValues = append(
 		insertValues,
@@ -970,4 +982,17 @@ WHEN NOT MATCHED BY SOURCE AND target._is_current = TRUE THEN
 	)
 
 	return withTablePostStatements(asset, []string{strings.TrimSpace(queryStr)})
+}
+
+// AddColumnsSQL adds the query's new columns in one ALTER, as ingestr does; Databricks has no ADD COLUMNS IF NOT EXISTS.
+func (db *DB) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]string, error) {
+	defs := make([]string, len(cols))
+	for i, col := range cols {
+		name, err := byname.QuoteColumn(col.Name, "databricks")
+		if err != nil {
+			return nil, err
+		}
+		defs[i] = name + " " + col.Type
+	}
+	return []string{fmt.Sprintf("ALTER TABLE %s ADD COLUMNS (%s)", asset.Name, strings.Join(defs, ", "))}, nil
 }

@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
 // Modifier rewrites a query's table names for a dev run (devenv.DevEnvQueryModifier).
@@ -109,4 +111,23 @@ func RunSchemaChange(ctx context.Context, run func(context.Context, *Query) erro
 		case <-ticker.C:
 		}
 	}
+}
+
+// DescribeQueryColumns reads a query's output columns and types with Spark SQL's DESCRIBE QUERY, which doesn't run
+// it, through the client's Select: each row is its col_name and data_type.
+func DescribeQueryColumns(ctx context.Context, sel func(context.Context, *Query) ([][]interface{}, error), q string) ([]sqlparser.Column, error) {
+	rows, err := sel(ctx, &Query{Query: "DESCRIBE QUERY " + strings.TrimSuffix(strings.TrimSpace(q), ";")})
+	if err != nil {
+		return nil, fmt.Errorf("failed to describe the query's columns: %w", err)
+	}
+	cols := make([]sqlparser.Column, 0, len(rows))
+	for _, row := range rows {
+		if len(row) < 2 {
+			return nil, fmt.Errorf("failed to describe the query's columns: got %d values in a row, want col_name and data_type", len(row))
+		}
+		name, _ := row[0].(string)
+		typ, _ := row[1].(string)
+		cols = append(cols, sqlparser.Column{Name: name, Type: typ})
+	}
+	return cols, nil
 }

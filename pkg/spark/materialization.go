@@ -6,8 +6,10 @@ import (
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/sail"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
 const scd2ValidUntil = "TIMESTAMP '9999-12-31 00:00:00'"
@@ -138,10 +140,19 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 
 	columns := asset.ColumnNames()
 	quotedColumns := make([]string, len(columns))
-	sourceColumns := make([]string, len(columns))
 	for index, column := range columns {
 		quotedColumns[index] = quoteIdentifier(column)
-		sourceColumns[index] = "source." + quoteIdentifier(column)
+	}
+	if byname.WritesQueryColumns(asset) { // schema evolution on: the query's columns, new ones included, already quoted
+		written, err := byname.WriteColumns(asset)
+		if err != nil {
+			return "", err
+		}
+		quotedColumns = written
+	}
+	sourceColumns := make([]string, len(quotedColumns))
+	for index, column := range quotedColumns {
+		sourceColumns[index] = "source." + column
 	}
 
 	lines := []string{
@@ -316,6 +327,10 @@ func buildSCD2ByColumnQuery(asset *pipeline.Asset, query string) (string, error)
 		validFrom = "CAST(source." + incrementalKey + " AS TIMESTAMP)"
 		validUntil = validFrom
 	}
+	insertColumns, insertValues, err = byname.SCD2InsertColumns(asset, insertColumns, insertValues, "source")
+	if err != nil {
+		return "", err
+	}
 	insertColumns = append(insertColumns, "_valid_from", "_valid_until", "_is_current")
 	insertValues = append(insertValues, validFrom, scd2ValidUntil, "TRUE")
 
@@ -355,6 +370,10 @@ func buildSCD2ByTimeQuery(asset *pipeline.Asset, query string) (string, error) {
 	incrementalKey := quoteIdentifier(asset.Materialization.IncrementalKey)
 	sourceTimestamp := "CAST(s1." + incrementalKey + " AS TIMESTAMP)"
 	targetTimestamp := "CAST(source." + incrementalKey + " AS TIMESTAMP)"
+	insertColumns, insertValues, err = byname.SCD2InsertColumns(asset, insertColumns, insertValues, "source")
+	if err != nil {
+		return "", err
+	}
 	insertColumns = append(insertColumns, "_valid_from", "_valid_until", "_is_current")
 	insertValues = append(insertValues, targetTimestamp, scd2ValidUntil, "TRUE")
 
@@ -433,4 +452,17 @@ WHEN NOT MATCHED BY SOURCE AND target._is_current THEN
 		strings.Join(insertColumns, ", "),
 		strings.Join(insertValues, ", "),
 	)
+}
+
+// AddColumnsSQL adds the query's new columns in one ALTER; Spark SQL has no ADD COLUMNS IF NOT EXISTS.
+func (c *Client) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]string, error) {
+	defs := make([]string, len(cols))
+	for i, col := range cols {
+		name, err := byname.QuoteColumn(col.Name, "spark")
+		if err != nil {
+			return nil, err
+		}
+		defs[i] = name + " " + col.Type
+	}
+	return []string{fmt.Sprintf("ALTER TABLE %s ADD COLUMNS (%s)", quoteIdentifier(asset.Name), strings.Join(defs, ", "))}, nil
 }

@@ -133,3 +133,26 @@ func TestRunSchemaChange(t *testing.T) {
 	err := RunSchemaChange(context.Background(), func(context.Context, *Query) error { return errors.New("syntax error") }, func(context.Context, *Query) (*QueryResult, error) { return nil, nil }, "SHOW", alter)
 	require.ErrorContains(t, err, "syntax error")
 }
+
+func TestDescribeQueryColumns(t *testing.T) {
+	t.Parallel()
+	var ran string
+	sel := func(_ context.Context, q *Query) ([][]interface{}, error) {
+		ran = q.Query
+		return [][]interface{}{{"id", "int", nil}, {"amount", "decimal(10,2)", nil}}, nil
+	}
+	cols, err := DescribeQueryColumns(context.Background(), sel, "  SELECT id, amount FROM t;\n")
+	require.NoError(t, err)
+	assert.Equal(t, "DESCRIBE QUERY SELECT id, amount FROM t", ran, "the query isn't run, and its ; is dropped")
+	assert.Equal(t, []sqlparser.Column{{Name: "id", Type: "int"}, {Name: "amount", Type: "decimal(10,2)"}}, cols)
+
+	_, err = DescribeQueryColumns(context.Background(), func(context.Context, *Query) ([][]interface{}, error) {
+		return nil, errors.New("not implemented: DescribeQuery")
+	}, "SELECT 1")
+	require.ErrorContains(t, err, "failed to describe the query's columns: not implemented")
+
+	_, err = DescribeQueryColumns(context.Background(), func(context.Context, *Query) ([][]interface{}, error) {
+		return [][]interface{}{{"id"}}, nil
+	}, "SELECT 1")
+	require.ErrorContains(t, err, "want col_name and data_type")
+}
