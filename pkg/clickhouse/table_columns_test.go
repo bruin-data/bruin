@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -109,4 +110,13 @@ func TestClient_TableColumnNames(t *testing.T) {
 			assert.Equal(t, tt.wantQueries, conn.queries)
 		})
 	}
+}
+
+func TestClient_QueryColumns(t *testing.T) {
+	t.Parallel()
+	conn := &fakeDescribeConn{columns: []string{"id", "note"}}
+	got, err := (&Client{connection: conn}).QueryColumns(t.Context(), "SELECT 1 AS id, 'a' AS note;")
+	require.NoError(t, err)
+	assert.Equal(t, []sqlparser.Column{{Name: "id", Type: "String"}, {Name: "note", Type: "String"}}, got)
+	assert.Equal(t, []string{"DESCRIBE TABLE (\nSELECT 1 AS id, 'a' AS note\n)"}, conn.queries, "described, never run")
 }

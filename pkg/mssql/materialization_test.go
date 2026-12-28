@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -472,4 +473,36 @@ func TestColumnMetadataDDL(t *testing.T) {
 	assert.Contains(t, render, "DEFAULT 0")
 	assert.Contains(t, render, "COLLATE")
 	assert.Contains(t, render, "REFERENCES")
+}
+
+func TestMergeWritesTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
+	t.Parallel()
+	on := true
+	asset := &pipeline.Asset{
+		Name:            "dbo.t",
+		Type:            pipeline.AssetTypeMsSQLQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyMerge, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
+		Columns:         []pipeline.Column{{Name: "id", PrimaryKey: true}, {Name: "name", UpdateOnMerge: true}},
+	}
+	query := "SELECT id, name, signup_date FROM raw.src"
+	merge, err := buildMergeQuery(asset.WithInsertColumns([]string{"id", "name", "signup_date"}), query)
+	require.NoError(t, err)
+	assert.Contains(t, merge, "WHEN MATCHED THEN UPDATE SET target.name = source.name\n", "only update_on_merge columns are updated, as before")
+	assert.Contains(t, merge, "WHEN NOT MATCHED THEN INSERT([id], [name], [signup_date]) VALUES([id], [name], [signup_date])")
+	before, err := buildMergeQuery(asset, query)
+	require.NoError(t, err)
+	assert.Contains(t, before, "WHEN NOT MATCHED THEN INSERT(id, name) VALUES(id, name)", "without the check's names: the declared columns")
+}
+
+func TestAddColumnsSQL(t *testing.T) {
+	t.Parallel()
+	cols := []sqlparser.Column{{Name: "note", Type: "VARCHAR"}, {Name: "label", Type: "nvarchar"}, {Name: "code", Type: "VARCHAR(20)"}, {Name: "Amount", Type: "NUMERIC(10, 2)"}}
+	got, err := (&DB{}).AddColumnsSQL(&pipeline.Asset{Name: "dbo.t", Type: pipeline.AssetTypeMsSQLQuery}, cols)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ALTER TABLE dbo.t ADD [note] VARCHAR(MAX) NULL, [label] NVARCHAR(MAX) NULL, [code] VARCHAR(20) NULL, [Amount] NUMERIC(10, 2) NULL"}, got,
+		"one ALTER for all, nullable; a string without a length means one character here, so it gets the longest")
+
+	synapse, err := (&DB{}).AddColumnsSQL(&pipeline.Asset{Name: "dbo.t", Type: pipeline.AssetTypeSynapseQuery}, cols[:2])
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ALTER TABLE dbo.t ADD [note] VARCHAR(8000) NULL, [label] NVARCHAR(4000) NULL"}, synapse, "Synapse's longest lengths")
 }

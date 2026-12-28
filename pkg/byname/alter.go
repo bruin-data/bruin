@@ -57,3 +57,21 @@ func quoteColumn(name, dialect string) (string, error) {
 	}
 	return q, nil
 }
+
+// ParseColumnType parses a column type with main's type parser for the dialect; nil when it doesn't parse.
+func ParseColumnType(t, dialect string) (dt *sqlengine.Expr) {
+	d, err := sqlengine.GetDialect(dialect)
+	if err != nil {
+		return nil
+	}
+	defer func() {
+		if recover() != nil {
+			dt = nil
+		}
+	}()
+	dt = sqlengine.DataTypeBuild(t, d, true, false)
+	if dt.DTypeOf() == sqlengine.DT_USERDEFINED {
+		return nil
+	}
+	return dt
+}

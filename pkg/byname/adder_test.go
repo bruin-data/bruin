@@ -19,9 +19,9 @@ func (testAdder) AddColumnsSQL(a *pipeline.Asset, cols []sqlparser.Column) ([]st
 	return []string{"ALTER TABLE " + table + " " + strings.Join(adds, ", ")}, nil
 }
 
-// adding gives the cache an adder unless the asset's platform can't add columns yet (MySQL in these tests).
+// adding gives the cache an adder unless the asset's platform can't add columns yet (Trino in these tests).
 func adding(c *Cache, a *pipeline.Asset) *Cache {
-	if a.Type != pipeline.AssetTypeMySQLQuery {
+	if a.Type != pipeline.AssetTypeTrinoQuery {
 		c.Adder = func(string) ColumnAdder { return testAdder{} }
 	}
 	return c

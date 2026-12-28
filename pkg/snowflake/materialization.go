@@ -2,7 +2,6 @@ package snowflake
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -10,6 +9,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlengine"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/pkg/errors"
 )
@@ -1003,18 +1003,16 @@ func (db *DB) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]s
 	return []string{fmt.Sprintf("%s %s ADD COLUMN IF NOT EXISTS %s", alter, asset.Name, strings.Join(defs, ", "))}, nil
 }
 
-var (
-	icebergStringType = regexp.MustCompile(`(?i)^\s*(N?VARCHAR2?|STRING|TEXT|N?CHAR(ACTER)?|(N?CHAR|CHARACTER) VARYING)\s*(\(\s*\d+\s*\))?\s*$`)
-	icebergBinaryType = regexp.MustCompile(`(?i)^\s*(VAR)?BINARY\s*(\(\s*\d+\s*\))?\s*$`)
-)
-
 // icebergType writes a string or binary type at the only length Iceberg tables take, the maximum, as a CREATE
 // ICEBERG TABLE ... AS SELECT does; their ALTER rejects VARCHAR(n), BINARY(n) and CHAR.
 func icebergType(t string) string {
+	dt := byname.ParseColumnType(t, "snowflake")
 	switch {
-	case icebergStringType.MatchString(t):
+	case dt == nil:
+		return t
+	case sqlengine.DataType_TEXT_TYPES.Has(dt.DTypeOf()):
 		return "VARCHAR"
-	case icebergBinaryType.MatchString(t):
+	case dt.DTypeOf() == sqlengine.DT_BINARY || dt.DTypeOf() == sqlengine.DT_VARBINARY:
 		return "BINARY"
 	default:
 		return t

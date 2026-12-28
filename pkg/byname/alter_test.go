@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlengine"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -62,4 +63,15 @@ func TestAddColumns(t *testing.T) {
 	got, err := AddColumns(nil, "conn", &pipeline.Asset{Name: "ds.target", Type: pipeline.AssetTypeBigqueryQuery})
 	require.NoError(t, err, "no run cache: nothing to run")
 	assert.Empty(t, got)
+}
+
+func TestParseColumnType(t *testing.T) {
+	t.Parallel()
+	varchar := ParseColumnType("varchar(20)", "mysql")
+	require.NotNil(t, varchar)
+	assert.Equal(t, sqlengine.DT_VARCHAR, varchar.DTypeOf())
+	assert.Len(t, varchar.Expressions(), 1, "the length")
+	assert.Empty(t, ParseColumnType("VARBINARY", "mysql").Expressions(), "no length")
+	assert.Nil(t, ParseColumnType("not a type (", "mysql"), "doesn't parse")
+	assert.Nil(t, ParseColumnType("INT", "nodialect"), "unknown dialect")
 }

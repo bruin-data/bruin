@@ -10,6 +10,8 @@ import (
 	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlengine"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
 type (
@@ -260,13 +262,19 @@ func scd2SourceQuery(asset *pipeline.Asset, query string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	columns := make([]string, 0, len(asset.Columns)+3)
 	for _, column := range asset.Columns {
 		switch strings.ToLower(unquoteKey(column.Name)) {
 		case "_valid_from", "_valid_until", "_is_current":
 			return "", fmt.Errorf("column name %s is reserved for SCD-2 and cannot be used", column.Name)
 		}
-		columns = append(columns, "src."+column.Name)
+	}
+	written, err := byname.WriteColumns(asset, byname.SCD2Columns...) // with schema evolution on, the query's columns
+	if err != nil {
+		return "", err
+	}
+	columns := make([]string, 0, len(written)+3)
+	for _, name := range written {
+		columns = append(columns, "src."+name)
 	}
 	if len(asset.ColumnNamesWithPrimaryKey()) == 0 {
 		return "", fmt.Errorf("materialization strategy %s requires the primary_key field to be set on at least one column", asset.Materialization.Strategy)
@@ -331,14 +339,20 @@ func buildSCD2Query(asset *pipeline.Asset, query string) ([]string, error) {
 		joinConditions = append(joinConditions, "t."+key+" = s."+key)
 	}
 	joinCondition := strings.Join(joinConditions, " AND ")
-	columns := make([]string, 0, len(asset.Columns)+3)
-	targetColumns := make([]string, 0, len(asset.Columns)+3)
-	sourceColumns := make([]string, 0, len(asset.Columns)+3)
+	written, err := byname.WriteColumns(asset, byname.SCD2Columns...) // with schema evolution on, the query's columns
+	if err != nil {
+		return nil, err
+	}
+	columns := make([]string, 0, len(written)+3)
+	targetColumns := make([]string, 0, len(written)+3)
+	sourceColumns := make([]string, 0, len(written)+3)
+	for _, name := range written {
+		columns = append(columns, name)
+		targetColumns = append(targetColumns, "t."+name)
+		sourceColumns = append(sourceColumns, "s."+name)
+	}
 	changeConditions := make([]string, 0, len(asset.Columns))
 	for _, column := range asset.Columns {
-		columns = append(columns, column.Name)
-		targetColumns = append(targetColumns, "t."+column.Name)
-		sourceColumns = append(sourceColumns, "s."+column.Name)
 		if !column.PrimaryKey {
 			changeConditions = append(changeConditions, fmt.Sprintf("(ifNull(t.%[1]s != s.%[1]s, FALSE) OR isNull(t.%[1]s) != isNull(s.%[1]s))", column.Name))
 		}
@@ -588,7 +602,7 @@ func buildDDLQueryForCluster(asset *pipeline.Asset, clusterClause string) ([]str
 }
 
 func buildClusterQuery(asset *pipeline.Asset, query string, strategy pipeline.MaterializationStrategy, cluster string, fallback MaterializerFunc) ([]string, error) {
-	clusterClause := " ON CLUSTER `" + strings.NewReplacer("\\", "\\\\", "`", "\\`").Replace(cluster) + "`"
+	clusterClause := onClusterClause(cluster)
 	if asset.Materialization.Type == pipeline.MaterializationTypeView && strategy == pipeline.MaterializationStrategyNone {
 		return []string{fmt.Sprintf("CREATE OR REPLACE VIEW %s%s AS\n%s", asset.Name, clusterClause, query)}, nil
 	}
@@ -647,4 +661,76 @@ func isReplicatedMergeTree(engine string) bool {
 	name, _, _ := strings.Cut(strings.TrimSpace(engine), "(")
 	name = strings.TrimSpace(name)
 	return strings.HasPrefix(name, "Replicated") && strings.HasSuffix(name, "MergeTree")
+}
+
+// AddColumnsSQL adds all the new columns in one ALTER, ON CLUSTER when the connection has a cluster, nullable as
+// ingestr adds them, so existing rows get NULL instead of the type's default. IF NOT EXISTS keeps a concurrent run
+// that found the same column from failing.
+func (c *Client) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]string, error) {
+	clauses := make([]string, len(cols))
+	for i, col := range cols {
+		name, err := byname.QuoteColumn(col.Name, "clickhouse")
+		if err != nil {
+			return nil, err
+		}
+		typ := col.Type
+		if nullable := nullableType(typ); nullable != "" {
+			typ = nullable
+		}
+		clauses[i] = fmt.Sprintf("ADD COLUMN IF NOT EXISTS %s %s", name, typ)
+	}
+	onCluster := ""
+	if cluster := c.GetCluster(); cluster != "" {
+		onCluster = onClusterClause(cluster)
+	}
+	return []string{fmt.Sprintf("ALTER TABLE %s%s %s", asset.Name, onCluster, strings.Join(clauses, ", "))}, nil
+}
+
+func onClusterClause(cluster string) string {
+	return " ON CLUSTER `" + strings.NewReplacer("\\", "\\\\", "`", "\\`").Replace(cluster) + "`"
+}
+
+// nullableType wraps a ClickHouse type so it takes NULL, with main's parser and generator; "" for types that can't be
+// Nullable: the generator's NON_NULLABLE_TYPES, and the ones ingestr also keeps that the list misses.
+func nullableType(t string) string {
+	dt := byname.ParseColumnType(t, "clickhouse")
+	if dt == nil {
+		return ""
+	}
+	if nullable, _ := dt.Arg("nullable").(bool); nullable {
+		return t
+	}
+	switch dt.DTypeOf() {
+	case sqlengine.DT_LOWCARDINALITY: // LowCardinality(Nullable(T)), never Nullable(LowCardinality(T))
+		if inner := dt.Expressions(); len(inner) == 1 {
+			inner[0].Set("nullable", true)
+			return generateClickHouseType(dt)
+		}
+		return ""
+	case sqlengine.DT_AGGREGATEFUNCTION, sqlengine.DT_SIMPLEAGGREGATEFUNCTION, sqlengine.DT_NESTED,
+		sqlengine.DT_JSON, sqlengine.DT_DYNAMIC, sqlengine.DT_VARIANT, sqlengine.DT_OBJECT:
+		return ""
+	default:
+	}
+	d, err := sqlengine.GetDialect("clickhouse")
+	if err != nil {
+		return ""
+	}
+	nonNullable := []any{}
+	for _, kind := range d.G.NON_NULLABLE_TYPES.Items() {
+		nonNullable = append(nonNullable, kind)
+	}
+	if sqlengine.DataTypeIsType(dt, nonNullable, false) {
+		return ""
+	}
+	dt.Set("nullable", true)
+	return generateClickHouseType(dt)
+}
+
+func generateClickHouseType(dt *sqlengine.Expr) string {
+	out, err := dt.SQL("clickhouse", nil)
+	if err != nil {
+		return ""
+	}
+	return out
 }
