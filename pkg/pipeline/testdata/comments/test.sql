@@ -3,6 +3,7 @@
 -- @bruin.type: bq.sql
 -- @bruin.retries: 5
 -- @bruin.timeout: 1h30m
+-- @bruin.start_delay: 9h
 -- @bruin.depends: task1, task2
 -- @bruin.depends: task3,task4
 -- @bruin.depends: task5, task3

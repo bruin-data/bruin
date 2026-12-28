@@ -472,6 +472,26 @@ timeout: 1h30m
 	require.Contains(t, string(content), "timeout: 1h30m")
 }
 
+func TestConvertYamlToTask_StartDelay(t *testing.T) {
+	t.Parallel()
+
+	task, err := pipeline.ConvertYamlToTask([]byte(strings.TrimSpace(`
+name: dataset.asset
+type: python
+start_delay: 9h30m
+`)))
+	require.NoError(t, err)
+	require.Equal(t, 9*time.Hour+30*time.Minute, task.StartDelay.Duration())
+
+	content, err := task.FormatContent()
+	require.NoError(t, err)
+	require.Contains(t, string(content), "start_delay: 9h30m")
+
+	out, err := json.Marshal(task)
+	require.NoError(t, err)
+	require.Contains(t, string(out), `"start_delay":34200`)
+}
+
 func TestConvertYamlToTask_InvalidTimeout(t *testing.T) {
 	t.Parallel()
 

@@ -72,6 +72,7 @@ const (
 	assetTierMustBeBetweenOneAndFive             = "Asset tier must be between 1 and 5"
 	assetTimeoutMustBeAtLeastOneSecond           = "Asset timeout must be at least 1s"
 	pipelineDefaultTimeoutMustBeAtLeastOneSecond = "Pipeline default timeout must be at least 1s"
+	startDelayOutOfRange                         = "start_delay must be at least 1s and less than 24h"
 	secretMappingKeyMustExist                    = "Secrets must have a `key` attribute"
 
 	materializationStrategyIsNotSupportedForViews     = "Materialization strategy is not supported for views"
@@ -629,6 +630,14 @@ func EnsureDependencyExistsForASingleAsset(ctx context.Context, p *pipeline.Pipe
 	return issues, nil
 }
 
+func cronExpression(schedule pipeline.Schedule) string {
+	if schedule == "daily" || schedule == "hourly" || schedule == "weekly" || schedule == "monthly" {
+		schedule = "@" + schedule
+	}
+
+	return string(schedule)
+}
+
 func EnsurePipelineScheduleIsValidCron(ctx context.Context, p *pipeline.Pipeline) ([]*Issue, error) {
 	issues := make([]*Issue, 0)
 	if p.Schedule == "" {
@@ -639,12 +648,7 @@ func EnsurePipelineScheduleIsValidCron(ctx context.Context, p *pipeline.Pipeline
 		return issues, nil
 	}
 
-	schedule := p.Schedule
-	if schedule == "daily" || schedule == "hourly" || schedule == "weekly" || schedule == "monthly" {
-		schedule = "@" + schedule
-	}
-
-	_, err := cron.ParseStandard(string(schedule))
+	_, err := cron.ParseStandard(cronExpression(p.Schedule))
 	if err != nil {
 		issues = append(issues, &Issue{
 			Description: fmt.Sprintf("Invalid cron schedule '%s'", p.Schedule),
@@ -3076,6 +3080,49 @@ func EnsurePipelineDefaultTimeoutIsValid(ctx context.Context, p *pipeline.Pipeli
 		issues = append(issues, &Issue{
 			Description: pipelineDefaultTimeoutMustBeAtLeastOneSecond,
 		})
+	}
+
+	return issues, nil
+}
+
+// EnsureStartDelayIsValidForASingleAsset rejects delays of 24h or more because a run times out after 24h, including the wait.
+func EnsureStartDelayIsValidForASingleAsset(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
+	issues := make([]*Issue, 0)
+	delay := asset.StartDelay.Duration()
+	if delay != 0 && (delay < time.Second || delay >= 24*time.Hour) {
+		issues = append(issues, &Issue{
+			Task:        asset,
+			Description: startDelayOutOfRange,
+		})
+	}
+
+	return issues, nil
+}
+
+// WarnStartDelayReachesNextRun flags delays that keep a run open until the pipeline's next one is due.
+func WarnStartDelayReachesNextRun(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
+	issues := make([]*Issue, 0)
+	delay := asset.StartDelay.Duration()
+	if delay < time.Minute {
+		return issues, nil // Cron runs are at least a minute apart.
+	}
+
+	schedule, err := cron.ParseStandard(cronExpression(p.Schedule))
+	if err != nil {
+		return issues, nil //nolint:nilerr // Not a cron schedule, or one that valid-pipeline-schedule reports.
+	}
+
+	previous := schedule.Next(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC))
+	end := previous.AddDate(0, 0, 7)
+	for next := schedule.Next(previous); !next.IsZero() && next.Before(end); next = schedule.Next(next) {
+		if gap := next.Sub(previous); gap <= delay {
+			issues = append(issues, &Issue{
+				Task:        asset,
+				Description: fmt.Sprintf("start_delay is %s, but runs can be only %s apart, so the next run can be skipped or late", delay, gap),
+			})
+			break
+		}
+		previous = next
 	}
 
 	return issues, nil

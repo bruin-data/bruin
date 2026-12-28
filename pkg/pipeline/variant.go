@@ -320,6 +320,7 @@ func assetFromDefaultValues(dv *DefaultValues) *Asset {
 		Retries:           dv.Retries,
 		SmartRetries:      dv.SmartRetries,
 		Timeout:           dv.Timeout,
+		StartDelay:        dv.StartDelay,
 		RefreshRestricted: dv.RefreshRestricted,
 		Notifications:     dv.Notifications,
 	}
@@ -365,6 +366,7 @@ func copyAssetToDefaultValues(dv *DefaultValues, asset *Asset) {
 	dv.Retries = asset.Retries
 	dv.SmartRetries = asset.SmartRetries
 	dv.Timeout = asset.Timeout
+	dv.StartDelay = asset.StartDelay
 	dv.RefreshRestricted = asset.RefreshRestricted
 	dv.Notifications = asset.Notifications
 }

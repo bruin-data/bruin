@@ -2881,6 +2881,30 @@ func TestBuilder_SetupDefaultsFromPipeline(t *testing.T) {
 			},
 		},
 		{
+			name:  "should set start delay from pipeline defaults",
+			asset: &pipeline.Asset{Name: "test-asset"},
+			foundPipeline: &pipeline.Pipeline{
+				DefaultValues: &pipeline.DefaultValues{StartDelay: pipeline.DurationSeconds(9 * time.Hour)},
+			},
+			want: &pipeline.Asset{
+				Name:       "test-asset",
+				Parameters: pipeline.ParameterMap{},
+				StartDelay: pipeline.DurationSeconds(9 * time.Hour),
+			},
+		},
+		{
+			name:  "should not override existing start delay",
+			asset: &pipeline.Asset{Name: "test-asset", StartDelay: pipeline.DurationSeconds(2 * time.Hour)},
+			foundPipeline: &pipeline.Pipeline{
+				DefaultValues: &pipeline.DefaultValues{StartDelay: pipeline.DurationSeconds(9 * time.Hour)},
+			},
+			want: &pipeline.Asset{
+				Name:       "test-asset",
+				Parameters: pipeline.ParameterMap{},
+				StartDelay: pipeline.DurationSeconds(2 * time.Hour),
+			},
+		},
+		{
 			name: "should apply default hooks when missing",
 			asset: &pipeline.Asset{
 				Name: "test-asset",
@@ -4036,10 +4060,12 @@ func TestPipeline_UnmarshalDefaultTimeout(t *testing.T) {
 name: timeout-pipeline
 default:
   timeout: 2h45m
+  start_delay: 9h
 `), &p)
 	require.NoError(t, err)
 	require.NotNil(t, p.DefaultValues)
 	assert.Equal(t, 2*time.Hour+45*time.Minute, p.DefaultValues.Timeout.Duration())
+	assert.Equal(t, 9*time.Hour, p.DefaultValues.StartDelay.Duration())
 }
 
 func TestAsset_FormatContent_DeduplicatesTags(t *testing.T) {

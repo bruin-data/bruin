@@ -382,6 +382,7 @@ func TestPipeline_MaterializeVariant(t *testing.T) {
 		pl.DefaultValues = &pipeline.DefaultValues{
 			Parameters: pipeline.ParameterMap{"region": "{{ var.region }}"},
 			Timeout:    pipeline.DurationSeconds(90 * time.Minute),
+			StartDelay: pipeline.DurationSeconds(9 * time.Hour),
 			Hooks: pipeline.Hooks{
 				Pre:  []pipeline.Hook{{Query: "select '{{ start_date }}'"}},
 				Post: []pipeline.Hook{{Query: "select '{{ end_date }}'"}},
@@ -410,6 +411,7 @@ func TestPipeline_MaterializeVariant(t *testing.T) {
 		assert.Equal(t, "select '{{ start_date }}'", pl.DefaultValues.Hooks.Pre[0].Query)
 		assert.Equal(t, "select '{{ end_date }}'", pl.DefaultValues.Hooks.Post[0].Query)
 		assert.Equal(t, 90*time.Minute, pl.DefaultValues.Timeout.Duration())
+		assert.Equal(t, 9*time.Hour, pl.DefaultValues.StartDelay.Duration())
 	})
 
 	t.Run("renders default secrets", func(t *testing.T) {
