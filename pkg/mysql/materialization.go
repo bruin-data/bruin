@@ -3,6 +3,7 @@ package mysql
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
@@ -615,7 +616,25 @@ func (c *Client) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) (
 		if err != nil {
 			return nil, err
 		}
-		clauses[i] = fmt.Sprintf("ADD COLUMN %s %s NULL", name, col.Type)
+		clauses[i] = fmt.Sprintf("ADD COLUMN %s %s NULL", name, mysqlColumnType(col.Type))
 	}
 	return []string{fmt.Sprintf("ALTER TABLE %s %s", asset.Name, strings.Join(clauses, ", "))}, nil
+}
+
+var (
+	bareStringType = regexp.MustCompile(`(?i)^\s*(VARCHAR|CHAR)\s*$`)
+	bareBinaryType = regexp.MustCompile(`(?i)^\s*(VARBINARY|BINARY)\s*$`)
+)
+
+// mysqlColumnType gives a string or binary type without a length, as the SQL types give it, the type MySQL takes
+// for any length: a bare VARBINARY is rejected, and a bare CHAR or BINARY holds one character.
+func mysqlColumnType(t string) string {
+	switch {
+	case bareStringType.MatchString(t):
+		return "TEXT"
+	case bareBinaryType.MatchString(t):
+		return "BLOB"
+	default:
+		return t
+	}
 }

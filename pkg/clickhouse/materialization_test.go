@@ -1556,9 +1556,30 @@ func TestAddColumnsSQL(t *testing.T) {
 	cols := []sqlparser.Column{{Name: "signup_date", Type: "Nullable(Date)"}, {Name: "Note", Type: "String"}}
 	got, err := (&Client{config: &Config{}}).AddColumnsSQL(&pipeline.Asset{Name: "ds.t"}, cols)
 	require.NoError(t, err)
-	assert.Equal(t, []string{`ALTER TABLE ds.t ADD COLUMN IF NOT EXISTS "signup_date" Nullable(Date), ADD COLUMN IF NOT EXISTS "Note" String`}, got, "one ALTER for all")
+	assert.Equal(t, []string{`ALTER TABLE ds.t ADD COLUMN IF NOT EXISTS "signup_date" Nullable(Date), ADD COLUMN IF NOT EXISTS "Note" Nullable(String)`}, got,
+		"one ALTER for all, nullable so existing rows get NULL")
 
 	clustered, err := (&Client{config: &Config{Cluster: "my`cluster"}}).AddColumnsSQL(&pipeline.Asset{Name: "ds.t"}, cols[:1])
 	require.NoError(t, err)
 	assert.Equal(t, []string{"ALTER TABLE ds.t ON CLUSTER `my\\`cluster` ADD COLUMN IF NOT EXISTS \"signup_date\" Nullable(Date)"}, clustered, "on every replica, as the table was created")
+}
+
+func TestNullableType(t *testing.T) {
+	t.Parallel()
+	for typ, want := range map[string]string{
+		"String":                       "Nullable(String)",
+		"Decimal(18, 2)":               "Nullable(Decimal(18, 2))",
+		"Nullable(Date)":               "Nullable(Date)",
+		"LowCardinality(String)":       "LowCardinality(Nullable(String))",
+		"Array(Int32)":                 "Array(Nullable(Int32))",
+		"Map(String, UInt64)":          "",
+		"Tuple(a Int32, b String)":     "",
+		"Array(Tuple(a Int32))":        "",
+		"JSON":                         "JSON",
+		"Variant(String, UInt64)":      "Variant(String, UInt64)",
+		"DateTime64(6, 'UTC')":         "Nullable(DateTime64(6, 'UTC'))",
+		"AggregateFunction(sum, Int8)": "",
+	} {
+		assert.Equal(t, want, nullableType(typ), typ)
+	}
 }

@@ -642,4 +642,11 @@ func TestAddColumnsSQL(t *testing.T) {
 	got, err := (&Client{}).AddColumnsSQL(&pipeline.Asset{Name: "ds.t"}, []sqlparser.Column{{Name: "signup_date", Type: "DATE"}, {Name: "Note", Type: "TEXT"}})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"ALTER TABLE ds.t ADD COLUMN `signup_date` DATE NULL, ADD COLUMN `Note` TEXT NULL"}, got, "one ALTER for all, nullable")
+
+	bare, err := (&Client{}).AddColumnsSQL(&pipeline.Asset{Name: "ds.t"}, []sqlparser.Column{
+		{Name: "b", Type: "VARBINARY"}, {Name: "c", Type: "CHAR"}, {Name: "bin", Type: "binary"}, {Name: "v", Type: "VARCHAR(5)"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ALTER TABLE ds.t ADD COLUMN `b` BLOB NULL, ADD COLUMN `c` TEXT NULL, ADD COLUMN `bin` BLOB NULL, ADD COLUMN `v` VARCHAR(5) NULL"}, bare,
+		"a string or binary without a length takes any length; one with a length keeps it")
 }

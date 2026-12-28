@@ -33,7 +33,7 @@ func (db *DB) QueryColumns(ctx context.Context, q string) ([]sqlparser.Column, e
 // DescribeQuery asks sp_describe_first_result_set for a T-SQL query's columns and their types; it doesn't run it.
 func DescribeQuery(ctx context.Context, conn *sqlx.DB, q string) ([]sqlparser.Column, error) {
 	// inlined, not a parameter: the client's mssql driver name doesn't take @p1
-	rows, err := conn.QueryxContext(ctx, "EXEC sp_describe_first_result_set @tsql = N'"+strings.ReplaceAll(q, "'", "''")+"'")
+	rows, err := conn.QueryContext(ctx, "EXEC sp_describe_first_result_set @tsql = N'"+strings.ReplaceAll(q, "'", "''")+"'")
 	if err != nil {
 		return nil, fmt.Errorf("failed to describe the query's columns: %w", err)
 	}
@@ -41,7 +41,7 @@ func DescribeQuery(ctx context.Context, conn *sqlx.DB, q string) ([]sqlparser.Co
 	cols := []sqlparser.Column{}
 	for rows.Next() {
 		row := map[string]any{}
-		if err := rows.MapScan(row); err != nil {
+		if err := sqlx.MapScan(rows, row); err != nil {
 			return nil, fmt.Errorf("failed to describe the query's columns: %w", err)
 		}
 		if hidden, _ := row["is_hidden"].(bool); hidden {

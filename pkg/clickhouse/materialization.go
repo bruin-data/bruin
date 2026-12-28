@@ -662,8 +662,9 @@ func isReplicatedMergeTree(engine string) bool {
 	return strings.HasPrefix(name, "Replicated") && strings.HasSuffix(name, "MergeTree")
 }
 
-// AddColumnsSQL adds all the new columns in one ALTER, ON CLUSTER when the connection has a cluster. IF NOT EXISTS
-// keeps a concurrent run that found the same column from failing.
+// AddColumnsSQL adds all the new columns in one ALTER, ON CLUSTER when the connection has a cluster, nullable as
+// ingestr adds them, so existing rows get NULL instead of the type's default. IF NOT EXISTS keeps a concurrent run
+// that found the same column from failing.
 func (c *Client) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]string, error) {
 	clauses := make([]string, len(cols))
 	for i, col := range cols {
@@ -671,7 +672,11 @@ func (c *Client) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) (
 		if err != nil {
 			return nil, err
 		}
-		clauses[i] = fmt.Sprintf("ADD COLUMN IF NOT EXISTS %s %s", name, col.Type)
+		typ := col.Type
+		if nullable := nullableType(typ); nullable != "" {
+			typ = nullable
+		}
+		clauses[i] = fmt.Sprintf("ADD COLUMN IF NOT EXISTS %s %s", name, typ)
 	}
 	onCluster := ""
 	if cluster := c.GetCluster(); cluster != "" {
@@ -682,4 +687,39 @@ func (c *Client) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) (
 
 func onClusterClause(cluster string) string {
 	return " ON CLUSTER `" + strings.NewReplacer("\\", "\\\\", "`", "\\`").Replace(cluster) + "`"
+}
+
+// nullableType wraps a ClickHouse type so it takes NULL, as ingestr's nullableClickHouseType does; types that can't
+// be Nullable (Map, Tuple, ...) return "".
+func nullableType(t string) string {
+	t = strings.TrimSpace(t)
+	if _, ok := typeArgs(t, "Nullable"); ok {
+		return t
+	}
+	for _, wrapper := range []string{"LowCardinality", "Array"} {
+		if inner, ok := typeArgs(t, wrapper); ok {
+			if relaxed := nullableType(inner); relaxed != "" {
+				return wrapper + "(" + relaxed + ")"
+			}
+			return ""
+		}
+	}
+	for _, name := range []string{"Map", "Tuple", "Nested", "AggregateFunction", "SimpleAggregateFunction"} {
+		if _, ok := typeArgs(t, name); ok {
+			return ""
+		}
+	}
+	for _, name := range []string{"Variant", "Dynamic", "JSON", "Object"} {
+		if _, ok := typeArgs(t, name); ok || t == name {
+			return t
+		}
+	}
+	return "Nullable(" + t + ")"
+}
+
+func typeArgs(t, wrapper string) (string, bool) {
+	if !strings.HasPrefix(t, wrapper+"(") || !strings.HasSuffix(t, ")") {
+		return "", false
+	}
+	return strings.TrimSpace(t[len(wrapper)+1 : len(t)-1]), true
 }

@@ -222,4 +222,9 @@ func TestAddColumnsSQL(t *testing.T) {
 		"ALTER TABLE [dbo].[t] ADD [note] VARCHAR(8000) NULL",
 		"ALTER TABLE [dbo].[t] ADD [Amount] DECIMAL(10, 2) NULL",
 	}, got, "one nullable column per ALTER, as ingestr does; the table quoted as the insert writes it")
+
+	unicode, err := (&DB{}).AddColumnsSQL(&pipeline.Asset{Name: "dbo.t", Type: pipeline.AssetTypeFabricQuery}, []sqlparser.Column{{Name: "label", Type: "nvarchar(40)"}, {Name: "nc", Type: "NCHAR(2)"}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ALTER TABLE [dbo].[t] ADD [label] varchar(40) NULL", "ALTER TABLE [dbo].[t] ADD [nc] CHAR(2) NULL"}, unicode,
+		"Fabric stores no NVARCHAR, as the SQL types write it for Fabric")
 }
