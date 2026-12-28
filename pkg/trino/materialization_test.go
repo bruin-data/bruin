@@ -1130,10 +1130,10 @@ func TestDeleteInsertRejectsIncrementalPredicate(t *testing.T) {
 
 func TestAddColumnsSQL(t *testing.T) {
 	t.Parallel()
-	got, err := (&Client{}).AddColumnsSQL(&pipeline.Asset{Name: "cat.ds.t"}, []sqlparser.Column{{Name: "signup_date", Type: "DATE"}, {Name: "Note", Type: "VARCHAR(20)"}})
+	got, err := (&Client{}).AddColumnsSQL(&pipeline.Asset{Name: "cat.ds.order-items"}, []sqlparser.Column{{Name: "signup_date", Type: "DATE"}, {Name: "Note", Type: "VARCHAR(20)"}})
 	require.NoError(t, err)
 	assert.Equal(t, []string{
-		`ALTER TABLE cat.ds.t ADD COLUMN IF NOT EXISTS "signup_date" DATE`,
-		`ALTER TABLE cat.ds.t ADD COLUMN IF NOT EXISTS "Note" VARCHAR(20)`,
-	}, got, "one ALTER per column, as Trino takes them; the table named as the insert names it")
+		`ALTER TABLE "cat"."ds"."order-items" ADD COLUMN IF NOT EXISTS "signup_date" DATE`,
+		`ALTER TABLE "cat"."ds"."order-items" ADD COLUMN IF NOT EXISTS "Note" VARCHAR(20)`,
+	}, got, "one ALTER per column, as Trino takes them; the table quoted as the insert quotes it, so a hyphen works")
 }

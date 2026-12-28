@@ -914,9 +914,7 @@ func buildSCD2ByTimeQuery(asset *pipeline.Asset, query, location string) ([]stri
 
 	incrementalKey := asset.Materialization.IncrementalKey
 
-	var (
-		primaryKeys = make([]string, 0, 4)
-	)
+	primaryKeys := make([]string, 0, 4)
 
 	for _, col := range asset.Columns {
 		switch col.Name {

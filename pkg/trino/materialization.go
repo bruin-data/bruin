@@ -233,7 +233,8 @@ func buildSCD2QueryByTime(asset *pipeline.Asset, query string) (string, error) {
 	return errorMaterializer(asset, query)
 }
 
-// AddColumnsSQL adds the query's new columns, one ALTER per column as Trino takes them (and ingestr writes them).
+// AddColumnsSQL adds the query's new columns, one ALTER per column as Trino takes them (and ingestr writes them), the
+// table quoted as the insert quotes it.
 func (c *Client) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]string, error) {
 	stmts := make([]string, len(cols))
 	for i, col := range cols {
@@ -241,7 +242,7 @@ func (c *Client) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) (
 		if err != nil {
 			return nil, err
 		}
-		stmts[i] = fmt.Sprintf("ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s %s", asset.Name, name, col.Type)
+		stmts[i] = fmt.Sprintf("ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s %s", quoteIdentifier(asset.Name), name, col.Type)
 	}
 	return stmts, nil
 }
