@@ -11,6 +11,8 @@ import (
 	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlengine"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
 type (
@@ -457,7 +459,10 @@ func buildMergeQuery(asset *pipeline.Asset, query, location string) ([]string, e
 	}
 
 	mergeColumns := ansisql.GetColumnsWithMergeLogic(asset)
-	columnNames := asset.ColumnNames()
+	columnNames, err := byname.WriteColumns(asset) // with schema evolution on, the query's columns, new ones included
+	if err != nil {
+		return nil, err
+	}
 
 	on := make([]string, 0, len(primaryKeys))
 	for _, key := range primaryKeys {
@@ -714,7 +719,6 @@ func buildSCD2ByColumnQuery(asset *pipeline.Asset, query, location string) ([]st
 
 	var (
 		primaryKeys = make([]string, 0, 4)
-		userCols    = make([]string, 0, 12)
 		nonPKCols   = make([]string, 0, 12)
 	)
 
@@ -730,11 +734,14 @@ func buildSCD2ByColumnQuery(asset *pipeline.Asset, query, location string) ([]st
 		} else {
 			nonPKCols = append(nonPKCols, col.Name)
 		}
-		userCols = append(userCols, col.Name)
 	}
 
 	if len(primaryKeys) == 0 {
 		return nil, fmt.Errorf("materialization strategy %s requires the primary_key field to be set on at least one column", asset.Materialization.Strategy)
+	}
+	userCols, err := byname.WriteColumns(asset, byname.SCD2Columns...) // with schema evolution on, the query's columns, new ones included
+	if err != nil {
+		return nil, err
 	}
 
 	tempTableName := "__bruin_tmp_" + helpers.PrefixGenerator()
@@ -909,7 +916,6 @@ func buildSCD2ByTimeQuery(asset *pipeline.Asset, query, location string) ([]stri
 
 	var (
 		primaryKeys = make([]string, 0, 4)
-		userCols    = make([]string, 0, 12)
 	)
 
 	for _, col := range asset.Columns {
@@ -926,11 +932,14 @@ func buildSCD2ByTimeQuery(asset *pipeline.Asset, query, location string) ([]stri
 		if col.PrimaryKey {
 			primaryKeys = append(primaryKeys, col.Name)
 		}
-		userCols = append(userCols, col.Name)
 	}
 
 	if len(primaryKeys) == 0 {
 		return nil, fmt.Errorf("materialization strategy %s requires the primary_key field to be set on at least one column", asset.Materialization.Strategy)
+	}
+	userCols, err := byname.WriteColumns(asset, byname.SCD2Columns...) // with schema evolution on, the query's columns, new ones included
+	if err != nil {
+		return nil, err
 	}
 
 	tempTableName := "__bruin_tmp_" + helpers.PrefixGenerator()
@@ -1065,4 +1074,33 @@ func buildSCD2ByTimeFullRefresh(asset *pipeline.Asset, query, location string) (
 		"\nDROP TABLE IF EXISTS "+asset.Name,
 		fmt.Sprintf("\nALTER TABLE %s RENAME TO %s;", tempTableName, asset.Name),
 	), nil
+}
+
+// AddColumnsSQL adds the query's new columns in one ALTER, in the DDL Athena runs ALTERs with: main's Hive generator
+// writes the types (ROW as STRUCT, ARRAY(T) as ARRAY<T>), and any string as STRING, the only one Iceberg tables take.
+func (db *DB) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]string, error) {
+	defs := make([]string, len(cols))
+	for i, col := range cols {
+		name, err := byname.QuoteColumn(col.Name, "hive")
+		if err != nil {
+			return nil, err
+		}
+		defs[i] = name + " " + athenaDDLType(col.Type)
+	}
+	return []string{fmt.Sprintf("ALTER TABLE %s ADD COLUMNS (%s)", asset.Name, strings.Join(defs, ", "))}, nil
+}
+
+func athenaDDLType(t string) string {
+	dt := byname.ParseColumnType(t, "athena")
+	if dt == nil {
+		return t
+	}
+	if sqlengine.DataType_TEXT_TYPES.Has(dt.DTypeOf()) {
+		return "STRING"
+	}
+	ddl, err := dt.SQL("hive", nil)
+	if err != nil {
+		return t
+	}
+	return ddl
 }
