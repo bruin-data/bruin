@@ -2014,12 +2014,12 @@ func TestMergeAndSCD2WriteTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
 func TestAddColumnsSQL(t *testing.T) {
 	t.Parallel()
 	cols := []sqlparser.Column{{Name: "amount", Type: "numeric(10,2)"}, {Name: "note", Type: "text"}}
-	got, err := (&Client{config: Config{}}).AddColumnsSQL("ds.target", cols)
+	got, err := (&Client{config: Config{}}).AddColumnsSQL(&pipeline.Asset{Name: "ds.target"}, cols)
 	require.NoError(t, err)
 	assert.Equal(t, []string{`ALTER TABLE "ds"."target" ADD COLUMN IF NOT EXISTS "amount" numeric(10,2), ADD COLUMN IF NOT EXISTS "note" text`}, got,
 		"one ALTER for all, the table quoted per part as the insert writes it")
 
-	redshift, err := (&Client{config: RedShiftConfig{}}).AddColumnsSQL("ds.target", cols)
+	redshift, err := (&Client{config: RedShiftConfig{}}).AddColumnsSQL(&pipeline.Asset{Name: "ds.target"}, cols)
 	require.NoError(t, err)
 	assert.Equal(t, []string{`ALTER TABLE "ds"."target" ADD COLUMN "amount" numeric(10,2)`, `ALTER TABLE "ds"."target" ADD COLUMN "note" text`}, redshift,
 		"Redshift: one ALTER per column, no IF NOT EXISTS")

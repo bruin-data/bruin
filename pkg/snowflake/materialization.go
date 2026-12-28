@@ -981,7 +981,7 @@ FROM (
 
 // AddColumnsSQL adds all the new columns in one ALTER: Snowflake lists them after one ADD COLUMN IF NOT EXISTS,
 // which skips each column that exists. Names keep the query's case: the parser already folds unquoted ones.
-func (db *DB) AddColumnsSQL(table string, cols []sqlparser.Column) ([]string, error) {
+func (db *DB) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]string, error) {
 	defs := make([]string, len(cols))
 	for i, col := range cols {
 		name, err := byname.QuoteColumn(col.Name, "snowflake")
@@ -990,5 +990,10 @@ func (db *DB) AddColumnsSQL(table string, cols []sqlparser.Column) ([]string, er
 		}
 		defs[i] = name + " " + col.Type
 	}
-	return []string{fmt.Sprintf("ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s", table, strings.Join(defs, ", "))}, nil
+	// Iceberg tables reject plain ALTER TABLE
+	alter := "ALTER TABLE"
+	if asset.Materialization.IsIceberg() {
+		alter = "ALTER ICEBERG TABLE"
+	}
+	return []string{fmt.Sprintf("%s %s ADD COLUMN IF NOT EXISTS %s", alter, asset.Name, strings.Join(defs, ", "))}, nil
 }

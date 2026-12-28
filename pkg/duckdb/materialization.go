@@ -885,18 +885,14 @@ func buildSCD2ByColumnfullRefresh(asset *pipeline.Asset, query string) (string, 
 
 // AddColumnsSQL adds each column in its own ALTER, as ingestr's DuckDB dialect does: DuckDB allows one change per
 // ALTER. IF NOT EXISTS keeps a concurrent run that found the same column from failing.
-func (c *Client) AddColumnsSQL(table string, cols []sqlparser.Column) ([]string, error) {
-	parts := strings.Split(table, ".")
-	for i, p := range parts {
-		parts[i] = `"` + strings.ReplaceAll(p, `"`, `""`) + `"`
-	}
+func (c *Client) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]string, error) {
 	stmts := make([]string, len(cols))
 	for i, col := range cols {
 		name, err := byname.QuoteColumn(col.Name, "duckdb")
 		if err != nil {
 			return nil, err
 		}
-		stmts[i] = fmt.Sprintf("ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s %s", strings.Join(parts, "."), name, col.Type)
+		stmts[i] = fmt.Sprintf("ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s %s", asset.Name, name, col.Type)
 	}
 	return stmts, nil
 }

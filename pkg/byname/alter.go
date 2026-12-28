@@ -8,10 +8,10 @@ import (
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
-// ColumnAdder writes the ALTER statements that add new columns to a table: one for all where the platform allows it.
-// Each platform's client implements it in its own package; a platform whose client doesn't can't add columns yet.
+// ColumnAdder writes the ALTER statements that add new columns to the asset's table, named as the insert names it:
+// one for all where the platform allows it. A platform whose client doesn't implement it can't add columns yet.
 type ColumnAdder interface {
-	AddColumnsSQL(table string, cols []sqlparser.Column) ([]string, error)
+	AddColumnsSQL(a *pipeline.Asset, cols []sqlparser.Column) ([]string, error)
 }
 
 func (c *Cache) adder(connection string) ColumnAdder {
@@ -40,7 +40,7 @@ func AddColumns(c *Cache, connection string, a *pipeline.Asset) ([]string, error
 	if untyped != nil {
 		return nil, untyped
 	}
-	return adder.AddColumnsSQL(a.Name, cols)
+	return adder.AddColumnsSQL(a, cols)
 }
 
 // QuoteColumn quotes one column name as the by-name insert's column list does: never split on dots.

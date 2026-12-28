@@ -1376,7 +1376,7 @@ FROM (
 
 // AddColumnsSQL adds all the new columns in one ALTER, as ingestr does: BigQuery allows few metadata updates
 // per table at a time.
-func (d *Client) AddColumnsSQL(table string, cols []sqlparser.Column) ([]string, error) {
+func (d *Client) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]string, error) {
 	clauses := make([]string, len(cols))
 	for i, col := range cols {
 		name, err := byname.QuoteColumn(col.Name, "bigquery")
@@ -1385,5 +1385,5 @@ func (d *Client) AddColumnsSQL(table string, cols []sqlparser.Column) ([]string,
 		}
 		clauses[i] = fmt.Sprintf("ADD COLUMN IF NOT EXISTS %s %s", name, col.Type)
 	}
-	return []string{fmt.Sprintf("ALTER TABLE %s %s", table, strings.Join(clauses, ", "))}, nil
+	return []string{fmt.Sprintf("ALTER TABLE %s %s", asset.Name, strings.Join(clauses, ", "))}, nil
 }

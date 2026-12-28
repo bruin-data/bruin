@@ -10,7 +10,8 @@ import (
 // testAdder stands in for a platform client that adds all columns in one ALTER.
 type testAdder struct{}
 
-func (testAdder) AddColumnsSQL(table string, cols []sqlparser.Column) ([]string, error) {
+func (testAdder) AddColumnsSQL(a *pipeline.Asset, cols []sqlparser.Column) ([]string, error) {
+	table := a.Name
 	adds := make([]string, len(cols))
 	for i, c := range cols {
 		adds[i] = "ADD COLUMN " + c.Name + " " + c.Type

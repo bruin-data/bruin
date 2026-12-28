@@ -1612,7 +1612,7 @@ COMMIT;`,
 
 // AddColumnsSQL adds all the new columns in one ALTER on Postgres, and one ALTER per column on Redshift, which
 // allows one change per ALTER and has no IF NOT EXISTS. The table is quoted per part, as the insert writes it.
-func (c *Client) AddColumnsSQL(table string, cols []sqlparser.Column) ([]string, error) {
+func (c *Client) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]string, error) {
 	_, redshift := c.config.(RedShiftConfig)
 	dialect, add := "postgres", "ADD COLUMN IF NOT EXISTS"
 	if redshift {
@@ -1626,7 +1626,7 @@ func (c *Client) AddColumnsSQL(table string, cols []sqlparser.Column) ([]string,
 		}
 		clauses[i] = fmt.Sprintf("%s %s %s", add, name, col.Type)
 	}
-	alter := "ALTER TABLE " + QuoteIdentifier(table) + " "
+	alter := "ALTER TABLE " + QuoteIdentifier(asset.Name) + " "
 	if redshift {
 		for i := range clauses {
 			clauses[i] = alter + clauses[i]

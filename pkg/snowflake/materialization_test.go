@@ -1268,8 +1268,14 @@ func TestMergeAndSCD2WriteTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
 
 func TestAddColumnsSQL(t *testing.T) {
 	t.Parallel()
-	got, err := (&DB{}).AddColumnsSQL("TESTING.TARGET", []sqlparser.Column{{Name: "SIGNUP_DATE", Type: "DATE"}, {Name: "MyId", Type: "NUMBER(38,0)"}})
+	cols := []sqlparser.Column{{Name: "SIGNUP_DATE", Type: "DATE"}, {Name: "MyId", Type: "NUMBER(38,0)"}}
+	got, err := (&DB{}).AddColumnsSQL(&pipeline.Asset{Name: "TESTING.TARGET"}, cols)
 	require.NoError(t, err)
 	assert.Equal(t, []string{`ALTER TABLE TESTING.TARGET ADD COLUMN IF NOT EXISTS "SIGNUP_DATE" DATE, "MyId" NUMBER(38,0)`}, got,
 		"one ALTER for all, a quoted name keeps its case")
+
+	iceberg := &pipeline.Asset{Name: "TESTING.TARGET", Materialization: pipeline.Materialization{TableFormat: pipeline.MaterializationTableFormatIceberg}}
+	ice, err := (&DB{}).AddColumnsSQL(iceberg, cols[:1])
+	require.NoError(t, err)
+	assert.Equal(t, []string{`ALTER ICEBERG TABLE TESTING.TARGET ADD COLUMN IF NOT EXISTS "SIGNUP_DATE" DATE`}, ice, "Iceberg tables reject plain ALTER TABLE")
 }
