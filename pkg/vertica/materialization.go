@@ -266,10 +266,25 @@ func (db *DB) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]s
 }
 
 // verticaColumnType gives a string type without a length, as the SQL types give a literal's, Vertica's longest
-// VARCHAR: a bare VARCHAR is VARCHAR(80) there, and a bare CHAR holds one character.
+// VARCHAR: a bare VARCHAR is VARCHAR(80) there, and a bare CHAR holds one character. An array is written as Vertica's
+// column types write it, ARRAY[T]; main's Vertica generator writes T[].
 func verticaColumnType(t string) string {
 	dt := byname.ParseColumnType(t, "vertica")
-	if dt == nil || len(dt.Expressions()) > 0 || !sqlengine.DataType_TEXT_TYPES.Has(dt.DTypeOf()) {
+	if dt == nil {
+		return t
+	}
+	if dt.DTypeOf() == sqlengine.DT_ARRAY {
+		elems := dt.Expressions()
+		if len(elems) != 1 {
+			return t
+		}
+		elem, err := elems[0].SQL("vertica", nil)
+		if err != nil {
+			return t
+		}
+		return "ARRAY[" + verticaColumnType(elem) + "]"
+	}
+	if len(dt.Expressions()) > 0 || !sqlengine.DataType_TEXT_TYPES.Has(dt.DTypeOf()) {
 		return t
 	}
 	return "VARCHAR(65000)"

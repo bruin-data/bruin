@@ -672,8 +672,9 @@ func TestAddColumnsSQL(t *testing.T) {
 		{Name: "CODE", Type: "VARCHAR2(20)"},
 		{Name: "C", Type: "CHAR"},
 		{Name: "NV", Type: "NVARCHAR2"},
+		{Name: "PAYLOAD", Type: "CLOB"},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, []string{`ALTER TABLE SE.T ADD ("SIGNUP_DATE" DATE, "AMOUNT" NUMBER(10, 2), "NOTE" VARCHAR2(4000), "CODE" VARCHAR2(20), "C" VARCHAR2(4000), "NV" NVARCHAR2(2000))`}, got,
-		"one ALTER for all; a string without a length gets the longest standard one, one with a length keeps it")
+	assert.Equal(t, []string{`ALTER TABLE SE.T ADD ("SIGNUP_DATE" DATE, "AMOUNT" NUMBER(10, 2), "NOTE" VARCHAR2(4000), "CODE" VARCHAR2(20), "C" VARCHAR2(4000), "NV" NVARCHAR2(2000), "PAYLOAD" CLOB)`}, got,
+		"one ALTER for all; a string without a length gets the longest standard one, one with a length keeps it, CLOB stays CLOB")
 }

@@ -530,15 +530,15 @@ func (db *Client) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) 
 	return []string{fmt.Sprintf("ALTER TABLE %s ADD (%s)", asset.Name, strings.Join(defs, ", "))}, nil
 }
 
-// oracleColumnType gives a string type without a length, as the SQL types give a literal's, the longest standard
-// length: Oracle rejects a VARCHAR2 without one, and a bare CHAR holds one character.
+// oracleColumnType gives a VARCHAR2 or CHAR without a length, as the SQL types give a literal's, the longest standard
+// length: Oracle rejects a VARCHAR2 without one, and a bare CHAR holds one character. CLOB stays CLOB.
 func oracleColumnType(t string) string {
 	dt := byname.ParseColumnType(t, "oracle")
 	if dt == nil || len(dt.Expressions()) > 0 {
 		return t
 	}
 	switch dt.DTypeOf() {
-	case sqlengine.DT_VARCHAR, sqlengine.DT_CHAR, sqlengine.DT_TEXT:
+	case sqlengine.DT_VARCHAR, sqlengine.DT_CHAR:
 		return "VARCHAR2(4000)"
 	case sqlengine.DT_NVARCHAR, sqlengine.DT_NCHAR:
 		return "NVARCHAR2(2000)"

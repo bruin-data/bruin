@@ -419,7 +419,12 @@ func TestMergeWritesTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
 func TestAddColumnsSQL(t *testing.T) {
 	t.Parallel()
 	got, err := (&DB{}).AddColumnsSQL(&pipeline.Asset{Name: "ds.t"}, []sqlparser.Column{
-		{Name: "signup_date", Type: "DATE"}, {Name: "note", Type: "VARCHAR"}, {Name: "code", Type: "VARCHAR(20)"}, {Name: "c", Type: "CHAR"},
+		{Name: "signup_date", Type: "DATE"},
+		{Name: "note", Type: "VARCHAR"},
+		{Name: "code", Type: "VARCHAR(20)"},
+		{Name: "c", Type: "CHAR"},
+		{Name: "scores", Type: "INT[]"},
+		{Name: "tags", Type: "VARCHAR[]"},
 	})
 	require.NoError(t, err)
 	assert.Equal(t, []string{
@@ -427,5 +432,7 @@ func TestAddColumnsSQL(t *testing.T) {
 		`ALTER TABLE ds.t ADD COLUMN IF NOT EXISTS "note" VARCHAR(65000)`,
 		`ALTER TABLE ds.t ADD COLUMN IF NOT EXISTS "code" VARCHAR(20)`,
 		`ALTER TABLE ds.t ADD COLUMN IF NOT EXISTS "c" VARCHAR(65000)`,
-	}, got, "one ALTER per column; a string without a length (VARCHAR(80) on Vertica) gets the longest")
+		`ALTER TABLE ds.t ADD COLUMN IF NOT EXISTS "scores" ARRAY[INT]`,
+		`ALTER TABLE ds.t ADD COLUMN IF NOT EXISTS "tags" ARRAY[VARCHAR(65000)]`,
+	}, got, "one ALTER per column; a string without a length (VARCHAR(80) on Vertica) gets the longest; arrays as ARRAY[T]")
 }
