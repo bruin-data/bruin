@@ -647,6 +647,6 @@ func TestAddColumnsSQL(t *testing.T) {
 		{Name: "b", Type: "VARBINARY"}, {Name: "c", Type: "CHAR"}, {Name: "bin", Type: "binary"}, {Name: "v", Type: "VARCHAR(5)"},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"ALTER TABLE ds.t ADD COLUMN `b` BLOB NULL, ADD COLUMN `c` TEXT NULL, ADD COLUMN `bin` BLOB NULL, ADD COLUMN `v` VARCHAR(5) NULL"}, bare,
+	assert.Equal(t, []string{"ALTER TABLE ds.t ADD COLUMN `b` LONGBLOB NULL, ADD COLUMN `c` LONGTEXT NULL, ADD COLUMN `bin` LONGBLOB NULL, ADD COLUMN `v` VARCHAR(5) NULL"}, bare,
 		"a string or binary without a length takes any length; one with a length keeps it")
 }

@@ -1579,6 +1579,8 @@ func TestNullableType(t *testing.T) {
 		"Variant(String, UInt64)":      "Variant(String, UInt64)",
 		"DateTime64(6, 'UTC')":         "Nullable(DateTime64(6, 'UTC'))",
 		"AggregateFunction(sum, Int8)": "",
+		"Point":                        "",
+		"MultiPolygon":                 "",
 	} {
 		assert.Equal(t, want, nullableType(typ), typ)
 	}

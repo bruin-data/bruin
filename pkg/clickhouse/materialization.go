@@ -690,9 +690,13 @@ func onClusterClause(cluster string) string {
 }
 
 // nullableType wraps a ClickHouse type so it takes NULL, as ingestr's nullableClickHouseType does; types that can't
-// be Nullable (Map, Tuple, ...) return "".
+// be Nullable (Map, Tuple, the geo types the ClickHouse generator lists as non-nullable, ...) return "".
 func nullableType(t string) string {
 	t = strings.TrimSpace(t)
+	switch t {
+	case "Point", "Ring", "LineString", "MultiLineString", "Polygon", "MultiPolygon":
+		return ""
+	}
 	if _, ok := typeArgs(t, "Nullable"); ok {
 		return t
 	}

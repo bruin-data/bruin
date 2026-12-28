@@ -627,13 +627,13 @@ var (
 )
 
 // mysqlColumnType gives a string or binary type without a length, as the SQL types give it, the type MySQL takes
-// for any length: a bare VARBINARY is rejected, and a bare CHAR or BINARY holds one character.
+// for any length: a bare VARBINARY is rejected, a bare CHAR or BINARY holds one character, TEXT and BLOB 64 KB.
 func mysqlColumnType(t string) string {
 	switch {
 	case bareStringType.MatchString(t):
-		return "TEXT"
+		return "LONGTEXT"
 	case bareBinaryType.MatchString(t):
-		return "BLOB"
+		return "LONGBLOB"
 	default:
 		return t
 	}
