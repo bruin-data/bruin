@@ -95,3 +95,10 @@ func TestSchemaEvolutionAtTheAssetLevel(t *testing.T) {
 	err := pipeline.ValidateAssetYAML(fs, "t.sql", pipeline.CommentTask)
 	require.ErrorContains(t, err, "schema_evolution", "it belongs under materialization")
 }
+
+func TestPipelineSchemaEvolutionDefaultAtTheOldPlace(t *testing.T) {
+	t.Parallel()
+	var p pipeline.Pipeline
+	err := yaml.Unmarshal([]byte("name: p\ndefault:\n  schema_evolution:\n    enabled: true\n"), &p)
+	require.ErrorContains(t, err, "use default.materialization.schema_evolution", "never dropped silently")
+}

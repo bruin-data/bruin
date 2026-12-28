@@ -2982,6 +2982,12 @@ type DefaultValues struct { //nolint:recvcheck
 }
 
 func (d *DefaultValues) UnmarshalYAML(value *yaml.Node) error {
+	// this lenient decode would drop the old key silently, and its assets would insert by position again
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		if value.Content[i].Value == "schema_evolution" {
+			return fmt.Errorf("line %d: schema_evolution moved under materialization: use default.materialization.schema_evolution", value.Content[i].Line)
+		}
+	}
 	var definition taskDefinition
 	if err := value.Decode(&definition); err != nil {
 		return err
