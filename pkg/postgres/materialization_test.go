@@ -2011,14 +2011,16 @@ func TestMergeAndSCD2WriteTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
 	}
 }
 
-func TestAddColumnSQL(t *testing.T) {
+func TestAddColumnsSQL(t *testing.T) {
 	t.Parallel()
-	col := sqlparser.Column{Name: "amount", Type: "numeric(10,2)"}
-	got, err := (&Client{config: Config{}}).AddColumnSQL("ds.target", col)
+	cols := []sqlparser.Column{{Name: "amount", Type: "numeric(10,2)"}, {Name: "note", Type: "text"}}
+	got, err := (&Client{config: Config{}}).AddColumnsSQL("ds.target", cols)
 	require.NoError(t, err)
-	assert.Equal(t, `ALTER TABLE "ds"."target" ADD COLUMN IF NOT EXISTS "amount" numeric(10,2)`, got, "one column per ALTER, the table quoted per part as the insert writes it")
+	assert.Equal(t, []string{`ALTER TABLE "ds"."target" ADD COLUMN IF NOT EXISTS "amount" numeric(10,2), ADD COLUMN IF NOT EXISTS "note" text`}, got,
+		"one ALTER for all, the table quoted per part as the insert writes it")
 
-	redshift, err := (&Client{config: RedShiftConfig{}}).AddColumnSQL("ds.target", col)
+	redshift, err := (&Client{config: RedShiftConfig{}}).AddColumnsSQL("ds.target", cols)
 	require.NoError(t, err)
-	assert.Equal(t, `ALTER TABLE "ds"."target" ADD COLUMN "amount" numeric(10,2)`, redshift, "Redshift has no IF NOT EXISTS here")
+	assert.Equal(t, []string{`ALTER TABLE "ds"."target" ADD COLUMN "amount" numeric(10,2)`, `ALTER TABLE "ds"."target" ADD COLUMN "note" text`}, redshift,
+		"Redshift: one ALTER per column, no IF NOT EXISTS")
 }

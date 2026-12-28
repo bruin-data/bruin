@@ -21,14 +21,8 @@ func TestAddColumns(t *testing.T) {
 		wantErr string
 	}{
 		{
-			name:  "one ALTER per column, from the platform's adder",
+			name:  "the platform's adder writes the statements",
 			adder: testAdder{},
-			cols:  cols,
-			want:  []string{"ALTER TABLE ds.target ADD COLUMN signup_date DATE", "ALTER TABLE ds.target ADD COLUMN amount NUMERIC"},
-		},
-		{
-			name:  "a batch adder: one ALTER for all",
-			adder: testBatchAdder{},
 			cols:  cols,
 			want:  []string{"ALTER TABLE ds.target ADD COLUMN signup_date DATE, ADD COLUMN amount NUMERIC"},
 		},

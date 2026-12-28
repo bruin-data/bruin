@@ -1178,6 +1178,10 @@ func TestQueryValidatorRule_NewColumnsDontLeakBetweenAssets(t *testing.T) {
 // testAdder stands in for a platform client that adds columns, one ALTER each.
 type testAdder struct{}
 
-func (testAdder) AddColumnSQL(table string, col sqlparser.Column) (string, error) {
-	return "ALTER TABLE " + table + " ADD COLUMN " + col.Name + " " + col.Type, nil
+func (testAdder) AddColumnsSQL(table string, cols []sqlparser.Column) ([]string, error) {
+	stmts := make([]string, len(cols))
+	for i, col := range cols {
+		stmts[i] = "ALTER TABLE " + table + " ADD COLUMN " + col.Name + " " + col.Type
+	}
+	return stmts, nil
 }

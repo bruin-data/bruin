@@ -979,12 +979,16 @@ FROM (
 	return appendPostStatements("ALTER SESSION SET TIMEZONE = 'UTC';\n"+strings.TrimSpace(stmt), post), nil
 }
 
-// AddColumnSQL adds one column, as ingestr's Snowflake dialect does. The name keeps the query's case: the parser
-// already folds unquoted names to upper case. IF NOT EXISTS keeps a concurrent run from failing.
-func (db *DB) AddColumnSQL(table string, col sqlparser.Column) (string, error) {
-	name, err := byname.QuoteColumn(col.Name, "snowflake")
-	if err != nil {
-		return "", err
+// AddColumnsSQL adds all the new columns in one ALTER: Snowflake lists them after one ADD COLUMN IF NOT EXISTS,
+// which skips each column that exists. Names keep the query's case: the parser already folds unquoted ones.
+func (db *DB) AddColumnsSQL(table string, cols []sqlparser.Column) ([]string, error) {
+	defs := make([]string, len(cols))
+	for i, col := range cols {
+		name, err := byname.QuoteColumn(col.Name, "snowflake")
+		if err != nil {
+			return nil, err
+		}
+		defs[i] = name + " " + col.Type
 	}
-	return fmt.Sprintf("ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s %s", table, name, col.Type), nil
+	return []string{fmt.Sprintf("ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s", table, strings.Join(defs, ", "))}, nil
 }

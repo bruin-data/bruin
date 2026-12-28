@@ -8,15 +8,10 @@ import (
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
-// ColumnAdder writes the ALTER that adds a new column to a table, as ingestr's destination dialects do. Each
-// platform's client implements it in its own package; a platform whose client doesn't can't add columns yet.
+// ColumnAdder writes the ALTER statements that add new columns to a table: one for all where the platform allows it.
+// Each platform's client implements it in its own package; a platform whose client doesn't can't add columns yet.
 type ColumnAdder interface {
-	AddColumnSQL(table string, col sqlparser.Column) (string, error)
-}
-
-// BatchColumnAdder is a ColumnAdder that adds several columns in one ALTER.
-type BatchColumnAdder interface {
-	BatchAddColumnsSQL(table string, cols []sqlparser.Column) (string, error)
+	AddColumnsSQL(table string, cols []sqlparser.Column) ([]string, error)
 }
 
 func (c *Cache) adder(connection string) ColumnAdder {
@@ -45,22 +40,7 @@ func AddColumns(c *Cache, connection string, a *pipeline.Asset) ([]string, error
 	if untyped != nil {
 		return nil, untyped
 	}
-	if batch, ok := adder.(BatchColumnAdder); ok {
-		stmt, err := batch.BatchAddColumnsSQL(a.Name, cols)
-		if err != nil {
-			return nil, err
-		}
-		return []string{stmt}, nil
-	}
-	stmts := make([]string, len(cols))
-	for i, col := range cols {
-		stmt, err := adder.AddColumnSQL(a.Name, col)
-		if err != nil {
-			return nil, err
-		}
-		stmts[i] = stmt
-	}
-	return stmts, nil
+	return adder.AddColumnsSQL(a.Name, cols)
 }
 
 // QuoteColumn quotes one column name as the by-name insert's column list does: never split on dots.

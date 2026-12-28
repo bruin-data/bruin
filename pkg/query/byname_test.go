@@ -84,7 +84,14 @@ func TestAddNewColumns(t *testing.T) {
 // testAdder stands in for a platform client that adds columns, one ALTER each.
 type testAdder struct{}
 
-func (testAdder) AddColumnSQL(table string, col sqlparser.Column) (string, error) {
-	name, err := byname.QuoteColumn(col.Name, "duckdb")
-	return fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, name, col.Type), err
+func (testAdder) AddColumnsSQL(table string, cols []sqlparser.Column) ([]string, error) {
+	stmts := make([]string, len(cols))
+	for i, col := range cols {
+		name, err := byname.QuoteColumn(col.Name, "duckdb")
+		if err != nil {
+			return nil, err
+		}
+		stmts[i] = fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, name, col.Type)
+	}
+	return stmts, nil
 }

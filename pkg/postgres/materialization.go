@@ -1610,17 +1610,28 @@ COMMIT;`,
 	return strings.TrimSpace(queryStr), nil
 }
 
-// AddColumnSQL adds one column, as ingestr's Postgres and Redshift dialects do: one ALTER per column, the table
-// quoted per part, as the insert writes it.
-func (c *Client) AddColumnSQL(table string, col sqlparser.Column) (string, error) {
-	// IF NOT EXISTS keeps a concurrent run that found the same column from failing; Redshift doesn't have it
+// AddColumnsSQL adds all the new columns in one ALTER on Postgres, and one ALTER per column on Redshift, which
+// allows one change per ALTER and has no IF NOT EXISTS. The table is quoted per part, as the insert writes it.
+func (c *Client) AddColumnsSQL(table string, cols []sqlparser.Column) ([]string, error) {
+	_, redshift := c.config.(RedShiftConfig)
 	dialect, add := "postgres", "ADD COLUMN IF NOT EXISTS"
-	if _, redshift := c.config.(RedShiftConfig); redshift {
+	if redshift {
 		dialect, add = "redshift", "ADD COLUMN"
 	}
-	name, err := byname.QuoteColumn(col.Name, dialect)
-	if err != nil {
-		return "", err
+	clauses := make([]string, len(cols))
+	for i, col := range cols {
+		name, err := byname.QuoteColumn(col.Name, dialect)
+		if err != nil {
+			return nil, err
+		}
+		clauses[i] = fmt.Sprintf("%s %s %s", add, name, col.Type)
 	}
-	return fmt.Sprintf("ALTER TABLE %s %s %s %s", QuoteIdentifier(table), add, name, col.Type), nil
+	alter := "ALTER TABLE " + QuoteIdentifier(table) + " "
+	if redshift {
+		for i := range clauses {
+			clauses[i] = alter + clauses[i]
+		}
+		return clauses, nil
+	}
+	return []string{alter + strings.Join(clauses, ", ")}, nil
 }

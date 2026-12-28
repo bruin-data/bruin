@@ -1572,10 +1572,13 @@ func TestSCD2WritesTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
 	}
 }
 
-func TestAddColumnSQL(t *testing.T) {
+func TestAddColumnsSQL(t *testing.T) {
 	t.Parallel()
 	c := &Client{}
-	got, err := c.AddColumnSQL("ds.target", sqlparser.Column{Name: "Total", Type: "DECIMAL(38, 2)"})
+	got, err := c.AddColumnsSQL("ds.target", []sqlparser.Column{{Name: "Total", Type: "DECIMAL(38, 2)"}, {Name: "note", Type: "VARCHAR"}})
 	require.NoError(t, err)
-	assert.Equal(t, `ALTER TABLE "ds"."target" ADD COLUMN IF NOT EXISTS "Total" DECIMAL(38, 2)`, got, "one change per ALTER, the table quoted per part")
+	assert.Equal(t, []string{
+		`ALTER TABLE "ds"."target" ADD COLUMN IF NOT EXISTS "Total" DECIMAL(38, 2)`,
+		`ALTER TABLE "ds"."target" ADD COLUMN IF NOT EXISTS "note" VARCHAR`,
+	}, got, "one change per ALTER, the table quoted per part")
 }
