@@ -6,12 +6,14 @@ import (
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/clickhouse"
+	"github.com/bruin-data/bruin/pkg/databricks"
 	"github.com/bruin-data/bruin/pkg/fabric"
 	"github.com/bruin-data/bruin/pkg/mssql"
 	"github.com/bruin-data/bruin/pkg/mysql"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/postgres"
 	"github.com/bruin-data/bruin/pkg/snowflake"
+	"github.com/bruin-data/bruin/pkg/spark"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/snowflakedb/gosnowflake/v2"
 	"github.com/stretchr/testify/assert"
@@ -99,9 +101,10 @@ func TestColumnAdder(t *testing.T) {
 	t.Parallel()
 	adder := columnAdder(fakeConnections{
 		"sf": &snowflake.DB{}, "pg": &postgres.Client{}, "mysql": &mysql.Client{}, "ch": &clickhouse.Client{}, "ms": &mssql.DB{}, "fabric": &fabric.DB{},
+		"dbx": &databricks.DB{}, "spark": &spark.Client{},
 		"other": struct{}{},
 	})
-	for _, conn := range []string{"sf", "pg", "mysql", "ch", "ms", "fabric"} {
+	for _, conn := range []string{"sf", "pg", "mysql", "ch", "ms", "fabric", "dbx", "spark"} {
 		assert.NotNil(t, adder(conn), "%s's client writes ADD COLUMN", conn)
 	}
 	assert.Nil(t, adder("other"), "a client that can't add columns")

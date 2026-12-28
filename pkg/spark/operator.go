@@ -102,6 +102,9 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, asset 
 			return err
 		}
 	}
+	if err := query.AddNewColumns(ctx, o.devEnv, p, asset, connectionName, connection.RunQueryWithoutResult); err != nil {
+		return err
+	}
 	if err := o.materializer.LogIfFullRefreshAndDDL(writer, asset); err != nil {
 		return err
 	}

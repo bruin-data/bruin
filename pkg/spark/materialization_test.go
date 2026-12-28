@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -383,4 +384,58 @@ func scd2Asset(strategy pipeline.MaterializationStrategy) *pipeline.Asset {
 			Strategy: strategy,
 		},
 	}
+}
+
+func TestMergeAndSCD2WriteTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
+	t.Parallel()
+	on := true
+	asset := func(strategy pipeline.MaterializationStrategy) *pipeline.Asset {
+		return &pipeline.Asset{
+			Name:            "local.db.t",
+			Type:            pipeline.AssetTypeSparkQuery,
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: strategy, IncrementalKey: "ts", SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
+			Columns: []pipeline.Column{
+				{Name: "id", PrimaryKey: true},
+				{Name: "name", UpdateOnMerge: true},
+				{Name: "ts", Type: "TIMESTAMP"},
+			},
+		}
+	}
+	query := "SELECT id, name, ts, signup_date FROM raw.src"
+	names := []string{"id", "name", "ts", "signup_date", "_valid_from"}
+
+	merge, err := buildMergeQuery(asset(pipeline.MaterializationStrategyMerge).WithInsertColumns(names[:4]), query)
+	require.NoError(t, err)
+	assert.Contains(t, merge, "INSERT (`id`, `name`, `ts`, `signup_date`) VALUES (source.`id`, source.`name`, source.`ts`, source.`signup_date`)")
+	before, err := buildMergeQuery(asset(pipeline.MaterializationStrategyMerge), query)
+	require.NoError(t, err)
+	assert.Contains(t, before, "INSERT (`id`, `name`, `ts`) VALUES", "without the check's names: the declared columns")
+
+	for name, build := range map[string]func(*pipeline.Asset, string) (string, error){
+		"by column": buildSCD2ByColumnQuery,
+		"by time":   buildSCD2ByTimeQuery,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			strategy := pipeline.MaterializationStrategySCD2ByColumn
+			if name == "by time" {
+				strategy = pipeline.MaterializationStrategySCD2ByTime
+			}
+			// the query's _valid_from is left out: SCD2 writes its own, once
+			got, err := build(asset(strategy).WithInsertColumns(names), query)
+			require.NoError(t, err)
+			assert.Contains(t, got, "(`id`, `name`, `ts`, `signup_date`, _valid_from, _valid_until, _is_current)")
+			assert.NotContains(t, got, "target.`signup_date` <=>", "a new column isn't a change until it's declared")
+			before, err := build(asset(strategy), query)
+			require.NoError(t, err)
+			assert.Contains(t, before, "(`id`, `name`, `ts`, _valid_from, _valid_until, _is_current)", "without the check's names: the declared columns")
+		})
+	}
+}
+
+func TestAddColumnsSQL(t *testing.T) {
+	t.Parallel()
+	got, err := (&Client{}).AddColumnsSQL(&pipeline.Asset{Name: "local.db.t"}, []sqlparser.Column{{Name: "signup_date", Type: "DATE"}, {Name: "Note", Type: "DECIMAL(10, 2)"}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ALTER TABLE `local`.`db`.`t` ADD COLUMNS (`signup_date` DATE, `Note` DECIMAL(10, 2))"}, got, "one ALTER for all, the table quoted as the insert quotes it")
 }
