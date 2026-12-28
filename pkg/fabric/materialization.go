@@ -3,7 +3,6 @@ package fabric
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
@@ -214,14 +213,16 @@ func splitSchemaName(name string) (string, string) {
 	return "", name
 }
 
-var unicodeType = regexp.MustCompile(`(?i)^\s*N((VAR)?CHAR)\b`)
-
 // AddColumnsSQL adds each new column in its own ALTER, nullable, as ingestr does: Fabric warehouses only add
 // nullable columns. The table is quoted per part, as the insert writes it.
 func (db *DB) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]string, error) {
 	stmts := make([]string, len(cols))
 	for i, col := range cols {
-		col.Type = unicodeType.ReplaceAllString(col.Type, "$1") // Fabric stores no NVARCHAR or NCHAR; its VARCHAR is UTF-8
+		if dt := byname.ParseColumnType(col.Type, "fabric"); dt != nil {
+			if fabricType, err := dt.SQL("fabric", nil); err == nil {
+				col.Type = fabricType // main's Fabric generator, e.g. NVARCHAR(40) as VARCHAR(40): Fabric stores no NVARCHAR
+			}
+		}
 		def, err := mssql.ColumnDefinition(col, "fabric", mssql.StringLengths{Varchar: "8000", Nvarchar: "8000"})
 		if err != nil {
 			return nil, err

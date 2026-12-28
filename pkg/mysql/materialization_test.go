@@ -641,7 +641,7 @@ func TestAddColumnsSQL(t *testing.T) {
 	t.Parallel()
 	got, err := (&Client{}).AddColumnsSQL(&pipeline.Asset{Name: "ds.t"}, []sqlparser.Column{{Name: "signup_date", Type: "DATE"}, {Name: "Note", Type: "TEXT"}})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"ALTER TABLE ds.t ADD COLUMN `signup_date` DATE NULL, ADD COLUMN `Note` TEXT NULL"}, got, "one ALTER for all, nullable")
+	assert.Equal(t, []string{"ALTER TABLE ds.t ADD COLUMN `signup_date` DATE NULL, ADD COLUMN `Note` LONGTEXT NULL"}, got, "one ALTER for all, nullable; TEXT holds 64 KB")
 
 	bare, err := (&Client{}).AddColumnsSQL(&pipeline.Asset{Name: "ds.t"}, []sqlparser.Column{
 		{Name: "b", Type: "VARBINARY"}, {Name: "c", Type: "CHAR"}, {Name: "bin", Type: "binary"}, {Name: "v", Type: "VARCHAR(5)"},

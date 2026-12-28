@@ -225,6 +225,6 @@ func TestAddColumnsSQL(t *testing.T) {
 
 	unicode, err := (&DB{}).AddColumnsSQL(&pipeline.Asset{Name: "dbo.t", Type: pipeline.AssetTypeFabricQuery}, []sqlparser.Column{{Name: "label", Type: "nvarchar(40)"}, {Name: "nc", Type: "NCHAR(2)"}})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"ALTER TABLE [dbo].[t] ADD [label] varchar(40) NULL", "ALTER TABLE [dbo].[t] ADD [nc] CHAR(2) NULL"}, unicode,
-		"Fabric stores no NVARCHAR, as the SQL types write it for Fabric")
+	assert.Equal(t, []string{"ALTER TABLE [dbo].[t] ADD [label] VARCHAR(40) NULL", "ALTER TABLE [dbo].[t] ADD [nc] CHAR(2) NULL"}, unicode,
+		"Fabric stores no NVARCHAR: main's Fabric generator writes it")
 }

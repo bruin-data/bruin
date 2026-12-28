@@ -2,6 +2,7 @@ package mysql
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 
@@ -42,28 +43,22 @@ func (c *Client) QueryColumns(ctx context.Context, q string) ([]sqlparser.Column
 		return nil, fmt.Errorf("failed to describe the query's columns: %w", err)
 	}
 	defer conn.ExecContext(context.WithoutCancel(ctx), "DROP TEMPORARY TABLE IF EXISTS "+tmp) //nolint:errcheck // a temporary table dies with its session
-	rows, err := conn.QueryxContext(ctx, "SHOW COLUMNS FROM "+tmp)
+	rows, err := conn.QueryContext(ctx, "SHOW COLUMNS FROM "+tmp)
 	if err != nil {
 		return nil, fmt.Errorf("failed to describe the query's columns: %w", err)
 	}
 	defer rows.Close()
 	cols := []sqlparser.Column{}
 	for rows.Next() {
-		row, err := rows.SliceScan() // Field, Type, Null, Key, Default, Extra
-		if err != nil {
+		var name, typ, null, key, extra string
+		var def sql.NullString
+		if err := rows.Scan(&name, &typ, &null, &key, &def, &extra); err != nil { // SHOW COLUMNS' six columns
 			return nil, fmt.Errorf("failed to describe the query's columns: %w", err)
 		}
-		cols = append(cols, sqlparser.Column{Name: asString(row[0]), Type: asString(row[1])})
+		cols = append(cols, sqlparser.Column{Name: name, Type: typ})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("failed to describe the query's columns: %w", err)
 	}
 	return cols, nil
-}
-
-func asString(v any) string {
-	if b, ok := v.([]byte); ok {
-		return string(b)
-	}
-	return fmt.Sprint(v)
 }

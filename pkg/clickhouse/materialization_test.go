@@ -1566,21 +1566,21 @@ func TestAddColumnsSQL(t *testing.T) {
 
 func TestNullableType(t *testing.T) {
 	t.Parallel()
+	// "" keeps the type as it is: ClickHouse can't make it Nullable
 	for typ, want := range map[string]string{
 		"String":                       "Nullable(String)",
 		"Decimal(18, 2)":               "Nullable(Decimal(18, 2))",
 		"Nullable(Date)":               "Nullable(Date)",
 		"LowCardinality(String)":       "LowCardinality(Nullable(String))",
-		"Array(Int32)":                 "Array(Nullable(Int32))",
+		"DateTime64(6, 'UTC')":         "Nullable(DateTime64(6, 'UTC'))",
+		"Array(Int32)":                 "",
 		"Map(String, UInt64)":          "",
 		"Tuple(a Int32, b String)":     "",
-		"Array(Tuple(a Int32))":        "",
-		"JSON":                         "JSON",
-		"Variant(String, UInt64)":      "Variant(String, UInt64)",
-		"DateTime64(6, 'UTC')":         "Nullable(DateTime64(6, 'UTC'))",
-		"AggregateFunction(sum, Int8)": "",
 		"Point":                        "",
 		"MultiPolygon":                 "",
+		"JSON":                         "",
+		"Variant(String, UInt64)":      "",
+		"AggregateFunction(sum, Int8)": "",
 	} {
 		assert.Equal(t, want, nullableType(typ), typ)
 	}

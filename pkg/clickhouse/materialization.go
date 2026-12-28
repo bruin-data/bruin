@@ -10,6 +10,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlengine"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
@@ -689,41 +690,47 @@ func onClusterClause(cluster string) string {
 	return " ON CLUSTER `" + strings.NewReplacer("\\", "\\\\", "`", "\\`").Replace(cluster) + "`"
 }
 
-// nullableType wraps a ClickHouse type so it takes NULL, as ingestr's nullableClickHouseType does; types that can't
-// be Nullable (Map, Tuple, the geo types the ClickHouse generator lists as non-nullable, ...) return "".
+// nullableType wraps a ClickHouse type so it takes NULL, with main's parser and generator; "" for types that can't be
+// Nullable: the generator's NON_NULLABLE_TYPES, and the ones ingestr also keeps that the list misses.
 func nullableType(t string) string {
-	t = strings.TrimSpace(t)
-	switch t {
-	case "Point", "Ring", "LineString", "MultiLineString", "Polygon", "MultiPolygon":
+	dt := byname.ParseColumnType(t, "clickhouse")
+	if dt == nil {
 		return ""
 	}
-	if _, ok := typeArgs(t, "Nullable"); ok {
+	if nullable, _ := dt.Arg("nullable").(bool); nullable {
 		return t
 	}
-	for _, wrapper := range []string{"LowCardinality", "Array"} {
-		if inner, ok := typeArgs(t, wrapper); ok {
-			if relaxed := nullableType(inner); relaxed != "" {
-				return wrapper + "(" + relaxed + ")"
-			}
-			return ""
+	switch dt.DTypeOf() {
+	case sqlengine.DT_LOWCARDINALITY: // LowCardinality(Nullable(T)), never Nullable(LowCardinality(T))
+		if inner := dt.Expressions(); len(inner) == 1 {
+			inner[0].Set("nullable", true)
+			return generateClickHouseType(dt)
 		}
+		return ""
+	case sqlengine.DT_AGGREGATEFUNCTION, sqlengine.DT_SIMPLEAGGREGATEFUNCTION, sqlengine.DT_NESTED,
+		sqlengine.DT_JSON, sqlengine.DT_DYNAMIC, sqlengine.DT_VARIANT, sqlengine.DT_OBJECT:
+		return ""
+	default:
 	}
-	for _, name := range []string{"Map", "Tuple", "Nested", "AggregateFunction", "SimpleAggregateFunction"} {
-		if _, ok := typeArgs(t, name); ok {
-			return ""
-		}
+	d, err := sqlengine.GetDialect("clickhouse")
+	if err != nil {
+		return ""
 	}
-	for _, name := range []string{"Variant", "Dynamic", "JSON", "Object"} {
-		if _, ok := typeArgs(t, name); ok || t == name {
-			return t
-		}
+	nonNullable := []any{}
+	for _, kind := range d.G.NON_NULLABLE_TYPES.Items() {
+		nonNullable = append(nonNullable, kind)
 	}
-	return "Nullable(" + t + ")"
+	if sqlengine.DataTypeIsType(dt, nonNullable, false) {
+		return ""
+	}
+	dt.Set("nullable", true)
+	return generateClickHouseType(dt)
 }
 
-func typeArgs(t, wrapper string) (string, bool) {
-	if !strings.HasPrefix(t, wrapper+"(") || !strings.HasSuffix(t, ")") {
-		return "", false
+func generateClickHouseType(dt *sqlengine.Expr) string {
+	out, err := dt.SQL("clickhouse", nil)
+	if err != nil {
+		return ""
 	}
-	return strings.TrimSpace(t[len(wrapper)+1 : len(t)-1]), true
+	return out
 }

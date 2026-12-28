@@ -3,13 +3,13 @@ package mssql
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
 	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlengine"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/bruin-data/bruin/pkg/tablename"
 )
@@ -362,8 +362,6 @@ func (db *DB) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]s
 	return []string{fmt.Sprintf("ALTER TABLE %s ADD %s", asset.Name, strings.Join(defs, ", "))}, nil
 }
 
-var bareStringType = regexp.MustCompile(`(?i)^\s*(N?VARCHAR|N?CHAR)\s*$`)
-
 // StringLengths are the longest VARCHAR and NVARCHAR lengths a T-SQL platform takes in a column.
 type StringLengths struct{ Varchar, Nvarchar string }
 
@@ -375,10 +373,13 @@ func ColumnDefinition(col sqlparser.Column, dialect string, longest StringLength
 		return "", err
 	}
 	typ := col.Type
-	if m := bareStringType.FindStringSubmatch(typ); m != nil {
-		typ = "VARCHAR(" + longest.Varchar + ")"
-		if strings.HasPrefix(strings.ToUpper(m[1]), "N") {
+	if dt := byname.ParseColumnType(typ, dialect); dt != nil && len(dt.Expressions()) == 0 {
+		switch dt.DTypeOf() {
+		case sqlengine.DT_VARCHAR, sqlengine.DT_CHAR:
+			typ = "VARCHAR(" + longest.Varchar + ")"
+		case sqlengine.DT_NVARCHAR, sqlengine.DT_NCHAR:
 			typ = "NVARCHAR(" + longest.Nvarchar + ")"
+		default:
 		}
 	}
 	return fmt.Sprintf("%s %s NULL", name, typ), nil

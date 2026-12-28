@@ -3,13 +3,13 @@ package mysql
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
 	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlengine"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
@@ -621,18 +621,17 @@ func (c *Client) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) (
 	return []string{fmt.Sprintf("ALTER TABLE %s %s", asset.Name, strings.Join(clauses, ", "))}, nil
 }
 
-var (
-	bareStringType = regexp.MustCompile(`(?i)^\s*(VARCHAR|CHAR)\s*$`)
-	bareBinaryType = regexp.MustCompile(`(?i)^\s*(VARBINARY|BINARY)\s*$`)
-)
-
 // mysqlColumnType gives a string or binary type without a length, as the SQL types give it, the type MySQL takes
 // for any length: a bare VARBINARY is rejected, a bare CHAR or BINARY holds one character, TEXT and BLOB 64 KB.
 func mysqlColumnType(t string) string {
-	switch {
-	case bareStringType.MatchString(t):
+	dt := byname.ParseColumnType(t, "mysql")
+	if dt == nil || len(dt.Expressions()) > 0 {
+		return t
+	}
+	switch kind := dt.DTypeOf(); {
+	case sqlengine.DataType_TEXT_TYPES.Has(kind):
 		return "LONGTEXT"
-	case bareBinaryType.MatchString(t):
+	case kind == sqlengine.DT_BINARY || kind == sqlengine.DT_VARBINARY || kind == sqlengine.DT_BLOB:
 		return "LONGBLOB"
 	default:
 		return t
