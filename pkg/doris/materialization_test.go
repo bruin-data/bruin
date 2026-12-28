@@ -3,7 +3,9 @@ package doris
 import (
 	"testing"
 
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -352,4 +354,40 @@ func TestDeleteInsertRejectsIncrementalPredicate(t *testing.T) {
 
 	_, err := buildIncrementalQuery(asset, "SELECT 1")
 	require.EqualError(t, err, "incremental_predicate is not supported for Doris delete+insert materialization")
+}
+
+func TestAddColumnsSQL(t *testing.T) {
+	t.Parallel()
+	got, err := (&Client{}).AddColumnsSQL(&pipeline.Asset{Name: "db.order-items"}, []sqlparser.Column{
+		{Name: "signup_date", Type: "DATE"}, {Name: "note", Type: "VARCHAR"}, {Name: "code", Type: "VARCHAR(20)"}, {Name: "amount", Type: "DECIMAL(10, 2)"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"ALTER TABLE `db`.`order-items` ADD COLUMN `signup_date` DATE NULL",
+		"ALTER TABLE `db`.`order-items` ADD COLUMN `note` STRING NULL",
+		"ALTER TABLE `db`.`order-items` ADD COLUMN `code` VARCHAR(20) NULL",
+		"ALTER TABLE `db`.`order-items` ADD COLUMN `amount` DECIMAL(10, 2) NULL",
+	}, got, "one ALTER per column, as ingestr writes them; a string without a length is STRING")
+	for _, stmt := range got {
+		_, _, err := byname.AlterTarget(stmt, "doris")
+		require.NoError(t, err, "main's parser reads it, as a dev run needs")
+	}
+}
+
+func TestMergeWritesTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
+	t.Parallel()
+	on := true
+	asset := &pipeline.Asset{
+		Name:            "db.t",
+		Type:            pipeline.AssetTypeDorisQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyMerge, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
+		Columns:         []pipeline.Column{{Name: "id", Type: "INT", PrimaryKey: true}, {Name: "name", Type: "STRING", UpdateOnMerge: true}},
+	}
+	query := "SELECT id, name, signup_date FROM raw.src"
+	merge, err := buildMergeQuery(asset.WithInsertColumns([]string{"id", "name", "signup_date"}), query)
+	require.NoError(t, err)
+	assert.Contains(t, merge, "WHEN NOT MATCHED THEN INSERT (`id`, `name`, `signup_date`) VALUES (source.`id`, source.`name`, source.`signup_date`)")
+	before, err := buildMergeQuery(asset, query)
+	require.NoError(t, err)
+	assert.Contains(t, before, "WHEN NOT MATCHED THEN INSERT (`id`, `name`) VALUES (source.`id`, source.`name`)", "without the check's names: the declared columns")
 }

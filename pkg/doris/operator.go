@@ -109,6 +109,10 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		return err
 	}
 
+	if err := query.AddNewColumns(ctx, o.devEnv, p, t, connName, conn.RunSchemaChange); err != nil {
+		return err
+	}
+
 	materializedQueries, err := extractor.ExtractQueriesFromString(materialized)
 	if err != nil {
 		return errors.Wrap(err, "cannot extract queries from materialized string")

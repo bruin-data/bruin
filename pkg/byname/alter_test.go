@@ -75,3 +75,15 @@ func TestParseColumnType(t *testing.T) {
 	assert.Nil(t, ParseColumnType("not a type (", "mysql"), "doesn't parse")
 	assert.Nil(t, ParseColumnType("INT", "nodialect"), "unknown dialect")
 }
+
+func TestAlterTarget(t *testing.T) {
+	t.Parallel()
+	db, table, err := AlterTarget("ALTER TABLE `dev_db`.`order-items` ADD COLUMN `c` INT NULL", "starrocks")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"dev_db", "order-items"}, []string{db, table}, "unquoted, as the database names them")
+	db, table, err = AlterTarget("ALTER TABLE t ADD COLUMN c INT NULL", "doris")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"", "t"}, []string{db, table}, "no database: the connection's")
+	_, _, err = AlterTarget("SELECT 1", "doris")
+	require.ErrorContains(t, err, "not one ALTER TABLE statement")
+}

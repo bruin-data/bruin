@@ -95,3 +95,41 @@ func (testAdder) AddColumnsSQL(a *pipeline.Asset, cols []sqlparser.Column) ([]st
 	}
 	return stmts, nil
 }
+
+func TestRunSchemaChange(t *testing.T) {
+	t.Parallel()
+	alter := &Query{Query: "ALTER TABLE `db`.`t` ADD COLUMN `c` INT NULL"}
+	jobs := func(states ...string) (func(context.Context, *Query) (*QueryResult, error), *int) {
+		calls := 0
+		return func(_ context.Context, q *Query) (*QueryResult, error) {
+			state := states[min(calls, len(states)-1)]
+			calls++
+			if state == "" {
+				return &QueryResult{Columns: []string{"JobId", "State", "Msg"}}, nil
+			}
+			id, s, _ := strings.Cut(state, ":")
+			return &QueryResult{Columns: []string{"JobId", "State", "Msg"}, Rows: [][]interface{}{{id, s, "out of memory"}}}, nil
+		}, &calls
+	}
+	ran := 0
+	run := func(context.Context, *Query) error { ran++; return nil }
+
+	sel, calls := jobs("", "")
+	require.NoError(t, RunSchemaChange(context.Background(), run, sel, "SHOW", alter), "no job before or after: the ALTER finished inside it")
+	assert.Equal(t, 2, *calls)
+
+	sel, calls = jobs("7:FINISHED", "7:FINISHED")
+	require.NoError(t, RunSchemaChange(context.Background(), run, sel, "SHOW", alter), "the same job as before: an earlier one, not this ALTER's")
+	assert.Equal(t, 2, *calls)
+
+	sel, calls = jobs("7:FINISHED", "8:RUNNING", "8:RUNNING", "8:FINISHED")
+	require.NoError(t, RunSchemaChange(context.Background(), run, sel, "SHOW", alter), "a new job: waited for until it finishes")
+	assert.Equal(t, 4, *calls)
+
+	sel, _ = jobs("", "8:CANCELLED")
+	require.ErrorContains(t, RunSchemaChange(context.Background(), run, sel, "SHOW", alter), "was cancelled: out of memory")
+	assert.Equal(t, 4, ran, "the ALTER runs once each time")
+
+	err := RunSchemaChange(context.Background(), func(context.Context, *Query) error { return errors.New("syntax error") }, func(context.Context, *Query) (*QueryResult, error) { return nil, nil }, "SHOW", alter)
+	require.ErrorContains(t, err, "syntax error")
+}
