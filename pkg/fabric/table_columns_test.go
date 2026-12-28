@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -57,4 +58,16 @@ func TestDB_TableColumnNames(t *testing.T) {
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
+}
+
+func TestDB_QueryColumns(t *testing.T) {
+	t.Parallel()
+	db, mock := newAutoCreateMockDB(t, sqlmock.QueryMatcherEqual)
+	mock.ExpectQuery("EXEC sp_describe_first_result_set @tsql = N'SELECT 1 AS id'").WillReturnRows(
+		sqlmock.NewRows([]string{"is_hidden", "name", "system_type_name"}).AddRow(false, "id", "int"),
+	)
+	got, err := db.QueryColumns(t.Context(), "SELECT 1 AS id")
+	require.NoError(t, err)
+	assert.Equal(t, []sqlparser.Column{{Name: "id", Type: "int"}}, got)
+	require.NoError(t, mock.ExpectationsWereMet())
 }

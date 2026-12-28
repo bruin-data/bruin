@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1526,4 +1527,38 @@ func TestDeleteInsertRejectsIncrementalPredicate(t *testing.T) {
 
 	_, err := buildIncrementalQuery(asset, "SELECT 1")
 	require.EqualError(t, err, "incremental_predicate is not supported for ClickHouse delete+insert materialization")
+}
+
+func TestSCD2WritesTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
+	t.Parallel()
+	on := true
+	asset := scd2TestAsset(pipeline.MaterializationStrategySCD2ByColumn)
+	asset.Type = pipeline.AssetTypeClickHouse
+	asset.Materialization.SchemaEvolution = &pipeline.SchemaEvolution{Enabled: &on}
+	const query = "SELECT id, name, updated_at, signup_date FROM source"
+
+	// the query's _valid_from is left out: SCD2 writes its own, once
+	got, err := buildSCD2Query(asset.WithInsertColumns([]string{"id", "name", "updated_at", "signup_date", "_valid_from"}), query)
+	require.NoError(t, err)
+	all := strings.Join(got, "\n")
+	assert.Contains(t, all, `src."id", src."name", src."updated_at", src."signup_date", now64(6, 'UTC') AS _valid_from`)
+	assert.Contains(t, all, `("id", "name", "updated_at", "signup_date", _valid_from, _valid_until, _is_current)`)
+	assert.NotContains(t, all, `t."signup_date" !=`, "a new column isn't a change until it's declared")
+	assert.NotContains(t, all, "t.signup_date !=")
+
+	before, err := buildSCD2Query(asset, query)
+	require.NoError(t, err)
+	assert.Contains(t, strings.Join(before, "\n"), "src.id, src.name, src.updated_at, now64", "without the check's names: the declared columns")
+}
+
+func TestAddColumnsSQL(t *testing.T) {
+	t.Parallel()
+	cols := []sqlparser.Column{{Name: "signup_date", Type: "Nullable(Date)"}, {Name: "Note", Type: "String"}}
+	got, err := (&Client{config: &Config{}}).AddColumnsSQL(&pipeline.Asset{Name: "ds.t"}, cols)
+	require.NoError(t, err)
+	assert.Equal(t, []string{`ALTER TABLE ds.t ADD COLUMN IF NOT EXISTS "signup_date" Nullable(Date), ADD COLUMN IF NOT EXISTS "Note" String`}, got, "one ALTER for all")
+
+	clustered, err := (&Client{config: &Config{Cluster: "my`cluster"}}).AddColumnsSQL(&pipeline.Asset{Name: "ds.t"}, cols[:1])
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ALTER TABLE ds.t ON CLUSTER `my\\`cluster` ADD COLUMN IF NOT EXISTS \"signup_date\" Nullable(Date)"}, clustered, "on every replica, as the table was created")
 }

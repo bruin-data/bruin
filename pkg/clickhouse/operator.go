@@ -117,6 +117,10 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		}
 	}
 
+	if err := query.AddNewColumns(ctx, o.devEnv, p, t, connName, conn.RunQueryWithoutResult); err != nil {
+		return err
+	}
+
 	var lastQuery *query.Query
 	for _, queryString := range materializedQueries {
 		q := &query.Query{Query: queryString}

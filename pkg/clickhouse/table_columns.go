@@ -3,8 +3,10 @@ package clickhouse
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/bruin-data/bruin/pkg/byname"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
 // TableColumnNames reads the column names SELECT * returns, in table order, for the by-name insert. Only a failed
@@ -41,4 +43,29 @@ func (c *Client) readColumnNames(ctx context.Context, tableName string) ([]strin
 		return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
 	}
 	return names, nil
+}
+
+// QueryColumns describes the query's output columns and their types without running it.
+func (c *Client) QueryColumns(ctx context.Context, q string) ([]sqlparser.Column, error) {
+	rows, err := c.connection.Query(ctx, "DESCRIBE TABLE (\n"+strings.TrimSuffix(strings.TrimSpace(q), ";")+"\n)")
+	if err != nil {
+		return nil, fmt.Errorf("failed to describe the query's columns: %w", err)
+	}
+	defer rows.Close()
+	cols := []sqlparser.Column{}
+	for rows.Next() {
+		dest := make([]any, len(rows.Columns()))
+		values := make([]string, len(dest))
+		for i := range dest {
+			dest[i] = &values[i]
+		}
+		if err := rows.Scan(dest...); err != nil {
+			return nil, fmt.Errorf("failed to describe the query's columns: %w", err)
+		}
+		cols = append(cols, sqlparser.Column{Name: values[0], Type: values[1]})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to describe the query's columns: %w", err)
+	}
+	return cols, nil
 }
