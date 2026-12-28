@@ -34,6 +34,7 @@ workflows:
     '.github/workflows/docsgen-app.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-node@v7.1.0'
+    '.github/workflows/greptile-slack-notify.yml': []
     '.github/workflows/release-docker.yml':
         - 'actions/checkout@v7.0.1'
         - 'depot/build-push-action@v1.19.0'
