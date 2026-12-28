@@ -99,3 +99,10 @@ func AlterTarget(stmt, dialect string) (db, table string, err error) {
 	}
 	return db, t.Name(), nil
 }
+
+// IsUnsizedText reports whether t is a string type without a length, as the SQL types give a literal's (a bare
+// VARCHAR), which platforms with a short default widen.
+func IsUnsizedText(t, dialect string) bool {
+	dt := ParseColumnType(t, dialect)
+	return dt != nil && len(dt.Expressions()) == 0 && sqlengine.DataType_TEXT_TYPES.Has(dt.DTypeOf())
+}

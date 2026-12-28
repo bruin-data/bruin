@@ -87,3 +87,10 @@ func TestAlterTarget(t *testing.T) {
 	_, _, err = AlterTarget("SELECT 1", "doris")
 	require.ErrorContains(t, err, "not one ALTER TABLE statement")
 }
+
+func TestIsUnsizedText(t *testing.T) {
+	t.Parallel()
+	for typ, want := range map[string]bool{"VARCHAR": true, "TEXT": true, "STRING": true, "VARCHAR(20)": false, "INT": false, "DECIMAL(10,2)": false, "not a type(": false} {
+		assert.Equal(t, want, IsUnsizedText(typ, "starrocks"), typ)
+	}
+}
