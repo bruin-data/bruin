@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1125,4 +1126,14 @@ func TestDeleteInsertRejectsIncrementalPredicate(t *testing.T) {
 
 	_, err := buildIncrementalQuery(asset, "SELECT 1")
 	require.EqualError(t, err, "incremental_predicate is not supported for Trino delete+insert materialization")
+}
+
+func TestAddColumnsSQL(t *testing.T) {
+	t.Parallel()
+	got, err := (&Client{}).AddColumnsSQL(&pipeline.Asset{Name: "cat.ds.order-items"}, []sqlparser.Column{{Name: "signup_date", Type: "DATE"}, {Name: "Note", Type: "VARCHAR(20)"}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		`ALTER TABLE "cat"."ds"."order-items" ADD COLUMN IF NOT EXISTS "signup_date" DATE`,
+		`ALTER TABLE "cat"."ds"."order-items" ADD COLUMN IF NOT EXISTS "Note" VARCHAR(20)`,
+	}, got, "one ALTER per column, as Trino takes them; the table quoted as the insert quotes it, so a hyphen works")
 }
