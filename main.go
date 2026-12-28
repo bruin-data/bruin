@@ -71,6 +71,7 @@ func main() {
 			cmd.Render(),
 			cmd.RenderDDL(),
 			cmd.UnitTest(),
+			cmd.Prove(),
 			cmd.Lineage(),
 			cmd.CleanCmd(),
 			cmd.Format(&isDebug),

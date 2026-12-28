@@ -5503,3 +5503,61 @@ func TestMacros(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkflowTasksProve(t *testing.T) {
+	t.Parallel()
+	f := newBackfillFixture(t)
+	git := func(args ...string) {
+		t.Helper()
+		args = append([]string{"-C", f.dir, "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"}, args...)
+		out, err := exec.CommandContext(t.Context(), "git", args...).CombinedOutput()
+		require.NoError(t, err, string(out))
+	}
+	prove := func(args ...string) string {
+		t.Helper()
+		var stderr strings.Builder
+		c := f.command(t.Context(), append([]string{"prove", "--base", "HEAD"}, args...)...)
+		c.Stderr = &stderr
+		out, err := c.Output()
+		require.NoError(t, err, "%s\n%s", out, stderr.String())
+		return string(out)
+	}
+	const load = "/* @bruin\nname: load\ntype: duckdb.sql\n@bruin */\nCREATE TEMP TABLE staged AS SELECT id, amount * 0.20 AS tax FROM raw_orders;\nCREATE OR REPLACE TABLE orders AS SELECT id, tax FROM staged;\nCREATE OR REPLACE TABLE load_log AS SELECT COUNT(*) AS n FROM staged;"
+	const wide = "/* @bruin\nname: wide\ntype: duckdb.sql\nmaterialization: {type: table}\n@bruin */\nSELECT * FROM raw_orders"
+	f.query(t, "CREATE TABLE raw_orders AS SELECT 1 AS id, 10 AS amount")
+	f.asset(t, "load", load)
+	f.asset(t, "wide", wide)
+	f.asset(t, "report", "/* @bruin\nname: report\ntype: duckdb.sql\nmaterialization: {type: table}\n@bruin */\nSELECT SUM(tax) AS total, COUNT(*) AS n FROM orders")
+	git("add", "pipeline")
+	git("commit", "-q", "-m", "base")
+
+	require.Contains(t, prove(f.pipeline), "No asset changed.")
+
+	f.asset(t, "load", strings.Replace(load, "0.20", "0.25", 1))
+	out := prove(f.pipeline)
+	require.Contains(t, out, "orders: only these columns change: tax")
+	require.Contains(t, out, "load_log: same result")
+	require.Contains(t, out, "report: total; reads orders")
+
+	// Only the database can tell that these are all the columns.
+	f.asset(t, "load", load)
+	f.asset(t, "wide", strings.Replace(wide, "SELECT *", "SELECT id, amount", 1))
+	verdict := func(args ...string) string {
+		t.Helper()
+		var report struct {
+			Assets []struct {
+				Name    string `json:"name"`
+				Verdict string `json:"verdict"`
+			} `json:"assets"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(prove(append(args, "--output", "json", f.pipeline)...)), &report))
+		require.Len(t, report.Assets, 1)
+		require.Equal(t, "wide", report.Assets[0].Name)
+		return report.Assets[0].Verdict
+	}
+	require.NotEqual(t, "equivalent", verdict())
+	require.Equal(t, "equivalent", verdict("--read-schema", "--config-file", f.config))
+
+	bad := f.command(t.Context(), "prove", "--base", "no-such-branch", f.pipeline)
+	require.Error(t, bad.Run())
+}

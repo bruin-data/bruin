@@ -483,6 +483,7 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
                     {text: "Backfill", link: "/commands/backfill"},
                     {text: "Validate", link: "/commands/validate"},
                     {text: "Unit Test", link: "/commands/unit-test"},
+                    {text: "Prove", link: "/commands/prove"},
                     {text: "Init", link: "/commands/init"},
                     {text: "AI Skills", link: "/commands/ai-skills"},
                     {text: "Clean", link: "/commands/clean"},

@@ -578,9 +578,9 @@ func qcExpandAliasRefs(scope *Scope, resolver *Resolver, dialect *Dialect, expan
 
 			if aliasExpr != nil {
 				// An aggregate alias must not be expanded into a GROUP BY or another (non-window) aggregate.
-				skipReplace = FindInScope(aliasExpr, KAggFunc) != nil &&
-					(isGroupBy || (column.FindAncestor(KAggFunc) != nil &&
-						!column.FindAncestor(KWindow, KSelect).IsA(KWindow)))
+				skipReplace = (isGroupBy || (column.FindAncestor(KAggFunc) != nil &&
+					!column.FindAncestor(KWindow, KSelect).IsA(KWindow))) &&
+					FindInScope(aliasExpr, KAggFunc) != nil
 
 				// BigQuery's having clause gets confused if an alias matches a source.
 				// SELECT x.a, max(x.b) as x FROM x GROUP BY 1 HAVING x > 1;
