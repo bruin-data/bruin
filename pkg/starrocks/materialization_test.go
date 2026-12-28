@@ -870,3 +870,18 @@ func TestAddColumnsSQL(t *testing.T) {
 		require.NoError(t, err, "main's parser reads it, as a dev run needs")
 	}
 }
+
+func TestAddColumnsSQLWritesTheConfiguredAggregation(t *testing.T) {
+	t.Parallel()
+	asset := &pipeline.Asset{Name: "db.metrics", StarRocks: pipeline.StarRocksConfig{Aggregations: map[string]string{"revenue": "sum"}}}
+	got, err := (&Client{}).AddColumnsSQL(asset, []sqlparser.Column{{Name: "Revenue", Type: "DECIMAL(18, 2)"}, {Name: "note", Type: "VARCHAR"}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"ALTER TABLE `db`.`metrics` ADD COLUMN `Revenue` DECIMAL(18, 2) SUM NULL",
+		"ALTER TABLE `db`.`metrics` ADD COLUMN `note` STRING NULL",
+	}, got, "an aggregate_key table's new value column takes its starrocks.aggregations method, as CREATE TABLE writes it")
+	for _, stmt := range got {
+		_, _, err := byname.AlterTarget(stmt, "starrocks")
+		require.NoError(t, err, "main's parser reads it, as a dev run needs")
+	}
+}
