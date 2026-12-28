@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -53,4 +54,22 @@ func TestClient_TableColumnNames(t *testing.T) {
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
+}
+
+func TestOutputColumns(t *testing.T) {
+	t.Parallel()
+	// the root of EXPLAIN (TYPE LOGICAL, FORMAT JSON), as Trino 476 writes it: under fragment "0"
+	plan := `{"0":{"id":"9","name":"Output","descriptor":{"columnNames":"[id, amount, rw]"},"outputs":[{"type":"integer","name":"expr"},{"type":"decimal(10,2)","name":"expr_0"},{"type":"row(\"a\" integer,\"b\" varchar)","name":"expr_1"}],"children":[]}}`
+	cols, err := outputColumns(plan)
+	require.NoError(t, err)
+	assert.Equal(t, []sqlparser.Column{{Name: "id", Type: "integer"}, {Name: "amount", Type: "decimal(10,2)"}, {Name: "rw", Type: `row("a" integer,"b" varchar)`}}, cols)
+
+	root, err := outputColumns(`{"name":"Output","descriptor":{"columnNames":"[id]"},"outputs":[{"type":"bigint"}]}`)
+	require.NoError(t, err)
+	assert.Equal(t, []sqlparser.Column{{Name: "id", Type: "bigint"}}, root, "a plan at its root")
+
+	_, err = outputColumns(`{"0":{"name":"Output","descriptor":{"columnNames":"[a, b, c]"},"outputs":[{"type":"integer"},{"type":"integer"}]}}`)
+	require.ErrorContains(t, err, "3 column names for 2 columns", "a name with ', ' in it can't be matched: an error, never a guess")
+	_, err = outputColumns(`{"0":{"name":"Limit"}}`)
+	require.ErrorContains(t, err, `its root is "Limit", not Output`)
 }

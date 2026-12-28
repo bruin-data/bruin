@@ -69,7 +69,7 @@ func Switching(ctx context.Context, a *pipeline.Asset) bool {
 // Evolving reports whether the run reads the table of an asset with schema evolution on: every strategy
 // that loads the existing table, merge and SCD2 included, as new columns are added to it.
 func Evolving(ctx context.Context, a *pipeline.Asset) bool {
-	if a == nil || !a.SchemaEvolution.IsEnabled() {
+	if a == nil || !a.Materialization.SchemaEvolution.IsEnabled() {
 		return false
 	}
 	fullRefresh, _ := ctx.Value(pipeline.RunConfigFullRefresh).(bool)
@@ -87,7 +87,7 @@ func Prefetch(ctx context.Context, c *Cache, p *pipeline.Pipeline, assets []*pip
 	}
 	for _, a := range assets {
 		reads := Switching(ctx, a)
-		if a.SchemaEvolution.IsEnabled() {
+		if a.Materialization.SchemaEvolution.IsEnabled() {
 			reads = Evolving(ctx, a)
 		}
 		if !types[a.Type] || !reads {

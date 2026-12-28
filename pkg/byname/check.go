@@ -23,12 +23,12 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 	if c == nil || !types[a.Type] || !isSQL(a) || !switching && !Evolving(ctx, a) {
 		return nil, nil
 	}
-	if a.SchemaEvolution.IsEnabled() {
+	if a.Materialization.SchemaEvolution.IsEnabled() {
 		c.setNewColumns(connection, a.Name, nil, nil) // only this check's result is kept, never an earlier one's
 	}
 	dialect, _ := sqlparser.AssetToDialect(a)
 	fail := func(p *ProblemError) error {
-		if a.SchemaEvolution.IsEnabled() {
+		if a.Materialization.SchemaEvolution.IsEnabled() {
 			return p
 		}
 		if w != nil {
@@ -74,7 +74,14 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 		return nil, fail(Explain(err))
 	}
 	m := Compare(names, dest, exactNamesFor(dialect))
-	if a.SchemaEvolution.IsEnabled() {
+	if a.Materialization.SchemaEvolution.IsEnabled() {
+		if dropped := droppedBySCD2(a, names, dest, exactNamesFor(dialect)); len(dropped) > 0 {
+			return nil, fail(&ProblemError{
+				What: fmt.Sprintf("the query leaves out the table's column %s, and this SCD2 rebuilds the table from the query's columns, so the column and its history would be dropped",
+					quoteList(dropped)),
+				Todo: fmt.Sprintf("Keep it in the query, for example CAST(NULL AS <its type>) AS %s.", dropped[0]),
+			})
+		}
 		var added []string
 		if m != nil {
 			added = m.NotInTable
@@ -89,12 +96,12 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 		untyped := describeUntyped(ctx, c, connection, q, dialect, newCols)
 		c.setNewColumns(connection, a.Name, newCols, untyped)
 		if !switching {
-			if addsColumns[a.Type] {
+			if c.AddsColumns(connection) {
 				return names, nil // merge and SCD2 write the query's columns, new ones included (WriteColumns)
 			}
 			return nil, nil // merge and SCD2 match columns by name themselves
 		}
-		if len(added) > 0 && !addsColumns[a.Type] {
+		if len(added) > 0 && !c.AddsColumns(connection) {
 			// by name, the order doesn't matter and missing columns get NULL; new columns need ALTER, not here yet
 			return nil, fail(&ProblemError{What: "the table has no column named " + quoteList(added), Todo: "Add the column to the table, or rename it in the query."})
 		}
@@ -105,6 +112,22 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 		fmt.Fprintf(w, "warning: %s\n", m.Warning())
 	}
 	return nil, nil
+}
+
+// rebuildsForSCD2 are the platforms whose incremental SCD2 rebuilds the table from the query's columns.
+var rebuildsForSCD2 = map[pipeline.AssetType]bool{pipeline.AssetTypeDuckDBQuery: true, pipeline.AssetTypeAthenaQuery: true}
+
+// droppedBySCD2 are the table's columns an SCD2 rebuild would drop: the ones the query leaves out.
+func droppedBySCD2(a *pipeline.Asset, names, dest []string, exact bool) []string {
+	switch a.Materialization.Strategy {
+	case pipeline.MaterializationStrategySCD2ByColumn, pipeline.MaterializationStrategySCD2ByTime:
+	default:
+		return nil
+	}
+	if !rebuildsForSCD2[a.Type] {
+		return nil
+	}
+	return notInQuery(names, dest, exact, scd2Columns(a)...)
 }
 
 // describeUntyped asks the database for the types of the new columns the SQL couldn't type, filling them in. It

@@ -18,8 +18,7 @@ func TestCheckTableNotBuiltYet(t *testing.T) {
 		return &pipeline.Asset{
 			Name:            "ds.target",
 			Type:            pipeline.AssetTypeDuckDBQuery,
-			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
-			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: flag},
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: flag}},
 		}
 	}
 	fetch := func(_ context.Context, _, table string) ([]string, error) {

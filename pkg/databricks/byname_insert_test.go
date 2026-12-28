@@ -19,9 +19,9 @@ func TestBuildersInsertByName(t *testing.T) {
 			Materialization: pipeline.Materialization{
 				Type: pipeline.MaterializationTypeTable, Strategy: strategy, IncrementalKey: "id",
 				TimeGranularity: pipeline.MaterializationTimeGranularityDate,
+				SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
 			},
-			Databricks:      pipeline.DatabricksConfig{ReplaceWhere: replaceWhere},
-			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
+			Databricks: pipeline.DatabricksConfig{ReplaceWhere: replaceWhere},
 		}
 	}
 	const source = "SELECT 'b' AS city, 2 AS id"

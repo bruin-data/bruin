@@ -98,6 +98,10 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		return errors.Errorf("connection '%s' is not a synapse connection", connName)
 	}
 
+	if err := query.AddNewColumns(ctx, o.devEnv, p, t, connName, conn.RunQueryWithoutResult); err != nil {
+		return err
+	}
+
 	var lastQuery *query.Query
 	for _, queryString := range materializedQueries {
 		queryObj := &query.Query{Query: queryString}

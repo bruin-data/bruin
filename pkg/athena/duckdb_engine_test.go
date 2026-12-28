@@ -12,6 +12,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/query"
 	"github.com/bruin-data/bruin/pkg/scheduler"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -460,4 +461,19 @@ func TestAthenaPatternCheckUsesDuckDBOperator(t *testing.T) {
 	err := check.Check(t.Context(), ti)
 	require.NoError(t, err)
 	qMock.AssertExpectations(t)
+}
+
+func TestAthenaDuckDBAddColumnsSQL(t *testing.T) {
+	t.Parallel()
+
+	db := NewDB(&Config{Engine: EngineDuckDB})
+	got, err := db.AddColumnsSQL(&pipeline.Asset{Name: "ds.t"}, []sqlparser.Column{
+		{Name: "signup_date", Type: "DATE"},
+		{Name: "note", Type: "VARCHAR"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		`ALTER TABLE ds.t ADD COLUMN IF NOT EXISTS "signup_date" DATE`,
+		`ALTER TABLE ds.t ADD COLUMN IF NOT EXISTS "note" VARCHAR`,
+	}, got)
 }

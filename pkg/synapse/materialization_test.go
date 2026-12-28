@@ -341,3 +341,21 @@ func TestDeleteInsertRejectsIncrementalPredicate(t *testing.T) {
 	_, err := buildIncrementalQuery(asset, "SELECT 1")
 	require.EqualError(t, err, "incremental_predicate is not supported for Synapse delete+insert materialization")
 }
+
+func TestMergeWritesTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
+	t.Parallel()
+	on := true
+	asset := &pipeline.Asset{
+		Name:            "dbo.t",
+		Type:            pipeline.AssetTypeSynapseQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyMerge, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
+		Columns:         []pipeline.Column{{Name: "id", PrimaryKey: true}, {Name: "name", UpdateOnMerge: true}},
+	}
+	query := "SELECT id, name, signup_date FROM raw.src"
+	merge, err := buildMergeQuery(asset.WithInsertColumns([]string{"id", "name", "signup_date"}), query)
+	require.NoError(t, err)
+	assert.Contains(t, merge[0], "WHEN NOT MATCHED THEN INSERT([id], [name], [signup_date]) VALUES([id], [name], [signup_date])")
+	before, err := buildMergeQuery(asset, query)
+	require.NoError(t, err)
+	assert.Contains(t, before[0], "WHEN NOT MATCHED THEN INSERT(id, name) VALUES(id, name)", "without the check's names: the declared columns")
+}

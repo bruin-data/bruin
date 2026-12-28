@@ -2,6 +2,7 @@ package byname
 
 import (
 	"context"
+	"slices"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
@@ -11,7 +12,7 @@ import (
 // SQL first, and only for the ones still unknown, its sources (an upstream asset's SQL, else the database).
 // "" means unknown; types never fail the check.
 func (u Upstreams) Types(ctx context.Context, self *pipeline.Asset, query, dialect string, want []string) map[string]string {
-	w := &walk{u: u, memo: map[*pipeline.Asset]result{}, onPath: map[*pipeline.Asset]bool{}, typed: map[typedKey][]sqlparser.Column{}}
+	w := &walk{u: u, memo: map[*pipeline.Asset]result{}, onPath: map[*pipeline.Asset]bool{}, typed: map[typedKey][]sqlparser.Column{}, own: map[parseKey]ownTyped{}, tables: map[parseKey][]string{}}
 	if self != nil {
 		w.onPath[self] = true
 	}
@@ -40,11 +41,11 @@ func typeOf(cols []sqlparser.Column, n string, exact bool) string {
 // typedColumns types the query from its own SQL; when a wanted column (any, for want == nil) is still unknown, it
 // adds its sources' types and types it again. Without reads, a source with no SQL in the pipeline stays unknown.
 func (w *walk) typedColumns(ctx context.Context, query, dialect, namespace string, want []string, reads bool) []sqlparser.Column {
-	own, err := sqlparser.ExpandColumns(query, dialect, nil)
+	own, err := w.ownTypes(query, dialect)
 	if err == nil && typed(own, want, exactNamesFor(dialect)) {
 		return own
 	}
-	tables, _ := sqlparser.QueryTables(query, dialect)
+	tables := w.queryTables(query, dialect)
 	var sources []sqlparser.TableColumns
 	for _, table := range tables {
 		if table == "" {
@@ -66,6 +67,9 @@ func (w *walk) typedColumns(ctx context.Context, query, dialect, namespace strin
 			t.Types = append(t.Types, c.Type)
 		}
 		sources = append(sources, t)
+	}
+	if len(sources) == 0 {
+		return own // nothing to add: typing it again gives the same
 	}
 	withSources, err := sqlparser.ExpandColumns(query, dialect, sources)
 	if err != nil {
@@ -125,4 +129,34 @@ func typed(cols []sqlparser.Column, want []string, exact bool) bool {
 		}
 	}
 	return true
+}
+
+type parseKey struct{ query, dialect string }
+
+type ownTyped struct {
+	cols []sqlparser.Column
+	err  error
+}
+
+// ownTypes is the query typed from its own SQL, parsed once per check: both passes of Types read the same queries.
+func (w *walk) ownTypes(query, dialect string) ([]sqlparser.Column, error) {
+	key := parseKey{query, dialect}
+	if p, ok := w.own[key]; ok {
+		return p.cols, p.err
+	}
+	cols, err := sqlparser.ExpandColumns(query, dialect, nil)
+	cols = slices.Clip(cols) // a caller's append copies, so the stored list stays as parsed
+	w.own[key] = ownTyped{cols, err}
+	return cols, err
+}
+
+// queryTables is the tables the query reads, parsed once per check.
+func (w *walk) queryTables(query, dialect string) []string {
+	key := parseKey{query, dialect}
+	if t, ok := w.tables[key]; ok {
+		return t
+	}
+	t, _ := sqlparser.QueryTables(query, dialect)
+	w.tables[key] = t
+	return t
 }

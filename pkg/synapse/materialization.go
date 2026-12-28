@@ -134,7 +134,10 @@ func buildMergeQuery(asset *pipeline.Asset, query string) ([]string, error) {
 	}
 
 	nonPrimaryKeys := asset.ColumnNamesWithUpdateOnMerge()
-	columnNames := asset.ColumnNames()
+	columnNames, err := byname.WriteColumns(asset) // with schema evolution on, the query's columns, new ones included
+	if err != nil {
+		return nil, err
+	}
 
 	on := make([]string, 0, len(primaryKeys))
 	for _, key := range primaryKeys {

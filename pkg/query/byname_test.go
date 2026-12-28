@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -25,8 +26,7 @@ func TestAddNewColumns(t *testing.T) {
 	asset := &pipeline.Asset{
 		Name:            "ds.target",
 		Type:            pipeline.AssetTypeDuckDBQuery,
-		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
-		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
 	}
 	setup := func(t *testing.T, query string) (context.Context, *int) {
 		t.Helper()
@@ -35,6 +35,7 @@ func TestAddNewColumns(t *testing.T) {
 			reads++
 			return []sqlparser.Column{{Name: "id", Type: "BIGINT"}}, nil
 		})
+		c.Adder = func(string) byname.ColumnAdder { return testAdder{} }
 		ctx := byname.WithCache(context.Background(), c)
 		names, err := byname.Check(ctx, nil, byname.Upstreams{}, "duck", asset, func(context.Context) (string, error) { return query, nil })
 		require.NoError(t, err)
@@ -52,8 +53,8 @@ func TestAddNewColumns(t *testing.T) {
 		})
 		require.NoError(t, err)
 		assert.Equal(t, []string{
-			`ALTER TABLE dev_ds.target ADD COLUMN IF NOT EXISTS "signup_date" DATE`,
-			`ALTER TABLE dev_ds.target ADD COLUMN IF NOT EXISTS "amount" DECIMAL(10, 2)`,
+			`ALTER TABLE dev_ds.target ADD COLUMN "signup_date" DATE`,
+			`ALTER TABLE dev_ds.target ADD COLUMN "amount" DECIMAL(10, 2)`,
 		}, ran)
 		before := *reads
 		_, err = byname.CacheFromContext(ctx).Columns(ctx, "duck", "ds.target")
@@ -77,4 +78,99 @@ func TestAddNewColumns(t *testing.T) {
 		})
 		require.NoError(t, err)
 	})
+}
+
+// testAdder stands in for a platform client that adds columns, one ALTER each.
+type testAdder struct{}
+
+func (testAdder) AddColumnsSQL(a *pipeline.Asset, cols []sqlparser.Column) ([]string, error) {
+	table := a.Name
+	stmts := make([]string, len(cols))
+	for i, col := range cols {
+		name, err := byname.QuoteColumn(col.Name, "duckdb")
+		if err != nil {
+			return nil, err
+		}
+		stmts[i] = fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, name, col.Type)
+	}
+	return stmts, nil
+}
+
+func TestRunSchemaChange(t *testing.T) {
+	t.Parallel()
+	alter := &Query{Query: "ALTER TABLE `db`.`t` ADD COLUMN `c` INT NULL"}
+	jobs := func(states ...string) (func(context.Context, *Query) (*QueryResult, error), *int) {
+		calls := 0
+		return func(_ context.Context, q *Query) (*QueryResult, error) {
+			if q.Query != "SHOW ALTER TABLE COLUMN FROM `db` WHERE TableName = 't' ORDER BY JobId DESC LIMIT 1" {
+				return nil, errors.New("unexpected query: " + q.Query)
+			}
+			state := states[min(calls, len(states)-1)]
+			calls++
+			if state == "" {
+				return &QueryResult{Columns: []string{"JobId", "State", "Msg"}}, nil
+			}
+			id, s, _ := strings.Cut(state, ":")
+			return &QueryResult{Columns: []string{"JobId", "State", "Msg"}, Rows: [][]interface{}{{id, s, "out of memory"}}}, nil
+		}, &calls
+	}
+	ran := 0
+	run := func(context.Context, *Query) error { ran++; return nil }
+
+	sel, calls := jobs("", "")
+	require.NoError(t, RunSchemaChange(context.Background(), run, sel, "starrocks", "JobId", alter), "no job before or after: the ALTER finished inside it")
+	assert.Equal(t, 2, *calls)
+
+	sel, calls = jobs("7:FINISHED", "7:FINISHED")
+	require.NoError(t, RunSchemaChange(context.Background(), run, sel, "starrocks", "JobId", alter), "the same job as before: an earlier one, not this ALTER's")
+	assert.Equal(t, 2, *calls)
+
+	sel, calls = jobs("7:FINISHED", "8:RUNNING", "8:RUNNING", "8:FINISHED")
+	require.NoError(t, RunSchemaChange(context.Background(), run, sel, "starrocks", "JobId", alter), "a new job: waited for until it finishes")
+	assert.Equal(t, 4, *calls)
+
+	sel, _ = jobs("", "8:CANCELLED")
+	require.ErrorContains(t, RunSchemaChange(context.Background(), run, sel, "starrocks", "JobId", alter), "was cancelled: out of memory")
+	assert.Equal(t, 4, ran, "the ALTER runs once each time")
+
+	err := RunSchemaChange(context.Background(), func(context.Context, *Query) error { return errors.New("syntax error") }, func(context.Context, *Query) (*QueryResult, error) { return nil, nil }, "starrocks", "JobId", alter)
+	require.ErrorContains(t, err, "syntax error")
+}
+
+func TestDescribeQueryColumns(t *testing.T) {
+	t.Parallel()
+	var ran string
+	sel := func(_ context.Context, q *Query) ([][]interface{}, error) {
+		ran = q.Query
+		return [][]interface{}{{"id", "int", nil}, {"amount", "decimal(10,2)", nil}}, nil
+	}
+	cols, err := DescribeQueryColumns(context.Background(), sel, "  SELECT id, amount FROM t;\n")
+	require.NoError(t, err)
+	assert.Equal(t, "DESCRIBE QUERY SELECT id, amount FROM t", ran, "the query isn't run, and its ; is dropped")
+	assert.Equal(t, []sqlparser.Column{{Name: "id", Type: "int"}, {Name: "amount", Type: "decimal(10,2)"}}, cols)
+
+	_, err = DescribeQueryColumns(context.Background(), func(context.Context, *Query) ([][]interface{}, error) {
+		return nil, errors.New("not implemented: DescribeQuery")
+	}, "SELECT 1")
+	require.ErrorContains(t, err, "failed to describe the query's columns: not implemented")
+
+	_, err = DescribeQueryColumns(context.Background(), func(context.Context, *Query) ([][]interface{}, error) {
+		return [][]interface{}{{"id"}}, nil
+	}, "SELECT 1")
+	require.ErrorContains(t, err, "want col_name and data_type")
+}
+
+func TestSchemaChangeShow(t *testing.T) {
+	t.Parallel()
+	got, err := schemaChangeShow("ALTER TABLE `my db`.`it's` ADD COLUMN `c` INT NULL", "doris", "CreateTime")
+	require.NoError(t, err)
+	assert.Equal(t, "SHOW ALTER TABLE COLUMN FROM `my db` WHERE TableName = 'it''s' ORDER BY CreateTime DESC LIMIT 1", got)
+	got, err = schemaChangeShow("ALTER TABLE `a\\b` ADD COLUMN `c` INT NULL", "starrocks", "JobId")
+	require.NoError(t, err)
+	assert.Contains(t, got, "TableName = 'a\\\\b'", "a backslash escaped, as StarRocks reads one")
+	got, err = schemaChangeShow("ALTER TABLE `t` ADD COLUMN `c` INT NULL", "starrocks", "JobId")
+	require.NoError(t, err)
+	assert.Equal(t, "SHOW ALTER TABLE COLUMN WHERE TableName = 't' ORDER BY JobId DESC LIMIT 1", got, "no database: the session's")
+	_, err = schemaChangeShow("SELECT 1", "starrocks", "JobId")
+	require.Error(t, err)
 }

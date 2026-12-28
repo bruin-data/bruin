@@ -3,7 +3,9 @@ package starrocks
 import (
 	"testing"
 
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -849,4 +851,37 @@ func TestDeleteInsertRejectsIncrementalPredicate(t *testing.T) {
 
 	_, err := buildIncrementalQuery(asset, "SELECT 1")
 	require.EqualError(t, err, "incremental_predicate is not supported for StarRocks delete+insert materialization")
+}
+
+func TestAddColumnsSQL(t *testing.T) {
+	t.Parallel()
+	got, err := (&Client{}).AddColumnsSQL(&pipeline.Asset{Name: "db.order-items"}, []sqlparser.Column{
+		{Name: "signup_date", Type: "DATE"}, {Name: "note", Type: "VARCHAR"}, {Name: "code", Type: "VARCHAR(20)"}, {Name: "amount", Type: "DECIMAL(10, 2)"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"ALTER TABLE `db`.`order-items` ADD COLUMN `signup_date` DATE NULL",
+		"ALTER TABLE `db`.`order-items` ADD COLUMN `note` STRING NULL",
+		"ALTER TABLE `db`.`order-items` ADD COLUMN `code` VARCHAR(20) NULL",
+		"ALTER TABLE `db`.`order-items` ADD COLUMN `amount` DECIMAL(10, 2) NULL",
+	}, got, "one ALTER per column, as ingestr writes them; a string without a length is STRING")
+	for _, stmt := range got {
+		_, _, err := byname.AlterTarget(stmt, "starrocks")
+		require.NoError(t, err, "main's parser reads it, as a dev run needs")
+	}
+}
+
+func TestAddColumnsSQLWritesTheConfiguredAggregation(t *testing.T) {
+	t.Parallel()
+	asset := &pipeline.Asset{Name: "db.metrics", StarRocks: pipeline.StarRocksConfig{Aggregations: map[string]string{"revenue": "sum"}}}
+	got, err := (&Client{}).AddColumnsSQL(asset, []sqlparser.Column{{Name: "Revenue", Type: "DECIMAL(18, 2)"}, {Name: "note", Type: "VARCHAR"}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"ALTER TABLE `db`.`metrics` ADD COLUMN `Revenue` DECIMAL(18, 2) SUM NULL",
+		"ALTER TABLE `db`.`metrics` ADD COLUMN `note` STRING NULL",
+	}, got, "an aggregate_key table's new value column takes its starrocks.aggregations method, as CREATE TABLE writes it")
+	for _, stmt := range got {
+		_, _, err := byname.AlterTarget(stmt, "starrocks")
+		require.NoError(t, err, "main's parser reads it, as a dev run needs")
+	}
 }

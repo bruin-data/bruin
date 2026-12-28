@@ -10,6 +10,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/pkg/errors"
 )
 
@@ -390,7 +391,8 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 
 	onConditions := make([]string, 0, len(primaryKeys))
 	for _, pk := range primaryKeys {
-		onConditions = append(onConditions, fmt.Sprintf("target.%s = source.%s", pk, pk))
+		// Plain equality never matches NULL keys, which would insert those rows again on every run.
+		onConditions = append(onConditions, fmt.Sprintf("target.%s IS NOT DISTINCT FROM source.%s", pk, pk))
 	}
 	onConditions = ansisql.AddIncrementalPredicate(onConditions, asset.Materialization.IncrementalPredicate)
 	onCondition := strings.Join(onConditions, " AND ")
@@ -577,7 +579,7 @@ func buildSCD2ByColumnQuery(asset *pipeline.Asset, query string) (string, error)
 	}
 
 	// with schema evolution on, the query's columns, new ones included; SCD2 writes its own columns itself
-	if userCols, err = byname.WriteColumns(asset, "_valid_from", "_valid_until", "_is_current"); err != nil {
+	if userCols, err = byname.WriteColumns(asset, byname.SCD2Columns...); err != nil {
 		return "", err
 	}
 
@@ -714,7 +716,7 @@ func buildSCD2ByTimeQuery(asset *pipeline.Asset, query string) (string, error) {
 	}
 
 	// with schema evolution on, the query's columns, new ones included; SCD2 writes its own columns itself
-	if userCols, err = byname.WriteColumns(asset, "_valid_from", "_valid_until", "_is_current"); err != nil {
+	if userCols, err = byname.WriteColumns(asset, byname.SCD2Columns...); err != nil {
 		return "", err
 	}
 
@@ -880,4 +882,18 @@ func buildSCD2ByColumnfullRefresh(asset *pipeline.Asset, query string) (string, 
 	)
 
 	return strings.TrimSpace(createQuery), nil
+}
+
+// AddColumnsSQL adds each column in its own ALTER, as ingestr's DuckDB dialect does: DuckDB allows one change per
+// ALTER. IF NOT EXISTS keeps a concurrent run that found the same column from failing.
+func (c *Client) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]string, error) {
+	stmts := make([]string, len(cols))
+	for i, col := range cols {
+		name, err := byname.QuoteColumn(col.Name, "duckdb")
+		if err != nil {
+			return nil, err
+		}
+		stmts[i] = fmt.Sprintf("ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s %s", asset.Name, name, col.Type)
+	}
+	return stmts, nil
 }

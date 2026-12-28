@@ -5,7 +5,9 @@ import (
 	"fmt"
 
 	"github.com/bruin-data/bruin/pkg/byname"
+	"github.com/bruin-data/bruin/pkg/mssql"
 	"github.com/bruin-data/bruin/pkg/query"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
 // TableColumnNames reads a table's column names in table order for the by-name insert. Only a failed read asks
@@ -20,4 +22,9 @@ func (db *DB) readColumnNames(ctx context.Context, tableName string) ([]string, 
 		return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
 	}
 	return res.Columns, nil
+}
+
+// QueryColumns describes the query's output columns and their types without running it.
+func (db *DB) QueryColumns(ctx context.Context, q string) ([]sqlparser.Column, error) {
+	return mssql.DescribeQuery(ctx, db.conn, q)
 }

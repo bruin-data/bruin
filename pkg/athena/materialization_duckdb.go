@@ -6,8 +6,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
 // validDuckDBHiveFormats lists the file formats supported for Hive tables on Athena DuckDB.
@@ -247,4 +249,16 @@ func buildDuckDBDDLQuery(asset *pipeline.Asset, location string, partCols []stri
 	)
 
 	return []string{ddlQuery}, nil
+}
+
+func buildDuckDBAddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]string, error) {
+	stmts := make([]string, len(cols))
+	for i, col := range cols {
+		name, err := byname.QuoteColumn(col.Name, EngineDuckDB)
+		if err != nil {
+			return nil, err
+		}
+		stmts[i] = fmt.Sprintf("ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s %s", asset.Name, name, col.Type)
+	}
+	return stmts, nil
 }

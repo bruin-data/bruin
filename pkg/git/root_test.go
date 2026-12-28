@@ -104,6 +104,70 @@ func TestDefaultBranch(t *testing.T) {
 	})
 }
 
+func runGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "git %v: %s", args, out)
+}
+
+func TestDefaultBranchFromOrigin(t *testing.T) {
+	t.Parallel()
+
+	fullClone := func(t *testing.T, origin, repo string) {
+		runGit(t, origin, "clone", origin, repo)
+		runGit(t, repo, "checkout", "feature")
+	}
+	featureClone := func(t *testing.T, origin, repo string) {
+		runGit(t, origin, "clone", "--branch", "feature", origin, repo)
+	}
+	// like actions/checkout with fetch-depth: 0, there is no origin/HEAD and no local branch
+	ciCheckout := func(t *testing.T, origin, repo string) {
+		runGit(t, origin, "init", "-b", "feature", repo)
+		runGit(t, repo, "remote", "add", "origin", origin)
+		runGit(t, repo, "-c", "remote.origin.followRemoteHEAD=never", "fetch", "origin")
+		runGit(t, repo, "checkout", "--detach", "origin/feature")
+	}
+
+	tests := []struct {
+		name          string
+		defaultBranch string
+		clone         func(t *testing.T, origin, repo string)
+		want          string
+	}{
+		{name: "local copy exists", defaultBranch: "main", clone: fullClone, want: "main"},
+		{name: "local copy exists, name has a slash", defaultBranch: "release/next", clone: fullClone, want: "release/next"},
+		{name: "cloned with --branch feature", defaultBranch: "main", clone: featureClone, want: "origin/main"},
+		{name: "CI checkout, main", defaultBranch: "main", clone: ciCheckout, want: "origin/main"},
+		{name: "CI checkout, master", defaultBranch: "master", clone: ciCheckout, want: "origin/master"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			origin := setupTempGitRepo(t)
+			runGit(t, origin, "branch", "-m", "main", tt.defaultBranch)
+			runGit(t, origin, "checkout", "-b", "feature")
+			require.NoError(t, os.WriteFile(filepath.Join(origin, "new.txt"), []byte("new"), 0o644))
+			runGit(t, origin, "add", "-A")
+			runGit(t, origin, "commit", "-m", "add new file")
+			runGit(t, origin, "checkout", tt.defaultBranch)
+
+			repo := filepath.Join(t.TempDir(), "repo")
+			tt.clone(t, origin, repo)
+
+			branch, err := DefaultBranch(repo)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, branch)
+
+			files, err := ChangedFilesFromBase(repo, branch)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"new.txt"}, files)
+		})
+	}
+}
+
 func TestChangedFilesFromBase(t *testing.T) {
 	t.Parallel()
 

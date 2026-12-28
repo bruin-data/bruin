@@ -159,6 +159,14 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		}
 	}
 
+	var dev query.Modifier
+	if o.devEnv != nil {
+		dev = devModifier{o: o, conn: conn}
+	}
+	if err := query.AddNewColumns(ctx, dev, p, effectiveAsset, connName, conn.RunQueryWithoutResult); err != nil {
+		return err
+	}
+
 	var lastQuery *query.Query
 	for _, queryString := range materializedQueries {
 		queryObj := &query.Query{Query: queryString}
@@ -202,6 +210,16 @@ type connectionDevEnv interface {
 
 // modifyForDevEnv rewrites the query for the developer environment, looking up schemas in the
 // asset's athena.workgroup when one is set.
+// devModifier rewrites a statement for a dev run as the asset's own statements are rewritten.
+type devModifier struct {
+	o    BasicOperator
+	conn Client
+}
+
+func (m devModifier) Modify(ctx context.Context, p *pipeline.Pipeline, t *pipeline.Asset, q *query.Query) (*query.Query, error) {
+	return m.o.modifyForDevEnv(ctx, p, t, m.conn, q)
+}
+
 func (o BasicOperator) modifyForDevEnv(ctx context.Context, p *pipeline.Pipeline, t *pipeline.Asset, conn Client, q *query.Query) (*query.Query, error) {
 	if withConn, ok := o.devEnv.(connectionDevEnv); ok && assetHasWorkgroup(t) {
 		return withConn.ModifyWithConnection(ctx, p, t, conn, q)

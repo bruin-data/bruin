@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -75,4 +76,24 @@ func TestDB_TableColumnNamesBracketsEachPart(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"OrderID", "Quantity"}, got)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestDB_QueryColumns(t *testing.T) {
+	t.Parallel()
+	db, mock := newMockDB(t, sqlmock.QueryMatcherEqual)
+	mock.ExpectQuery("EXEC sp_describe_first_result_set @tsql = N'SELECT 1 AS id, ''a'' AS note'").WillReturnRows(
+		sqlmock.NewRows([]string{"is_hidden", "column_ordinal", "name", "system_type_name"}).
+			AddRow(false, 1, "id", "int").
+			AddRow(false, 2, "note", "varchar(1)").
+			AddRow(true, 3, "hidden_key", "int"),
+	)
+	got, err := db.QueryColumns(t.Context(), "SELECT 1 AS id, 'a' AS note")
+	require.NoError(t, err)
+	assert.Equal(t, []sqlparser.Column{{Name: "id", Type: "int"}, {Name: "note", Type: "varchar(1)"}}, got, "hidden columns are left out")
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	failing, mock2 := newMockDB(t, sqlmock.QueryMatcherEqual)
+	mock2.ExpectQuery("EXEC sp_describe_first_result_set @tsql = N'SELECT x FROM t'").WillReturnError(errors.New("Invalid column name 'x'"))
+	_, err = failing.QueryColumns(t.Context(), "SELECT x FROM t")
+	require.ErrorContains(t, err, "failed to describe the query's columns: Invalid column name 'x'")
 }

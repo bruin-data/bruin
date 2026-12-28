@@ -282,7 +282,7 @@ func (q *QueryValidatorRule) byName(ctx context.Context, p *pipeline.Pipeline, a
 	if !byname.Switches(asset.Type) || !byname.AppliesTo(asset) && !byname.Evolving(ctx, asset) {
 		return renderAsset, nil, false
 	}
-	if !asset.SchemaEvolution.IsEnabled() {
+	if !asset.Materialization.SchemaEvolution.IsEnabled() {
 		if q.ExcludeWarnings {
 			return renderAsset, nil, false // flag off, the check only warns
 		}
@@ -320,7 +320,7 @@ var newColumnsReport = &SimpleRule{Identifier: "schema-evolution-new-columns", S
 
 // newColumns reports the query's columns the run would add to the asset's table, or why it can't (no type).
 func newColumns(ctx context.Context, asset *pipeline.Asset, connName string) (bool, *Issue) {
-	if !asset.SchemaEvolution.IsEnabled() {
+	if !asset.Materialization.SchemaEvolution.IsEnabled() {
 		return false, nil // the check keeps new columns only with the setting on
 	}
 	c := byname.CacheFromContext(ctx)

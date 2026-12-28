@@ -94,6 +94,8 @@ type walk struct {
 	memo   map[*pipeline.Asset]result
 	onPath map[*pipeline.Asset]bool
 	typed  map[typedKey][]sqlparser.Column
+	own    map[parseKey]ownTyped
+	tables map[parseKey][]string
 }
 
 func (w *walk) columns(ctx context.Context, query, dialect, namespace string) ([]string, error) {

@@ -19,8 +19,8 @@ func TestBuildersInsertByName(t *testing.T) {
 			Materialization: pipeline.Materialization{
 				Type: pipeline.MaterializationTypeTable, Strategy: strategy, IncrementalKey: "id",
 				TimeGranularity: pipeline.MaterializationTimeGranularityDate,
+				SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
 			},
-			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
 		}
 	}
 	byName := "INSERT INTO ds.t (\"city\", \"id\") SELECT \"city\", \"id\" FROM (\n%s\n) AS q"
@@ -59,8 +59,7 @@ func TestTruncateInsertOtherPlatformsUnchanged(t *testing.T) {
 	a := &pipeline.Asset{
 		Name:            "ds.t",
 		Type:            pipeline.AssetTypeMotherduckQuery,
-		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyTruncateInsert},
-		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyTruncateInsert, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
 	}
 	want, err := ansisql.BuildTruncateInsertQuery(a, "SELECT 1 AS id;")
 	require.NoError(t, err)

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlengine"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -11,47 +12,44 @@ import (
 
 func TestAddColumns(t *testing.T) {
 	t.Parallel()
-	cols := []sqlparser.Column{{Name: "signup_date", Type: "DATE"}, {Name: "event.name", Type: "STRING"}, {Name: "select", Type: "STRUCT<`lat` FLOAT64>"}}
+	cols := []sqlparser.Column{{Name: "signup_date", Type: "DATE"}, {Name: "amount", Type: "NUMERIC"}}
 	tests := []struct {
-		name      string
-		assetType pipeline.AssetType
-		cols      []sqlparser.Column
-		untyped   *ProblemError
-		want      []string
-		wantErr   string
+		name    string
+		adder   ColumnAdder
+		cols    []sqlparser.Column
+		untyped *ProblemError
+		want    []string
+		wantErr string
 	}{
 		{
-			name:      "BigQuery: one statement for all columns, each name quoted as the insert quotes it",
-			assetType: pipeline.AssetTypeBigqueryQuery,
-			cols:      cols,
-			want: []string{"ALTER TABLE ds.target ADD COLUMN IF NOT EXISTS `signup_date` DATE, ADD COLUMN IF NOT EXISTS `event.name` STRING, " +
-				"ADD COLUMN IF NOT EXISTS `select` STRUCT<`lat` FLOAT64>"},
+			name:  "the platform's adder writes the statements",
+			adder: testAdder{},
+			cols:  cols,
+			want:  []string{"ALTER TABLE ds.target ADD COLUMN signup_date DATE, ADD COLUMN amount NUMERIC"},
 		},
 		{
-			name:      "DuckDB: one statement per column",
-			assetType: pipeline.AssetTypeDuckDBQuery,
-			cols:      []sqlparser.Column{{Name: "signup_date", Type: "DATE"}, {Name: "Total", Type: "DECIMAL(38, 2)"}},
-			want: []string{
-				`ALTER TABLE ds.target ADD COLUMN IF NOT EXISTS "signup_date" DATE`,
-				`ALTER TABLE ds.target ADD COLUMN IF NOT EXISTS "Total" DECIMAL(38, 2)`,
-			},
+			name:    "a column without a type fails with its reason",
+			adder:   testAdder{},
+			cols:    []sqlparser.Column{{Name: "extra"}},
+			untyped: &ProblemError{What: "Bruin couldn't find the type of the new column \"extra\"", Todo: "Define its type in the query: CAST(extra AS <type>) AS extra."},
+			wantErr: "Define its type in the query: CAST(extra AS <type>) AS extra.",
 		},
-		{
-			name:      "a column without a type fails with its reason",
-			assetType: pipeline.AssetTypeBigqueryQuery,
-			cols:      []sqlparser.Column{{Name: "extra"}},
-			untyped:   &ProblemError{What: "Bruin couldn't find the type of the new column \"extra\"", Todo: "Define its type in the query: CAST(extra AS <type>) AS extra."},
-			wantErr:   "Define its type in the query: CAST(extra AS <type>) AS extra.",
-		},
-		{name: "no new columns: nothing to run", assetType: pipeline.AssetTypeBigqueryQuery},
-		{name: "a platform that doesn't add columns yet: nothing to run", assetType: pipeline.AssetTypeSnowflakeQuery, cols: cols},
+		{name: "no new columns: nothing to run", adder: testAdder{}},
+		{name: "a platform that can't add columns: nothing to run", cols: cols},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			c := NewCache(nil)
+			if tt.adder != nil {
+				c.Adder = func(connection string) ColumnAdder {
+					assert.Equal(t, "conn", connection)
+					return tt.adder
+				}
+			}
+			assert.Equal(t, tt.adder != nil, c.AddsColumns("conn"))
 			c.setNewColumns("conn", "ds.target", tt.cols, tt.untyped)
-			got, err := AddColumns(c, "conn", &pipeline.Asset{Name: "ds.target", Type: tt.assetType})
+			got, err := AddColumns(c, "conn", &pipeline.Asset{Name: "ds.target", Type: pipeline.AssetTypeBigqueryQuery})
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
 				var p *ProblemError
@@ -65,4 +63,34 @@ func TestAddColumns(t *testing.T) {
 	got, err := AddColumns(nil, "conn", &pipeline.Asset{Name: "ds.target", Type: pipeline.AssetTypeBigqueryQuery})
 	require.NoError(t, err, "no run cache: nothing to run")
 	assert.Empty(t, got)
+}
+
+func TestParseColumnType(t *testing.T) {
+	t.Parallel()
+	varchar := ParseColumnType("varchar(20)", "mysql")
+	require.NotNil(t, varchar)
+	assert.Equal(t, sqlengine.DT_VARCHAR, varchar.DTypeOf())
+	assert.Len(t, varchar.Expressions(), 1, "the length")
+	assert.Empty(t, ParseColumnType("VARBINARY", "mysql").Expressions(), "no length")
+	assert.Nil(t, ParseColumnType("not a type (", "mysql"), "doesn't parse")
+	assert.Nil(t, ParseColumnType("INT", "nodialect"), "unknown dialect")
+}
+
+func TestAlterTarget(t *testing.T) {
+	t.Parallel()
+	db, table, err := AlterTarget("ALTER TABLE `dev_db`.`order-items` ADD COLUMN `c` INT NULL", "starrocks")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"dev_db", "order-items"}, []string{db, table}, "unquoted, as the database names them")
+	db, table, err = AlterTarget("ALTER TABLE t ADD COLUMN c INT NULL", "doris")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"", "t"}, []string{db, table}, "no database: the connection's")
+	_, _, err = AlterTarget("SELECT 1", "doris")
+	require.ErrorContains(t, err, "not one ALTER TABLE statement")
+}
+
+func TestIsUnsizedText(t *testing.T) {
+	t.Parallel()
+	for typ, want := range map[string]bool{"VARCHAR": true, "TEXT": true, "STRING": true, "VARCHAR(20)": false, "INT": false, "DECIMAL(10,2)": false, "not a type(": false} {
+		assert.Equal(t, want, IsUnsizedText(typ, "starrocks"), typ)
+	}
 }

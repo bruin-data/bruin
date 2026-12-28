@@ -838,13 +838,14 @@ func TestBasicOperator_RunTask_AddsNewColumnsAfterTheLimitCheck(t *testing.T) {
 	asset := &pipeline.Asset{
 		Name:            "ds.t",
 		Type:            pipeline.AssetTypeBigqueryQuery,
-		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
-		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
 		ExecutableFile:  pipeline.ExecutableFile{Path: "t.sql", Content: raw},
 	}
-	ctx := byname.WithCache(t.Context(), byname.NewTypedCache(func(context.Context, string, string) ([]sqlparser.Column, error) {
+	cache := byname.NewTypedCache(func(context.Context, string, string) ([]sqlparser.Column, error) {
 		return []sqlparser.Column{{Name: "id", Type: "INT64"}}, nil
-	}))
+	})
+	cache.Adder = func(string) byname.ColumnAdder { return &Client{} }
+	ctx := byname.WithCache(t.Context(), cache)
 	require.NoError(t, o.RunTask(ctx, &pipeline.Pipeline{Name: "p"}, asset))
 
 	require.Len(t, client.checked, 1)

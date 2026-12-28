@@ -24,12 +24,7 @@ type Mismatch struct {
 // exact: case matters (Snowflake and Postgres store names in one case; ClickHouse keeps them as written).
 func Compare(query, table []string, exact bool) *Mismatch {
 	m := &Mismatch{Table: table}
-	key := func(s string) string {
-		if exact {
-			return s
-		}
-		return strings.ToLower(s)
-	}
+	key := func(s string) string { return nameKey(s, exact) }
 	for i := 0; i < len(query) && i < len(table); i++ {
 		if !sameName(query[i], table[i], exact) {
 			m.Pairs = append(m.Pairs, Pair{Position: i + 1, Query: query[i], Table: table[i]})
@@ -53,6 +48,29 @@ func Compare(query, table []string, exact bool) *Mismatch {
 	}
 	m.SameNamesOtherOrder = len(m.Pairs) > 0 && len(m.NotInTable) == 0 && len(query) == len(table)
 	return m
+}
+
+// nameKey is a column name as the platform matches it: as written when names are exact, else case ignored.
+func nameKey(s string, exact bool) string {
+	if exact {
+		return s
+	}
+	return strings.ToLower(s)
+}
+
+// notInQuery are the table's columns the query doesn't name, except.
+func notInQuery(query, table []string, exact bool, except ...string) []string {
+	named := make(map[string]bool, len(query)+len(except))
+	for _, c := range append(append([]string{}, query...), except...) {
+		named[nameKey(c, exact)] = true
+	}
+	var out []string
+	for _, c := range table {
+		if !named[nameKey(c, exact)] {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // Warning is the text printed after "warning: " when the query and the table have as many columns.

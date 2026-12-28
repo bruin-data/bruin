@@ -9,6 +9,8 @@ import (
 	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlengine"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/pkg/errors"
 )
 
@@ -424,7 +426,10 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 	}
 
 	mergeColumns := ansisql.GetColumnsWithMergeLogic(asset)
-	columnNames := asset.ColumnNames()
+	columnNames, err := byname.WriteColumns(asset) // with schema evolution on, the query's columns, new ones included
+	if err != nil {
+		return "", err
+	}
 
 	on := make([]string, 0, len(primaryKeys))
 	for _, key := range primaryKeys {
@@ -605,6 +610,10 @@ func buildSCD2ByColumnQuery(asset *pipeline.Asset, query string) (string, error)
 			asset.Materialization.Strategy)
 	}
 
+	insertCols, insertValues, err := byname.SCD2InsertColumns(asset, insertCols, insertValues, "source")
+	if err != nil {
+		return "", err
+	}
 	insertCols = append(insertCols, "_valid_from", "_valid_until", "_is_current")
 
 	tbl := asset.Name
@@ -822,6 +831,10 @@ func buildSCD2ByTimeQuery(asset *pipeline.Asset, query string) (string, error) {
 	}
 	pkList := strings.Join(primaryKeys, ", ")
 	timestampType, maxValidUntil := scd2TimestampTypes(asset)
+	insertCols, insertValues, err := byname.SCD2InsertColumns(asset, insertCols, insertValues, "source")
+	if err != nil {
+		return "", err
+	}
 	insertCols = append(insertCols, "_valid_from", "_valid_until", "_is_current")
 	insertValues = append(
 		insertValues,
@@ -953,4 +966,43 @@ FROM (
 	)
 
 	return appendPostStatements("ALTER SESSION SET TIMEZONE = 'UTC';\n"+strings.TrimSpace(stmt), post), nil
+}
+
+// AddColumnsSQL adds all the new columns in one ALTER: Snowflake lists them after one ADD COLUMN IF NOT EXISTS,
+// which skips each column that exists. Names keep the query's case: the parser already folds unquoted ones.
+func (db *DB) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]string, error) {
+	defs := make([]string, len(cols))
+	for i, col := range cols {
+		name, err := byname.QuoteColumn(col.Name, "snowflake")
+		if err != nil {
+			return nil, err
+		}
+		typ := col.Type
+		if asset.Materialization.IsIceberg() {
+			typ = icebergType(typ)
+		}
+		defs[i] = name + " " + typ
+	}
+	// Iceberg tables reject plain ALTER TABLE
+	alter := "ALTER TABLE"
+	if asset.Materialization.IsIceberg() {
+		alter = "ALTER ICEBERG TABLE"
+	}
+	return []string{fmt.Sprintf("%s %s ADD COLUMN IF NOT EXISTS %s", alter, asset.Name, strings.Join(defs, ", "))}, nil
+}
+
+// icebergType writes a string or binary type at the only length Iceberg tables take, the maximum, as a CREATE
+// ICEBERG TABLE ... AS SELECT does; their ALTER rejects VARCHAR(n), BINARY(n) and CHAR.
+func icebergType(t string) string {
+	dt := byname.ParseColumnType(t, "snowflake")
+	switch {
+	case dt == nil:
+		return t
+	case sqlengine.DataType_TEXT_TYPES.Has(dt.DTypeOf()):
+		return "VARCHAR"
+	case dt.DTypeOf() == sqlengine.DT_BINARY || dt.DTypeOf() == sqlengine.DT_VARBINARY:
+		return "BINARY"
+	default:
+		return t
+	}
 }

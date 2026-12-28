@@ -23,7 +23,7 @@ func TestWarnColumnsWithoutNames(t *testing.T) {
 	}
 	on := true
 	evolvingMerge := asset(pipeline.AssetTypeBigqueryQuery, pipeline.MaterializationStrategyMerge, "SELECT id, count(*) FROM t GROUP BY id")
-	evolvingMerge.SchemaEvolution = &pipeline.SchemaEvolution{Enabled: &on}
+	evolvingMerge.Materialization.SchemaEvolution = &pipeline.SchemaEvolution{Enabled: &on}
 	fullRefresh := asset(pipeline.AssetTypeDuckDBQuery, pipeline.MaterializationStrategyAppend, "SELECT count(*) FROM t")
 	fullRefresh.Parameters = pipeline.ParameterMap{"full_refresh": "true"}
 	tests := []struct {

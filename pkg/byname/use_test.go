@@ -16,8 +16,7 @@ func TestCheckReadsTablesInUseNamespace(t *testing.T) {
 	on := true
 	asset := &pipeline.Asset{
 		Name: "lake.ds.t", Type: pipeline.AssetTypeSparkQuery,
-		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
-		SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
 	}
 	tables := map[string][]string{
 		"lake.ds.t":           {"id", "city", "day"},
