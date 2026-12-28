@@ -1,6 +1,7 @@
 package byname
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
@@ -74,4 +75,27 @@ func ParseColumnType(t, dialect string) (dt *sqlengine.Expr) {
 		return nil
 	}
 	return dt
+}
+
+// AlterTarget is the database and table an ALTER TABLE statement names, unquoted, read with main's parser.
+func AlterTarget(stmt, dialect string) (db, table string, err error) {
+	d, err := sqlengine.GetDialect(dialect)
+	if err != nil {
+		return "", "", err
+	}
+	parsed, err := d.Parse(stmt, nil)
+	if err != nil {
+		return "", "", err
+	}
+	if len(parsed) != 1 || parsed[0] == nil || !parsed[0].IsA(sqlengine.KAlter) {
+		return "", "", errors.New("not one ALTER TABLE statement")
+	}
+	t := parsed[0].ArgE("this")
+	if t == nil || !t.IsA(sqlengine.KTable) {
+		return "", "", errors.New("the ALTER names no table")
+	}
+	if p := t.ArgE("db"); p != nil {
+		db = p.Name()
+	}
+	return db, t.Name(), nil
 }

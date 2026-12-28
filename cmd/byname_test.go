@@ -8,6 +8,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/athena"
 	"github.com/bruin-data/bruin/pkg/clickhouse"
 	"github.com/bruin-data/bruin/pkg/databricks"
+	"github.com/bruin-data/bruin/pkg/doris"
 	"github.com/bruin-data/bruin/pkg/dremio"
 	"github.com/bruin-data/bruin/pkg/fabric"
 	"github.com/bruin-data/bruin/pkg/mssql"
@@ -18,6 +19,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/snowflake"
 	"github.com/bruin-data/bruin/pkg/spark"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
+	"github.com/bruin-data/bruin/pkg/starrocks"
 	"github.com/bruin-data/bruin/pkg/trino"
 	"github.com/bruin-data/bruin/pkg/vertica"
 	"github.com/snowflakedb/gosnowflake/v2"
@@ -109,9 +111,10 @@ func TestColumnAdder(t *testing.T) {
 		"dbx": &databricks.DB{}, "spark": &spark.Client{},
 		"trino": &trino.Client{}, "athena": &athena.DB{}, "dremio": &dremio.Client{},
 		"oracle": &oracle.Client{}, "vertica": &vertica.DB{},
+		"starrocks": &starrocks.Client{}, "doris": &doris.Client{},
 		"other": struct{}{},
 	})
-	for _, conn := range []string{"sf", "pg", "mysql", "ch", "ms", "fabric", "dbx", "spark", "trino", "athena", "dremio", "oracle", "vertica"} {
+	for _, conn := range []string{"sf", "pg", "mysql", "ch", "ms", "fabric", "dbx", "spark", "trino", "athena", "dremio", "oracle", "vertica", "starrocks", "doris"} {
 		assert.NotNil(t, adder(conn), "%s's client writes ADD COLUMN", conn)
 	}
 	assert.Nil(t, adder("other"), "a client that can't add columns")

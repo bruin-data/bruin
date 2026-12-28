@@ -1,6 +1,7 @@
 package starrocks
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -14,6 +15,9 @@ import (
 	"github.com/bruin-data/bruin/pkg/ansisql"
 	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/query"
+	"github.com/bruin-data/bruin/pkg/sqlengine"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
 const (
@@ -1296,4 +1300,44 @@ func temporaryTableName(assetName, runID, suffix string) string {
 
 	parts[len(parts)-1] = prefix + base + "_" + runID + "_" + suffix
 	return strings.Join(parts, ".")
+}
+
+// AddColumnsSQL adds the query's new columns, one ALTER per column as ingestr writes them (main's parser, which a dev
+// run rewrites them with, doesn't read ADD COLUMN (...)), each written as CREATE TABLE writes a value column, with its
+// starrocks.aggregations method. A string type without a length, as the SQL types give a literal's, is STRING.
+func (c *Client) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]string, error) {
+	stmts := make([]string, len(cols))
+	for i, col := range cols {
+		typ := col.Type
+		if dt := byname.ParseColumnType(typ, "starrocks"); dt != nil && len(dt.Expressions()) == 0 && sqlengine.DataType_TEXT_TYPES.Has(dt.DTypeOf()) {
+			typ = "STRING"
+		}
+		def := starRocksColumnDefinition(pipeline.Column{Name: col.Name, Type: typ}, "", false, aggregationOf(asset, col.Name))
+		stmts[i] = fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s NULL", quoteIdentifier(asset.Name), def)
+	}
+	return stmts, nil
+}
+
+// aggregationOf is a column's starrocks.aggregations method, matched as StarRocks matches column names: case ignored.
+func aggregationOf(asset *pipeline.Asset, column string) string {
+	for name, method := range asset.StarRocks.Aggregations {
+		if strings.EqualFold(name, column) {
+			return strings.ToUpper(strings.TrimSpace(method))
+		}
+	}
+	return ""
+}
+
+// RunSchemaChange runs the ALTER that adds the new columns and waits for its schema change job, so the insert sees them.
+func (c *Client) RunSchemaChange(ctx context.Context, q *query.Query) error {
+	db, table, err := byname.AlterTarget(q.Query, "starrocks")
+	if err != nil {
+		return fmt.Errorf("failed to read the table the new columns go to: %w", err)
+	}
+	from := ""
+	if db != "" {
+		from = " FROM " + quoteIdentifier(db)
+	}
+	show := fmt.Sprintf("SHOW ALTER TABLE COLUMN%s WHERE TableName = %s ORDER BY JobId DESC LIMIT 1", from, quoteStringLiteral(table))
+	return query.RunSchemaChange(ctx, c.RunQueryWithoutResult, c.SelectWithSchema, show, q)
 }
