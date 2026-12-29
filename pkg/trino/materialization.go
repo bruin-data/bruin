@@ -260,7 +260,7 @@ func (c *Client) DropNotNullSQL(asset *pipeline.Asset, columns []sqlparser.Colum
 		plain := false
 		unquoted, err := sqlengine.ToIdentifier(col.Name, &plain).SQL("trino", nil)
 		if err != nil || !plainColumn.MatchString(col.Name) || unquoted != col.Name {
-			return nil, fmt.Errorf("Trino can't drop NOT NULL from a column whose name needs quotes (%s)", col.Name)
+			return nil, fmt.Errorf("a column whose name needs quotes (%s) can't lose NOT NULL in Trino", col.Name)
 		}
 		stmts[i] = fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s DROP NOT NULL", quoteIdentifier(asset.Name), col.Name)
 	}
