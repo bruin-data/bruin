@@ -142,7 +142,7 @@ func (p *LineageExtractor) parseLineage(foundPipeline *pipeline.Pipeline, asset 
 		return nil, errors.New("invalid arguments: asset and pipeline cannot be nil")
 	}
 
-	dialect, err := sqlparser.AssetTypeToDialect(asset.Type)
+	dialect, err := sqlparser.AssetToDialect(asset)
 	if err != nil {
 		return nil, nil //nolint:nilerr
 	}

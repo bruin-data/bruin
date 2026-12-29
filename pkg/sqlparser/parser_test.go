@@ -1555,6 +1555,26 @@ func TestSynapseRenameKeepsCTAS(t *testing.T) {
 	require.Equal(t, "CREATE TABLE dbo.t WITH (DISTRIBUTION=ROUND_ROBIN, HEAP) AS SELECT a FROM dev_dbo.s", renamed)
 }
 
+func TestAssetToDialectAthenaEngineOverride(t *testing.T) {
+	t.Parallel()
+
+	trinoDialect, err := AssetToDialect(&pipeline.Asset{Type: pipeline.AssetTypeAthenaQuery})
+	require.NoError(t, err)
+	require.Equal(t, "athena", trinoDialect)
+
+	duckDialect, err := AssetToDialect(&pipeline.Asset{
+		Type:   pipeline.AssetTypeAthenaQuery,
+		Athena: pipeline.AthenaConfig{Engine: "duckdb"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "duckdb", duckDialect)
+
+	// DuckDB-specific syntax (EXCLUDE, GROUP BY ALL) parses cleanly under the overridden dialect.
+	got, err := sharedSQLParser.UsedTables("SELECT * EXCLUDE (secret) FROM analytics.orders GROUP BY ALL", duckDialect)
+	require.NoError(t, err)
+	require.Equal(t, []string{"analytics.orders"}, got)
+}
+
 func TestGetMissingDependenciesForAsset(t *testing.T) {
 	tests := []struct {
 		name          string

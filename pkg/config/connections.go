@@ -235,10 +235,11 @@ type AthenaConnection struct { //nolint:recvcheck
 	AccessKey          string `yaml:"access_key_id,omitempty" json:"access_key_id,omitempty" mapstructure:"access_key_id" sensitive:"true"`
 	SecretKey          string `yaml:"secret_access_key,omitempty" json:"secret_access_key,omitempty" mapstructure:"secret_access_key" sensitive:"true"`
 	SessionToken       string `yaml:"session_token,omitempty" json:"session_token,omitempty" mapstructure:"session_token" sensitive:"true"`
-	QueryResultsPath   string `yaml:"query_results_path,omitempty" json:"query_results_path" mapstructure:"query_results_path"`
+	QueryResultsPath   string `yaml:"query_results_path,omitempty" json:"query_results_path,omitempty" mapstructure:"query_results_path"`
 	Region             string `yaml:"region,omitempty" json:"region,omitempty" mapstructure:"region"`
 	Database           string `yaml:"database,omitempty" json:"database,omitempty" mapstructure:"database"`
 	Workgroup          string `yaml:"workgroup,omitempty" json:"workgroup,omitempty" mapstructure:"workgroup"`
+	Engine             string `yaml:"engine,omitempty" json:"engine,omitempty" mapstructure:"engine"`
 	Profile            string `yaml:"profile,omitempty" json:"profile,omitempty" mapstructure:"profile"`
 	EndpointURL        string `yaml:"endpoint_url,omitempty" json:"endpoint_url,omitempty" mapstructure:"endpoint_url"`
 
@@ -302,6 +303,10 @@ func (c AthenaConnection) MarshalYAML() (interface{}, error) {
 
 	if c.Workgroup != "" {
 		m["workgroup"] = c.Workgroup
+	}
+
+	if c.Engine != "" {
+		m["engine"] = c.Engine
 	}
 
 	if c.Region != "" && !c.regionSetFromProfile {

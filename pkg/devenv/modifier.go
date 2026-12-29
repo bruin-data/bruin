@@ -16,12 +16,27 @@ import (
 )
 
 type DevEnvQueryModifier struct {
-	Dialect string
-	Conn    config.ConnectionGetter
-	Parser  TableRenamer
+	Dialect         string
+	DialectForAsset func(*pipeline.Asset) string
+	Conn            config.ConnectionGetter
+	Parser          TableRenamer
 
 	connSchemaCache     map[string]*ansisql.DBDatabase
 	connSchemaCacheLock sync.Mutex
+}
+
+func (d *DevEnvQueryModifier) resolveDialect(a *pipeline.Asset, conn any) string {
+	if a != nil && d.DialectForAsset != nil {
+		if dialect := d.DialectForAsset(a); dialect != "" {
+			return dialect
+		}
+	}
+	if strings.EqualFold(d.Dialect, "athena") {
+		if ep, ok := conn.(interface{ GetEngine() string }); ok && strings.EqualFold(strings.TrimSpace(ep.GetEngine()), "duckdb") {
+			return "duckdb"
+		}
+	}
+	return d.Dialect
 }
 
 // TableRenamer is the part of the SQL parser that dev environments use.
@@ -100,7 +115,7 @@ func (d *DevEnvQueryModifier) modifyWithConnection(ctx context.Context, prefix p
 		return nil, fmt.Errorf("the asset type '%s' does not support developer environments, please create an issue if you'd like that", a.Type)
 	}
 
-	return d.rewrite(ctx, prefix, connName, dbFetcherConn, a.Name, q)
+	return d.rewrite(ctx, prefix, connName, dbFetcherConn, a.Name, d.resolveDialect(a, conn), q)
 }
 
 // ModifyForConnection rewrites a query run outside `bruin run`, such as
@@ -118,7 +133,7 @@ func (d *DevEnvQueryModifier) ModifyForConnection(ctx context.Context, prefix pi
 		return nil, fmt.Errorf("the connection '%s' does not support developer environments, please create an issue if you'd like that", connName)
 	}
 
-	return d.rewrite(ctx, prefix, connName, dbFetcherConn, assetName, q)
+	return d.rewrite(ctx, prefix, connName, dbFetcherConn, assetName, d.resolveDialect(nil, conn), q)
 }
 
 type databaseSummaryFetcher interface {
@@ -128,7 +143,7 @@ type databaseSummaryFetcher interface {
 // rewrite renames the tables used by q to their prefixed copies. assetName is
 // the already-prefixed name of the asset that owns the query, or empty when
 // there is none.
-func (d *DevEnvQueryModifier) rewrite(ctx context.Context, prefix pipeline.NamePrefix, connName string, dbFetcherConn databaseSummaryFetcher, assetName string, q *query.Query) (*query.Query, error) {
+func (d *DevEnvQueryModifier) rewrite(ctx context.Context, prefix pipeline.NamePrefix, connName string, dbFetcherConn databaseSummaryFetcher, assetName, dialect string, q *query.Query) (*query.Query, error) {
 	var err error
 	var wg sync.WaitGroup
 	var usedTables []string
@@ -138,7 +153,7 @@ func (d *DevEnvQueryModifier) rewrite(ctx context.Context, prefix pipeline.NameP
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		usedTables, usedTablesError = d.Parser.UsedTables(q.Query, d.Dialect)
+		usedTables, usedTablesError = d.Parser.UsedTables(q.Query, dialect)
 	}()
 
 	var dbSummary *ansisql.DBDatabase
@@ -248,7 +263,7 @@ func (d *DevEnvQueryModifier) rewrite(ctx context.Context, prefix pipeline.NameP
 		}
 	}
 
-	q.Query, err = d.Parser.RenameTables(q.Query, d.Dialect, renameMapping)
+	q.Query, err = d.Parser.RenameTables(q.Query, dialect, renameMapping)
 	if err != nil {
 		return nil, err
 	}

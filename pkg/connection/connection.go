@@ -612,6 +612,10 @@ func (m *Manager) AddAthenaConnectionFromConfig(connection *config.AthenaConnect
 		}
 	}
 
+	if err := athena.ValidateEngine(connection.Engine); err != nil {
+		return errors.Wrapf(err, "invalid athena connection '%s'", connection.Name)
+	}
+
 	m.Athena[connection.Name] = athena.NewDB(&athena.Config{
 		Region:          connection.Region,
 		OutputBucket:    connection.QueryResultsPath,
@@ -620,6 +624,7 @@ func (m *Manager) AddAthenaConnectionFromConfig(connection *config.AthenaConnect
 		SessionToken:    connection.SessionToken,
 		Database:        connection.Database,
 		Workgroup:       connection.Workgroup,
+		Engine:          strings.ToLower(strings.TrimSpace(connection.Engine)),
 		Endpoint:        connection.EndpointURL,
 	})
 	m.availableConnections[connection.Name] = m.Athena[connection.Name]

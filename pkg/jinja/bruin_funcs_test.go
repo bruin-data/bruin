@@ -754,6 +754,23 @@ func TestPlatformForAssetType(t *testing.T) {
 	}
 }
 
+func TestPlatformForAsset(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, PlatformAthena, PlatformForAsset(&pipeline.Asset{
+		Type: pipeline.AssetTypeAthenaQuery,
+	}))
+	assert.Equal(t, PlatformAthena, PlatformForAsset(&pipeline.Asset{
+		Type:   pipeline.AssetTypeAthenaQuery,
+		Athena: pipeline.AthenaConfig{Engine: "trino"},
+	}))
+	assert.Equal(t, PlatformDuckDB, PlatformForAsset(&pipeline.Asset{
+		Type:   pipeline.AssetTypeAthenaQuery,
+		Athena: pipeline.AthenaConfig{Engine: "duckdb"},
+	}))
+	assert.Equal(t, PlatformDefault, PlatformForAsset(nil))
+}
+
 func TestSlugify(t *testing.T) {
 	t.Parallel()
 

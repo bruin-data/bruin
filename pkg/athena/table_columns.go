@@ -79,7 +79,7 @@ func (db *DB) getTableMetadata(ctx context.Context, in *athena.GetTableMetadataI
 		return db.metadata.GetTableMetadataWithContext(ctx, in)
 	}
 	if db.config.Endpoint != "" {
-		c, err := newEndpointConnector(db.config)
+		c, err := newDirectConnector(db.config)
 		if err != nil {
 			return nil, err
 		}

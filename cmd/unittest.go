@@ -206,7 +206,7 @@ func (r *unitTestRunner) runAsset(ctx context.Context, pl *pipeline.Pipeline, as
 		return 0, 0
 	}
 
-	dialect, err := sqlparser.AssetTypeToDialect(asset.Type)
+	dialect, err := sqlparser.AssetToDialect(asset)
 	if err != nil {
 		errorPrinter.Printf("ERROR  %s — unit tests are only supported for SQL assets (type %q)\n", asset.Name, asset.Type)
 		return 0, len(asset.UnitTests)

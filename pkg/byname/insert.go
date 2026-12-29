@@ -95,7 +95,7 @@ func WriteColumns(a *pipeline.Asset, except ...string) ([]string, error) {
 		return a.ColumnNames(), nil
 	}
 	cols := a.InsertColumns()
-	dialect, err := sqlparser.AssetTypeToDialect(a.Type)
+	dialect, err := sqlparser.AssetToDialect(a)
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +118,7 @@ func byName(a *pipeline.Asset, source string) (list, selected string, wrapped, o
 	if len(cols) == 0 || !a.Materialization.SchemaEvolution.IsEnabled() || !types[a.Type] {
 		return "", "", false, false, nil
 	}
-	dialect, err := sqlparser.AssetTypeToDialect(a.Type)
+	dialect, err := sqlparser.AssetToDialect(a)
 	if err != nil {
 		return "", "", false, false, err
 	}

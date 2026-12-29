@@ -62,12 +62,24 @@ func (c *PatternCheck) Check(ctx context.Context, ti *scheduler.ColumnCheckInsta
 		return errors.Errorf("unexpected value %s for pattern check, the value must be a string", ti.Check.Value.ToString())
 	}
 
-	qq := fmt.Sprintf(
-		"SELECT count(*) FROM %s WHERE NOT REGEXP_LIKE(%s, '%s')",
-		ti.GetAsset().Name,
-		ti.Column.Name,
-		*ti.Check.Value.String,
-	)
+	asset := ti.GetAsset()
+	effectiveAsset := assetWithEngine(asset, connectionEngineForAsset(ti.GetPipeline(), asset, c.conn))
+	var qq string
+	if IsDuckDBEngine(effectiveAsset) {
+		qq = fmt.Sprintf(
+			"SELECT count(*) FROM %s WHERE %s !~ '%s'",
+			asset.Name,
+			ti.Column.Name,
+			*ti.Check.Value.String,
+		)
+	} else {
+		qq = fmt.Sprintf(
+			"SELECT count(*) FROM %s WHERE NOT REGEXP_LIKE(%s, '%s')",
+			asset.Name,
+			ti.Column.Name,
+			*ti.Check.Value.String,
+		)
+	}
 
 	return ansisql.NewCountableQueryCheck(c.conn, 0, &query.Query{Query: qq}, "pattern", func(count int64) error {
 		return errors.Errorf("column %s has %d values that don't satisfy the pattern %s", ti.Column.Name, count, *ti.Check.Value.String)
