@@ -1140,10 +1140,14 @@ func TestAddColumnsSQL(t *testing.T) {
 
 func TestDropNotNullSQL(t *testing.T) {
 	t.Parallel()
-	got, err := (&Client{}).DropNotNullSQL(&pipeline.Asset{Name: "memory.ds.t"}, []sqlparser.Column{{Name: "name"}, {Name: "order-id"}})
+	got, err := (&Client{}).DropNotNullSQL(&pipeline.Asset{Name: "memory.ds.t"}, []sqlparser.Column{{Name: "name"}, {Name: "note_2"}})
 	require.NoError(t, err)
 	assert.Equal(t, []string{
 		`ALTER TABLE "memory"."ds"."t" ALTER COLUMN name DROP NOT NULL`,
-		`ALTER TABLE "memory"."ds"."t" ALTER COLUMN "order-id" DROP NOT NULL`,
-	}, got, "one ALTER per column, the table quoted as the insert quotes it; a plain column name unquoted")
+		`ALTER TABLE "memory"."ds"."t" ALTER COLUMN note_2 DROP NOT NULL`,
+	}, got, "one ALTER per column, the table quoted as the insert quotes it, the column unquoted")
+	for _, name := range []string{"select", "order-id", "Mixed", "table"} {
+		_, err := (&Client{}).DropNotNullSQL(&pipeline.Asset{Name: "memory.ds.t"}, []sqlparser.Column{{Name: name}})
+		require.ErrorContains(t, err, "Trino can't drop NOT NULL from a column whose name needs quotes ("+name+")")
+	}
 }
