@@ -1296,3 +1296,15 @@ func TestAddColumnsSQL(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{`ALTER TABLE TESTING.TARGET ADD COLUMN IF NOT EXISTS "A" VARCHAR(16777216)`}, native, "native tables keep the length")
 }
+
+func TestDropNotNullSQL(t *testing.T) {
+	t.Parallel()
+	got, err := (&DB{}).DropNotNullSQL(&pipeline.Asset{Name: "TESTING.TARGET"}, []sqlparser.Column{{Name: "NAME"}, {Name: "MyId"}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{`ALTER TABLE TESTING.TARGET ALTER COLUMN "NAME" DROP NOT NULL`, `ALTER TABLE TESTING.TARGET ALTER COLUMN "MyId" DROP NOT NULL`}, got)
+
+	iceberg := &pipeline.Asset{Name: "TESTING.TARGET", Materialization: pipeline.Materialization{TableFormat: pipeline.MaterializationTableFormatIceberg}}
+	ice, err := (&DB{}).DropNotNullSQL(iceberg, []sqlparser.Column{{Name: "NAME"}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{`ALTER ICEBERG TABLE TESTING.TARGET ALTER COLUMN "NAME" DROP NOT NULL`}, ice)
+}

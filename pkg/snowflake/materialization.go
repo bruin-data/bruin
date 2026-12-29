@@ -1006,3 +1006,20 @@ func icebergType(t string) string {
 		return t
 	}
 }
+
+// DropNotNullSQL drops NOT NULL from one column per ALTER.
+func (db *DB) DropNotNullSQL(asset *pipeline.Asset, columns []sqlparser.Column) ([]string, error) {
+	alter := "ALTER TABLE"
+	if asset.Materialization.IsIceberg() {
+		alter = "ALTER ICEBERG TABLE"
+	}
+	stmts := make([]string, len(columns))
+	for i, col := range columns {
+		name, err := byname.QuoteColumn(col.Name, "snowflake")
+		if err != nil {
+			return nil, err
+		}
+		stmts[i] = fmt.Sprintf("%s %s ALTER COLUMN %s DROP NOT NULL", alter, asset.Name, name)
+	}
+	return stmts, nil
+}
