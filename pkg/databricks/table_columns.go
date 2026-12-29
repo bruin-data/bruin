@@ -114,3 +114,17 @@ func (db *DB) authenticator() auth.Authenticator {
 func (db *DB) QueryColumns(ctx context.Context, q string) ([]sqlparser.Column, error) {
 	return query.DescribeQueryColumns(ctx, db.Select, q)
 }
+
+// RequiredColumns reads the table's NOT NULL columns without a default, and its primary key, from SHOW CREATE TABLE,
+// only when the query leaves out columns; the table is named as the insert names it.
+func (db *DB) RequiredColumns(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
+	rows, err := db.Select(ctx, &query.Query{Query: "SHOW CREATE TABLE " + tableName})
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the definition of table '%s': %w", tableName, err)
+	}
+	if len(rows) == 0 || len(rows[0]) == 0 {
+		return nil, fmt.Errorf("failed to read the definition of table '%s': SHOW CREATE TABLE returned nothing", tableName)
+	}
+	create, _ := rows[0][0].(string)
+	return byname.CreateTableRequired(create), nil
+}
