@@ -600,10 +600,14 @@ func cloudQueryAPIKey(c *cli.Command, cm *config.Config) (string, string, error)
 			return "", "", err
 		}
 		if ref != nil {
-			if err := cloudauth.CheckDestination(ref.Connection.APIURL, cloudauth.APIURL()); err != nil {
+			resolved, err := cm.WithExternalVault(context.Background(), *ref)
+			if err != nil {
 				return "", "", err
 			}
-			return ref.Connection.APIToken, ref.Connection.Team, nil
+			if err := cloudauth.CheckDestination(resolved.Connection.APIURL, cloudauth.APIURL()); err != nil {
+				return "", "", err
+			}
+			return resolved.Connection.APIToken, resolved.Connection.Team, nil
 		}
 	}
 	return "", "", errors.New("cloud query mode requires a Bruin Cloud API key (--cloud-api-key, BRUIN_CLOUD_API_KEY, or a bruin connection in .bruin.yml)")

@@ -664,8 +664,13 @@ func cloudConfigGetTeam() *cli.Command {
 			output := c.String("output")
 
 			team := ""
-			if cm, err := loadCloudConfig(c); err == nil {
+			cm, err := loadCloudConfig(c)
+			switch {
+			case err == nil:
 				team = cm.GetDefaultTeam()
+			case !errors.Is(err, os.ErrNotExist) && !errors.Is(err, git.ErrNoGitRepoFound):
+				printError(err, output, "Failed to read the default team")
+				return cli.Exit("", 1)
 			}
 
 			if output == "json" {
@@ -715,6 +720,12 @@ func persistDefaultTeam(c *cli.Command, team string) error {
 	configFilePath, err := cloudConfigFilePath(c)
 	if err != nil {
 		return err
+	}
+	// A file named with --config-file or BRUIN_CONFIG_FILE must exist; a typo shouldn't create a new one.
+	if explicitCloudConfigFile(c) != "" {
+		if _, err := os.Stat(configFilePath); err != nil {
+			return fmt.Errorf("config file '%s' does not exist", configFilePath)
+		}
 	}
 	return config.UpsertDefaultTeam(afero.NewOsFs(), configFilePath, team)
 }

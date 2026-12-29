@@ -456,6 +456,57 @@ func TestCloudConfigSetTeam_WritesTheConfigFile(t *testing.T) { //nolint:paralle
 	assert.Empty(t, cm.GetDefaultTeam(), "the repository file is left alone")
 }
 
+func TestCloudConfigTeam_MissingExplicitConfigFileFails(t *testing.T) { //nolint:paralleltest // uses t.Chdir/t.Setenv
+	t.Setenv("BRUIN_CLOUD_API_KEY", "")
+	t.Setenv("BRUIN_CONFIG_FILE_CONTENT", "")
+	dir := writeTempConfigRepo(t, configWithDefaultTeamYML)
+	t.Chdir(dir)
+	missing := filepath.Join(t.TempDir(), "missing.yml")
+	t.Setenv("BRUIN_CONFIG_FILE", missing)
+
+	for _, args := range [][]string{{"get-team"}, {"set-team", "acme-corp"}, {"unset-team"}} {
+		isDebug := false
+		cmd := Cloud(&isDebug)
+		cmd.ExitErrHandler = func(context.Context, *cli.Command, error) {}
+		_, err := captureStdout(t, func() error {
+			return cmd.Run(t.Context(), append([]string{"cloud", "config"}, args...))
+		})
+		require.Error(t, err, args)
+		assert.NoFileExists(t, missing, args)
+	}
+}
+
+//nolint:paralleltest // it replaces PATH.
+func TestCloudQueryAPIKey_ReadsTheTokenFromTheVault(t *testing.T) {
+	fakeOnePasswordCLI(t, `echo '{"id":"i","vault":{"id":"v"},"fields":[{"label":"api_token","value":"vault-token"}]}'`)
+	t.Setenv("BRUIN_CLOUD_BASE_URL", "")
+	path := filepath.Join(t.TempDir(), ".bruin.yml")
+	require.NoError(t, os.WriteFile(path, []byte(`default_environment: default
+environments:
+    default:
+        connections:
+            bruin:
+                - name: cloud
+                  team: acme
+                  bruin_external_vault: op://Private/bruin-cloud
+`), 0o600))
+	cm, err := config.LoadFromFileOrEnv(afero.NewOsFs(), path)
+	require.NoError(t, err)
+
+	app := &cli.Command{
+		Name:  "query",
+		Flags: []cli.Flag{&cli.StringFlag{Name: "cloud-api-key"}, &cli.StringFlag{Name: "environment"}},
+		Action: func(_ context.Context, c *cli.Command) error {
+			token, team, err := cloudQueryAPIKey(c, cm)
+			require.NoError(t, err)
+			assert.Equal(t, "vault-token", token)
+			assert.Equal(t, "acme", team)
+			return nil
+		},
+	}
+	require.NoError(t, app.Run(t.Context(), []string{"query"}))
+}
+
 func TestAPIErrorHint(t *testing.T) {
 	t.Parallel()
 
