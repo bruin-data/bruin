@@ -594,12 +594,12 @@ func tsqlParseExecute(p *Parser) *Expr {
 		if p.atStatementEnd() {
 			return nil
 		}
-		start := p.curr
-		argument := p.parseExpression()
-		if argument != nil && (p.match(TK_RETURNING) || p.match(TK_OUT)) { // the procedure sets it
+		index, start := p.index, p.curr
+		if p.parseAssignment() != nil && (p.match(TK_RETURNING) || p.match(TK_OUT)) { // the procedure sets it
 			return VarExpr(p.findSQL(start, p.prev))
 		}
-		return argument
+		p.retreat(index)
+		return p.parseExpression()
 	}, TK_COMMA)
 	execute := p.expression(New(
 		KExecute,
@@ -1287,14 +1287,29 @@ func tsqlParseInsertTable(p *Parser) *Expr {
 	return table
 }
 
-// tsqlParseCursor parses the rest of DECLARE name CURSOR [options] FOR query.
+// tsqlCURSOR_OPTIONS lists what DECLARE c CURSOR can have before FOR.
+var tsqlCURSOR_OPTIONS = newStrSet(
+	"LOCAL", "GLOBAL", "FORWARD_ONLY", "SCROLL", "STATIC", "KEYSET", "DYNAMIC", "FAST_FORWARD", "READ_ONLY", "SCROLL_LOCKS", "OPTIMISTIC", "TYPE_WARNING",
+)
+
+// tsqlParseCursor parses the CURSOR [options] FOR query of a DECLARE. It returns nil at anything else, such as
+// the CURSOR that is only the type of a variable.
 func tsqlParseCursor(p *Parser, names []*Expr) *Expr {
-	kind := "CURSOR"
-	for p.curr.ok() && !p.match(TK_FOR) {
-		kind += " " + pyUpper(p.curr.Text)
+	index := p.index
+	if !p.matchTextSeq("CURSOR") {
+		return nil
+	}
+	kind := []string{"CURSOR"}
+	for p.curr.ok() && tsqlCURSOR_OPTIONS.Has(pyUpper(p.curr.Text)) {
+		kind = append(kind, pyUpper(p.curr.Text))
 		p.advance(1)
 	}
-	return p.expression(New(KDeclareItem, "this", names, "kind", VarExpr(kind+" FOR"), "default", p.parseStatement()))
+	if !p.match(TK_FOR) {
+		p.retreat(index)
+		return nil
+	}
+	kind = append(kind, "FOR")
+	return p.expression(New(KDeclareItem, "this", names, "kind", VarExpr(strings.Join(kind, " ")), "default", p.parseStatement()))
 }
 
 func tsqlDeclareItemSQL(g *Generator, e *Expr) string {
