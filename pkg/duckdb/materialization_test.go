@@ -1580,3 +1580,14 @@ func TestAddColumnsSQL(t *testing.T) {
 		`ALTER TABLE ds.target ADD COLUMN IF NOT EXISTS "note" VARCHAR`,
 	}, got, "one change per ALTER, the table named as the insert names it")
 }
+
+func TestDropNotNullSQL(t *testing.T) {
+	t.Parallel()
+	c := &Client{}
+	got, err := c.DropNotNullSQL(&pipeline.Asset{Name: "ds.target"}, []string{"Total", "note"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		`ALTER TABLE ds.target ALTER COLUMN "Total" DROP NOT NULL`,
+		`ALTER TABLE ds.target ALTER COLUMN "note" DROP NOT NULL`,
+	}, got, "one change per ALTER")
+}

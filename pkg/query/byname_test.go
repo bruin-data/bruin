@@ -20,7 +20,7 @@ func (prefixDev) Modify(_ context.Context, _ *pipeline.Pipeline, _ *pipeline.Ass
 	return &Query{Query: strings.ReplaceAll(q.Query, "ds.target", "dev_ds.target")}, nil
 }
 
-func TestAddNewColumns(t *testing.T) {
+func TestEvolveTable(t *testing.T) {
 	t.Parallel()
 	on := true
 	asset := &pipeline.Asset{
@@ -47,7 +47,7 @@ func TestAddNewColumns(t *testing.T) {
 		t.Parallel()
 		ctx, reads := setup(t, "SELECT id, DATE '2024-01-01' AS signup_date, 1.5::DECIMAL(10, 2) AS amount FROM raw.src")
 		var ran []string
-		err := AddNewColumns(ctx, prefixDev{}, nil, asset, "duck", func(_ context.Context, q *Query) error {
+		err := EvolveTable(ctx, prefixDev{}, nil, asset, "duck", func(_ context.Context, q *Query) error {
 			ran = append(ran, q.Query)
 			return nil
 		})
@@ -62,22 +62,66 @@ func TestAddNewColumns(t *testing.T) {
 		assert.Equal(t, before+1, *reads, "the cached columns are dropped after the ALTER")
 	})
 
+	t.Run("NOT NULL is dropped from the columns the query leaves out, after the adds", func(t *testing.T) {
+		t.Parallel()
+		c := byname.NewTypedCache(func(context.Context, string, string) ([]sqlparser.Column, error) {
+			return []sqlparser.Column{{Name: "id", Type: "BIGINT", NotNull: true}, {Name: "name", Type: "VARCHAR", NotNull: true}, {Name: "note", Type: "VARCHAR"}}, nil
+		})
+		c.Adder = func(string) byname.ColumnAdder { return testRelaxer{} }
+		ctx := byname.WithCache(context.Background(), c)
+		_, err := byname.Check(ctx, nil, byname.Upstreams{}, "duck", asset, func(context.Context) (string, error) {
+			return "SELECT id, DATE '2024-01-01' AS signup_date FROM raw.src", nil
+		})
+		require.NoError(t, err)
+		var ran []string
+		err = EvolveTable(ctx, prefixDev{}, nil, asset, "duck", func(_ context.Context, q *Query) error {
+			ran = append(ran, q.Query)
+			return nil
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []string{
+			`ALTER TABLE dev_ds.target ADD COLUMN "signup_date" DATE`,
+			`ALTER TABLE dev_ds.target ALTER COLUMN "name" DROP NOT NULL`,
+		}, ran, "note is already nullable")
+		err = EvolveTable(ctx, nil, nil, asset, "duck", func(_ context.Context, q *Query) error {
+			if strings.Contains(q.Query, "DROP NOT NULL") {
+				return errors.New("permission denied")
+			}
+			return nil
+		})
+		require.EqualError(t, err, "dropping NOT NULL from the columns the query leaves out: permission denied")
+	})
 	t.Run("a failed ALTER fails the asset", func(t *testing.T) {
 		t.Parallel()
 		ctx, _ := setup(t, "SELECT id, DATE '2024-01-01' AS signup_date FROM raw.src")
-		err := AddNewColumns(ctx, nil, nil, asset, "duck", func(context.Context, *Query) error { return errors.New("permission denied") })
+		err := EvolveTable(ctx, nil, nil, asset, "duck", func(context.Context, *Query) error { return errors.New("permission denied") })
 		require.EqualError(t, err, "adding the query's new columns to the table: permission denied")
 	})
 
 	t.Run("no new columns: nothing runs", func(t *testing.T) {
 		t.Parallel()
 		ctx, _ := setup(t, "SELECT id FROM raw.src")
-		err := AddNewColumns(ctx, nil, nil, asset, "duck", func(context.Context, *Query) error {
+		err := EvolveTable(ctx, nil, nil, asset, "duck", func(context.Context, *Query) error {
 			t.Fatal("nothing should run")
 			return nil
 		})
 		require.NoError(t, err)
 	})
+}
+
+// testRelaxer is a testAdder that also drops NOT NULL, one ALTER each.
+type testRelaxer struct{ testAdder }
+
+func (testRelaxer) DropNotNullSQL(a *pipeline.Asset, columns []string) ([]string, error) {
+	stmts := make([]string, len(columns))
+	for i, col := range columns {
+		name, err := byname.QuoteColumn(col, "duckdb")
+		if err != nil {
+			return nil, err
+		}
+		stmts[i] = fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s DROP NOT NULL", a.Name, name)
+	}
+	return stmts, nil
 }
 
 // testAdder stands in for a platform client that adds columns, one ALTER each.

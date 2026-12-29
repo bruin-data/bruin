@@ -1968,3 +1968,12 @@ func TestAddColumnsSQL(t *testing.T) {
 	assert.Equal(t, []string{"ALTER TABLE ds.target ADD COLUMN IF NOT EXISTS `signup_date` DATE, ADD COLUMN IF NOT EXISTS `event.name` STRING, " +
 		"ADD COLUMN IF NOT EXISTS `select` STRUCT<`lat` FLOAT64>"}, got, "one ALTER for all, each name quoted as the insert quotes it")
 }
+
+func TestDropNotNullSQL(t *testing.T) {
+	t.Parallel()
+	d := &Client{}
+	got, err := d.DropNotNullSQL(&pipeline.Asset{Name: "ds.target"}, []string{"name", "event.name"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ALTER TABLE ds.target ALTER COLUMN `name` DROP NOT NULL, ALTER COLUMN `event.name` DROP NOT NULL"}, got,
+		"one ALTER for all, apart from ADD COLUMN, which BigQuery doesn't mix with it")
+}

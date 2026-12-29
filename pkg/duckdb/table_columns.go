@@ -69,7 +69,11 @@ func (c *Client) describe(ctx context.Context, target, what string) ([]sqlparser
 		if len(values) > 1 {
 			typ, _ = values[1].(string)
 		}
-		names = append(names, sqlparser.Column{Name: name, Type: typ})
+		null := ""
+		if len(values) > 2 {
+			null, _ = values[2].(string) // DESCRIBE's "null" column: YES or NO
+		}
+		names = append(names, sqlparser.Column{Name: name, Type: typ, NotNull: null == "NO"})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("failed to read the columns of %s: %w", what, err)

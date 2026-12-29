@@ -100,7 +100,7 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		return errors.Errorf("connection '%s' is not a trino connection", connName)
 	}
 
-	if err := query.AddNewColumns(ctx, o.devEnv, p, t, connName, conn.RunQueryWithoutResult); err != nil {
+	if err := query.EvolveTable(ctx, o.devEnv, p, t, connName, conn.RunQueryWithoutResult); err != nil {
 		return err
 	}
 

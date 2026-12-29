@@ -1,0 +1,92 @@
+package byname
+
+import (
+	"context"
+	"testing"
+
+	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestCheckRelaxesLeftOutColumns(t *testing.T) {
+	t.Parallel()
+	on := true
+	table := []sqlparser.Column{
+		{Name: "id", Type: "INT64", NotNull: true},
+		{Name: "name", Type: "STRING", NotNull: true},
+		{Name: "note", Type: "STRING"},
+		{Name: "Amount", Type: "INT64", NotNull: true},
+		{Name: "locked", Type: "INT64", NotNull: true},
+		{Name: "_is_current", Type: "BOOL", NotNull: true},
+	}
+	asset := func(strategy pipeline.MaterializationStrategy) *pipeline.Asset {
+		return &pipeline.Asset{
+			Name: "ds.target", Type: pipeline.AssetTypeBigqueryQuery,
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: strategy, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
+		}
+	}
+	check := func(a *pipeline.Asset, query string, relaxer bool) (*Cache, error) {
+		c := NewTypedCache(func(_ context.Context, _, name string) ([]sqlparser.Column, error) {
+			if name == "ds.target" {
+				return table, nil
+			}
+			return nil, nil
+		})
+		c.Adder = func(string) ColumnAdder {
+			if relaxer {
+				return testRelaxer{}
+			}
+			return testAdder{}
+		}
+		_, err := Check(WithCache(context.Background(), c), nil, Upstreams{}, "bq", a, func(context.Context) (string, error) { return query, nil })
+		return c, err
+	}
+
+	t.Run("NOT NULL columns the query leaves out", func(t *testing.T) {
+		t.Parallel()
+		c, err := check(asset(pipeline.MaterializationStrategyAppend), "SELECT 1 AS id, 2 AS amount, 3 AS locked, true AS _is_current", true)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"name"}, c.RelaxColumns("bq", "ds.target"), "only NOT NULL ones: note is nullable, Amount is in the query (case ignored)")
+		stmts, err := RelaxColumns(c, "bq", asset(pipeline.MaterializationStrategyAppend))
+		require.NoError(t, err)
+		assert.Equal(t, []string{"ALTER TABLE ds.target ALTER COLUMN name DROP NOT NULL"}, stmts)
+	})
+	t.Run("merge too, never SCD2's own columns", func(t *testing.T) {
+		t.Parallel()
+		c, err := check(asset(pipeline.MaterializationStrategySCD2ByTime), "SELECT 1 AS id, 3 AS locked", true)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"name", "Amount"}, c.RelaxColumns("bq", "ds.target"), "_is_current is SCD2's")
+		c, err = check(asset(pipeline.MaterializationStrategyMerge), "SELECT 1 AS id, 'a' AS name, 2 AS amount, 3 AS locked", true)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"_is_current"}, c.RelaxColumns("bq", "ds.target"), "merge's insert gives a left-out column NULL")
+	})
+	t.Run("the platform can't drop it", func(t *testing.T) {
+		t.Parallel()
+		_, err := check(asset(pipeline.MaterializationStrategyAppend), "SELECT 1 AS id, 'a' AS name, 2 AS amount, true AS _is_current", true)
+		require.ErrorContains(t, err, `the query leaves out the table's NOT NULL column "locked", which would get NULL: the platform can't drop NOT NULL from locked`)
+		require.ErrorContains(t, err, "Keep it in the query with a value")
+	})
+	t.Run("a platform without a relaxer keeps today's behaviour", func(t *testing.T) {
+		t.Parallel()
+		c, err := check(asset(pipeline.MaterializationStrategyAppend), "SELECT 1 AS id", false)
+		require.NoError(t, err)
+		assert.Empty(t, c.RelaxColumns("bq", "ds.target"))
+		stmts, err := RelaxColumns(c, "bq", asset(pipeline.MaterializationStrategyAppend))
+		require.NoError(t, err)
+		assert.Empty(t, stmts)
+	})
+	t.Run("an earlier check's columns never stay", func(t *testing.T) {
+		t.Parallel()
+		c, err := check(asset(pipeline.MaterializationStrategyAppend), "SELECT 1 AS id, 2 AS amount, 3 AS locked", true)
+		require.NoError(t, err)
+		require.NotEmpty(t, c.RelaxColumns("bq", "ds.target"))
+		_, err = Check(WithCache(context.Background(), c), nil, Upstreams{}, "bq", asset(pipeline.MaterializationStrategyAppend),
+			func(context.Context) (string, error) {
+				return "SELECT 1 AS id, 'a' AS name, 2 AS amount, 3 AS locked, true AS _is_current", nil
+			})
+		require.NoError(t, err)
+		assert.Empty(t, c.RelaxColumns("bq", "ds.target"))
+	})
+}

@@ -1,6 +1,7 @@
 package byname
 
 import (
+	"errors"
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
@@ -25,4 +26,18 @@ func adding(c *Cache, a *pipeline.Asset) *Cache {
 		c.Adder = func(string) ColumnAdder { return testAdder{} }
 	}
 	return c
+}
+
+// testRelaxer is a testAdder that also drops NOT NULL, all in one ALTER; it can't for a column named "locked".
+type testRelaxer struct{ testAdder }
+
+func (testRelaxer) DropNotNullSQL(a *pipeline.Asset, columns []string) ([]string, error) {
+	drops := make([]string, len(columns))
+	for i, c := range columns {
+		if c == "locked" {
+			return nil, errors.New("the platform can't drop NOT NULL from locked")
+		}
+		drops[i] = "ALTER COLUMN " + c + " DROP NOT NULL"
+	}
+	return []string{"ALTER TABLE " + a.Name + " " + strings.Join(drops, ", ")}, nil
 }

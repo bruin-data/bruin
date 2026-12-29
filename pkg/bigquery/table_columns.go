@@ -48,7 +48,7 @@ func (d *Client) TableColumns(ctx context.Context, tableName string) ([]sqlparse
 	}
 	cols := make([]sqlparser.Column, len(meta.Schema))
 	for i, f := range meta.Schema {
-		cols[i] = sqlparser.Column{Name: f.Name, Type: fieldType(f)}
+		cols[i] = sqlparser.Column{Name: f.Name, Type: fieldType(f), NotNull: f.Required}
 	}
 	return cols, nil
 }

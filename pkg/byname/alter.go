@@ -44,6 +44,31 @@ func AddColumns(c *Cache, connection string, a *pipeline.Asset) ([]string, error
 	return adder.AddColumnsSQL(a, cols)
 }
 
+// NullRelaxer writes the ALTER statements that drop NOT NULL from the table's columns the query leaves out, which
+// get NULL. Platforms whose ColumnAdder doesn't implement it keep NOT NULL, and the database fails the insert.
+type NullRelaxer interface {
+	DropNotNullSQL(a *pipeline.Asset, columns []string) ([]string, error)
+}
+
+func (c *Cache) relaxer(connection string) NullRelaxer {
+	r, _ := c.adder(connection).(NullRelaxer)
+	return r
+}
+
+// RelaxColumns returns the ALTER statements that drop NOT NULL from the columns the last check found for the
+// asset (none when there are none).
+func RelaxColumns(c *Cache, connection string, a *pipeline.Asset) ([]string, error) {
+	r := c.relaxer(connection)
+	if r == nil {
+		return nil, nil
+	}
+	cols := c.RelaxColumns(connection, a.Name)
+	if len(cols) == 0 {
+		return nil, nil
+	}
+	return r.DropNotNullSQL(a, cols)
+}
+
 // QuoteColumn quotes one column name as the by-name insert's column list does: never split on dots.
 func QuoteColumn(name, dialect string) (string, error) {
 	return quoteColumn(name, dialect)
