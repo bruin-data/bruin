@@ -3,6 +3,7 @@ package mysql
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
@@ -641,7 +642,9 @@ func mysqlColumnType(t string) string {
 }
 
 // DropNotNullSQL makes all the columns nullable in one ALTER. MySQL's MODIFY COLUMN restates the whole column, so each
-// gets the definition RequiredColumns read from SHOW CREATE TABLE, already nullable, with all its other attributes.
+// gets the definition RequiredColumns read from SHOW CREATE TABLE, already nullable, with all its other attributes. A
+// definition Bruin can't read back (SRID) fails: the dev environment finds the table to rename by reading the ALTER,
+// so an unread one could alter the production table.
 func (c *Client) DropNotNullSQL(asset *pipeline.Asset, columns []sqlparser.Column) ([]string, error) {
 	clauses := make([]string, len(columns))
 	for i, col := range columns {
@@ -653,6 +656,19 @@ func (c *Client) DropNotNullSQL(asset *pipeline.Asset, columns []sqlparser.Colum
 			return nil, err
 		}
 		clauses[i] = fmt.Sprintf("MODIFY COLUMN %s %s", name, col.Type)
+		if !alterNames(asset.Name, fmt.Sprintf("ALTER TABLE %s %s", asset.Name, clauses[i])) {
+			return nil, fmt.Errorf("Bruin can't read back the ALTER that makes %s nullable (%s), so it can't point it at the right table", col.Name, col.Type)
+		}
 	}
 	return []string{fmt.Sprintf("ALTER TABLE %s %s", asset.Name, strings.Join(clauses, ", "))}, nil
+}
+
+// alterNames reports whether the SQL parser, which the dev environment renames tables with, finds the table in stmt.
+func alterNames(table, stmt string) bool {
+	parser, err := sqlparser.NewSQLParserCached()
+	if err != nil {
+		return false
+	}
+	used, err := parser.UsedTables(stmt, "mysql")
+	return err == nil && slices.ContainsFunc(used, func(u string) bool { return strings.EqualFold(u, table) })
 }

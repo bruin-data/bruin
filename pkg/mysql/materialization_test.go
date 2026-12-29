@@ -701,15 +701,35 @@ func TestColumnDefinitions(t *testing.T) {
 		"  `kind` enum('a NOT NULL','b') NOT NULL,\n" +
 		"  `upd` timestamp NOT NULL ON UPDATE CURRENT_TIMESTAMP,\n" +
 		"  `geo` point NOT NULL /*!80003 SRID 4326 */,\n" +
+		"  `hidden` int NOT NULL /*!80023 INVISIBLE */,\n" +
 		"  `we``ird` int NOT NULL,\n" +
+		"  `a`` b` int NOT NULL,\n" +
 		"  PRIMARY KEY (`id`)\n" +
 		") ENGINE=InnoDB"
 	assert.Equal(t, map[string]string{
 		"id":     "int NULL",
-		"name":   "varchar(20) CHARACTER SET latin1 COLLATE latin1_bin NULL COMMENT 'it''s \\\\ NOT NULL'",
+		"name":   `varchar(20) CHARACTER SET latin1 COLLATE latin1_bin NULL COMMENT 'it''s \\ NOT NULL'`,
 		"kind":   "enum('a NOT NULL','b') NULL",
 		"upd":    "timestamp NULL ON UPDATE CURRENT_TIMESTAMP",
-		"geo":    "point NULL /*!80003 SRID 4326 */",
+		"geo":    "point NULL SRID 4326",
+		"hidden": "int NULL INVISIBLE",
 		"we`ird": "int NULL",
-	}, columnDefinitions(create), "only the NOT NULL outside quotes turns NULL; every other attribute stays as written")
+		"a` b":   "int NULL",
+	}, columnDefinitions(create), "only the NOT NULL outside quotes turns NULL; versioned comments are written out")
+
+	ansi := "CREATE TABLE \"t\" (\n  \"id\" int NOT NULL,\n  \"say \"\"hi\"\"\" text NOT NULL,\n  PRIMARY KEY (\"id\")\n)"
+	assert.Equal(t, map[string]string{"id": "int NULL", `say "hi"`: "text NULL"}, columnDefinitions(ansi), "ANSI_QUOTES")
+
+	bare := "CREATE TABLE t (\n  id int NOT NULL,\n  name text NOT NULL,\n  PRIMARY KEY (id),\n  KEY ix (name)\n)"
+	assert.Equal(t, map[string]string{"id": "int NULL", "name": "text NULL"}, columnDefinitions(bare), "sql_quote_show_create=0")
+}
+
+func TestDropNotNullSQLRefusesWhatTheDevRenameCantRead(t *testing.T) {
+	t.Parallel()
+	_, err := (&Client{}).DropNotNullSQL(&pipeline.Asset{Name: "se.t"}, []sqlparser.Column{{Name: "geo", Type: "point NULL SRID 4326"}})
+	require.ErrorContains(t, err, "Bruin can't read back the ALTER that makes geo nullable (point NULL SRID 4326)")
+
+	got, err := (&Client{}).DropNotNullSQL(&pipeline.Asset{Name: "se.t"}, []sqlparser.Column{{Name: "hidden", Type: "int NULL INVISIBLE"}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ALTER TABLE se.t MODIFY COLUMN `hidden` int NULL INVISIBLE"}, got)
 }
