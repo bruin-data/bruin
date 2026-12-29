@@ -22,6 +22,23 @@ type tableColumnReader interface {
 	TableColumns(ctx context.Context, table string) ([]sqlparser.Column, error)
 }
 
+// tableSchemaReader reads a table with what schema evolution needs (types, NOT NULL without a default) in one
+// request, for clients whose tableColumnNamer read gives names only.
+type tableSchemaReader interface {
+	TableSchema(ctx context.Context, table string) ([]sqlparser.Column, error)
+}
+
+// tableSchemaFetcher is tableColumnsFetcher with the client's full read where it has one.
+func tableSchemaFetcher(conns config.ConnectionGetter) byname.TypedFetcher {
+	columns := tableColumnsFetcher(conns)
+	return func(ctx context.Context, connection, table string) ([]sqlparser.Column, error) {
+		if reader, ok := conns.GetConnection(connection).(tableSchemaReader); ok {
+			return reader.TableSchema(ctx, table)
+		}
+		return columns(ctx, connection, table)
+	}
+}
+
 // snowflakeAssetContext tags the prefetched read of a Snowflake asset's table with the asset's QUERY_TAG.
 func snowflakeAssetContext(ctx context.Context, p *pipeline.Pipeline, a *pipeline.Asset) context.Context {
 	if a.Type != pipeline.AssetTypeSnowflakeQuery {

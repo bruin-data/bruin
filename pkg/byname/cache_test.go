@@ -291,3 +291,36 @@ func TestCache_KeepsTypes(t *testing.T) {
 	assert.Equal(t, want, prefetched, "a prefetched table keeps its types")
 	assert.Equal(t, int32(2), calls.Load())
 }
+
+func TestCache_FullReadIsKeptApart(t *testing.T) {
+	t.Parallel()
+	var plain, full atomic.Int32
+	c := NewTypedCache(func(context.Context, string, string) ([]sqlparser.Column, error) {
+		plain.Add(1)
+		return []sqlparser.Column{{Name: "id"}}, nil
+	})
+	c.Full = func(context.Context, string, string) ([]sqlparser.Column, error) {
+		full.Add(1)
+		return []sqlparser.Column{{Name: "id", Type: "int", Required: true}}, nil
+	}
+	got, err := c.FullSchema(t.Context(), "conn", "t")
+	require.NoError(t, err)
+	assert.Equal(t, []sqlparser.Column{{Name: "id", Type: "int", Required: true}}, got)
+	got, err = c.Schema(t.Context(), "conn", "t")
+	require.NoError(t, err)
+	assert.Equal(t, []sqlparser.Column{{Name: "id"}}, got, "the insert's own read stays as it is")
+	_, _ = c.FullSchema(t.Context(), "conn", "t")
+	assert.Equal(t, int32(1), full.Load(), "the full read is cached")
+	assert.Equal(t, int32(1), plain.Load())
+
+	c.Forget("t")
+	_, _ = c.FullSchema(t.Context(), "conn", "t")
+	assert.Equal(t, int32(2), full.Load(), "Forget drops the full read too")
+
+	noFull := NewTypedCache(func(context.Context, string, string) ([]sqlparser.Column, error) {
+		return []sqlparser.Column{{Name: "id", Type: "INT64", Required: true}}, nil
+	})
+	got, err = noFull.FullSchema(t.Context(), "conn", "t")
+	require.NoError(t, err)
+	assert.Equal(t, []sqlparser.Column{{Name: "id", Type: "INT64", Required: true}}, got, "without Full, the client's read is the full one")
+}
