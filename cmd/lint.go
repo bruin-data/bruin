@@ -221,6 +221,7 @@ func Lint(isDebug *bool) *cli.Command {
 			rules = append(rules, lint.GetInferenceCheckPlatformRule(connectionManager))
 			rules = append(rules, SeedAssetsValidator)
 
+			lintCtx = lint.WithPolicyRoot(lintCtx, rootPath)
 			if c.Bool("fast") {
 				rules = lint.FilterRulesBySpeed(rules, true)
 				logger.Debugf("filtered to %d fast rules", len(rules))
