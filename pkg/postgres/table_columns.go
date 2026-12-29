@@ -74,3 +74,34 @@ func (c *Client) inOtherRedshiftDatabase(tableName string) bool {
 	parts := strings.Split(tableName, ".")
 	return redshift && len(parts) == 3 && !strings.Contains(tableName, `"`) && !strings.EqualFold(parts[0], c.config.GetDatabase())
 }
+
+// requiredColumnsQuery lists the table's NOT NULL columns without a default (identity and generated columns have
+// one), with whether each is in the primary key; the table is found as the insert names it.
+const requiredColumnsQuery = `SELECT a.attname,
+  EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = a.attrelid AND i.indisprimary AND a.attnum = ANY(i.indkey))
+FROM pg_attribute a
+WHERE a.attrelid = to_regclass($1) AND a.attnum > 0 AND NOT a.attisdropped
+  AND a.attnotnull AND NOT a.atthasdef AND a.attidentity = '' AND a.attgenerated = ''
+ORDER BY a.attnum`
+
+// RequiredColumns reads the table's NOT NULL columns without a default from the catalog, only when the query leaves
+// out columns. Redshift can't drop NOT NULL, so it reads none: its insert fails as it does today.
+func (c *Client) RequiredColumns(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
+	if _, redshift := c.config.(RedShiftConfig); redshift {
+		return nil, nil
+	}
+	rows, err := c.connection.Query(ctx, requiredColumnsQuery, QuoteIdentifier(tableName))
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the NOT NULL columns of table '%s': %w", tableName, err)
+	}
+	defer rows.Close()
+	var cols []sqlparser.Column
+	for rows.Next() {
+		col := sqlparser.Column{Required: true}
+		if err := rows.Scan(&col.Name, &col.PrimaryKey); err != nil {
+			return nil, fmt.Errorf("failed to read the NOT NULL columns of table '%s': %w", tableName, err)
+		}
+		cols = append(cols, col)
+	}
+	return cols, rows.Err()
+}

@@ -2023,3 +2023,10 @@ func TestAddColumnsSQL(t *testing.T) {
 	assert.Equal(t, []string{`ALTER TABLE "ds"."target" ADD COLUMN "amount" numeric(10,2)`, `ALTER TABLE "ds"."target" ADD COLUMN "note" text`}, redshift,
 		"Redshift: one ALTER per column, no IF NOT EXISTS")
 }
+
+func TestDropNotNullSQL(t *testing.T) {
+	t.Parallel()
+	got, err := (&Client{config: Config{}}).DropNotNullSQL(&pipeline.Asset{Name: "ds.target"}, []sqlparser.Column{{Name: "name"}, {Name: "Note"}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{`ALTER TABLE "ds"."target" ALTER COLUMN "name" DROP NOT NULL, ALTER COLUMN "Note" DROP NOT NULL`}, got, "one ALTER for all")
+}

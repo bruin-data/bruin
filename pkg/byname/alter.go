@@ -1,6 +1,7 @@
 package byname
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -49,6 +50,12 @@ func AddColumns(c *Cache, connection string, a *pipeline.Asset) ([]string, error
 // implement it keep NOT NULL, and the database fails the insert.
 type NullRelaxer interface {
 	DropNotNullSQL(a *pipeline.Asset, columns []sqlparser.Column) ([]string, error)
+}
+
+// RequiredReader reads a table's columns that are NOT NULL without a default, with their types and whether they are in
+// the primary key, for a NullRelaxer whose table read doesn't say. It's asked only when the query leaves out columns.
+type RequiredReader interface {
+	RequiredColumns(ctx context.Context, table string) ([]sqlparser.Column, error)
 }
 
 func (c *Cache) relaxer(connection string) NullRelaxer {

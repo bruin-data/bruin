@@ -142,9 +142,30 @@ func relaxLeftOut(ctx context.Context, c *Cache, connection string, a *pipeline.
 	if s := a.Materialization.Strategy; s == pipeline.MaterializationStrategySCD2ByColumn || s == pipeline.MaterializationStrategySCD2ByTime {
 		own = scd2Columns(a)
 	}
+	leftOut := notInQuery(names, tableNames, exact, own...)
+	if len(leftOut) == 0 {
+		return nil
+	}
+	if reader, ok := r.(RequiredReader); ok {
+		read, err := reader.RequiredColumns(ctx, a.Name)
+		if err != nil {
+			return &ProblemError{
+				What: fmt.Sprintf("the query leaves out the table's column %s, and Bruin couldn't read whether it can be NULL: %s", quoteList(leftOut), err),
+				Todo: fmt.Sprintf("Keep it in the query, for example CAST(NULL AS <its type>) AS %s.", leftOut[0]),
+				Err:  err,
+			}
+		}
+		byKey := map[string]sqlparser.Column{}
+		for _, col := range read {
+			byKey[nameKey(col.Name, exact)] = col
+		}
+		for _, n := range tableNames {
+			byName[n] = byKey[nameKey(n, exact)]
+		}
+	}
 	var keys []string
 	var relax []sqlparser.Column
-	for _, n := range notInQuery(names, tableNames, exact, own...) {
+	for _, n := range leftOut {
 		switch col := byName[n]; {
 		case col.Required && col.PrimaryKey:
 			keys = append(keys, n)

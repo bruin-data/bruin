@@ -1,6 +1,7 @@
 package byname
 
 import (
+	"context"
 	"errors"
 	"strings"
 
@@ -40,4 +41,17 @@ func (testRelaxer) DropNotNullSQL(a *pipeline.Asset, columns []sqlparser.Column)
 		drops[i] = "ALTER COLUMN " + c.Name + " DROP NOT NULL"
 	}
 	return []string{"ALTER TABLE " + a.Name + " " + strings.Join(drops, ", ")}, nil
+}
+
+// testReadingRelaxer is a testRelaxer whose table read doesn't say which columns are required: it reads them apart.
+type testReadingRelaxer struct {
+	testRelaxer
+	required []sqlparser.Column
+	err      error
+	reads    *int
+}
+
+func (r testReadingRelaxer) RequiredColumns(context.Context, string) ([]sqlparser.Column, error) {
+	*r.reads++
+	return r.required, r.err
 }
