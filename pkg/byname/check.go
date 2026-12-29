@@ -53,6 +53,9 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 	if up.ReadTable == nil {
 		up.ReadTable = func(ctx context.Context, table string) ([]string, error) { return c.Columns(ctx, connection, table) }
 	}
+	if up.Prefetch == nil {
+		up.Prefetch = func(ctx context.Context, tables []string) { c.Prefetch(ctx, connection, tables) }
+	}
 	if up.ReadSchema == nil {
 		up.ReadSchema = func(ctx context.Context, table string) ([]sqlparser.Column, error) {
 			return c.Schema(ctx, connection, table)
