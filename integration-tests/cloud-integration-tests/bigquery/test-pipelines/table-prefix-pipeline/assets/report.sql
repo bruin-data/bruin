@@ -9,5 +9,5 @@ depends:
   - cloud_integration_test.prefix_orders
 @bruin */
 
-SELECT `prefix_orders`.src AS src
-FROM `cloud_integration_test.prefix_orders`
+SELECT orders.src AS src
+FROM `cloud_integration_test.prefix_orders` AS orders
