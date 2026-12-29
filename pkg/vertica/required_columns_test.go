@@ -16,24 +16,47 @@ func TestRequiredColumns(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		table  string
-		schema string
+		filter string
 		args   []driver.Value
+		rows   [][]driver.Value
+		want   []sqlparser.Column
+		err    string
 	}{
-		{"ds.t", "?", []driver.Value{"t", "ds"}},
-		{"t", "CURRENT_SCHEMA()", []driver.Value{"t"}},
+		{
+			table: "ds.t", filter: " AND LOWER(c.table_schema) = LOWER(?)", args: []driver.Value{"t", "ds"},
+			rows: [][]driver.Value{{"id", true, "ds"}, {"name", false, "ds"}},
+			want: []sqlparser.Column{{Name: "id", Required: true, PrimaryKey: true}, {Name: "name", Required: true}},
+		},
+		{
+			table: "t", args: []driver.Value{"t"},
+			rows: [][]driver.Value{{"name", false, "public"}},
+			want: []sqlparser.Column{{Name: "name", Required: true}},
+		},
+		{
+			table: "t", args: []driver.Value{"t"},
+			rows: [][]driver.Value{{"name", false, "public"}, {"name", false, "staging"}},
+			err:  "table 't' is in more than one schema; name it with its schema",
+		},
 	}
 	for _, tt := range tests {
-		t.Run(tt.table, func(t *testing.T) {
+		t.Run(tt.table+tt.err, func(t *testing.T) {
 			t.Parallel()
 			mockDB, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 			require.NoError(t, err)
 			defer mockDB.Close()
-			mock.ExpectQuery(fmt.Sprintf(requiredColumnsQuery, tt.schema)).WithArgs(tt.args...).
-				WillReturnRows(sqlmock.NewRows([]string{"column_name", "pk"}).AddRow("id", true).AddRow("name", false))
+			rows := sqlmock.NewRows([]string{"column_name", "pk", "table_schema"})
+			for _, r := range tt.rows {
+				rows.AddRow(r...)
+			}
+			mock.ExpectQuery(fmt.Sprintf(requiredColumnsQuery, tt.filter)).WithArgs(tt.args...).WillReturnRows(rows)
 			db := &DB{conn: sqlx.NewDb(mockDB, "sqlmock"), config: &Config{}}
 			got, err := db.RequiredColumns(t.Context(), tt.table)
+			if tt.err != "" {
+				require.EqualError(t, err, tt.err)
+				return
+			}
 			require.NoError(t, err)
-			assert.Equal(t, []sqlparser.Column{{Name: "id", Required: true, PrimaryKey: true}, {Name: "name", Required: true}}, got)
+			assert.Equal(t, tt.want, got)
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}

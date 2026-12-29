@@ -682,13 +682,34 @@ func TestAddColumnsSQL(t *testing.T) {
 func TestDropNotNullSQL(t *testing.T) {
 	t.Parallel()
 	got, err := (&Client{}).DropNotNullSQL(&pipeline.Asset{Name: "se.t"}, []sqlparser.Column{
-		{Name: "name", Type: "varchar(20) CHARACTER SET latin1 COLLATE latin1_bin COMMENT 'a name'"},
-		{Name: "n", Type: "int"},
+		{Name: "name", Type: "varchar(20) CHARACTER SET latin1 COLLATE latin1_bin NULL COMMENT 'a name'"},
+		{Name: "n", Type: "int NULL"},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"ALTER TABLE se.t MODIFY COLUMN `name` varchar(20) CHARACTER SET latin1 COLLATE latin1_bin COMMENT 'a name' NULL, MODIFY COLUMN `n` int NULL"}, got,
-		"one ALTER for all, each column restated as read, only nullable")
+	assert.Equal(t, []string{"ALTER TABLE se.t MODIFY COLUMN `name` varchar(20) CHARACTER SET latin1 COLLATE latin1_bin NULL COMMENT 'a name', MODIFY COLUMN `n` int NULL"}, got,
+		"one ALTER for all, each column restated as SHOW CREATE TABLE writes it")
 
 	_, err = (&Client{}).DropNotNullSQL(&pipeline.Asset{Name: "se.t"}, []sqlparser.Column{{Name: "name"}})
 	require.ErrorContains(t, err, "MySQL needs the column name's definition")
+}
+
+func TestColumnDefinitions(t *testing.T) {
+	t.Parallel()
+	create := "CREATE TABLE `t` (\n" +
+		"  `id` int NOT NULL,\n" +
+		"  `name` varchar(20) CHARACTER SET latin1 COLLATE latin1_bin NOT NULL COMMENT 'it''s \\\\ NOT NULL',\n" +
+		"  `kind` enum('a NOT NULL','b') NOT NULL,\n" +
+		"  `upd` timestamp NOT NULL ON UPDATE CURRENT_TIMESTAMP,\n" +
+		"  `geo` point NOT NULL /*!80003 SRID 4326 */,\n" +
+		"  `we``ird` int NOT NULL,\n" +
+		"  PRIMARY KEY (`id`)\n" +
+		") ENGINE=InnoDB"
+	assert.Equal(t, map[string]string{
+		"id":     "int NULL",
+		"name":   "varchar(20) CHARACTER SET latin1 COLLATE latin1_bin NULL COMMENT 'it''s \\\\ NOT NULL'",
+		"kind":   "enum('a NOT NULL','b') NULL",
+		"upd":    "timestamp NULL ON UPDATE CURRENT_TIMESTAMP",
+		"geo":    "point NULL /*!80003 SRID 4326 */",
+		"we`ird": "int NULL",
+	}, columnDefinitions(create), "only the NOT NULL outside quotes turns NULL; every other attribute stays as written")
 }
