@@ -80,9 +80,9 @@ func (db *DB) readTableSchema(ctx context.Context, tableName string) ([]sqlparse
 	if parts := strings.Split(quoted, "."); len(parts) == 3 {
 		catalog = parts[0] + "."
 	}
-	generated := " AND COALESCE(COLUMNPROPERTY(c.object_id, c.name, 'GeneratedAlwaysType'), 0) = 0"
+	generated := " AND c.generated_always_type = 0" // read from the table's own database, as {db}sys.columns is
 	if db.config != nil && db.config.Synapse {
-		generated = "" // no COLUMNPROPERTY, and no GENERATED ALWAYS columns, on a dedicated SQL pool
+		generated = "" // a dedicated SQL pool has no GENERATED ALWAYS columns
 	}
 	q := strings.NewReplacer("{db}", catalog, "{name}", sqlStringLiteral(tableName), "{quoted}", sqlStringLiteral(quoted),
 		"{generated}", generated).Replace(tableSchemaQuery)

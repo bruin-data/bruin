@@ -32,7 +32,8 @@ func TestReadTableSchema(t *testing.T) {
 				{Name: "id", Type: "int", Definition: "int"},
 				{Name: "name", Type: "varchar(20)", Definition: "varchar(20) COLLATE Latin1_General_CS_AS", Required: true},
 			}, cols)
-			assert.Equal(t, !synapse, strings.Contains(got, "COLUMNPROPERTY"), "a dedicated SQL pool has no COLUMNPROPERTY")
+			assert.Equal(t, !synapse, strings.Contains(got, "c.generated_always_type = 0"), "read from the table's own database; none on a dedicated SQL pool")
+			assert.NotContains(t, got, "COLUMNPROPERTY", "COLUMNPROPERTY looks in the current database only")
 			assert.NotContains(t, got, "is_primary_key", "no primary key join")
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
