@@ -510,8 +510,8 @@ func TestAddColumnsSQL(t *testing.T) {
 func TestDropNotNullSQL(t *testing.T) {
 	t.Parallel()
 	got, err := (&DB{}).DropNotNullSQL(&pipeline.Asset{Name: "dbo.t"}, []sqlparser.Column{
-		{Name: "name", Type: "varchar(20) COLLATE Latin1_General_CS_AS"},
-		{Name: "amount", Type: "decimal(10, 2)"},
+		{Name: "name", Type: "varchar(20)", Definition: "varchar(20) COLLATE Latin1_General_CS_AS"},
+		{Name: "amount", Type: "decimal(10, 2)", Definition: "decimal(10, 2)"},
 	})
 	require.NoError(t, err)
 	assert.Equal(t, []string{

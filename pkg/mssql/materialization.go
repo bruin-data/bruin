@@ -394,14 +394,14 @@ func (db *DB) DropNotNullSQL(asset *pipeline.Asset, columns []sqlparser.Column) 
 	}
 	stmts := make([]string, len(columns))
 	for i, col := range columns {
-		if col.Type == "" {
+		if col.Definition == "" {
 			return nil, fmt.Errorf("SQL Server needs the column %s's type to make it nullable", col.Name)
 		}
 		name, err := byname.QuoteColumn(col.Name, dialect)
 		if err != nil {
 			return nil, err
 		}
-		stmts[i] = fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s %s NULL", asset.Name, name, col.Type)
+		stmts[i] = fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s %s NULL", asset.Name, name, col.Definition)
 	}
 	return stmts, nil
 }

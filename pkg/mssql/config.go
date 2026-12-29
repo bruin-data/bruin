@@ -13,6 +13,8 @@ type Config struct {
 	Port     int
 	Database string
 	Query    string
+	// Synapse is set for a Synapse dedicated SQL pool, which lacks some of SQL Server's catalog functions.
+	Synapse bool
 }
 
 func (c *Config) ToDBConnectionURI() string {

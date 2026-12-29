@@ -57,59 +57,51 @@ func DescribeQuery(ctx context.Context, conn *sqlx.DB, q string) ([]sqlparser.Co
 	return cols, nil
 }
 
-// requiredColumnsQuery lists a table's NOT NULL columns without a default, with whether each is in the primary key, and
-// the type and collation ALTER COLUMN restates. Identity, computed, rowversion and GENERATED ALWAYS columns are filled
-// by the server, so they aren't required. The table is found as ObjectExists finds it (the name as written, else with
-// every part quoted), and {db} reads the catalog of a three-part name's database.
-const requiredColumnsQuery = `SELECT c.name,
-  CASE WHEN EXISTS (SELECT 1 FROM {db}sys.index_columns ic JOIN {db}sys.indexes i ON i.object_id = ic.object_id AND i.index_id = ic.index_id
-    WHERE i.is_primary_key = 1 AND ic.object_id = c.object_id AND ic.column_id = c.column_id) THEN 1 ELSE 0 END,
-  t.name, c.max_length, c.precision, c.scale, COALESCE(c.collation_name, '')
+// tableSchemaQuery lists a table's columns with their type parts and collation, and whether each is NOT NULL without a
+// default: identity, computed, rowversion and GENERATED ALWAYS columns are filled by the server. The table is found as
+// ObjectExists finds it (the name as written, else with every part quoted); {db} is a three-part name's database.
+const tableSchemaQuery = `SELECT c.name, t.name, c.max_length, c.precision, c.scale, COALESCE(c.collation_name, ''),
+  CASE WHEN c.is_nullable = 0 AND c.default_object_id = 0 AND c.is_identity = 0 AND c.is_computed = 0
+    AND c.system_type_id <> 189{generated} THEN 1 ELSE 0 END
 FROM {db}sys.columns c JOIN {db}sys.types t ON t.user_type_id = c.user_type_id
 WHERE c.object_id = COALESCE(OBJECT_ID({name}), OBJECT_ID({quoted}))
-  AND c.is_nullable = 0 AND c.default_object_id = 0 AND c.is_identity = 0 AND c.is_computed = 0
-  AND c.system_type_id <> 189{generated}
 ORDER BY c.column_id`
 
-// synapseEdition is SERVERPROPERTY('EngineEdition') on a Synapse dedicated SQL pool, which has no COLUMNPROPERTY and
-// no GENERATED ALWAYS columns.
-const synapseEdition = 6
+// TableSchema reads the table's columns with their types and NOT NULL in one catalog query, for schema evolution. A
+// primary key column comes back required: SQL Server refuses to make it nullable. Each column's Definition is its type
+// with its collation, as ALTER COLUMN restates it.
+func (db *DB) TableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
+	return byname.ReadSchema(ctx, tableName, db.readTableSchema, db.TableColumnNames)
+}
 
-// RequiredColumns reads the table's NOT NULL columns without a default from sys.columns, only when the query leaves out
-// columns. Each column's Type is its type as ALTER COLUMN takes it, with its collation.
-func (db *DB) RequiredColumns(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
+func (db *DB) readTableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
 	quoted := QuoteIdentifier(tableName)
 	catalog := ""
 	if parts := strings.Split(quoted, "."); len(parts) == 3 {
 		catalog = parts[0] + "."
 	}
-	var edition int
-	if err := db.conn.QueryRowContext(ctx, "SELECT CAST(SERVERPROPERTY('EngineEdition') AS INT)").Scan(&edition); err != nil {
-		return nil, fmt.Errorf("failed to read the server's edition: %w", err)
-	}
 	generated := " AND COALESCE(COLUMNPROPERTY(c.object_id, c.name, 'GeneratedAlwaysType'), 0) = 0"
-	if edition == synapseEdition {
-		generated = ""
+	if db.config != nil && db.config.Synapse {
+		generated = "" // no COLUMNPROPERTY, and no GENERATED ALWAYS columns, on a dedicated SQL pool
 	}
 	q := strings.NewReplacer("{db}", catalog, "{name}", sqlStringLiteral(tableName), "{quoted}", sqlStringLiteral(quoted),
-		"{generated}", generated).Replace(requiredColumnsQuery)
+		"{generated}", generated).Replace(tableSchemaQuery)
 	rows, err := db.conn.QueryContext(ctx, q)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read the NOT NULL columns of table '%s': %w", tableName, err)
+		return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
 	}
 	defer rows.Close()
 	var cols []sqlparser.Column
 	for rows.Next() {
-		var key, length, precision, scale int
-		var typ, collation string
-		col := sqlparser.Column{Required: true}
-		if err := rows.Scan(&col.Name, &key, &typ, &length, &precision, &scale, &collation); err != nil {
-			return nil, fmt.Errorf("failed to read the NOT NULL columns of table '%s': %w", tableName, err)
+		var required, length, precision, scale int
+		var name, typ, collation string
+		if err := rows.Scan(&name, &typ, &length, &precision, &scale, &collation, &required); err != nil {
+			return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
 		}
-		col.PrimaryKey = key == 1
-		col.Type = tsqlType(typ, length, precision, scale)
+		col := sqlparser.Column{Name: name, Type: tsqlType(typ, length, precision, scale), Required: required == 1}
+		col.Definition = col.Type
 		if collation != "" {
-			col.Type += " COLLATE " + collation
+			col.Definition += " COLLATE " + collation
 		}
 		cols = append(cols, col)
 	}

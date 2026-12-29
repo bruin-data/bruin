@@ -1219,6 +1219,7 @@ func (m *Manager) AddSynapseSQLConnectionFromConfig(connection *config.SynapseCo
 		Port:     connection.Port,
 		Database: connection.Database,
 		Query:    connection.Options,
+		Synapse:  true,
 	})
 	if err != nil {
 		return err
