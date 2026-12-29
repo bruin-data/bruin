@@ -24,15 +24,16 @@ func (db *DB) readColumnNames(ctx context.Context, tableName string) ([]string, 
 	return res.Columns, nil
 }
 
-// requiredColumnsQuery lists a table's NOT NULL columns without a default, with whether each is in the primary key and
-// its schema. The catalog writes ” for no default (NULL for an identity column, left out apart). Names compare case-insensitively,
-// as RelationExists finds the table.
+// requiredColumnsQuery lists all of a table's columns with whether each is NOT NULL without a default, whether it is
+// in the primary key, and its schema. The catalog writes ” for no default (NULL for an identity column, left out
+// apart). Names compare case-insensitively, as RelationExists finds the table.
 const requiredColumnsQuery = `SELECT c.column_name,
+  NOT c.is_nullable AND COALESCE(c.column_default, '') = '' AND NOT c.is_identity,
   EXISTS (SELECT 1 FROM v_catalog.primary_keys k
     WHERE k.table_schema = c.table_schema AND k.table_name = c.table_name AND k.column_name = c.column_name),
   c.table_schema
 FROM v_catalog.columns c
-WHERE NOT c.is_nullable AND COALESCE(c.column_default, '') = '' AND NOT c.is_identity AND LOWER(c.table_name) = LOWER(?)%s
+WHERE LOWER(c.table_name) = LOWER(?)%s
 ORDER BY c.ordinal_position`
 
 // RequiredColumns reads the table's NOT NULL columns without a default from v_catalog, only when the query leaves out
@@ -52,12 +53,14 @@ func (db *DB) RequiredColumns(ctx context.Context, tableName string) ([]sqlparse
 	schemas := map[string]bool{}
 	for rows.Next() {
 		var schema string
-		col := sqlparser.Column{Required: true}
-		if err := rows.Scan(&col.Name, &col.PrimaryKey, &schema); err != nil {
+		var col sqlparser.Column
+		if err := rows.Scan(&col.Name, &col.Required, &col.PrimaryKey, &schema); err != nil {
 			return nil, fmt.Errorf("failed to read the NOT NULL columns of table '%s': %w", tableName, err)
 		}
-		schemas[strings.ToLower(schema)] = true
-		cols = append(cols, col)
+		schemas[strings.ToLower(schema)] = true // every schema with the table, required columns or not
+		if col.Required {
+			cols = append(cols, col)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("failed to read the NOT NULL columns of table '%s': %w", tableName, err)
