@@ -147,6 +147,12 @@ from app_data.payments
 group by 1`,
 		},
 		{
+			name:  "block set captures rendered SQL and passes it to a macro",
+			query: `{% macro wrap(q) -%} select * from ({{ q }}) {%- endmacro %}{% set q -%} select '{{ ds }}' as dt {%- endset %}{{ wrap(q=q) }}`,
+			args:  Context{"ds": "2022-02-03"},
+			want:  "select * from (select '2022-02-03' as dt)",
+		},
+		{
 			name: "array variables work",
 			query: `
 {% set payment_methods = ["bank_transfer", "credit_card", "gift_card"] %}
