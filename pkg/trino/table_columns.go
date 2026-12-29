@@ -3,12 +3,14 @@ package trino
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/query"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
+	"github.com/bruin-data/bruin/pkg/tablename"
 )
 
 // TableColumnNames reads a table's column names in table order for the by-name insert. Only a failed read asks
@@ -72,4 +74,37 @@ func outputColumns(plan string) ([]sqlparser.Column, error) {
 		cols[i] = sqlparser.Column{Name: name, Type: root.Outputs[i].Type}
 	}
 	return cols, nil
+}
+
+// RequiredColumns reads the table's NOT NULL columns without a default from the catalog's information_schema, found as
+// RelationExists finds the table, only when the query leaves out columns. Trino has no primary keys.
+func (c *Client) RequiredColumns(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
+	capability, ok := tablename.For("trino")
+	if !ok {
+		return nil, errors.New("trino table-name capability not found")
+	}
+	name, err := capability.Parse(tableName, tablename.Defaults{Catalog: c.config.Catalog, Schema: c.config.Schema})
+	if err != nil {
+		return nil, err
+	}
+	if strings.ContainsAny(tableName, "\"`") || name.Catalog == "" || name.Schema == "" {
+		return nil, fmt.Errorf("cannot read the NOT NULL columns of table '%s': it needs an unquoted name with a catalog and a schema", tableName)
+	}
+	q := fmt.Sprintf("SELECT column_name FROM %s.information_schema.columns "+
+		"WHERE table_schema IN (?, ?) AND table_name IN (?, ?) AND is_nullable = 'NO' AND COALESCE(column_default, '') = '' "+
+		"ORDER BY ordinal_position", quoteTrinoIdentifier(name.Catalog))
+	rows, err := c.connection.QueryContext(ctx, q, name.Schema, strings.ToLower(name.Schema), name.Table, strings.ToLower(name.Table))
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the NOT NULL columns of table '%s': %w", tableName, err)
+	}
+	defer rows.Close()
+	var cols []sqlparser.Column
+	for rows.Next() {
+		col := sqlparser.Column{Required: true}
+		if err := rows.Scan(&col.Name); err != nil {
+			return nil, fmt.Errorf("failed to read the NOT NULL columns of table '%s': %w", tableName, err)
+		}
+		cols = append(cols, col)
+	}
+	return cols, rows.Err()
 }

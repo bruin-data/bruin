@@ -1137,3 +1137,13 @@ func TestAddColumnsSQL(t *testing.T) {
 		`ALTER TABLE "cat"."ds"."order-items" ADD COLUMN IF NOT EXISTS "Note" VARCHAR(20)`,
 	}, got, "one ALTER per column, as Trino takes them; the table quoted as the insert quotes it, so a hyphen works")
 }
+
+func TestDropNotNullSQL(t *testing.T) {
+	t.Parallel()
+	got, err := (&Client{}).DropNotNullSQL(&pipeline.Asset{Name: "memory.ds.t"}, []sqlparser.Column{{Name: "name"}, {Name: "order-id"}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		`ALTER TABLE "memory"."ds"."t" ALTER COLUMN name DROP NOT NULL`,
+		`ALTER TABLE "memory"."ds"."t" ALTER COLUMN "order-id" DROP NOT NULL`,
+	}, got, "one ALTER per column, the table quoted as the insert quotes it; a plain column name unquoted")
+}

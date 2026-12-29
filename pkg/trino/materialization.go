@@ -3,6 +3,7 @@ package trino
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
@@ -243,6 +244,27 @@ func (c *Client) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) (
 			return nil, err
 		}
 		stmts[i] = fmt.Sprintf("ALTER TABLE %s ADD COLUMN IF NOT EXISTS %s %s", quoteIdentifier(asset.Name), name, col.Type)
+	}
+	return stmts, nil
+}
+
+// plainColumn is a column name Trino reads the same unquoted.
+var plainColumn = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
+
+// DropNotNullSQL drops NOT NULL from one column per ALTER, as AddColumnsSQL adds them. A plain name is written
+// unquoted: Trino 476 looks a quoted one up with its quotes in DROP NOT NULL ("Column '"name"' does not exist").
+func (c *Client) DropNotNullSQL(asset *pipeline.Asset, columns []sqlparser.Column) ([]string, error) {
+	stmts := make([]string, len(columns))
+	for i, col := range columns {
+		name := col.Name
+		if !plainColumn.MatchString(name) {
+			quoted, err := byname.QuoteColumn(col.Name, "trino")
+			if err != nil {
+				return nil, err
+			}
+			name = quoted
+		}
+		stmts[i] = fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s DROP NOT NULL", quoteIdentifier(asset.Name), name)
 	}
 	return stmts, nil
 }
