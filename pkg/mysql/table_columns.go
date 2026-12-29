@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/byname"
@@ -119,27 +120,62 @@ func (c *Client) RequiredColumns(ctx context.Context, tableName string) ([]sqlpa
 	return cols, nil
 }
 
-// columnDefinitions reads each column's definition from SHOW CREATE TABLE, with its NOT NULL made NULL. A column line
-// is "  `name` definition,"; quoted text (ENUM values, a comment, a default) is skipped when finding NOT NULL.
+// columnDefinitions reads each column's definition from SHOW CREATE TABLE, with its NOT NULL made NULL and MySQL's
+// versioned comments (/*!80003 SRID 4326 */) written out, as this server runs them. A column line is "  name
+// definition,", the name in backticks, double quotes (ANSI_QUOTES) or bare (sql_quote_show_create=0); quoted text
+// (ENUM values, a comment, a default) is skipped when finding NOT NULL.
 func columnDefinitions(create string) map[string]string {
 	defs := map[string]string{}
 	for _, line := range strings.Split(create, "\n") {
 		line = strings.TrimSuffix(strings.TrimSpace(line), ",")
-		if !strings.HasPrefix(line, "`") {
+		name, def, ok := splitColumnLine(line)
+		if !ok {
 			continue
 		}
-		end := strings.Index(line[1:], "` ")
-		if end < 0 {
-			continue
-		}
-		name := strings.ReplaceAll(line[1:end+1], "``", "`")
-		def := line[end+3:]
+		def = versionedComment.ReplaceAllString(def, "$1")
 		if at := unquotedIndex(def, " NOT NULL"); at >= 0 {
 			def = def[:at] + " NULL" + def[at+len(" NOT NULL"):]
 		}
 		defs[name] = def
 	}
 	return defs
+}
+
+// versionedComment is a MySQL comment that a server of that version or later runs: /*!80003 SRID 4326 */.
+var versionedComment = regexp.MustCompile(`/\*!\d{5}\s*(.*?)\s*\*/`)
+
+// tableLineKeywords start SHOW CREATE TABLE lines that aren't columns, when names are written bare.
+var tableLineKeywords = []string{"PRIMARY KEY", "KEY ", "UNIQUE ", "INDEX ", "CONSTRAINT ", "FOREIGN KEY", "FULLTEXT ", "SPATIAL ", "CHECK "}
+
+// splitColumnLine splits a SHOW CREATE TABLE column line into its name and definition.
+func splitColumnLine(line string) (string, string, bool) {
+	if line == "" {
+		return "", "", false
+	}
+	if q := line[0]; q == '`' || q == '"' {
+		for i := 1; i < len(line); i++ {
+			if line[i] != q {
+				continue
+			}
+			if i+1 < len(line) && line[i+1] == q {
+				i++
+				continue
+			}
+			name := strings.ReplaceAll(line[1:i], string([]byte{q, q}), string(q))
+			return name, strings.TrimSpace(line[i+1:]), i+1 < len(line) && line[i+1] == ' '
+		}
+		return "", "", false
+	}
+	if line[0] == ')' || strings.HasPrefix(line, "CREATE ") {
+		return "", "", false
+	}
+	for _, k := range tableLineKeywords {
+		if strings.HasPrefix(strings.ToUpper(line), k) {
+			return "", "", false
+		}
+	}
+	name, def, ok := strings.Cut(line, " ")
+	return name, def, ok
 }
 
 // unquotedIndex is strings.Index for text outside '...' and "..." literals (with doubled or backslash-escaped quotes).
