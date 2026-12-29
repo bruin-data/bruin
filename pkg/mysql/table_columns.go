@@ -90,6 +90,9 @@ func (c *Client) readTableSchema(ctx context.Context, tableName string) ([]sqlpa
 		return nil, fmt.Errorf("failed to read the definition of table '%s': %w", tableName, err)
 	}
 	defer rows.Close()
+	if fields, err := rows.Columns(); err != nil || len(fields) != 2 {
+		return nil, nil //nolint:nilerr // a view (four fields): read by name only
+	}
 	var name, create string
 	if rows.Next() {
 		if err := rows.Scan(&name, &create); err != nil {
@@ -121,7 +124,7 @@ func createTableColumns(create string) []sqlparser.Column {
 		if !ok {
 			continue
 		}
-		def = versionedComment.ReplaceAllString(def, "$1")
+		def = unwrapVersioned(def)
 		upper := strings.ToUpper(def) + " "
 		required := unquotedIndex(upper, " NOT NULL") >= 0 && unquotedIndex(upper, " DEFAULT ") < 0 &&
 			unquotedIndex(upper, " AUTO_INCREMENT") < 0 && unquotedIndex(upper, " GENERATED ALWAYS ") < 0
@@ -196,6 +199,26 @@ func nullableDefinition(def string) string {
 		return def[:at] + " NULL" + def[at+len(" NOT NULL"):]
 	}
 	return def
+}
+
+// unwrapVersioned writes out the versioned comments outside quoted text: /*!80003 SRID 4326 */ is SRID 4326.
+func unwrapVersioned(def string) string {
+	var b strings.Builder
+	for {
+		at := unquotedIndex(def, "/*!")
+		if at < 0 {
+			b.WriteString(def)
+			return b.String()
+		}
+		loc := versionedComment.FindStringSubmatchIndex(def[at:])
+		if loc == nil || loc[0] != 0 {
+			b.WriteString(def)
+			return b.String()
+		}
+		b.WriteString(def[:at])
+		b.WriteString(def[at+loc[2] : at+loc[3]])
+		def = def[at+loc[1]:]
+	}
 }
 
 // versionedComment is a MySQL comment that a server of that version or later runs: /*!80003 SRID 4326 */.

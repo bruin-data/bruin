@@ -707,6 +707,7 @@ func TestCreateTableColumns(t *testing.T) {
 		"  `geo` point NOT NULL /*!80003 SRID 4326 */,\n" +
 		"  `hidden` int NOT NULL /*!80023 INVISIBLE */,\n" +
 		"  `a`` b` int NOT NULL,\n" +
+		"  `c` int NOT NULL COMMENT 'requires /*!80003 SRID 4326 */',\n" +
 		"  PRIMARY KEY (`id`,`k2`),\n" +
 		"  KEY `ix` (`name`)\n" +
 		") ENGINE=InnoDB"
@@ -722,6 +723,7 @@ func TestCreateTableColumns(t *testing.T) {
 		{Name: "geo", Type: "point", Definition: "point NOT NULL SRID 4326", Required: true},
 		{Name: "hidden", Type: "int", Definition: "int NOT NULL INVISIBLE", Required: true},
 		{Name: "a` b", Type: "int", Definition: "int NOT NULL", Required: true},
+		{Name: "c", Type: "int", Definition: "int NOT NULL COMMENT 'requires /*!80003 SRID 4326 */'", Required: true},
 	}, createTableColumns(create), "table order; required is NOT NULL outside quotes, without a default, auto-increment or generation")
 
 	ansi := "CREATE TABLE \"t\" (\n  \"id\" int NOT NULL,\n  \"say \"\"hi\"\"\" text NOT NULL,\n  PRIMARY KEY (\"id\")\n)"
@@ -742,7 +744,7 @@ func TestCreateTableColumns(t *testing.T) {
 func TestDropNotNullSQLRefusesWhatTheDevRenameCantRead(t *testing.T) {
 	t.Parallel()
 	_, err := (&Client{}).DropNotNullSQL(&pipeline.Asset{Name: "se.t"}, []sqlparser.Column{{Name: "geo", Definition: "point NOT NULL SRID 4326"}})
-	require.ErrorContains(t, err, "Bruin can't read back the ALTER that makes geo nullable (point NULL SRID 4326)")
+	require.ErrorContains(t, err, "the dev environment can't find the table in the ALTER that makes geo nullable (point NULL SRID 4326)")
 
 	got, err := (&Client{}).DropNotNullSQL(&pipeline.Asset{Name: "se.t"}, []sqlparser.Column{{Name: "hidden", Definition: "int NOT NULL INVISIBLE"}})
 	require.NoError(t, err)
