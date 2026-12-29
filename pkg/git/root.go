@@ -240,6 +240,12 @@ func revisionExists(repoPath, revision string) bool {
 // ChangedFilesFromBase returns the list of file paths (relative to the repo root) that have changed
 // between the merge base of the given base branch and HEAD.
 func ChangedFilesFromBase(repoPath, baseBranch string) ([]string, error) {
+	// The branch name comes from repository metadata. Git would parse a leading
+	// dash as an option, and options like --output write to files.
+	if strings.HasPrefix(baseBranch, "-") {
+		return nil, fmt.Errorf("invalid base branch %q: must not start with '-'", baseBranch)
+	}
+
 	// -z prints raw paths split by NUL. Without it git quotes paths with
 	// non-ASCII or special characters (core.quotePath), e.g. "m\303\274.sql".
 	cmd := exec.Command("git", "diff", "--name-only", "-z", baseBranch+"...HEAD")
