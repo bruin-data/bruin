@@ -15,8 +15,8 @@ import (
 
 func CloudAuth() *cli.Command {
 	return &cli.Command{Name: "auth", Usage: "Inspect Bruin Cloud authentication", Commands: []*cli.Command{
-		{Name: "status", Usage: "Show the active credential source without printing its token", Flags: []cli.Flag{apiKeyFlag()}, Action: func(_ context.Context, c *cli.Command) error {
-			auth, err := resolveCloudAuth(c)
+		{Name: "status", Usage: "Show the active credential source without printing its token", Flags: []cli.Flag{apiKeyFlag()}, Action: func(ctx context.Context, c *cli.Command) error {
+			auth, err := resolveCloudAuth(ctx, c)
 			if err != nil {
 				return err
 			}

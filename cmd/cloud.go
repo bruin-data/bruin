@@ -190,8 +190,8 @@ func offsetFlag() *cli.IntFlag {
 	}
 }
 
-func resolveAPIKey(c *cli.Command) (string, error) {
-	auth, err := resolveCloudAuth(c)
+func resolveAPIKey(ctx context.Context, c *cli.Command) (string, error) {
+	auth, err := resolveCloudAuth(ctx, c)
 	if err != nil {
 		return "", err
 	}
@@ -246,10 +246,28 @@ func resolveTeam(c *cli.Command) string {
 	if team := c.String("team"); team != "" {
 		return team
 	}
-	if cm, err := loadCloudConfig(c); err == nil {
-		return cm.GetDefaultTeam()
+	team, _ := readDefaultTeam(c)
+	return team
+}
+
+// readDefaultTeam reads cloud.default_team from the CLI config. No config at the repository default means no team; a
+// missing file named with --config-file or BRUIN_CONFIG_FILE is an error.
+func readDefaultTeam(c *cli.Command) (string, error) {
+	configFilePath, err := cloudConfigFilePath(c)
+	if errors.Is(err, git.ErrNoGitRepoFound) {
+		return "", nil
 	}
-	return ""
+	if err != nil {
+		return "", err
+	}
+	team, err := config.ReadDefaultTeam(afero.NewOsFs(), configFilePath)
+	if errors.Is(err, os.ErrNotExist) {
+		if explicitCloudConfigFile(c) != "" {
+			return "", fmt.Errorf("config file '%s' does not exist", configFilePath)
+		}
+		return "", nil
+	}
+	return team, err
 }
 
 func latestFlag() *cli.BoolFlag {
@@ -259,8 +277,8 @@ func latestFlag() *cli.BoolFlag {
 	}
 }
 
-func newCloudClient(c *cli.Command) (*bruincloud.APIClient, error) {
-	auth, err := resolveCloudAuth(c)
+func newCloudClient(ctx context.Context, c *cli.Command) (*bruincloud.APIClient, error) {
+	auth, err := resolveCloudAuth(ctx, c)
 	if err != nil {
 		return nil, err
 	}
@@ -397,7 +415,7 @@ func cloudTeamsList() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -439,7 +457,7 @@ func cloudTeamsRoles() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -487,7 +505,7 @@ func cloudTeamsMembers() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -547,7 +565,7 @@ func cloudTeamsMembersAdd() *cli.Command {
 				body["expires_in_days"] = c.Int("expires-in-days")
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -663,12 +681,8 @@ func cloudConfigGetTeam() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			team := ""
-			cm, err := loadCloudConfig(c)
-			switch {
-			case err == nil:
-				team = cm.GetDefaultTeam()
-			case !errors.Is(err, os.ErrNotExist) && !errors.Is(err, git.ErrNoGitRepoFound):
+			team, err := readDefaultTeam(c)
+			if err != nil {
 				printError(err, output, "Failed to read the default team")
 				return cli.Exit("", 1)
 			}
@@ -734,7 +748,7 @@ func persistDefaultTeam(c *cli.Command, team string) error {
 // can't reach the given team prefix. Any lookup failure (no token, offline,
 // endpoint error) is silently skipped: this is a convenience check, not a gate.
 func warnIfTeamUnreachable(ctx context.Context, c *cli.Command, output, prefix string) {
-	client, err := newCloudClient(c)
+	client, err := newCloudClient(ctx, c)
 	if err != nil {
 		return
 	}
@@ -773,7 +787,7 @@ func cloudProjectsList() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -898,7 +912,7 @@ func cloudProjectsCreate() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -954,7 +968,7 @@ func cloudPipelinesList() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -1030,7 +1044,7 @@ func cloudPipelinesGet() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -1085,7 +1099,7 @@ func cloudPipelinesErrors() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -1137,7 +1151,7 @@ func cloudPipelinesDelete() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -1176,7 +1190,7 @@ func cloudPipelinesEnable() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -1215,7 +1229,7 @@ func cloudPipelinesDisable() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -1289,7 +1303,7 @@ func cloudRunsList() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -1347,7 +1361,7 @@ func cloudRunsGet() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -1529,7 +1543,7 @@ func cloudRunsTrigger() *cli.Command {
 			if c.IsSet("run-id") && c.IsSet("split") {
 				return errors.New("run-id cannot be combined with split")
 			}
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -1624,7 +1638,7 @@ func cloudRunsRerun() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -1680,7 +1694,7 @@ func cloudRunsMarkStatus() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -1802,7 +1816,7 @@ func cloudRunsDiagnose() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -2037,7 +2051,7 @@ func cloudBackfillsList() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -2086,7 +2100,7 @@ func cloudBackfillsRuns() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -2162,7 +2176,7 @@ func cloudAssetsList() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -2218,7 +2232,7 @@ func cloudAssetsGet() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -2293,7 +2307,7 @@ func cloudInstancesList() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -2381,7 +2395,7 @@ func cloudInstancesGet() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -2504,7 +2518,7 @@ func cloudInstancesLogs() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -2700,7 +2714,7 @@ func cloudInstancesFailedLogs() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -2827,7 +2841,7 @@ func cloudGlossaryList() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -2887,7 +2901,7 @@ func cloudGlossaryGet() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -2973,7 +2987,7 @@ func cloudAgentsConnections() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -3096,7 +3110,7 @@ func cloudAgentsConnectionsAdd() *cli.Command {
 				delete(credentials, "service_account_file")
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -3130,7 +3144,7 @@ func cloudAgentsGet() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -3222,7 +3236,7 @@ func cloudAgentsUpdate() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -3263,7 +3277,7 @@ func cloudAgentsDelete() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -3321,7 +3335,7 @@ func cloudAgentsMcpList() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -3403,7 +3417,7 @@ func cloudAgentsMcpSet() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -3468,7 +3482,7 @@ func cloudAgentsMcpRemove() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -3564,7 +3578,7 @@ func cloudAgentsCreate() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -3600,7 +3614,7 @@ func cloudAgentsList() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -3670,7 +3684,7 @@ func cloudAgentsSend() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -3735,7 +3749,7 @@ func cloudAgentsStatus() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -3827,7 +3841,7 @@ func cloudAgentsSteer() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -3938,7 +3952,7 @@ func cloudAgentsStop() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -4042,7 +4056,7 @@ func cloudAgentsThreads() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -4096,7 +4110,7 @@ func cloudAgentsThreadsRename() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -4129,7 +4143,7 @@ func cloudAgentsThreadsArchive() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -4160,7 +4174,7 @@ func cloudAgentsThreadsUnarchive() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -4191,7 +4205,7 @@ func cloudAgentsThreadsDelete() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -4228,7 +4242,7 @@ func cloudAgentsUsageStats() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -4322,7 +4336,7 @@ func cloudAgentsGetPrompt() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -4372,7 +4386,7 @@ func cloudAgentsSetPrompt() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -4413,7 +4427,7 @@ func cloudAgentsGetMemory() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -4466,7 +4480,7 @@ func cloudAgentsSetMemory() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -4507,7 +4521,7 @@ func cloudAgentsClearMemory() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -4575,7 +4589,7 @@ func cloudAgentsExportThread() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -4649,7 +4663,7 @@ func cloudAgentsRequestConnection() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -4690,7 +4704,7 @@ func cloudAgentsMessages() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -4781,7 +4795,7 @@ func cloudQueriesList() *cli.Command {
 				}
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -4873,7 +4887,7 @@ func cloudConnectionsList() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -5057,7 +5071,7 @@ func cloudConnectionsAdd() *cli.Command {
 				delete(credentials, "service_account_file")
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -5096,7 +5110,7 @@ func cloudConnectionsDelete() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -5137,7 +5151,7 @@ func cloudConnectionSetsList() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -5190,7 +5204,7 @@ func cloudConnectionSetsGet() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -5258,7 +5272,7 @@ func cloudConnectionSetsCreate() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -5311,7 +5325,7 @@ func cloudConnectionSetsUpdate() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -5373,7 +5387,7 @@ func cloudConnectionSetsDelete() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -5424,7 +5438,7 @@ func cloudConnectionSetsCostLimit() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -5646,7 +5660,7 @@ func cloudSkillsList() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -5699,7 +5713,7 @@ func cloudSkillsCreate() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -5747,7 +5761,7 @@ func cloudSkillsUpdate() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -5784,7 +5798,7 @@ func cloudSkillsDelete() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -5830,7 +5844,7 @@ func cloudSkillsSetAgents() *cli.Command {
 				agentIDs = append(agentIDs, id)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -5901,7 +5915,7 @@ func cloudSemanticLayersList() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -5957,7 +5971,7 @@ func cloudSemanticLayersGet() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -6014,7 +6028,7 @@ func cloudSemanticLayersCreate() *cli.Command {
 				return err
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -6088,7 +6102,7 @@ func cloudSemanticLayersUpdate() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -6134,7 +6148,7 @@ func cloudSemanticLayersDelete() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -6206,7 +6220,7 @@ func cloudDashboardsList() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -6264,7 +6278,7 @@ func cloudDashboardsFolders() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -6391,7 +6405,7 @@ func cloudDashboardsGet() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -6531,7 +6545,7 @@ func cloudDashboardsVersions() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -6587,7 +6601,7 @@ func cloudDashboardsVersion() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -6711,7 +6725,7 @@ func cloudDashboardsCreate() *cli.Command {
 				}
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -6839,7 +6853,7 @@ func cloudDashboardsUpdate() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -6896,7 +6910,7 @@ func cloudDashboardsApplyFilters() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -6960,7 +6974,7 @@ func cloudDashboardsDelete() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -7004,7 +7018,7 @@ func cloudDashboardsPublish() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -7100,7 +7114,7 @@ func cloudRunStatesList() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -7144,7 +7158,7 @@ func cloudRunStatesGet() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -7191,7 +7205,7 @@ func cloudRunStatesSet() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -7229,7 +7243,7 @@ func cloudRunStatesDelete() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -7282,7 +7296,7 @@ func cloudScheduledAgentsList() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -7329,7 +7343,7 @@ func cloudScheduledAgentsGet() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -7380,7 +7394,7 @@ func cloudScheduledAgentsCreate() *cli.Command {
 				fields["message_pair_id"] = id
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -7455,7 +7469,7 @@ func cloudScheduledAgentsUpdate() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -7496,7 +7510,7 @@ func cloudScheduledAgentsTrigger() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -7537,7 +7551,7 @@ func cloudScheduledAgentsResetThread() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -7582,7 +7596,7 @@ func cloudScheduledAgentsDelete() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -7877,7 +7891,7 @@ func cloudNotificationRulesSchema() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -7910,7 +7924,7 @@ func cloudNotificationRulesList() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -7963,7 +7977,7 @@ func cloudNotificationRulesCreate() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -8003,7 +8017,7 @@ func cloudNotificationRulesUpdate() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -8037,7 +8051,7 @@ func cloudNotificationRulesDelete() *cli.Command {
 				printError(err, output, "Invalid notification rule ID")
 				return cli.Exit("", 1)
 			}
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -8111,7 +8125,7 @@ func cloudAuditLogsList() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -8175,7 +8189,7 @@ func cloudCostSchema() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -8265,7 +8279,7 @@ func cloudCostExplorer() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -8413,7 +8427,7 @@ func cloudOperationWithPlain(name, usage string, flags []cli.Flag, fields map[st
 					}
 				}
 			}
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				return err
 			}

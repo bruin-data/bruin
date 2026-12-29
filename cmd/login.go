@@ -401,7 +401,7 @@ func checkRepoLoginFile(ctx context.Context, path string) error {
 	if err == nil && !info.Mode().IsRegular() {
 		return errors.New("refusing to write a login to a non-regular .bruin.yml file")
 	}
-	command := exec.CommandContext(ctx, "git", "ls-files", "--error-unmatch", "--", filepath.Base(path))
+	command := exec.CommandContext(ctx, "git", "ls-files", "--error-unmatch", "--", filepath.Base(path)) //nolint:gosec // the name follows "--", so git reads it as a path
 	command.Dir = filepath.Dir(path)
 	err = command.Run()
 	if err == nil {

@@ -65,7 +65,7 @@ func cloudTeamsGroupsList() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -217,7 +217,7 @@ func cloudTeamsGroupsDelete() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -238,7 +238,7 @@ func cloudTeamsGroupsDelete() *cli.Command {
 }
 
 func saveGroup(ctx context.Context, c *cli.Command, output string, id int, changes map[string]any, verb string) error {
-	client, err := newCloudClient(c)
+	client, err := newCloudClient(ctx, c)
 	if err != nil {
 		printError(err, output, "Failed to create API client")
 		return cli.Exit("", 1)

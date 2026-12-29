@@ -139,7 +139,7 @@ func TestLoginInWorktree(t *testing.T) {
 			assert.NoFileExists(t, filepath.Join(repo, ".bruin.yml"))
 			for _, dir := range []string{root, filepath.Join(root, "first"), filepath.Join(root, "second")} {
 				t.Chdir(dir)
-				auth, err := resolveCloudAuthWithStore(&cli.Command{}, func() (*cloudauth.Credential, error) {
+				auth, err := resolveCloudAuthWithStore(t.Context(), &cli.Command{}, func() (*cloudauth.Credential, error) {
 					t.Fatal("must prefer the worktree login over the global login")
 					return nil, nil
 				}, nil)
@@ -241,8 +241,8 @@ func TestCloudAuthPrecedenceAndFailures(t *testing.T) {
 	}
 	resolve := func(args ...string) (string, error) {
 		var value string
-		command := &cli.Command{Name: "test", Flags: []cli.Flag{apiKeyFlag()}, Action: func(_ context.Context, c *cli.Command) error {
-			auth, err := resolveCloudAuthWithStore(c, global, nil)
+		command := &cli.Command{Name: "test", Flags: []cli.Flag{apiKeyFlag()}, Action: func(ctx context.Context, c *cli.Command) error {
+			auth, err := resolveCloudAuthWithStore(ctx, c, global, nil)
 			value = auth.token
 			return err
 		}}

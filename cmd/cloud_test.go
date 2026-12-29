@@ -35,7 +35,7 @@ func TestResolveAPIKey_FlagPriority(t *testing.T) {
 			apiKeyFlag(),
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			key, err := resolveAPIKey(c)
+			key, err := resolveAPIKey(ctx, c)
 			require.NoError(t, err)
 			assert.Equal(t, "flag-key", key)
 			return nil
@@ -55,7 +55,7 @@ func TestResolveAPIKey_EnvVarFallback(t *testing.T) {
 			apiKeyFlag(),
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			key, err := resolveAPIKey(c)
+			key, err := resolveAPIKey(ctx, c)
 			require.NoError(t, err)
 			assert.Equal(t, "env-key", key)
 			return nil
@@ -79,7 +79,7 @@ func TestResolveAPIKey_NoKeyError(t *testing.T) {
 			apiKeyFlag(),
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			_, err := resolveAPIKey(c)
+			_, err := resolveAPIKey(ctx, c)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "API key is required")
 			return nil
@@ -456,6 +456,22 @@ func TestCloudConfigSetTeam_WritesTheConfigFile(t *testing.T) { //nolint:paralle
 	assert.Empty(t, cm.GetDefaultTeam(), "the repository file is left alone")
 }
 
+func TestCloudConfigGetTeam_AfterUnsetTeamOnAMissingFile(t *testing.T) { //nolint:paralleltest // uses t.Chdir/t.Setenv
+	t.Setenv("BRUIN_CLOUD_API_KEY", "")
+	t.Setenv("BRUIN_CONFIG_FILE", "")
+	t.Setenv("BRUIN_CONFIG_FILE_CONTENT", "")
+	dir := writeTempConfigRepo(t, "")
+	t.Chdir(dir)
+
+	isDebug := false
+	require.NoError(t, Cloud(&isDebug).Run(t.Context(), []string{"cloud", "config", "unset-team"}))
+	out, err := captureStdout(t, func() error {
+		return Cloud(&isDebug).Run(t.Context(), []string{"cloud", "config", "get-team"})
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "none\n", out)
+}
+
 func TestCloudConfigTeam_MissingExplicitConfigFileFails(t *testing.T) { //nolint:paralleltest // uses t.Chdir/t.Setenv
 	t.Setenv("BRUIN_CLOUD_API_KEY", "")
 	t.Setenv("BRUIN_CONFIG_FILE_CONTENT", "")
@@ -496,8 +512,8 @@ environments:
 	app := &cli.Command{
 		Name:  "query",
 		Flags: []cli.Flag{&cli.StringFlag{Name: "cloud-api-key"}, &cli.StringFlag{Name: "environment"}},
-		Action: func(_ context.Context, c *cli.Command) error {
-			token, team, err := cloudQueryAPIKey(c, cm)
+		Action: func(ctx context.Context, c *cli.Command) error {
+			token, team, err := cloudQueryAPIKey(ctx, c, cm)
 			require.NoError(t, err)
 			assert.Equal(t, "vault-token", token)
 			assert.Equal(t, "acme", team)
