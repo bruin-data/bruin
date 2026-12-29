@@ -317,6 +317,9 @@ func TestCompareQueriesFilters(t *testing.T) {
 		{narrow: "a > 2", wide: "a > 1", want: RowsOnlyRemoved},
 		{narrow: "a > 10", wide: "a > 9.5", want: RowsOnlyRemoved},
 		{narrow: "a > 1", wide: "a >= 1", want: RowsOnlyRemoved},
+		{narrow: "a >= 1.0000000000000001", wide: "a > 1.0"}, // the same number to a column of floats
+		{narrow: "a = 1.00000001", wide: "a > 1"},
+		{narrow: "a >= 1.0000000000000001", wide: "a >= 1.0", want: RowsOnlyRemoved},
 		{narrow: "a < -2", wide: "a <= -1", want: RowsOnlyRemoved},
 		{narrow: "2 < a", wide: "a > 1", want: RowsOnlyRemoved},
 		{narrow: "2 > a", wide: "a < 3", want: RowsOnlyRemoved},

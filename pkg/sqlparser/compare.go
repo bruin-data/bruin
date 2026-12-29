@@ -55,6 +55,27 @@ func (c *QueryComparison) limited() bool {
 		!slices.ContainsFunc(c.oldColumns, isRest) && !slices.ContainsFunc(c.newColumns, isRest)
 }
 
+// Retyped adds the columns of table whose declared type changed, which the query itself does not show.
+func (c *QueryComparison) Retyped(table string, columns []string) *QueryComparison {
+	out := *c
+	out.Verdict = QueryChanged
+	out.Changed = slices.Clone(c.Changed)
+	for _, name := range columns {
+		if !containsFold(slices.Concat(out.Changed, out.Added, out.Removed), name) {
+			out.Changed = append(out.Changed, name)
+		}
+	}
+	if len(c.oldColumns)+len(c.newColumns) == 0 { // equivalent queries come without their columns
+		rest := []string{otherColumnsPrefix + table}
+		out.oldColumns, out.newColumns, out.openColumns = rest, rest, true
+	}
+	return &out
+}
+
+func containsFold(names []string, name string) bool {
+	return slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, name) })
+}
+
 // KeepsPositions reports whether every column that both versions return is known to be at the same position.
 func (c *QueryComparison) KeepsPositions() bool {
 	switch {
@@ -470,12 +491,17 @@ func listOpenColumns(upstreams map[string]*QueryComparison, d *sqlengine.Dialect
 		if !change.openColumns || slices.ContainsFunc(queries, readsStar) {
 			continue
 		}
-		columns := slices.Concat(change.Changed, change.Added, change.Removed)
+		columns := slices.Concat(change.Added, change.Removed)
 		for _, query := range queries {
 			for _, c := range sqlengine.NormalizeIdentifiers(query.Copy(), d).FindAllList(sqlengine.KColumn) {
 				for _, part := range c.Parts() {
 					columns = append(columns, part.Name())
 				}
+			}
+		}
+		for _, name := range change.Changed { // a declared column can be spelled in another case
+			if !containsFold(columns, name) {
+				columns = append(columns, name)
 			}
 		}
 		slices.Sort(columns)
@@ -499,7 +525,7 @@ func changedColumnsOnly(t *sqlengine.Expr, name string, change *QueryComparison,
 	selects := make([]*sqlengine.Expr, 0, len(names))
 	for _, name := range names {
 		column := sqlengine.ColumnExpr(sqlengine.ToIdentifier(name, &quoted), nil, nil, nil, nil, nil, false)
-		if isNew && slices.Contains(change.Changed, name) {
+		if isNew && containsFold(change.Changed, name) {
 			column = newCall(changedColumn, column)
 		}
 		selects = append(selects, sqlengine.AliasExpr(column, sqlengine.ToIdentifier(name, &quoted), nil, false))

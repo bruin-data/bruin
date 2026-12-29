@@ -225,7 +225,7 @@ func TestProveChangesFollowsScripts(t *testing.T) {
 	})
 	runGit("add", ".")
 	runGit("commit", "-qm", "base")
-	write(map[string]string{"shop/assets/load.sql": procedure("0.25")})
+	write(map[string]string{"shop/assets/load.sql": strings.ReplaceAll(procedure("0.25"), "mart.orders", "mart.Orders")})
 
 	report, err := proveChanges(t.Context(), repo, "", defaultStartDate, defaultEndDate, nil)
 	require.NoError(t, err)
@@ -238,7 +238,7 @@ func TestProveChangesFollowsScripts(t *testing.T) {
 	}
 	require.Equal(t, map[string]string{
 		"load.orders":                  "changed tax",
-		"load.orders > mart.orders":    "changed tax",
+		"load.orders > mart.Orders":    "changed tax",
 		"load.orders > mart.customers": "equivalent ",
 		"report.tax":                   "changed total",
 		"report.days":                  "equivalent ",
@@ -263,7 +263,10 @@ func TestProveChangesFollowsStorage(t *testing.T) {
 	)
 	files := map[string]string{
 		"shop/pipeline.yml":        "name: shop\ndefault_connections: {mssql: local, duckdb: local}\n",
-		"shop/assets/scale.sql":    asset("mart.scale", "ms.sql", typed+"  - {name: id, type: int}\n  - {name: tax, type: decimal, precision: 10, scale: 2}", "SELECT id, tax FROM raw.a"),
+		"shop/assets/scale.sql":    asset("mart.scale", "ms.sql", typed+"  - {name: id, type: int}\n  - {name: Tax, type: decimal, precision: 10, scale: 2}", "SELECT id, tax FROM raw.a"),
+		"shop/assets/scaled.sql":   asset("mart.scaled", "ms.sql", table, "SELECT r.TAX FROM mart.scale AS r"),
+		"shop/assets/starred.sql":  asset("mart.starred", "ms.sql", table, "SELECT * FROM mart.scale"),
+		"shop/assets/unscaled.sql": asset("mart.unscaled", "ms.sql", table, "SELECT r.id FROM mart.scale AS r"),
 		"shop/assets/declared.sql": asset("mart.declared", "ms.sql", typed+"  - {name: a, type: int}\n  - {name: b, type: int}", "SELECT 1 AS a, 2 AS b"),
 		"shop/assets/refilled.sql": asset("mart.refilled", "ms.sql", insert+"\ncolumns:\n  - {name: a, type: int}\n  - {name: b, type: int}", "SELECT 1 AS a, 2 AS b"),
 		"shop/assets/selected.sql": asset("mart.selected", "ms.sql", typed+"  - {name: a, type: int}\n  - {name: b, type: int}", "SELECT a, b FROM raw.a"),
@@ -314,7 +317,10 @@ func TestProveChangesFollowsStorage(t *testing.T) {
 		}
 	}
 	want := map[string]string{
-		"mart.scale":    "tax",
+		"mart.scale":    "Tax",
+		"mart.scaled":   "tax",
+		"mart.starred":  "rows",
+		"mart.unscaled": "equivalent",
 		"mart.declared": "rows",
 		"mart.refilled": "rows",
 		"mart.selected": "rows",

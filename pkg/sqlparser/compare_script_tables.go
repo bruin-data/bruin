@@ -110,6 +110,13 @@ func (c *scriptComparer) table(cell string) *QueryComparison {
 	if c.old.isTemp[cell] || c.new.isTemp[cell] {
 		return unknownBecause("it is a temporary table in one version")
 	}
+	parts := strings.Split(cell, ".")
+	for i, part := range parts {
+		key := spellingKey(part, len(parts)-i)
+		if before, after := c.old.spelled[key], c.new.spelled[key]; before != after && before != "" && after != "" {
+			return unknownBecause("its name changed from %s to %s, which can be another table", before, after)
+		}
+	}
 	if c.old.dropped[cell] != c.new.dropped[cell] {
 		return unknownBecause("only one version leaves it dropped")
 	}

@@ -203,7 +203,7 @@ func (t tableOf) name() string {
 func (t tableOf) change(run int) *sqlparser.QueryComparison {
 	if len(t.asset.written) > run {
 		for name, change := range t.asset.written[run] {
-			if name == t.other || (t.other == "" && sqlparser.SameTable(name, t.asset.name())) {
+			if strings.EqualFold(name, t.other) || (t.other == "" && sqlparser.SameTable(name, t.asset.name())) {
 				return change
 			}
 		}
@@ -522,7 +522,11 @@ func (p *prover) prepare(ctx context.Context, oldRoot, newRoot string) error {
 						var hidden string
 						used, written, hidden, err = sqlparser.ScriptTables(sql, dialect)
 						a.script = true
-						a.writes = append(a.writes, written...)
+						for _, name := range written {
+							// Scripts take the case of a name to mean nothing. The new version's spelling is the one shown.
+							a.writes = slices.DeleteFunc(a.writes, func(w string) bool { return strings.EqualFold(w, name) })
+							a.writes = append(a.writes, name)
+						}
 						if hidden != "" {
 							a.hidden = hidden
 						}
@@ -538,7 +542,6 @@ func (p *prover) prepare(ctx context.Context, oldRoot, newRoot string) error {
 		}
 		a.tables = slices.Sorted(maps.Keys(named))
 		slices.Sort(a.writes)
-		a.writes = slices.Compact(a.writes)
 		upstreams[a] = slices.Sorted(maps.Keys(declared))
 		if a.old != nil && a.new != nil {
 			if err := a.compareSettings(oldRoot, newRoot); err != nil {
@@ -1001,15 +1004,7 @@ func (a *provedAsset) afterWriting(c *sqlparser.QueryComparison, returned []stri
 		return c
 	}
 	if len(a.typedColumns) > 0 {
-		out := *c
-		out.Verdict = sqlparser.QueryChanged
-		out.Changed = slices.Clone(c.Changed)
-		for _, name := range a.typedColumns {
-			if !slices.ContainsFunc(slices.Concat(out.Changed, out.Added, out.Removed), func(n string) bool { return strings.EqualFold(n, name) }) {
-				out.Changed = append(out.Changed, name)
-			}
-		}
-		c = &out
+		c = c.Retyped(a.name(), a.typedColumns)
 	}
 	if c.Verdict == sqlparser.QueryEquivalent || replacesTable(a.new.Materialization) || a.new.Materialization.Strategy == pipeline.MaterializationStrategyAppend {
 		return c
@@ -1078,8 +1073,12 @@ func (a *provedAsset) tablesWritten() (out []provenTable) {
 			change := &sqlparser.QueryComparison{Verdict: sqlparser.QueryEquivalent}
 			if len(a.written) > run && a.written[run] == nil || len(a.written) == 0 {
 				change = a.result[run]
-			} else if known := a.written[run][name]; known != nil {
-				change = known
+			} else {
+				for written, known := range a.written[run] {
+					if strings.EqualFold(written, name) {
+						change = known
+					}
+				}
 			}
 			changes = append(changes, change)
 		}

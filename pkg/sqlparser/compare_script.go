@@ -103,7 +103,7 @@ func parseScript(sql string, d *sqlengine.Dialect) ([]*sqlengine.Expr, error) {
 		return nil, errors.Wrap(err, "parse error")
 	}
 	if d.Is("tsql") {
-		parsed = readCursors(parsed, d)
+		parsed = readCursors(parsed)
 		for _, s := range parsed {
 			expandCompoundAssignments(s)
 		}
@@ -125,7 +125,6 @@ var (
 	standardSQL = regexp.MustCompile(`(?i)\bBEGIN\b|\bCREATE\b[^;(]*\bPROCEDURE\b`)
 	// alterProcedure matches the ALTER PROCEDURE that has a new body, which reads like a CREATE.
 	alterProcedure = regexp.MustCompile(`(?im)^(\s*)ALTER\s+(PROC|PROCEDURE|FUNCTION)\b`)
-	setCursor      = regexp.MustCompile(`(?is)^\s*(@\w+)\s*=\s*CURSOR\b[\w\s]*?\bFOR\s+(.+)$`)
 	sqlCursor      = regexp.MustCompile(`(?is)^\s*(?:(NEXT|PRIOR|FIRST|LAST)\s+)?(?:FROM\s+)?([\w@]+)(?:\s+INTO\s+(.+))?$`)
 )
 
@@ -153,7 +152,7 @@ func expandCompoundAssignments(e *sqlengine.Expr) {
 }
 
 // readCursors replaces the OPEN and FETCH of T-SQL cursors by the assignments that they stand for.
-func readCursors(trees []*sqlengine.Expr, d *sqlengine.Dialect) []*sqlengine.Expr {
+func readCursors(trees []*sqlengine.Expr) []*sqlengine.Expr {
 	root := block(trees)
 	queries := map[string]*sqlengine.Expr{}
 	reused := map[string]bool{}
@@ -178,22 +177,21 @@ func readCursors(trees []*sqlengine.Expr, d *sqlengine.Dialect) []*sqlengine.Exp
 			}
 		}
 	}
-	for _, command := range root.FindAllList(sqlengine.KCommand) {
-		m := setCursor.FindStringSubmatch(command.Text("expression"))
-		if m == nil || !strings.EqualFold(command.Name(), "SET") {
+	for _, set := range root.FindAllList(sqlengine.KSet) {
+		if len(set.Expressions()) != 1 || !set.Expressions()[0].This().Expression().IsA(sqlengine.KDeclareItem) {
 			continue
 		}
-		name := strings.ToLower(m[1])
-		query, err := d.ParseOne(m[2], nil)
-		if err != nil || !query.IsA(sqlengine.KQuery) {
+		variable := set.Expressions()[0].This()
+		name, query := "@"+strings.ToLower(variable.This().Name()), variable.Expression().ArgE("default")
+		if !query.IsA(sqlengine.KQuery) {
 			reused[name] = true
 			continue
 		}
-		value := declared(name, query)
+		value := declared(name, query.Copy())
 		if value == nil {
 			value = sqlengine.New(sqlengine.KNull)
 		}
-		command.Replace(assignment(sqlengine.ToIdentifier(name, nil), value))
+		set.Replace(assignment(sqlengine.ToIdentifier(name, nil), value))
 	}
 	for _, command := range root.FindAllList(sqlengine.KCommand) {
 		m := sqlCursor.FindStringSubmatch(command.Text("expression"))
@@ -424,14 +422,25 @@ func (s *script) checkSpelling(trees []*sqlengine.Expr) {
 			if !t.This().IsA(sqlengine.KIdentifier) || readsCTE(t) {
 				continue
 			}
-			name := s.d.NormalizeIdentifier(t.This().Copy()).Name()
-			key := strings.ToLower(name)
-			if other, seen := s.spelled[key]; seen && other != name {
-				s.block("it uses tables whose names differ only in case, " + other + " and " + name)
+			parts := t.Parts()
+			for i, part := range parts {
+				name := part.Name()
+				if s.d.Name != dialectBigQuery { // which tells tables and datasets apart by case
+					name = s.d.NormalizeIdentifier(part.Copy()).Name()
+				}
+				key := spellingKey(name, len(parts)-i)
+				if other, seen := s.spelled[key]; seen && other != name {
+					s.block("it uses tables whose names differ only in case, " + other + " and " + name)
+				}
+				s.spelled[key] = name
 			}
-			s.spelled[key] = name
 		}
 	}
+}
+
+// spellingKey returns the key in spelled of a part of a table's name, the last of which is the first from the end.
+func spellingKey(part string, fromEnd int) string {
+	return strconv.Itoa(fromEnd) + " " + strings.ToLower(part)
 }
 
 func (s *script) block(reason string) {

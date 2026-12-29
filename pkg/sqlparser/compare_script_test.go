@@ -285,6 +285,8 @@ func TestCompareScripts(t *testing.T) {
 			name: "tables whose names differ in case", dialect: "postgres", script: `INSERT INTO "T" (a) SELECT 1; TRUNCATE t; INSERT INTO m.x (a) SELECT a FROM "T"`,
 			replace: "SELECT 1", with: "SELECT 2", want: map[string]string{"T": unknown, "m.x": unknown},
 		},
+		{name: "written table in another case", dialect: "bigquery", script: "CREATE OR REPLACE TABLE m.Orders AS SELECT 1 AS a; INSERT INTO m.x (a) SELECT 2", replace: "m.Orders", with: "m.orders", want: map[string]string{"m.orders": "unknown", "m.x": same}},
+		{name: "written table in another case that means nothing", dialect: "tsql", script: "INSERT INTO m.Orders (a) SELECT 1 INSERT INTO m.x (a) SELECT 2", replace: "m.Orders", with: "M.orders", want: map[string]string{"M.orders": same, "m.x": same}},
 		{
 			name: "cursor variable", dialect: "tsql", script: "DECLARE @c CURSOR, @v INT SET @c = CURSOR FAST_FORWARD FOR SELECT a FROM t OPEN @c FETCH NEXT FROM @c INTO @v INSERT INTO m.x (a) VALUES (@v)",
 			replace: "SELECT a", with: "SELECT b", want: map[string]string{"m.x": rows},

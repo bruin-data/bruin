@@ -166,8 +166,13 @@ var dateLiteral = regexp.MustCompile(`^\d{4}-\d\d-\d\d( \d\d:\d\d:\d\d)?$`)
 func atMost(a, b *sqlengine.Expr, less bool) bool {
 	x, y := number(a, false), number(b, false)
 	switch {
+	case x != nil && y != nil && less:
+		// Next to a column of floats both are rounded, which can make them equal but never swaps them.
+		f, _ := x.Float32()
+		g, _ := y.Float32()
+		return f < g
 	case x != nil && y != nil:
-		return x.Cmp(y) < 0 || (!less && x.Cmp(y) == 0)
+		return x.Cmp(y) <= 0
 	case a.IsA(sqlengine.KLiteral) && b.IsA(sqlengine.KLiteral):
 		if dateLiteral.MatchString(a.Name()) && dateLiteral.MatchString(b.Name()) && len(a.Name()) == len(b.Name()) {
 			return a.Name() < b.Name() || (!less && a.Name() == b.Name())
