@@ -3161,6 +3161,8 @@ func TestDefaultValues_CoversAssetConfigFields(t *testing.T) {
 		// Unit tests are inherently per-asset (they pin one asset's logic against
 		// specific inputs), so they are not inherited from pipeline-level defaults.
 		"UnitTests": true,
+		// Delays only make sense for the assets whose data arrives late.
+		"StartDelay": true,
 	}
 
 	for i := range assetType.NumField() {
@@ -4026,6 +4028,14 @@ default:
 	assert.InDelta(t, 30.0, *p.DefaultValues.BigQuery.PartitionExpirationDays, 0)
 	require.NotNil(t, p.DefaultValues.BigQuery.PartitionKeyImmutable)
 	assert.True(t, *p.DefaultValues.BigQuery.PartitionKeyImmutable)
+}
+
+func TestPipeline_RejectsDefaultStartDelay(t *testing.T) {
+	t.Parallel()
+
+	var p pipeline.Pipeline
+	err := yaml.Unmarshal([]byte("name: p\ndefault:\n  start_delay: 9h\n"), &p)
+	require.ErrorContains(t, err, "start_delay is not supported under 'default'")
 }
 
 func TestPipeline_UnmarshalDefaultTimeout(t *testing.T) {

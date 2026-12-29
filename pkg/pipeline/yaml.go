@@ -535,6 +535,7 @@ type taskDefinition struct {
 	Retries               *int                `yaml:"retries"`
 	SmartRetries          *SmartRetriesConfig `yaml:"smart_retries"`
 	Timeout               DurationSeconds     `yaml:"timeout"`
+	StartDelay            DurationSeconds     `yaml:"start_delay"`
 	RerunCooldown         *int                `yaml:"rerun_cooldown"`
 	RefreshRestricted     *bool               `yaml:"refresh_restricted,omitempty"`
 	FullRefreshRestricted *bool               `yaml:"full_refresh_restricted,omitempty"`
@@ -754,6 +755,7 @@ func taskDefinitionToAsset(definition taskDefinition) (*Asset, error) {
 		Retries:           definition.Retries,
 		SmartRetries:      definition.SmartRetries,
 		Timeout:           definition.Timeout,
+		StartDelay:        definition.StartDelay,
 		RerunCooldown:     definition.RerunCooldown,
 		RefreshRestricted: definition.refreshRestricted(),
 		Notifications:     notificationsOrNil(definition.Notifications),

@@ -73,6 +73,7 @@ func Test_createTaskFromFile(t *testing.T) {
 				Type:        "bq.sql",
 				Retries:     &retriesValue,
 				Timeout:     pipeline.DurationSeconds(90 * time.Minute),
+				StartDelay:  pipeline.DurationSeconds(9 * time.Hour),
 				ExecutableFile: pipeline.ExecutableFile{
 					Name:    "test.sql",
 					Path:    path.AbsPathForTests(t, "testdata/comments/test.sql"),

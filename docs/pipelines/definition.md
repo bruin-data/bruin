@@ -486,7 +486,7 @@ Fields:
 | refresh_restricted | Boolean                    | —       | Default full-refresh restriction |
 | notifications      | Object                     | —       | Default asset notifications      |
 
-Asset identity/runtime fields such as `name`, `uri`, executable file metadata, definition file metadata, and `retries_delay` are not supported in pipeline defaults.
+Asset identity/runtime fields such as `name`, `uri`, executable file metadata, definition file metadata, and `retries_delay` are not supported in pipeline defaults. Neither is `start_delay`.
 
 Secrets item:
 

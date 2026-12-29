@@ -6100,6 +6100,74 @@ func TestEnsureAssetTimeoutIsValidForASingleAsset(t *testing.T) {
 	}
 }
 
+func TestEnsureStartDelayIsValidForASingleAsset(t *testing.T) {
+	t.Parallel()
+
+	for delay, valid := range map[time.Duration]bool{
+		0:                      true,
+		time.Second:            true,
+		9 * time.Hour:          true,
+		48 * time.Hour:         true,
+		500 * time.Millisecond: false,
+		-time.Hour:             false,
+	} {
+		t.Run(delay.String(), func(t *testing.T) {
+			t.Parallel()
+			asset := &pipeline.Asset{StartDelay: pipeline.DurationSeconds(delay)}
+			want := noIssues
+			if !valid {
+				want = []*Issue{{Task: asset, Description: startDelayMustBeAtLeastOneSecond}}
+			}
+			got, err := EnsureStartDelayIsValidForASingleAsset(t.Context(), &pipeline.Pipeline{}, asset)
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+		})
+	}
+}
+
+func TestWarnStartDelayReachesNextRun(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		schedule pipeline.Schedule
+		delay    time.Duration
+		wantGap  string
+	}{
+		{name: "daily", schedule: "daily", delay: 9 * time.Hour},
+		{name: "weekdays", schedule: "0 0 * * 1-5", delay: 23 * time.Hour},
+		{name: "daily with a longer delay", schedule: "daily", delay: 30 * time.Hour, wantGap: "24h0m0s"},
+		{name: "weekly with a two-day delay", schedule: "weekly", delay: 48 * time.Hour},
+		{name: "hourly with a shorter delay", schedule: "@hourly", delay: 59 * time.Minute},
+		{name: "hourly with the same delay", schedule: "hourly", delay: time.Hour, wantGap: "1h0m0s"},
+		{name: "uneven gaps use the shortest", schedule: "0 6,8 * * *", delay: 3 * time.Hour, wantGap: "2h0m0s"},
+		{name: "runs only on one day of the month", schedule: "0,30 9 15 * *", delay: time.Hour, wantGap: "30m0s"},
+		{name: "midnight run on one day of the month", schedule: "0 0,23 1 * *", delay: 23 * time.Hour, wantGap: "23h0m0s"},
+		{name: "short gap between two months", schedule: "0 0,23 1,31 * *", delay: 2 * time.Hour, wantGap: "1h0m0s"},
+		{name: "short gap only in non-leap years", schedule: "0 0,23 1,28 2,3 *", delay: 2 * time.Hour, wantGap: "1h0m0s"},
+		{name: "short gap only in leap years", schedule: "0 0,23 1,29 2,3 *", delay: 2 * time.Hour, wantGap: "1h0m0s"},
+		{name: "no delay", schedule: "* * * * *"},
+		{name: "no schedule", delay: 9 * time.Hour},
+		{name: "continuous", schedule: "continuous", delay: 9 * time.Hour},
+		{name: "invalid schedule", schedule: "not a cron", delay: 9 * time.Hour},
+		{name: "never runs", schedule: "0 0 30 2 *", delay: 9 * time.Hour},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			asset := &pipeline.Asset{StartDelay: pipeline.DurationSeconds(tt.delay)}
+			got, err := WarnStartDelayReachesNextRun(t.Context(), &pipeline.Pipeline{Schedule: tt.schedule}, asset)
+			require.NoError(t, err)
+			if tt.wantGap == "" {
+				assert.Empty(t, got)
+				return
+			}
+			require.Len(t, got, 1)
+			assert.Contains(t, got[0].Description, "only "+tt.wantGap+" apart")
+		})
+	}
+}
+
 func TestEnsurePipelineDefaultTimeoutIsValid(t *testing.T) {
 	t.Parallel()
 

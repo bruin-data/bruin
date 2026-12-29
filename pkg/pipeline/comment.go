@@ -356,6 +356,14 @@ func commentRowsToTask(commentRows []string) (*Asset, error) {
 			task.Timeout = DurationSeconds(timeout)
 
 			continue
+		case "start_delay":
+			startDelay, err := time.ParseDuration(value)
+			if err != nil {
+				return nil, errors.Wrapf(err, "failed to parse start_delay value '%s'", value)
+			}
+			task.StartDelay = DurationSeconds(startDelay)
+
+			continue
 		case "refresh_restricted", "full_refresh_restricted":
 			refreshRestricted, err := strconv.ParseBool(value)
 			if err != nil {

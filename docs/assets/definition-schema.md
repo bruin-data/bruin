@@ -327,6 +327,28 @@ If omitted, the asset inherits `default.timeout` from `pipeline.yml` when one is
 
 - **Type:** `String` (Go duration)
 
+## `start_delay`
+
+Start the asset this long after the run's scheduled time. Use it when data always arrives at a known time, so a sensor doesn't check for it all night. Bruin Cloud only; `bruin run` ignores it.
+
+```yaml
+start_delay: 9h
+```
+
+In a SQL or Python asset's comment header: `@bruin.start_delay: 9h`.
+
+With `schedule: daily`, this asset starts at 09:00 UTC. It still waits for its upstreams, and it uses no compute or concurrency slot while it waits.
+
+- **Late runs and full reruns:** the delay counts from the scheduled time, not from when the run starts. If that time has passed, the asset starts right away.
+- **Manual runs and backfills:** the delay counts from the end of the run's interval, so runs for older dates start right away.
+- **No delay:** automatic retries and reruns of a single asset.
+- **Format:** at least `1s`; `0s` means no delay. The value uses Go duration syntax, such as `9h`, `1h30m` or `48h`; days (`d`) aren't supported.
+- **Frequent schedules:** the run stays open while the asset waits. `bruin validate` warns if the delay is as long as the time between runs, or longer, because the next run can be skipped or late.
+
+Set it on each asset that needs it. It isn't supported in the pipeline's `default`.
+
+- **Type:** `String` (Go duration)
+
 ## `rerun_cooldown`
 
 Set a delay (in seconds) between retry attempts for failed assets. This helps prevent overwhelming downstream systems during failures and allows for temporary issues to resolve. If not specified, the asset inherits the pipeline's `rerun_cooldown` setting.

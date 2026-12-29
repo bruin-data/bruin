@@ -1811,6 +1811,7 @@ type Asset struct { //nolint:recvcheck
 	Retries           *int                `json:"retries" yaml:"retries,omitempty" mapstructure:"retries"`
 	SmartRetries      *SmartRetriesConfig `json:"smart_retries,omitempty" yaml:"smart_retries,omitempty" mapstructure:"smart_retries"`
 	Timeout           DurationSeconds     `json:"timeout,omitempty" yaml:"timeout,omitempty" mapstructure:"timeout"`
+	StartDelay        DurationSeconds     `json:"start_delay,omitempty" yaml:"start_delay,omitempty" mapstructure:"start_delay"`
 	RetriesDelay      *int                `json:"retries_delay,omitempty" yaml:"-" mapstructure:"-"`
 	RefreshRestricted *bool               `json:"refresh_restricted,omitempty" yaml:"refresh_restricted,omitempty" mapstructure:"refresh_restricted"`
 	Notifications     *Notifications      `json:"notifications,omitempty" yaml:"notifications,omitempty" mapstructure:"notifications"`
@@ -2985,6 +2986,9 @@ func (d *DefaultValues) UnmarshalYAML(value *yaml.Node) error {
 	var definition taskDefinition
 	if err := value.Decode(&definition); err != nil {
 		return err
+	}
+	if definition.StartDelay != 0 {
+		return errors.New("start_delay is not supported under 'default', set it on the assets that need it")
 	}
 
 	asset, err := taskDefinitionToAsset(definition)
