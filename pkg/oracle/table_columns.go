@@ -2,6 +2,7 @@ package oracle
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 
@@ -24,37 +25,58 @@ func (db *Client) readColumnNames(ctx context.Context, tableName string) ([]stri
 	return res.Columns, nil
 }
 
-// requiredColumnsQuery lists a table's NOT NULL columns without a default (identity columns have one), with whether
-// each is in the primary key. The owner is the current schema, or the given one, as RelationExists finds the table.
-const requiredColumnsQuery = `SELECT c.column_name,
-  CASE WHEN EXISTS (SELECT 1 FROM all_constraints k JOIN all_cons_columns kc ON kc.owner = k.owner AND kc.constraint_name = k.constraint_name
-    WHERE k.constraint_type = 'P' AND k.owner = c.owner AND k.table_name = c.table_name AND kc.column_name = c.column_name) THEN 1 ELSE 0 END
+// tableSchemaQuery lists a table's columns with their type parts and whether each is NOT NULL without a default
+// (identity columns have one), for the current schema or the one the name gives.
+const tableSchemaQuery = `SELECT c.column_name, c.data_type, c.data_precision, c.data_scale, c.char_length, c.char_used,
+  CASE WHEN c.nullable = 'N' AND c.data_default IS NULL AND c.identity_column = 'NO' THEN 1 ELSE 0 END
 FROM all_tab_columns c
-WHERE c.nullable = 'N' AND c.data_default IS NULL AND c.identity_column = 'NO'
-  AND c.table_name = UPPER(:1) AND c.owner = %s
+WHERE c.table_name = UPPER(:1) AND c.owner = %s
 ORDER BY c.column_id`
 
-// RequiredColumns reads the table's NOT NULL columns without a default from all_tab_columns, only when the query
-// leaves out columns.
-func (db *Client) RequiredColumns(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
-	q, args := fmt.Sprintf(requiredColumnsQuery, "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')"), []any{tableName}
+// TableSchema reads the table's columns with their types and NOT NULL in one catalog query, for schema evolution. A
+// primary key column comes back required: Oracle refuses to make it nullable (ORA-01451).
+func (db *Client) TableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
+	return byname.ReadSchema(ctx, tableName, db.readTableSchema, db.TableColumnNames)
+}
+
+func (db *Client) readTableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
+	q, args := fmt.Sprintf(tableSchemaQuery, "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')"), []any{tableName}
 	if schema, table, qualified := strings.Cut(tableName, "."); qualified {
-		q, args = fmt.Sprintf(requiredColumnsQuery, "UPPER(:2)"), []any{table, schema}
+		q, args = fmt.Sprintf(tableSchemaQuery, "UPPER(:2)"), []any{table, schema}
 	}
 	rows, err := db.conn.QueryContext(ctx, q, args...)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read the NOT NULL columns of table '%s': %w", tableName, err)
+		return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
 	}
 	defer rows.Close()
 	var cols []sqlparser.Column
 	for rows.Next() {
-		var key int
-		col := sqlparser.Column{Required: true}
-		if err := rows.Scan(&col.Name, &key); err != nil {
-			return nil, fmt.Errorf("failed to read the NOT NULL columns of table '%s': %w", tableName, err)
+		var name, dataType string
+		var precision, scale, charLength sql.NullInt64
+		var charUsed sql.NullString
+		var required int
+		if err := rows.Scan(&name, &dataType, &precision, &scale, &charLength, &charUsed, &required); err != nil {
+			return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
 		}
-		col.PrimaryKey = key == 1
-		cols = append(cols, col)
+		cols = append(cols, sqlparser.Column{Name: name, Type: oracleType(dataType, precision, scale, charLength, charUsed), Required: required == 1})
 	}
 	return cols, rows.Err()
+}
+
+// oracleType writes a column's type as Oracle's DDL does: NUMBER(10,2), VARCHAR2(20 CHAR), DATE.
+func oracleType(dataType string, precision, scale, charLength sql.NullInt64, charUsed sql.NullString) string {
+	switch {
+	case dataType == "NUMBER" && precision.Valid:
+		return fmt.Sprintf("NUMBER(%d,%d)", precision.Int64, scale.Int64)
+	case strings.Contains(dataType, "CHAR") && charLength.Valid && charLength.Int64 > 0:
+		unit := " BYTE"
+		if charUsed.String == "C" {
+			unit = " CHAR"
+		}
+		if strings.HasPrefix(dataType, "N") {
+			unit = "" // NCHAR and NVARCHAR2 lengths are always in characters
+		}
+		return fmt.Sprintf("%s(%d%s)", dataType, charLength.Int64, unit)
+	}
+	return dataType
 }

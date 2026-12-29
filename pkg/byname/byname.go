@@ -101,6 +101,10 @@ func Prefetch(ctx context.Context, c *Cache, p *pipeline.Pipeline, assets []*pip
 		if c.AssetContext != nil {
 			assetCtx = c.AssetContext(ctx, p, a)
 		}
+		if a.Materialization.SchemaEvolution.IsEnabled() {
+			c.prefetchFull(assetCtx, conn, a.Name)
+			continue
+		}
 		c.Prefetch(assetCtx, conn, []string{a.Name})
 	}
 }
