@@ -8390,7 +8390,10 @@ func cloudOperationWithPlain(name, usage string, flags []cli.Flag, fields map[st
 			if c.String("output") != "json" {
 				if plain != nil {
 					if text, ok := plain(result); ok {
-						fmt.Println(strings.TrimRight(text, "\n"))
+						if !strings.HasSuffix(text, "\n") {
+							text += "\n"
+						}
+						fmt.Print(text)
 						return nil
 					}
 				}

@@ -2424,7 +2424,7 @@ func TestCloudSemanticQueryUsesGovernedEndpoint(t *testing.T) {
 
 func TestCloudSemanticModelsOutput(t *testing.T) {
 	const list = `{"models":[{"name":"orders","connection":"warehouse","metrics":[{"name":"revenue","description":"Paid order total"}]}]}`
-	const get = `{"name":"orders","source":"repo","project":"shop","yaml":"name: orders\nmetrics:\n  - name: revenue\n"}`
+	const get = `{"name":"orders","source":"repo","project":"shop","yaml":"name: orders\nmetrics:\n  - name: revenue\ndescription: |+\n  Orders\n\n"}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/semantic-models" {
 			_, _ = w.Write([]byte(list))
@@ -2448,7 +2448,7 @@ func TestCloudSemanticModelsOutput(t *testing.T) {
 
 	output, err = runCloudCLI(t, "semantic-models", "get", "--name", "orders")
 	require.NoError(t, err)
-	assert.Equal(t, "name: orders\nmetrics:\n  - name: revenue\n", output)
+	assert.Equal(t, "name: orders\nmetrics:\n  - name: revenue\ndescription: |+\n  Orders\n\n", output, "trailing blank lines are part of the YAML")
 
 	output, err = runCloudCLI(t, "semantic-models", "get", "--name", "orders", "--output", "json")
 	require.NoError(t, err)
