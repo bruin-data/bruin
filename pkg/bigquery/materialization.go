@@ -1387,3 +1387,16 @@ func (d *Client) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) (
 	}
 	return []string{fmt.Sprintf("ALTER TABLE %s %s", asset.Name, strings.Join(clauses, ", "))}, nil
 }
+
+// DropNotNullSQL drops NOT NULL from all the columns in one ALTER; BigQuery doesn't mix it with ADD COLUMN.
+func (d *Client) DropNotNullSQL(asset *pipeline.Asset, columns []sqlparser.Column) ([]string, error) {
+	clauses := make([]string, len(columns))
+	for i, col := range columns {
+		name, err := byname.QuoteColumn(col.Name, "bigquery")
+		if err != nil {
+			return nil, err
+		}
+		clauses[i] = "ALTER COLUMN " + name + " DROP NOT NULL"
+	}
+	return []string{fmt.Sprintf("ALTER TABLE %s %s", asset.Name, strings.Join(clauses, ", "))}, nil
+}

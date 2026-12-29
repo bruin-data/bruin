@@ -123,7 +123,7 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	if o.devEnv != nil {
 		dev = devModifier{o: o, conn: conn}
 	}
-	if err := query.AddNewColumns(ctx, dev, p, t, connName, conn.RunQueryWithoutResult); err != nil {
+	if err := query.EvolveTable(ctx, dev, p, t, connName, conn.RunQueryWithoutResult); err != nil {
 		return err
 	}
 

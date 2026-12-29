@@ -43,23 +43,35 @@ func CheckByName(ctx context.Context, writer any, extractor AssetCloner, dev Mod
 	return byname.Check(ctx, w, up, connName, t, func(ctx context.Context) (string, error) { return devNames(ctx, t, rawQuery) })
 }
 
-// AddNewColumns runs the ALTER that adds the columns the by-name check found missing from the asset's table
-// (schema evolution on), each through the dev rewrite, before the insert; a new column without a type fails here.
-func AddNewColumns(ctx context.Context, dev Modifier, p *pipeline.Pipeline, t *pipeline.Asset, connName string, run func(context.Context, *Query) error) error {
+// EvolveTable runs the ALTER statements the last check found for the asset, each through the dev rewrite: it adds
+// the query's new columns, then drops NOT NULL from the columns the query leaves out.
+func EvolveTable(ctx context.Context, dev Modifier, p *pipeline.Pipeline, t *pipeline.Asset, connName string, run func(context.Context, *Query) error) error {
 	c := byname.CacheFromContext(ctx)
-	stmts, err := byname.AddColumns(c, connName, t)
-	if err != nil || len(stmts) == 0 {
+	adds, err := byname.AddColumns(c, connName, t)
+	if err != nil {
 		return err
 	}
-	for _, s := range stmts {
-		q := &Query{Query: s}
-		if dev != nil {
-			if q, err = dev.Modify(ctx, p, t, q); err != nil {
-				return err
+	relaxes, err := byname.RelaxColumns(c, connName, t)
+	if err != nil {
+		return err
+	}
+	if len(adds) == 0 && len(relaxes) == 0 {
+		return nil
+	}
+	for _, step := range []struct {
+		stmts []string
+		what  string
+	}{{adds, "adding the query's new columns to the table"}, {relaxes, "dropping NOT NULL from the columns the query leaves out"}} {
+		for _, s := range step.stmts {
+			q := &Query{Query: s}
+			if dev != nil {
+				if q, err = dev.Modify(ctx, p, t, q); err != nil {
+					return err
+				}
 			}
-		}
-		if err := run(ctx, q); err != nil {
-			return fmt.Errorf("adding the query's new columns to the table: %w", err)
+			if err := run(ctx, q); err != nil {
+				return fmt.Errorf("%s: %w", step.what, err)
+			}
 		}
 	}
 	c.Forget(t.Name) // later reads see the new columns

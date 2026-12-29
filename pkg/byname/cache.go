@@ -45,6 +45,8 @@ type Cache struct {
 	added map[cacheKey][]sqlparser.Column
 	// untyped is, per destination, why some of its new columns have no type (nil when all have one).
 	untyped map[cacheKey]error
+	// relaxed holds, per destination, the table's NOT NULL columns the query leaves out, which get NULL.
+	relaxed map[cacheKey][]sqlparser.Column
 }
 
 type cacheKey struct{ connection, table string }
@@ -156,6 +158,26 @@ func (c *Cache) setNewColumns(connection, table string, cols []sqlparser.Column,
 		return
 	}
 	c.added[k] = cols
+}
+
+func (c *Cache) setRelaxColumns(connection, table string, cols []sqlparser.Column) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.relaxed == nil {
+		c.relaxed = map[cacheKey][]sqlparser.Column{}
+	}
+	if len(cols) == 0 {
+		delete(c.relaxed, cacheKey{connection, table})
+		return
+	}
+	c.relaxed[cacheKey{connection, table}] = cols
+}
+
+// RelaxColumns returns the table's NOT NULL columns the query leaves out, as the last check found them.
+func (c *Cache) RelaxColumns(connection, table string) []sqlparser.Column {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.relaxed[cacheKey{connection, table}]
 }
 
 // NewColumns returns the query's columns the asset's table doesn't have, with their types, as the last check found

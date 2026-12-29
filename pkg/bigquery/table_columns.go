@@ -46,9 +46,18 @@ func (d *Client) TableColumns(ctx context.Context, tableName string) ([]sqlparse
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
 	}
+	keys := map[string]bool{}
+	if meta.TableConstraints != nil && meta.TableConstraints.PrimaryKey != nil {
+		for _, k := range meta.TableConstraints.PrimaryKey.Columns {
+			keys[k] = true
+		}
+	}
 	cols := make([]sqlparser.Column, len(meta.Schema))
 	for i, f := range meta.Schema {
-		cols[i] = sqlparser.Column{Name: f.Name, Type: fieldType(f)}
+		cols[i] = sqlparser.Column{
+			Name: f.Name, Type: fieldType(f),
+			Required: f.Required && f.DefaultValueExpression == "", PrimaryKey: keys[f.Name],
+		}
 	}
 	return cols, nil
 }

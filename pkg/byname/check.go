@@ -25,6 +25,7 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 	}
 	if a.Materialization.SchemaEvolution.IsEnabled() {
 		c.setNewColumns(connection, a.Name, nil, nil) // only this check's result is kept, never an earlier one's
+		c.setRelaxColumns(connection, a.Name, nil)
 	}
 	dialect, _ := sqlparser.AssetTypeToDialect(a.Type)
 	fail := func(p *ProblemError) error {
@@ -98,6 +99,9 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 		}
 		untyped := describeUntyped(ctx, c, connection, q, dialect, newCols)
 		c.setNewColumns(connection, a.Name, newCols, untyped)
+		if p := relaxLeftOut(ctx, c, connection, a, names, exactNamesFor(dialect)); p != nil {
+			return nil, fail(p)
+		}
 		if !switching {
 			if c.AddsColumns(connection) {
 				return names, nil // merge and SCD2 write the query's columns, new ones included (WriteColumns)
@@ -115,6 +119,65 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 		fmt.Fprintf(w, "warning: %s\n", m.Warning())
 	}
 	return nil, nil
+}
+
+// relaxLeftOut keeps the table's NOT NULL columns the query leaves out, whose NOT NULL is dropped before the insert
+// so they can get NULL, and checks the platform can drop it.
+func relaxLeftOut(ctx context.Context, c *Cache, connection string, a *pipeline.Asset, names []string, exact bool) *ProblemError {
+	r := c.relaxer(connection)
+	if r == nil {
+		return nil
+	}
+	cols, err := c.Schema(ctx, connection, a.Name)
+	if err != nil {
+		return nil //nolint:nilerr // read just before; a failure here already failed the check
+	}
+	byName := map[string]sqlparser.Column{}
+	tableNames := make([]string, len(cols))
+	for i, col := range cols {
+		tableNames[i] = col.Name
+		byName[col.Name] = col
+	}
+	var own []string // SCD2 writes its own columns
+	if s := a.Materialization.Strategy; s == pipeline.MaterializationStrategySCD2ByColumn || s == pipeline.MaterializationStrategySCD2ByTime {
+		own = scd2Columns(a)
+	}
+	var keys []string
+	var relax []sqlparser.Column
+	for _, n := range notInQuery(names, tableNames, exact, own...) {
+		switch col := byName[n]; {
+		case col.Required && col.PrimaryKey:
+			keys = append(keys, n)
+		case col.Required:
+			relax = append(relax, col)
+		}
+	}
+	if len(keys) > 0 {
+		return &ProblemError{
+			What: fmt.Sprintf("the query leaves out the table's primary key column %s, which would get NULL", quoteList(keys)),
+			Todo: "Keep it in the query.",
+		}
+	}
+	if len(relax) == 0 {
+		return nil
+	}
+	if _, err := r.DropNotNullSQL(a, relax); err != nil {
+		return &ProblemError{
+			What: fmt.Sprintf("the query leaves out the table's NOT NULL column %s, which would get NULL: %s", quoteList(columnNames(relax)), err),
+			Todo: fmt.Sprintf("Keep it in the query with a value, for example COALESCE(<value>, <default>) AS %s.", relax[0].Name),
+			Err:  err,
+		}
+	}
+	c.setRelaxColumns(connection, a.Name, relax)
+	return nil
+}
+
+func columnNames(cols []sqlparser.Column) []string {
+	names := make([]string, len(cols))
+	for i, col := range cols {
+		names[i] = col.Name
+	}
+	return names
 }
 
 // rebuildsForSCD2 are the platforms whose incremental SCD2 rebuilds the table from the query's columns.
