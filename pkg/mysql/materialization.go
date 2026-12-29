@@ -658,7 +658,7 @@ func (c *Client) DropNotNullSQL(asset *pipeline.Asset, columns []sqlparser.Colum
 		}
 		clauses[i] = fmt.Sprintf("MODIFY COLUMN %s %s", name, def)
 		if !alterNames(asset.Name, fmt.Sprintf("ALTER TABLE %s %s", asset.Name, clauses[i])) {
-			return nil, fmt.Errorf("Bruin can't read back the ALTER that makes %s nullable (%s), so it can't point it at the right table", col.Name, def)
+			return nil, fmt.Errorf("the dev environment can't find the table in the ALTER that makes %s nullable (%s)", col.Name, def)
 		}
 	}
 	return []string{fmt.Sprintf("ALTER TABLE %s %s", asset.Name, strings.Join(clauses, ", "))}, nil
