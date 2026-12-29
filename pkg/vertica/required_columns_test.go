@@ -24,17 +24,17 @@ func TestRequiredColumns(t *testing.T) {
 	}{
 		{
 			table: "ds.t", filter: " AND LOWER(c.table_schema) = LOWER(?)", args: []driver.Value{"t", "ds"},
-			rows: [][]driver.Value{{"id", true, "ds"}, {"name", false, "ds"}},
+			rows: [][]driver.Value{{"id", true, true, "ds"}, {"name", true, false, "ds"}, {"note", false, false, "ds"}},
 			want: []sqlparser.Column{{Name: "id", Required: true, PrimaryKey: true}, {Name: "name", Required: true}},
 		},
 		{
 			table: "t", args: []driver.Value{"t"},
-			rows: [][]driver.Value{{"name", false, "public"}},
+			rows: [][]driver.Value{{"name", true, false, "public"}},
 			want: []sqlparser.Column{{Name: "name", Required: true}},
 		},
 		{
 			table: "t", args: []driver.Value{"t"},
-			rows: [][]driver.Value{{"name", false, "public"}, {"name", false, "staging"}},
+			rows: [][]driver.Value{{"name", true, false, "public"}, {"note", false, false, "staging"}}, // staging has no required one
 			err:  "table 't' is in more than one schema; name it with its schema",
 		},
 	}
@@ -44,7 +44,7 @@ func TestRequiredColumns(t *testing.T) {
 			mockDB, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 			require.NoError(t, err)
 			defer mockDB.Close()
-			rows := sqlmock.NewRows([]string{"column_name", "pk", "table_schema"})
+			rows := sqlmock.NewRows([]string{"column_name", "required", "pk", "table_schema"})
 			for _, r := range tt.rows {
 				rows.AddRow(r...)
 			}
