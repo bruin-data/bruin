@@ -90,11 +90,14 @@ func topLevelIndex(s, sub string, nested bool) int {
 	return -1
 }
 
-// nesting counts parentheses and the angle brackets of STRUCT<...>, ARRAY<...> and MAP<...>; a < or > elsewhere is a
-// comparison, as in GENERATED ALWAYS AS (amount > 0).
-type nesting struct{ parens, angles int }
+// nesting counts parentheses and the angle brackets of STRUCT<...>, ARRAY<...> and MAP<...>, even inside an expression
+// (CAST(xs AS ARRAY<INT>)); a < or > elsewhere is a comparison, as in GENERATED ALWAYS AS (amount > 0).
+type nesting struct {
+	parens int
+	angles []int // the parens depth each open type bracket started at
+}
 
-func (n *nesting) depth() int { return n.parens + n.angles }
+func (n *nesting) depth() int { return n.parens + len(n.angles) }
 
 // closes reports whether s[i] is a ")" with nothing open to close.
 func (n *nesting) closes(s string, i int) bool { return s[i] == ')' && n.parens == 0 }
@@ -107,9 +110,9 @@ func (n *nesting) step(s string, i int) bool {
 	case s[i] == ')' && n.parens > 0:
 		n.parens--
 	case s[i] == '<' && typeOpens(s[:i]):
-		n.angles++
-	case s[i] == '>' && n.angles > 0 && n.parens == 0:
-		n.angles--
+		n.angles = append(n.angles, n.parens)
+	case s[i] == '>' && len(n.angles) > 0 && n.angles[len(n.angles)-1] == n.parens:
+		n.angles = n.angles[:len(n.angles)-1]
 	default:
 		return false
 	}
