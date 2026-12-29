@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestRequiredColumns(t *testing.T) {
+func TestReadTableSchema(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		table  string
@@ -24,17 +24,17 @@ func TestRequiredColumns(t *testing.T) {
 	}{
 		{
 			table: "ds.t", filter: " AND LOWER(c.table_schema) = LOWER(?)", args: []driver.Value{"t", "ds"},
-			rows: [][]driver.Value{{"id", true, true, "ds"}, {"name", true, false, "ds"}, {"note", false, false, "ds"}},
-			want: []sqlparser.Column{{Name: "id", Required: true, PrimaryKey: true}, {Name: "name", Required: true}},
+			rows: [][]driver.Value{{"id", "int", true, "ds"}, {"name", "varchar(20)", true, "ds"}, {"note", "varchar(20)", false, "ds"}},
+			want: []sqlparser.Column{{Name: "id", Type: "int", Required: true}, {Name: "name", Type: "varchar(20)", Required: true}, {Name: "note", Type: "varchar(20)"}},
 		},
 		{
 			table: "t", args: []driver.Value{"t"},
-			rows: [][]driver.Value{{"name", true, false, "public"}},
-			want: []sqlparser.Column{{Name: "name", Required: true}},
+			rows: [][]driver.Value{{"name", "varchar(20)", true, "public"}},
+			want: []sqlparser.Column{{Name: "name", Type: "varchar(20)", Required: true}},
 		},
 		{
 			table: "t", args: []driver.Value{"t"},
-			rows: [][]driver.Value{{"name", true, false, "public"}, {"note", false, false, "staging"}}, // staging has no required one
+			rows: [][]driver.Value{{"name", "varchar(20)", true, "public"}, {"note", "int", false, "staging"}},
 			err:  "table 't' is in more than one schema; name it with its schema",
 		},
 	}
@@ -44,13 +44,13 @@ func TestRequiredColumns(t *testing.T) {
 			mockDB, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 			require.NoError(t, err)
 			defer mockDB.Close()
-			rows := sqlmock.NewRows([]string{"column_name", "required", "pk", "table_schema"})
+			rows := sqlmock.NewRows([]string{"column_name", "data_type", "required", "table_schema"})
 			for _, r := range tt.rows {
 				rows.AddRow(r...)
 			}
-			mock.ExpectQuery(fmt.Sprintf(requiredColumnsQuery, tt.filter)).WithArgs(tt.args...).WillReturnRows(rows)
+			mock.ExpectQuery(fmt.Sprintf(tableSchemaQuery, tt.filter)).WithArgs(tt.args...).WillReturnRows(rows)
 			db := &DB{conn: sqlx.NewDb(mockDB, "sqlmock"), config: &Config{}}
-			got, err := db.RequiredColumns(t.Context(), tt.table)
+			got, err := db.readTableSchema(t.Context(), tt.table)
 			if tt.err != "" {
 				require.EqualError(t, err, tt.err)
 				return
