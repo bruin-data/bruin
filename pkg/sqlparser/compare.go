@@ -972,6 +972,7 @@ func compareColumns(oldTree, newTree *sqlengine.Expr, oldOrder, newOrder []strin
 		// Columns can match one by one and still be paired up differently, so check them together too.
 		return changed, holds(whole.columns(same, d))
 	}
+	reordered := !slices.Equal(orderAmong(oldOrder, kept), orderAmong(newOrder, kept))
 	rows := whole.columns(nil, d)
 	ok := sameQuery(rows)
 	if ok {
@@ -997,12 +998,12 @@ func compareColumns(oldTree, newTree *sqlengine.Expr, oldOrder, newOrder []strin
 			if !ok {
 				changed = kept
 			}
-			out.RowsOnly, out.Changed = direction, changed
+			out.RowsOnly, out.Changed, out.Reordered = direction, changed, reordered
 			break
 		}
 		return out, ""
 	}
-	out.Reordered = !slices.Equal(orderAmong(oldOrder, kept), orderAmong(newOrder, kept))
+	out.Reordered = reordered
 	if len(out.Changed)+len(out.Added)+len(out.Removed) == 0 && !out.Reordered {
 		out.Verdict = QueryEquivalent
 	}

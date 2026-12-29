@@ -137,7 +137,11 @@ func (s *tableSchemas) known(ctx context.Context, a *provedAsset) (out []sqlpars
 	for _, table := range a.tables {
 		if built := s.builder(a, table); built != nil {
 			if t := s.fromSQL(ctx, built); t != nil {
-				out = append(out, sqlparser.TableColumns{Name: table, Columns: t.Columns, Types: t.Types})
+				listed := sqlparser.TableColumns{Name: table, Columns: t.Columns, Types: t.Types}
+				if asset, _ := built.current(); declaresPositions(asset) { // the table has its own names and order
+					listed.Columns, listed.Types = asset.ColumnNames(), nil
+				}
+				out = append(out, listed)
 			}
 			continue
 		}

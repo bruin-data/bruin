@@ -266,6 +266,7 @@ func TestCompareQueriesRowDirection(t *testing.T) {
 		{name: "LEFT JOIN on the first row of each key", old: "SELECT a FROM t", new: "SELECT t.a, u.b FROM t LEFT JOIN (SELECT k, b FROM u QUALIFY ROW_NUMBER() OVER (PARTITION BY k ORDER BY c) = 1) u ON u.k = t.a", added: []string{"b"}},
 		{name: "LEFT JOIN on the first row of each other key", old: "SELECT a FROM t", new: "SELECT t.a, u.b FROM t LEFT JOIN (SELECT k, b FROM u QUALIFY ROW_NUMBER() OVER (PARTITION BY j ORDER BY c) = 1) u ON u.k = t.a", want: RowsOnlyAdded, added: []string{"b"}},
 		{name: "LEFT JOIN on part of the distinct values", old: "SELECT a FROM t", new: "SELECT t.a, u.b FROM t LEFT JOIN (SELECT DISTINCT k, b FROM u) u ON u.k = t.a", want: RowsOnlyAdded, added: []string{"b"}},
+		{name: "LEFT JOIN on the first row of each key of a named window", old: "SELECT a FROM t", new: "SELECT t.a, u.b FROM t LEFT JOIN (SELECT k, b FROM u QUALIFY ROW_NUMBER() OVER (w ORDER BY c) = 1 WINDOW w AS (PARTITION BY k)) u ON TRUE", want: RowsOnlyAdded, added: []string{"b"}},
 		{name: "LEFT JOIN on the first two rows of each key", old: "SELECT a FROM t", new: "SELECT t.a, u.b FROM t LEFT JOIN (SELECT k, b FROM u QUALIFY ROW_NUMBER() OVER (PARTITION BY k ORDER BY c) <= 2) u ON u.k = t.a", want: RowsOnlyAdded, added: []string{"b"}},
 		{
 			name: "LEFT JOIN on a subquery that now has one row for each key", old: "SELECT t.a, u.n FROM t LEFT JOIN (SELECT k, b AS n FROM u) u ON u.k = t.a",

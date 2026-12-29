@@ -113,8 +113,8 @@ func numberedInPartition(condition *sqlengine.Expr) (partition []*sqlengine.Expr
 	if !number.IsA(sqlengine.KLiteral) || number.ArgB("is_string") {
 		return nil, false
 	}
-	if !window.IsA(sqlengine.KWindow) || !window.This().IsA(sqlengine.KRowNumber) {
-		return nil, false
+	if !window.IsA(sqlengine.KWindow) || !window.This().IsA(sqlengine.KRowNumber) || window.ArgE("alias") != nil {
+		return nil, false // with an alias, a named window may add to the partition
 	}
 	partition = window.ArgL("partition_by")
 	// A number is a constant here, not the position of a column.

@@ -267,6 +267,10 @@ func TestProveChangesFollowsStorage(t *testing.T) {
 		"shop/assets/scaled.sql":   asset("mart.scaled", "ms.sql", table, "SELECT r.TAX FROM mart.scale AS r"),
 		"shop/assets/starred.sql":  asset("mart.starred", "ms.sql", table, "SELECT * FROM mart.scale"),
 		"shop/assets/unscaled.sql": asset("mart.unscaled", "ms.sql", table, "SELECT r.id FROM mart.scale AS r"),
+		"shop/assets/ordered.sql":  asset("mart.ordered", "ms.sql", typed+"  - {name: a, type: int}\n  - {name: b, type: int}", "SELECT b, a FROM raw.a"),
+		"shop/assets/reads.sql":    asset("mart.reads", "ms.sql", table, "SELECT * FROM mart.ordered"),
+		"shop/assets/lists.sql":    asset("mart.lists", "ms.sql", table, "SELECT * FROM mart.ordered"),
+		"shop/assets/fewer.sql":    asset("mart.fewer", "ms.sql", typed+"  - {name: a, type: int}\n  - {name: b, type: int}", "SELECT b, a FROM raw.src"),
 		"shop/assets/declared.sql": asset("mart.declared", "ms.sql", typed+"  - {name: a, type: int}\n  - {name: b, type: int}", "SELECT 1 AS a, 2 AS b"),
 		"shop/assets/refilled.sql": asset("mart.refilled", "ms.sql", insert+"\ncolumns:\n  - {name: a, type: int}\n  - {name: b, type: int}", "SELECT 1 AS a, 2 AS b"),
 		"shop/assets/selected.sql": asset("mart.selected", "ms.sql", typed+"  - {name: a, type: int}\n  - {name: b, type: int}", "SELECT a, b FROM raw.a"),
@@ -293,6 +297,9 @@ func TestProveChangesFollowsStorage(t *testing.T) {
 	}
 	edit("scale", "scale: 2", "scale: 0")
 	edit("declared", "{name: a, type: int}\n  - {name: b, type: int}", "{name: b, type: int}\n  - {name: a, type: int}")
+	edit("reads", "SELECT *", "SELECT b, a")
+	edit("lists", "SELECT *", "SELECT a, b")
+	edit("fewer", "SELECT b, a FROM raw.src", "SELECT a, b FROM raw.src WHERE a > 0")
 	edit("refilled", "{name: a, type: int}\n  - {name: b, type: int}", "{name: b, type: int}\n  - {name: a, type: int}")
 	edit("selected", "SELECT a, b", "SELECT b, a")
 	edit("value", "SELECT a, b", "SELECT a, b + 1 AS b")
@@ -309,6 +316,7 @@ func TestProveChangesFollowsStorage(t *testing.T) {
 	for _, a := range report.Assets {
 		switch {
 		case a.RowsChanged:
+			require.Empty(t, a.RowsOnly, a.Name)
 			got[a.Name] = "rows"
 		case a.Verdict == sqlparser.QueryChanged:
 			got[a.Name] = strings.Join(append(append(a.Changed, a.Added...), a.Removed...), ",")
@@ -321,6 +329,9 @@ func TestProveChangesFollowsStorage(t *testing.T) {
 		"mart.scaled":   "tax",
 		"mart.starred":  "rows",
 		"mart.unscaled": "equivalent",
+		"mart.reads":    "", // only the order of its columns
+		"mart.lists":    "equivalent",
+		"mart.fewer":    "rows",
 		"mart.declared": "rows",
 		"mart.refilled": "rows",
 		"mart.selected": "rows",
