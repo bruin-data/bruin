@@ -15,8 +15,8 @@ func TestCompareQueries(t *testing.T) {
 	changed := func(columns ...string) QueryComparison {
 		return QueryComparison{Verdict: QueryChanged, Changed: columns}
 	}
-	upstream := func(old, new string) map[string]*QueryComparison {
-		return map[string]*QueryComparison{"stg.orders": CompareQueries(old, new, "duckdb", KnownTables{}, nil)}
+	upstream := func(oldSQL, newSQL string) map[string]*QueryComparison {
+		return map[string]*QueryComparison{"stg.orders": CompareQueries(oldSQL, newSQL, "duckdb", KnownTables{}, nil)}
 	}
 	taxChanged := upstream("SELECT id, amount, amount * 0.2 AS tax FROM raw", "SELECT id, amount, amount * 0.25 AS tax FROM raw")
 
@@ -44,6 +44,14 @@ func TestCompareQueries(t *testing.T) {
 		{name: "unused column of a subquery", old: "SELECT x.a FROM (SELECT a, b FROM t) x", new: "SELECT x.a FROM (SELECT a, c FROM t) x", want: equivalent},
 		{name: "column behind a star", old: "SELECT * FROM t", new: "SELECT * REPLACE (a + 1 AS a) FROM t", dialect: "bigquery", want: changed("a")},
 		{name: "renamed column behind a star", old: "SELECT * FROM (SELECT * RENAME (b AS p) FROM t) x", new: "SELECT * FROM (SELECT * FROM t) x", want: QueryComparison{Verdict: QueryChanged, Added: []string{"b"}, Removed: []string{"p"}}},
+
+		{name: "ORDER BY that picks the row of DISTINCT ON", dialect: "postgres", old: "SELECT DISTINCT ON (a) a, b FROM t ORDER BY a, b", new: "SELECT DISTINCT ON (a) a, b FROM t ORDER BY a, b DESC", want: rows},
+		{name: "UNNEST before IN repeats rows", old: "SELECT x.a FROM (SELECT a, UNNEST(l) IN (1, 2) AS b FROM t) x", new: "SELECT a FROM t", want: rows},
+		{name: "variable set from another one", dialect: "bigquery", old: "DECLARE x INT64 DEFAULT 1; DECLARE y INT64 DEFAULT x; SELECT y AS a", new: "DECLARE x INT64 DEFAULT 2; DECLARE y INT64 DEFAULT x; SELECT y AS a", want: changed("a")},
+		{
+			name: "windows whose names differ in case", dialect: "postgres",
+			old: `SELECT a, RANK() OVER "W" AS n FROM t WINDOW "W" AS (ORDER BY a), w AS (ORDER BY b)`, new: `SELECT a, RANK() OVER w AS n FROM t WINDOW "W" AS (ORDER BY a), w AS (ORDER BY b)`, want: changed("n"),
+		},
 
 		// Subqueries that only pick columns or filter.
 		{
@@ -384,7 +392,7 @@ func TestCompareQueriesFilters(t *testing.T) {
 			join := func(filter string) string {
 				return "SELECT t.k FROM t JOIN u ON t.k = u.k AND " + strings.ReplaceAll(filter, "a", "t.a")
 			}
-			if !strings.ContainsAny(tt.narrow+tt.wide, "bc@ADN") {
+			if !strings.ContainsAny(tt.narrow+tt.wide, "bc@AND") {
 				require.Equal(t, tt.want, CompareQueries(join(tt.wide), join(tt.narrow), "bigquery", KnownTables{}, nil).RowsOnly)
 			}
 		})

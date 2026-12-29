@@ -45,11 +45,10 @@ func readProcedural(sql string, d *sqlengine.Dialect) (trees []*sqlengine.Expr, 
 	}
 	defer func() {
 		if p := recover(); p != nil {
-			failure, ok := p.(proceduralError)
-			if !ok {
-				panic(p)
+			trees, err = nil, errors.Errorf("parse error: the script ends too early, or could not be read: %v", p)
+			if failure, ok := p.(proceduralError); ok {
+				err = failure.error
 			}
-			trees, err = nil, failure.error
 		}
 	}()
 	for r.at < len(r.tokens) {
@@ -419,10 +418,10 @@ func (r *proceduralReader) iterated(loop *sqlengine.Expr, start, stop int) []*sq
 		loop.Set("end", r.parseExpression(strings.TrimSpace(to)))
 		return nil
 	}
-	switch first := r.word(start); {
-	case first == "EXECUTE":
+	switch r.word(start) {
+	case "EXECUTE":
 		loop.Set("start", r.dynamic(start+1, stop)[0])
-	case first == "SELECT" || first == "WITH" || first == "(":
+	case "SELECT", "WITH", "(":
 		loop.Set("start", r.query(start, stop))
 	default:
 		if c, assigned, ok := r.opened(start, stop); ok {
@@ -573,7 +572,7 @@ func (r *proceduralReader) simple(start, stop int) []*sqlengine.Expr {
 		second = ""
 	}
 	// An assignment can start with any word.
-	if at := r.find(start, stop, ":=", "="); !r.standard && at < stop && at > start && (r.word(at) == ":=" || r.d.Name != "oracle") {
+	if at := r.find(start, stop, ":=", "="); !r.standard && at < stop && at > start && (r.word(at) == ":=" || r.d.Name != dialectOracle) {
 		if targets, end := r.targets(start, at); end == at && len(targets) == 1 {
 			target := targets[0]
 			value := r.expression(at+1, stop)
@@ -717,7 +716,7 @@ func (r *proceduralReader) simple(start, stop int) []*sqlengine.Expr {
 	case "INSERT", "UPDATE", "DELETE", "MERGE":
 		return r.returningInto(start, stop)
 	}
-	if r.d.Name == "oracle" {
+	if r.d.Name == dialectOracle {
 		if call := r.call(start, stop); call != nil {
 			return one(call)
 		}
@@ -921,7 +920,7 @@ func (r *proceduralReader) create() *sqlengine.Expr {
 	if !r.match("EDITIONABLE") {
 		r.match("NONEDITIONABLE")
 	}
-	if r.d.Name == "oracle" {
+	if r.d.Name == dialectOracle {
 		if r.next("PROCEDURE", "FUNCTION") {
 			if routine := r.routine(); routine != nil {
 				return routine

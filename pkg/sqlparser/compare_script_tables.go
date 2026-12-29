@@ -368,7 +368,7 @@ func (c *scriptComparer) pair(cell string, i, j int) *QueryComparison {
 		if prior := c.at(cell, i-1, j-1); prior.Verdict == QueryUnknown || len(prior.Added)+len(prior.Removed) > 0 || (prior.Verdict != QueryEquivalent && after.fresh && c.new.isTemp[cell]) {
 			return prior // its columns may differ
 		}
-	case stepInsert, stepUpdate, stepDelete, stepMerge, stepOther:
+	case stepInsert, stepUpdate, stepDelete, stepMerge, stepOther, stepCount, stepRestore:
 	}
 	if out != nil && !before.maybe && !after.maybe {
 		return withColumns(out, before, after, cell)
@@ -442,19 +442,20 @@ func (c *scriptComparer) sameCount(before, after *scriptStep) bool {
 		change := c.at(before.of, before.version, after.version)
 		return change.Verdict == QueryEquivalent || (before.of == resultCell && !change.RowsChanged)
 	}
-	old, new := c.old.steps[before.of][before.version-1], c.new.steps[before.of][after.version-1]
-	if old.kind != new.kind || !c.sameConditions(old, new) {
+	oldWrite, newWrite := c.old.steps[before.of][before.version-1], c.new.steps[before.of][after.version-1]
+	if oldWrite.kind != newWrite.kind || !c.sameConditions(oldWrite, newWrite) {
 		return false
 	}
-	if old.kind == stepReplace {
-		return !c.query(old, new).RowsChanged && c.query(old, new).Verdict != QueryUnknown
+	if oldWrite.kind == stepReplace {
+		change := c.query(oldWrite, newWrite)
+		return !change.RowsChanged && change.Verdict != QueryUnknown
 	}
 	prior := c.at(before.of, before.version-1, after.version-1)
 	if prior.Verdict == QueryUnknown {
 		return false
 	}
-	change := c.effect(old, new, prior, before.of, &QueryComparison{Verdict: QueryEquivalent})
-	if old.kind == stepInsert {
+	change := c.effect(oldWrite, newWrite, prior, before.of, &QueryComparison{Verdict: QueryEquivalent})
+	if oldWrite.kind == stepInsert {
 		return change.Verdict != QueryUnknown && !change.RowsChanged
 	}
 	return change.Verdict == QueryEquivalent && !prior.RowsChanged

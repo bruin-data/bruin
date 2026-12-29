@@ -80,7 +80,7 @@ func (m *subqueryMerger) merge(sub *sqlengine.Expr) {
 	where, outer := inner.ArgE("where"), sub.FindAncestor(sqlengine.KSelect)
 	sourceAlias := strings.ToLower(source.AliasOrName())
 	if where != nil && (!sub.Parent().IsA(sqlengine.KFrom) || sub.Parent().Parent() != outer || m.aliases[sourceAlias] != 1 ||
-		m.d.Name == "oracle" || // ROWNUM counts the rows that pass the whole WHERE
+		m.d.Name == dialectOracle || // ROWNUM counts the rows that pass the whole WHERE
 		!onlyHas(outer, "expressions", "from_", "joins", "where", "group", "having", "qualify", "windows", "order", "limit", "offset", "distinct", "operation_modifiers")) {
 		return
 	}

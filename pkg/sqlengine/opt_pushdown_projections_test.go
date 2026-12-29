@@ -23,6 +23,11 @@ func TestPushdownProjectionsSetReturningFunctions(t *testing.T) {
 			"SELECT s.a FROM (SELECT x.a AS a, UNNEST(x.l) + (SELECT MAX(v.i) FROM UNNEST(x.l) AS v(i)) AS b FROM x) AS s",
 		},
 		{
+			"UNNEST before IN", "duckdb",
+			"SELECT s.a FROM (SELECT x.a AS a, UNNEST(x.l) IN (1, 2) AS b FROM x) AS s",
+			"SELECT s.a FROM (SELECT x.a AS a, UNNEST(x.l) IN (1, 2) AS b FROM x) AS s",
+		},
+		{
 			"IN UNNEST", "bigquery",
 			"SELECT s.a FROM (SELECT x.a AS a, x.b IN UNNEST(x.l) AS b FROM x) AS s",
 			"SELECT s.a FROM (SELECT x.a AS a FROM x) AS s",

@@ -274,6 +274,30 @@ func TestCompareScripts(t *testing.T) {
 			replace: "@n += 5", with: "@n = @n + 5", want: map[string]string{"m.x": same},
 		},
 		{
+			name: "IF NOT EXISTS keeps an old table", dialect: "bigquery", script: "CREATE OR REPLACE TABLE m.x AS SELECT a FROM t; INSERT INTO m.y (a) SELECT 1",
+			replace: "CREATE OR REPLACE TABLE", with: "CREATE TABLE IF NOT EXISTS", want: map[string]string{"m.x": unknown, "m.y": same},
+		},
+		{
+			name: "IF NOT EXISTS keeps a temporary table", dialect: "bigquery", script: "CREATE TEMP TABLE s AS SELECT 1 AS a; CREATE TEMP TABLE IF NOT EXISTS s AS SELECT 5 AS a; INSERT INTO m.x (a) SELECT a FROM s",
+			replace: "1 AS a", with: "2 AS a", want: map[string]string{"m.x": "a"},
+		},
+		{
+			name: "tables whose names differ in case", dialect: "postgres", script: `INSERT INTO "T" (a) SELECT 1; TRUNCATE t; INSERT INTO m.x (a) SELECT a FROM "T"`,
+			replace: "SELECT 1", with: "SELECT 2", want: map[string]string{"T": unknown, "m.x": unknown},
+		},
+		{
+			name: "cursor variable", dialect: "tsql", script: "DECLARE @c CURSOR, @v INT SET @c = CURSOR FAST_FORWARD FOR SELECT a FROM t OPEN @c FETCH NEXT FROM @c INTO @v INSERT INTO m.x (a) VALUES (@v)",
+			replace: "SELECT a", with: "SELECT b", want: map[string]string{"m.x": rows},
+		},
+		{
+			name: "variable of a cursor that changes before OPEN", dialect: "tsql", script: "DECLARE @k INT = 1, @v INT DECLARE c CURSOR FOR SELECT a FROM t WHERE k = @k SET @k = 5 OPEN c FETCH NEXT FROM c INTO @v INSERT INTO m.x (a) VALUES (@v)",
+			replace: "@k INT = 1", with: "@k INT = 2", want: map[string]string{"m.x": rows},
+		},
+		{
+			name: "two cursors with one name", dialect: "tsql", script: "DECLARE @v INT DECLARE c CURSOR LOCAL FOR SELECT a FROM t OPEN c FETCH NEXT FROM c INTO @v INSERT INTO m.x (a) VALUES (@v) DEALLOCATE c DECLARE c CURSOR LOCAL FOR SELECT a FROM u OPEN c FETCH NEXT FROM c INTO @v INSERT INTO m.y (a) VALUES (@v)",
+			replace: "FROM t", with: "FROM w", want: map[string]string{"m.x": unknown, "m.y": unknown},
+		},
+		{
 			name: "* next to a variable", dialect: "postgres", script: "DO $$ DECLARE r INT := 2; BEGIN CREATE TEMP TABLE s AS SELECT a, b FROM t; INSERT INTO m.x (a, b, c) SELECT *, b * r FROM s; END $$",
 			replace: "b * r", with: "b * (r + 1)", want: map[string]string{"m.x": "c"},
 		},

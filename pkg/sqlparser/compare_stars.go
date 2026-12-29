@@ -13,7 +13,7 @@ import (
 
 // firstDuplicateDialects are the dialects where a name that two columns of a subquery share means the first
 // of them. The others reject it, so in SELECT *, b AS a FROM t they show that t has no column a.
-var firstDuplicateDialects = []string{"duckdb", "clickhouse", "sqlite"}
+var firstDuplicateDialects = []string{dialectDuckDB, "clickhouse", "sqlite"}
 
 // starExpander lists the columns behind each *. The engine can do that too, but it can't tell a column that
 // exists from one that comparedTables only guessed, and stops where a guess repeats another column's name.
@@ -165,14 +165,14 @@ func (x *starExpander) withoutRepeats(columns []starColumn) ([]starColumn, bool)
 	var out []starColumn
 	for i, c := range columns {
 		same := byName[c.name]
-		real := slices.DeleteFunc(slices.Clone(same), func(j int) bool { return columns[j].loose })
+		written := slices.DeleteFunc(slices.Clone(same), func(j int) bool { return columns[j].loose })
 		switch {
-		case len(real) > 1:
+		case len(written) > 1:
 			return nil, false
-		case len(real) == 1 && i != real[0]:
+		case len(written) == 1 && i != written[0]:
 			c.name = repeatedName(c.from, c.name)
 			c.guessed = false
-		case len(real) == 0 && len(same) > 1:
+		case len(written) == 0 && len(same) > 1:
 			if i != same[0] {
 				continue
 			}
@@ -270,7 +270,7 @@ func (x *starExpander) structColumns(value, sel *sqlengine.Expr) (columns []star
 // for an array of structs, its fields.
 func (x *starExpander) unnestColumns(unnest, sel *sqlengine.Expr) ([]starColumn, bool) {
 	names := unnest.AliasColumnNames()
-	if x.d.Name != "bigquery" || len(names) != 1 {
+	if x.d.Name != dialectBigQuery || len(names) != 1 {
 		return nil, false
 	}
 	column := func(name string) *sqlengine.Expr {
@@ -371,7 +371,7 @@ func (x *starExpander) sourceColumns(src *querySource, sel *sqlengine.Expr) ([]s
 		return x.unnestColumns(src.node, sel)
 	}
 	isTable := src.node.IsA(sqlengine.KTable)
-	if !(isTable || src.derived) || len(src.node.ArgL("pivots"))+len(src.node.ArgL("laterals"))+len(src.node.AliasColumnNames()) > 0 {
+	if (!isTable && !src.derived) || len(src.node.ArgL("pivots"))+len(src.node.ArgL("laterals"))+len(src.node.AliasColumnNames()) > 0 {
 		return nil, false
 	}
 	if src.alias == "" {
@@ -384,12 +384,13 @@ func (x *starExpander) sourceColumns(src *querySource, sel *sqlengine.Expr) ([]s
 		value := sqlengine.ColumnExpr(sqlengine.ToIdentifier(name, nil), sqlengine.ToIdentifier(src.alias, nil), nil, nil, nil, nil, false)
 		columns = append(columns, starColumn{name: name, value: value, from: src.alias, starTraits: traits})
 	}
-	if isTable && !src.node.This().IsA(sqlengine.KIdentifier) { // a table function
+	switch {
+	case isTable && !src.node.This().IsA(sqlengine.KIdentifier): // a table function
 		for _, name := range x.known.named {
 			add(name, starTraits{loose: true, guessed: true})
 		}
 		add(otherColumnsPrefix+x.describe(src.node.This()), starTraits{loose: true, partial: true})
-	} else if isTable {
+	case isTable:
 		table := src.node.Copy()
 		qualifyPlaceholders(table)
 		name := fullTableName(table)
@@ -400,7 +401,7 @@ func (x *starExpander) sourceColumns(src *querySource, sel *sqlengine.Expr) ([]s
 		for _, c := range x.known.tables[i].Columns {
 			add(c, starTraits{loose: true, guessed: !x.known.declared[name][c] && !strings.HasPrefix(c, otherColumnsPrefix)})
 		}
-	} else {
+	default:
 		query := src.node.UnnestSubqueryOrParen()
 		names, open := queryColumns(query)
 		if open || slices.Contains(names, "") {

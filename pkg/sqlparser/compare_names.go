@@ -33,6 +33,10 @@ const (
 	unchangedValue = "same"
 	valueBefore    = "old"
 	valueAfter     = "new"
+
+	// selectClause is the argument of a SELECT that holds its output columns.
+	selectClause = "expressions"
+	functionKind = "FUNCTION" // of CREATE
 )
 
 func isCallTo(e *sqlengine.Expr, name string) bool {
@@ -51,7 +55,7 @@ func newCall(name string, args ...*sqlengine.Expr) *sqlengine.Expr {
 // aliasesAfterGroupingDialects are the dialects where only the clauses that run after WHERE can name an
 // output column of the same SELECT.
 var aliasesAfterGroupingDialects = []string{
-	"bigquery", "postgres", "athena", "trino", "presto", "tsql", "fabric", "synapse", "mysql", "oracle",
+	dialectBigQuery, "postgres", "athena", "trino", "presto", "tsql", "fabric", "synapse", "mysql", dialectOracle,
 }
 
 func seesAliases(clause string, d *sqlengine.Dialect) bool {
@@ -91,7 +95,7 @@ func outerSelect(sel *sqlengine.Expr, d *sqlengine.Dialect) (*sqlengine.Expr, st
 			return nil, ""
 		case p.IsA(sqlengine.KFrom) && !e.IsA(sqlengine.KLateral, sqlengine.KUnnest):
 			return nil, ""
-		case p.IsA(sqlengine.KJoin) && e.ArgKey() == "this" && !e.IsA(sqlengine.KLateral, sqlengine.KUnnest) && d.Name != "duckdb":
+		case p.IsA(sqlengine.KJoin) && e.ArgKey() == "this" && !e.IsA(sqlengine.KLateral, sqlengine.KUnnest) && d.Name != dialectDuckDB:
 			return nil, "" // DuckDB makes a joined subquery lateral on its own
 		case p.IsA(sqlengine.KSelect):
 			return p, e.ArgKey()
@@ -159,7 +163,7 @@ func markOpenNames(tree *sqlengine.Expr, d *sqlengine.Dialect, traits map[*sqlen
 					}
 				}
 				value := newCall(wholeRow, args...)
-				if c == item && clause == "expressions" {
+				if c == item && clause == selectClause {
 					value = sqlengine.AliasExpr(value, sqlengine.ToIdentifier(name, nil), nil, false)
 				}
 				c.Replace(value)
@@ -169,7 +173,7 @@ func markOpenNames(tree *sqlengine.Expr, d *sqlengine.Dialect, traits map[*sqlen
 		outer, _ := outerSelect(sel, d)
 		if outer == nil && !slices.ContainsFunc(sel.Selects(), func(s *sqlengine.Expr) bool {
 			return s != item && s.IsA(sqlengine.KAlias) && strings.EqualFold(s.Alias(), name) &&
-				!(s.This().IsA(sqlengine.KColumn) && s.This().Name() == name)
+				(!s.This().IsA(sqlengine.KColumn) || s.This().Name() != name)
 		}) {
 			continue
 		}
@@ -181,7 +185,7 @@ func markOpenNames(tree *sqlengine.Expr, d *sqlengine.Dialect, traits map[*sqlen
 			}
 			open = sqlengine.DotBuild(fields)
 		}
-		if c == item && clause == "expressions" {
+		if c == item && clause == selectClause {
 			open = sqlengine.AliasExpr(open, sqlengine.ToIdentifier(c.Name(), nil), nil, false)
 		}
 		c.Replace(open)
@@ -410,7 +414,7 @@ func (r *nameResolver) qualified(n *sqlengine.Expr) error {
 		args = append(args, sqlengine.ColumnExpr(sqlengine.ToIdentifier(c, nil), sqlengine.ToIdentifier(n.Text("table"), nil), nil, nil, nil, nil, false))
 	}
 	call := newCall(oneOfNames, args...)
-	if n.Parent().IsA(sqlengine.KSelect) && n.ArgKey() == "expressions" {
+	if n.Parent().IsA(sqlengine.KSelect) && n.ArgKey() == selectClause {
 		call = sqlengine.AliasExpr(call, sqlengine.ToIdentifier(name, nil), nil, false)
 	}
 	n.Replace(call)
@@ -465,7 +469,7 @@ func (r *nameResolver) resolve(n *sqlengine.Expr) error {
 					continue
 				}
 				// Only ClickHouse and Snowflake let an output column name a later one.
-				if passed && clause == "expressions" && r.d.Name != "clickhouse" && r.d.Name != dialectSnowflake {
+				if passed && clause == selectClause && r.d.Name != "clickhouse" && r.d.Name != dialectSnowflake {
 					break
 				}
 				if !s.IsA(sqlengine.KAlias) || !strings.EqualFold(s.Alias(), name) {

@@ -55,6 +55,24 @@ func (c *QueryComparison) limited() bool {
 		!slices.ContainsFunc(c.oldColumns, isRest) && !slices.ContainsFunc(c.newColumns, isRest)
 }
 
+// KeepsPositions reports whether every column that both versions return is known to be at the same position.
+func (c *QueryComparison) KeepsPositions() bool {
+	switch {
+	case c.Verdict == QueryUnknown || c.Reordered:
+		return false
+	case len(c.Added)+len(c.Removed) == 0:
+		return true
+	case !c.ordered:
+		return false
+	}
+	for i, name := range c.newColumns {
+		if j := slices.Index(c.oldColumns, name); j >= 0 && i != j {
+			return false
+		}
+	}
+	return true
+}
+
 // tellsMoreThan reports whether c limits the same change more than other does.
 func (c *QueryComparison) tellsMoreThan(other *QueryComparison) bool {
 	switch {
@@ -123,7 +141,7 @@ func CompareQueries(oldSQL, newSQL, dialect string, tables KnownTables, upstream
 		}
 	}
 	oldAttached, newAttached := attachVariables(oldQuery, oldVars), attachVariables(newQuery, newVars)
-	if !sameVariables && !(oldAttached && newAttached) {
+	if !sameVariables && (!oldAttached || !newAttached) {
 		return &QueryComparison{Verdict: QueryUnknown, Reason: "the statements around the query changed"}
 	}
 	return compareParsed(oldQuery, newQuery, d, tables, upstreams)
@@ -140,7 +158,7 @@ func compareParsed(oldQuery, newQuery *sqlengine.Expr, d *sqlengine.Dialect, tab
 		}
 		own, ownExplained := explainRows(oldWritten, newWritten, unchanged, d)
 		others, othersExplained := explainUpstreams(newWritten, upstreams, unchanged, d)
-		result.RowChanges = append(own, others...)
+		result.RowChanges = slices.Concat(own, others)
 		result.RowsExplained = ownExplained && othersExplained && len(result.RowChanges) > 0
 	}()
 	applyUpstreams(oldQuery, upstreams, false)
@@ -322,10 +340,14 @@ func parseForCompare(sql string, d *sqlengine.Dialect, upstreams map[string]*Que
 			continue
 		}
 		b := &shell
-		if d.Name == "bigquery" && s.IsA(sqlengine.KDeclare) {
+		if d.Name == dialectBigQuery && s.IsA(sqlengine.KDeclare) {
 			for _, item := range s.Expressions() {
+				definition := []string{treeText(item)}
+				for _, used := range slices.Sorted(maps.Keys(namesIn(item))) {
+					definition = append(definition, variables[used]) // it changes with the variables that it reads
+				}
 				for _, name := range childExprs(item.Arg("this")) {
-					variables[strings.ToLower(name.Name())] = treeText(item)
+					variables[strings.ToLower(name.Name())] = strings.Join(definition, " ")
 				}
 			}
 			b = &declarations
@@ -353,7 +375,7 @@ func parseForCompare(sql string, d *sqlengine.Dialect, upstreams map[string]*Que
 
 // definedFunction returns the name of the function that s defines, if every call to it can be told by that name.
 func definedFunction(s *sqlengine.Expr, d *sqlengine.Dialect) string {
-	if !s.IsA(sqlengine.KCreate) || s.KindText() != "FUNCTION" || !s.This().IsA(sqlengine.KUserDefinedFunction) {
+	if !s.IsA(sqlengine.KCreate) || s.KindText() != functionKind || !s.This().IsA(sqlengine.KUserDefinedFunction) {
 		return ""
 	}
 	name := s.This().This().Name()
@@ -386,7 +408,7 @@ func attachVariables(query *sqlengine.Expr, variables map[string]string) bool {
 			return false
 		}
 		name := c.Name()
-		isItem := c == item && clause == "expressions"
+		isItem := c == item && clause == selectClause
 		call := newCall(variable, c.Copy(), sqlengine.LiteralString(definition))
 		if isItem {
 			call = sqlengine.AliasExpr(call, sqlengine.ToIdentifier(name, nil), nil, false)
@@ -402,7 +424,7 @@ func SameTable(table, name string) bool {
 	for len(read) > 0 && len(parts) > 0 {
 		part, last := strings.ToLower(read[len(read)-1]), strings.ToLower(strings.Trim(parts[len(parts)-1], "`\"[]"))
 		prefix, wildcard := strings.CutSuffix(part, "*") // BigQuery's events_*
-		if part != last && !(wildcard && strings.HasPrefix(last, prefix)) {
+		if part != last && (!wildcard || !strings.HasPrefix(last, prefix)) {
 			return false
 		}
 		read, parts = read[:len(read)-1], parts[:len(parts)-1]
@@ -532,8 +554,8 @@ func readsCTE(t *sqlengine.Expr) bool {
 // alias renamed by position, so that the names the author picked for CTEs and aliases don't matter.
 func canonicalQuery(query *sqlengine.Expr, d *sqlengine.Dialect, known *comparedColumns, renameAliases bool) (tree *sqlengine.Expr, order []string, err error) {
 	query = sqlengine.NormalizeIdentifiers(query.Copy(), d)
-	if query.ArgE("limit") == nil && query.ArgE("offset") == nil {
-		query.Set("order", nil) // a table keeps no order
+	if query.ArgE("limit") == nil && query.ArgE("offset") == nil && query.ArgE("distinct").ArgE("on") == nil {
+		query.Set("order", nil) // a table keeps no order, and nothing picks rows by it
 	}
 	inlineWindows(query)
 	if inlined := query.Copy(); inlineCTEs(inlined) {
@@ -660,7 +682,7 @@ func inlineWindows(query *sqlengine.Expr) {
 			if w.ArgE("alias") == nil || w.FindAncestor(sqlengine.KSelect) != sel {
 				continue
 			}
-			i := slices.IndexFunc(defined, func(def *sqlengine.Expr) bool { return strings.EqualFold(def.Name(), w.Alias()) })
+			i := slices.IndexFunc(defined, func(def *sqlengine.Expr) bool { return def.Name() == w.Alias() })
 			if i < 0 || !onlyHas(w, "this", "alias", "over") {
 				left = true // it adds to the named window
 				continue
@@ -1096,7 +1118,7 @@ func usesPositions(query *sqlengine.Expr) bool {
 
 // singleRowFunctionDialects are the dialects where a function in a SELECT list never returns several rows.
 var singleRowFunctionDialects = []string{
-	"bigquery", dialectSnowflake, "athena", "trino", "presto", "tsql", "fabric", "synapse", "mysql", "oracle",
+	dialectBigQuery, dialectSnowflake, "athena", "trino", "presto", "tsql", "fabric", "synapse", "mysql", dialectOracle,
 }
 
 // keepsColumns reports whether dropping an unused column from sel could change the rest of its result.
@@ -1175,7 +1197,7 @@ func repeatsRows(s *sqlengine.Expr, d *sqlengine.Dialect) bool {
 	return slices.ContainsFunc(s.Selects(), func(p *sqlengine.Expr) bool {
 		return slices.ContainsFunc(p.FindAllList(sqlengine.KUDTF, sqlengine.KUnnest, sqlengine.KInline, sqlengine.KGenerateSeries, sqlengine.KAnonymous), func(f *sqlengine.Expr) bool {
 			switch {
-			case f.FindAncestor(sqlengine.KSelect) != s || f.Parent().IsA(sqlengine.KIn) || isOwnCall(f):
+			case f.FindAncestor(sqlengine.KSelect) != s || f.ArgKey() == "unnest" || isOwnCall(f):
 				return false
 			case f.IsA(sqlengine.KAnonymous, sqlengine.KGenerateSeries):
 				return !slices.Contains(singleRowFunctionDialects, d.Name)
@@ -1353,8 +1375,9 @@ func (w *treeWriter) writeValue(value any) {
 func (w *treeWriter) writeReordered(e *sqlengine.Expr) bool {
 	switch e.Kind() { //nolint:exhaustive // every other kind has one spelling
 	case sqlengine.KAnd, sqlengine.KOr:
-		var operands []string
-		for _, operand := range flatten(e, e.Kind()) {
+		parts := flatten(e, e.Kind())
+		operands := make([]string, 0, len(parts))
+		for _, operand := range parts {
 			operands = append(operands, w.text(operand))
 		}
 		w.list(e.Kind().Name(), operands, true)

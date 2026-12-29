@@ -37,7 +37,7 @@ var pushdownProjectionsSetReturningFunctions = []Kind{KExplode, KInline, KUnnest
 // One in a nested query, as in (SELECT MAX(x) FROM UNNEST(y) AS x), or in x IN UNNEST(y), adds no rows.
 func pushdownProjectionsMultipliesRows(selection, query *Expr) bool {
 	for f := range selection.FindAll(pushdownProjectionsSetReturningFunctions...) {
-		if f.FindAncestor(KSelect) == query && !f.Parent().IsA(KIn) {
+		if f.FindAncestor(KSelect) == query && f.ArgKey() != "unnest" {
 			return true
 		}
 	}

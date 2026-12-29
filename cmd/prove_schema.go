@@ -72,15 +72,16 @@ func (s *tableSchemas) builder(reader *provedAsset, table string) *provedAsset {
 	}) {
 		return nil
 	}
-	// A strategy that keeps the table can leave columns in it that the query no longer returns.
-	if a, _ := found[0].current(); !a.IsSQLAsset() || !replacesTable(a.Materialization) {
+	// A strategy that keeps the table can leave columns in it that the query no longer returns, and without a
+	// materialization the query writes no table.
+	if a, _ := found[0].current(); !a.IsSQLAsset() || a.Materialization.Type == pipeline.MaterializationTypeNone || !replacesTable(a.Materialization) {
 		return nil
 	}
 	return found[0]
 }
 
 // readAll reads the tables behind the given assets that the SQL does not describe, a few at a time.
-func (s *tableSchemas) readAll(compared []*provedAsset) {
+func (s *tableSchemas) readAll(ctx context.Context, compared []*provedAsset) {
 	if s.fetch == nil {
 		return
 	}
@@ -112,7 +113,7 @@ func (s *tableSchemas) readAll(compared []*provedAsset) {
 	results := make([]tableRead, len(keys))
 	workers := pool.New().WithMaxGoroutines(maxSchemaReads)
 	for i, key := range keys {
-		workers.Go(func() { results[i].columns, results[i].err = s.fetch(s.p.ctx, key.connection, key.table) })
+		workers.Go(func() { results[i].columns, results[i].err = s.fetch(ctx, key.connection, key.table) })
 	}
 	workers.Wait()
 	for i, key := range keys {
@@ -130,12 +131,12 @@ func (s *tableSchemas) columns(ctx context.Context, connection, table string) ([
 }
 
 // known returns the tables that a reads and whose every column is known.
-func (s *tableSchemas) known(a *provedAsset) (out []sqlparser.TableColumns) {
+func (s *tableSchemas) known(ctx context.Context, a *provedAsset) (out []sqlparser.TableColumns) {
 	asset, pl := a.current()
 	connection, connectionErr := pl.GetConnectionNameForAsset(asset)
 	for _, table := range a.tables {
 		if built := s.builder(a, table); built != nil {
-			if t := s.fromSQL(built); t != nil {
+			if t := s.fromSQL(ctx, built); t != nil {
 				out = append(out, sqlparser.TableColumns{Name: table, Columns: t.Columns, Types: t.Types})
 			}
 			continue
@@ -157,7 +158,7 @@ func tableColumns(name string, columns []sqlparser.Column) sqlparser.TableColumn
 }
 
 // fromSQL returns the columns of the table that a builds, or nil if its SQL does not tell them.
-func (s *tableSchemas) fromSQL(a *provedAsset) *sqlparser.TableColumns {
+func (s *tableSchemas) fromSQL(ctx context.Context, a *provedAsset) *sqlparser.TableColumns {
 	if t, done := s.built[a]; done {
 		return t
 	}
@@ -167,7 +168,7 @@ func (s *tableSchemas) fromSQL(a *provedAsset) *sqlparser.TableColumns {
 	if err != nil {
 		return nil
 	}
-	up := byname.Upstreams{Pipeline: pl, Render: func(_ context.Context, a *pipeline.Asset) (string, error) { return s.p.render(pl, a, false) }}
+	up := byname.Upstreams{Pipeline: pl, Render: func(ctx context.Context, a *pipeline.Asset) (string, error) { return s.p.render(ctx, pl, a, false) }}
 	if connection, err := pl.GetConnectionNameForAsset(asset); err == nil && s.fetch != nil {
 		up.ReadSchema = func(ctx context.Context, table string) ([]sqlparser.Column, error) {
 			return s.columns(ctx, connection, table)
@@ -181,17 +182,17 @@ func (s *tableSchemas) fromSQL(a *provedAsset) *sqlparser.TableColumns {
 	var names []string
 	var query string
 	for i, fullRefresh := range proofRuns {
-		sql, err := s.p.render(pl, asset, fullRefresh)
+		sql, err := s.p.render(ctx, pl, asset, fullRefresh)
 		if err != nil {
 			return nil
 		}
-		columns, err := up.Columns(s.p.ctx, asset, sql, dialect)
+		columns, err := up.Columns(ctx, asset, sql, dialect)
 		if err != nil || (i > 0 && !slices.Equal(names, columns)) {
 			return nil
 		}
 		names, query = columns, sql
 	}
-	types := up.Types(s.p.ctx, asset, query, dialect, names)
+	types := up.Types(ctx, asset, query, dialect, names)
 	t := &sqlparser.TableColumns{Columns: names}
 	for _, name := range names {
 		t.Types = append(t.Types, types[name])

@@ -99,13 +99,14 @@ func explainUpstreams(query *sqlengine.Expr, upstreams map[string]*QueryComparis
 		}
 		delete(rest, name)
 		detail := "reads " + name + ", whose rows may change"
-		if columns := slices.Concat(change.Changed, change.Added, change.Removed); change.Verdict == QueryUnknown {
+		switch columns := slices.Concat(change.Changed, change.Added, change.Removed); {
+		case change.Verdict == QueryUnknown:
 			detail = "reads " + name + ", which cannot be compared"
-		} else if change.RowsOnly == RowsOnlyAdded {
+		case change.RowsOnly == RowsOnlyAdded:
 			detail = "reads " + name + ", which may have more rows"
-		} else if change.RowsOnly == RowsOnlyRemoved {
+		case change.RowsOnly == RowsOnlyRemoved:
 			detail = "reads " + name + ", which may have fewer rows"
-		} else if !change.RowsChanged && len(columns) > 0 {
+		case !change.RowsChanged && len(columns) > 0:
 			detail = "reads " + name + ", where these columns change: " + strings.Join(columns, ", ")
 		}
 		out = append(out, RowChange{Kind: "source", Detail: detail})
@@ -308,7 +309,8 @@ func (x *rowExplainer) undone(newQuery *sqlengine.Expr, edits []*rowEdit) *sqlen
 			}
 			union := op.Copy()
 			union.Set("with_", nil)
-			first, second := node, old
+			var first *sqlengine.Expr
+			second := old
 			if e.next != nil {
 				// Put it back before the branch that followed it, as the first one names the columns.
 				node = marked(x.nodes[e.next])
@@ -466,7 +468,7 @@ func namedQueries(query *sqlengine.Expr) (byName map[string]*sqlengine.Expr, ord
 	return byName, append(order, "")
 }
 
-func (x *rowExplainer) add(kind, in, format string, args ...any) {
+func (x *rowExplainer) addf(kind, in, format string, args ...any) {
 	x.edit.changes = append(x.edit.changes, RowChange{Kind: kind, In: in, Detail: fmt.Sprintf(format, args...)})
 }
 
@@ -541,9 +543,9 @@ func (x *rowExplainer) queries(in string, before, after *sqlengine.Expr) {
 		if o.Kind() == n.Kind() && o.ArgB("distinct") != n.ArgB("distinct") {
 			x.at(o, n, "distinct")
 			if n.ArgB("distinct") {
-				x.add("union", in, "UNION ALL became UNION DISTINCT, which drops repeated rows")
+				x.addf("union", in, "UNION ALL became UNION DISTINCT, which drops repeated rows")
 			} else {
-				x.add("union", in, "UNION DISTINCT became UNION ALL, which keeps repeated rows")
+				x.addf("union", in, "UNION DISTINCT became UNION ALL, which keeps repeated rows")
 			}
 		}
 		if next := o.This().UnnestSubqueryOrParen(); next.IsA(sqlengine.KSetOperation) || len(olds) == len(news) {
@@ -589,7 +591,7 @@ func (x *rowExplainer) queries(in string, before, after *sqlengine.Expr) {
 				if n.FindAncestor(sqlengine.KSetOperation).ArgB("distinct") {
 					union = "UNION DISTINCT"
 				}
-				x.add("union", in, "new %s branch that reads %s", union, x.describe(n.ArgE("from_").This()))
+				x.addf("union", in, "new %s branch that reads %s", union, x.describe(n.ArgE("from_").This()))
 			}
 			for _, o := range olds {
 				x.edit = &rowEdit{node: x.nodes[after], key: removedBranch, old: o}
@@ -599,7 +601,7 @@ func (x *rowExplainer) queries(in string, before, after *sqlengine.Expr) {
 					}
 				}
 				x.edits = append(x.edits, x.edit)
-				x.add("union", in, "removed UNION branch that read %s", x.describe(o.ArgE("from_").This()))
+				x.addf("union", in, "removed UNION branch that read %s", x.describe(o.ArgE("from_").This()))
 			}
 			return
 		}
@@ -639,30 +641,30 @@ func (x *rowExplainer) selects(in string, before, after *sqlengine.Expr) {
 	x.at(before, after, "group")
 	removed, added := withoutMatches(groupKeys(before), groupKeys(after), treeText)
 	for _, k := range added {
-		x.add("group key", in, "groups by %s", x.text(k))
+		x.addf("group key", in, "groups by %s", x.text(k))
 	}
 	for _, k := range removed {
-		x.add("group key", in, "no longer groups by %s", x.text(k))
+		x.addf("group key", in, "no longer groups by %s", x.text(k))
 	}
 	if len(removed)+len(added) == 0 {
 		// A name can be a column of a table or an alias, and a table may have a column with that name.
 		removed, added = withoutMatches(before.ArgE("group").Expressions(), after.ArgE("group").Expressions(), treeText)
 		for i := range min(len(removed), len(added)) {
 			is, was := x.texts(added[i], removed[i])
-			x.add("group key", in, "groups by %s, which was %s", is, was)
+			x.addf("group key", in, "groups by %s, which was %s", is, was)
 		}
 	}
 	if before.ArgE("group").ArgB("all") != after.ArgE("group").ArgB("all") {
-		x.add("group key", in, "GROUP BY ALL was added or removed")
+		x.addf("group key", in, "GROUP BY ALL was added or removed")
 	}
 	x.at(before, after, "distinct")
 	if before.ArgB("distinct") != after.ArgB("distinct") {
-		x.add("distinct", in, "DISTINCT was added or removed")
+		x.addf("distinct", in, "DISTINCT was added or removed")
 	}
 	x.limits(in, before, after)
 	x.at(before, after, "windows")
 	if removed, added = withoutMatches(before.ArgL("windows"), after.ArgL("windows"), treeText); len(removed)+len(added) > 0 {
-		x.add("window", in, "a named window changed")
+		x.addf("window", in, "a named window changed")
 	}
 	names := func(sel *sqlengine.Expr) (out []string) {
 		for _, s := range sel.Selects() {
@@ -704,12 +706,12 @@ func (x *rowExplainer) limits(in string, before, after *sqlengine.Expr) {
 	for _, key := range []string{"limit", "offset"} {
 		x.at(before, after, key)
 		if treeText(before.ArgE(key)) != treeText(after.ArgE(key)) {
-			x.add("limit", in, "%s changed", strings.ToUpper(key))
+			x.addf("limit", in, "%s changed", strings.ToUpper(key))
 		}
 	}
 	x.at(before, after, "order")
 	if before.ArgB("limit") && after.ArgB("limit") && treeText(before.ArgE("order")) != treeText(after.ArgE("order")) {
-		x.add("limit", in, "ORDER BY changed, which decides the rows that LIMIT keeps")
+		x.addf("limit", in, "ORDER BY changed, which decides the rows that LIMIT keeps")
 	}
 }
 
@@ -820,14 +822,14 @@ func (x *rowExplainer) source(in string, before, after *sqlengine.Expr) {
 	o, n := x.sourceName(before), x.sourceName(after)
 	if o == n {
 		if a, b := withoutAlias(before), withoutAlias(after); treeText(a) != treeText(b) {
-			x.add("source", in, "reads %s in another way, such as with other arguments, UNPIVOT columns or a time", n)
+			x.addf("source", in, "reads %s in another way, such as with other arguments, UNPIVOT columns or a time", n)
 		}
 		return
 	}
-	if x.inside(in, before, after) {
+	if x.inside(before, after) {
 		return
 	}
-	x.add("source", in, "reads %s instead of %s", x.describe(after), x.describe(before))
+	x.addf("source", in, "reads %s instead of %s", x.describe(after), x.describe(before))
 }
 
 func withoutAlias(e *sqlengine.Expr) *sqlengine.Expr {
@@ -840,7 +842,7 @@ func withoutAlias(e *sqlengine.Expr) *sqlengine.Expr {
 
 // inside describes what a CTE does that only one version has, compared with what the other version reads
 // in its place. The difference is still undone as a whole.
-func (x *rowExplainer) inside(in string, before, after *sqlengine.Expr) bool {
+func (x *rowExplainer) inside(before, after *sqlengine.Expr) bool {
 	query := func(e *sqlengine.Expr, ctes map[string]*sqlengine.Expr) (*sqlengine.Expr, string) {
 		if e.IsA(sqlengine.KTable) && e.This().IsA(sqlengine.KIdentifier) && !e.ArgB("db") && len(e.ArgL("pivots")) == 0 {
 			name := strings.ToLower(e.Name())
@@ -861,6 +863,7 @@ func (x *rowExplainer) inside(in string, before, after *sqlengine.Expr) bool {
 	}
 	a, oldName := query(before, x.gone)
 	b, newName := query(after, x.newCTEs)
+	var in string
 	switch {
 	case a == nil && b == nil, before == nil, after == nil:
 		return false
@@ -895,7 +898,7 @@ func (x *rowExplainer) inside(in string, before, after *sqlengine.Expr) bool {
 	}
 	outer.changes = append(outer.changes, changes...)
 	for _, name := range x.computed(before, after, a, b) {
-		x.add("value", in, "the rows depend on %s, which is computed differently", name)
+		x.addf("value", in, "the rows depend on %s, which is computed differently", name)
 	}
 	return true
 }
@@ -919,8 +922,8 @@ func (x *rowExplainer) computed(before, after, a, b *sqlengine.Expr) (out []stri
 					value = s.This()
 				}
 				from := value.Text("table")
-				if !s.IsStar() && !(value.IsA(sqlengine.KColumn) && strings.EqualFold(value.Name(), name) &&
-					(from == "" || strings.EqualFold(from, o.ArgE("from_").This().AliasOrName()))) {
+				if !s.IsStar() && (!value.IsA(sqlengine.KColumn) || !strings.EqualFold(value.Name(), name) ||
+					(from != "" && !strings.EqualFold(from, o.ArgE("from_").This().AliasOrName()))) {
 					byName[name] += strconv.Itoa(i) + treeText(value)
 				}
 			}
@@ -1061,19 +1064,20 @@ func joinType(join *sqlengine.Expr) string {
 
 func (x *rowExplainer) joins(in string, before, after []*sqlengine.Expr) {
 	condition := func(join *sqlengine.Expr) string {
-		text := treeText(join.ArgE("on"))
-		for _, name := range join.ArgL("using") {
-			text += " " + treeText(name)
+		using := join.ArgL("using")
+		texts := append(make([]string, 0, len(using)+1), treeText(join.ArgE("on")))
+		for _, name := range using {
+			texts = append(texts, treeText(name))
 		}
-		return text
+		return strings.Join(texts, " ")
 	}
 	pair := func(o, n *sqlengine.Expr) {
 		x.source(in, o.This(), n.This())
 		if a, b := joinType(o), joinType(n); a != b {
-			x.add("join", in, "%s on %s was a %s", b, x.describe(n.This()), a)
+			x.addf("join", in, "%s on %s was a %s", b, x.describe(n.This()), a)
 		}
 		if condition(o) != condition(n) {
-			x.add("join condition", in, "other condition to join %s", x.describe(n.This()))
+			x.addf("join condition", in, "other condition to join %s", x.describe(n.This()))
 		}
 	}
 	// A join is the same one if it reads the same table, or else if it has the same alias.
@@ -1094,10 +1098,10 @@ func (x *rowExplainer) joins(in string, before, after []*sqlengine.Expr) {
 		})
 	}
 	for _, n := range news {
-		x.add("join", in, "new %s on %s", joinType(n), x.describe(n.This()))
+		x.addf("join", in, "new %s on %s", joinType(n), x.describe(n.This()))
 	}
 	for _, o := range olds {
-		x.add("join", in, "removed %s on %s", joinType(o), x.describe(o.This()))
+		x.addf("join", in, "removed %s on %s", joinType(o), x.describe(o.This()))
 	}
 }
 
@@ -1111,14 +1115,14 @@ func (x *rowExplainer) filters(in, clause string, before, after *sqlengine.Expr)
 	removed, added := withoutMatches(conditions(before), conditions(after), treeText)
 	if len(removed) == 1 && len(added) == 1 {
 		is, was := x.texts(added[0], removed[0])
-		x.add("filter", in, "%s %s was %s", clause, is, was)
+		x.addf("filter", in, "%s %s was %s", clause, is, was)
 		return
 	}
 	for _, c := range added {
-		x.add("filter", in, "new %s %s", clause, x.text(c))
+		x.addf("filter", in, "new %s %s", clause, x.text(c))
 	}
 	for _, c := range removed {
-		x.add("filter", in, "removed %s %s", clause, x.text(c))
+		x.addf("filter", in, "removed %s %s", clause, x.text(c))
 	}
 }
 

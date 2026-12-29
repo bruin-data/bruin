@@ -147,7 +147,7 @@ func (r *proceduralReader) standardBlock(label string) *sqlengine.Expr {
 // handled reads the conditions that a handler is for.
 func (r *proceduralReader) handled() (conditions []string) {
 	for {
-		condition := ""
+		var condition string
 		switch {
 		case r.match("NOT"):
 			r.expect("FOUND")
@@ -251,7 +251,7 @@ func (r *proceduralReader) standardRoutine() *sqlengine.Expr {
 		body -= 2
 	}
 	r.at = body
-	if body >= len(r.tokens) || r.next(";") || (kind == "FUNCTION" && !r.next("BEGIN") && r.word(body+1) != ":") {
+	if body >= len(r.tokens) || r.next(";") || (kind == functionKind && !r.next("BEGIN") && r.word(body+1) != ":") {
 		return nil
 	}
 	return sqlengine.New(sqlengine.KCreate, "kind", kind, "this", sqlengine.New(sqlengine.KUserDefinedFunction,

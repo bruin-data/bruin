@@ -313,7 +313,7 @@ func (x *starExpander) typeOfName(names []string, sel *sqlengine.Expr, depth int
 		}
 		open := false
 		for _, src := range sources {
-			if src.node.IsA(sqlengine.KUnnest) && x.d.Name == "bigquery" {
+			if src.node.IsA(sqlengine.KUnnest) && x.d.Name == dialectBigQuery {
 				if slices.ContainsFunc(src.node.AliasColumnNames(), func(n string) bool { return strings.EqualFold(n, names[0]) }) {
 					return fieldType(x.columnType(src, names[0], s, depth), names[1:])
 				}

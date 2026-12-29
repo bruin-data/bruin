@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -244,4 +245,89 @@ func TestProveChangesFollowsScripts(t *testing.T) {
 	}, got)
 	require.Len(t, report.Hidden, 1)
 	require.Equal(t, "load.legacy", report.Hidden[0].Asset)
+}
+
+// Settings and strategies decide where the result of a query ends up.
+func TestProveChangesFollowsStorage(t *testing.T) {
+	t.Parallel()
+
+	write, runGit, repo := proofRepo(t)
+	asset := func(name, kind, settings, query string) string {
+		return "/* @bruin\nname: " + name + "\ntype: " + kind + "\n" + settings + "\n@bruin */\n" + query
+	}
+	const (
+		table  = "materialization: {type: table}"
+		insert = "materialization: {type: table, strategy: truncate+insert}"
+		typed  = table + "\ncolumns:\n"
+		hook   = "hooks: {post: [{query: \"DELETE FROM mart.hooked WHERE tax > 1\"}]}"
+	)
+	files := map[string]string{
+		"shop/pipeline.yml":        "name: shop\ndefault_connections: {mssql: local, duckdb: local}\n",
+		"shop/assets/scale.sql":    asset("mart.scale", "ms.sql", typed+"  - {name: id, type: int}\n  - {name: tax, type: decimal, precision: 10, scale: 2}", "SELECT id, tax FROM raw.a"),
+		"shop/assets/declared.sql": asset("mart.declared", "ms.sql", typed+"  - {name: a, type: int}\n  - {name: b, type: int}", "SELECT 1 AS a, 2 AS b"),
+		"shop/assets/refilled.sql": asset("mart.refilled", "ms.sql", insert+"\ncolumns:\n  - {name: a, type: int}\n  - {name: b, type: int}", "SELECT 1 AS a, 2 AS b"),
+		"shop/assets/selected.sql": asset("mart.selected", "ms.sql", typed+"  - {name: a, type: int}\n  - {name: b, type: int}", "SELECT a, b FROM raw.a"),
+		"shop/assets/value.sql":    asset("mart.value", "ms.sql", typed+"  - {name: a, type: int}\n  - {name: b, type: int}", "SELECT a, b FROM raw.a"),
+		"shop/assets/inserted.sql": asset("mart.inserted", "duckdb.sql", insert, "SELECT a, b FROM raw.a"),
+		"shop/assets/replaced.sql": asset("mart.replaced", "duckdb.sql", table, "SELECT a, b FROM raw.a"),
+		"shop/assets/last.sql":     asset("mart.last", "duckdb.sql", insert, "SELECT a, b FROM raw.a"),
+		"shop/assets/checked.sql":  asset("raw.checked", "duckdb.sql", "", "SELECT id FROM raw.other"),
+		"shop/assets/star.sql":     asset("mart.star", "duckdb.sql", table, "SELECT * FROM raw.checked"),
+		"shop/assets/hooked.sql":   asset("mart.hooked", "duckdb.sql", hook, "CREATE OR REPLACE TABLE mart.hooked AS SELECT id, tax FROM raw.a; SELECT 1"),
+		"shop/assets/count.sql":    asset("mart.count", "duckdb.sql", table, "SELECT COUNT(*) AS n FROM mart.hooked"),
+	}
+	const links = 14
+	for i := range links { // each one reads the next, which comes later
+		files[fmt.Sprintf("shop/assets/link%02d.sql", i)] = asset(fmt.Sprintf("chain.link%02d", i), "duckdb.sql", table, fmt.Sprintf("SELECT id, v FROM chain.link%02d", i+1))
+	}
+	write(files)
+	runGit("add", ".")
+	runGit("commit", "-qm", "base")
+	edit := func(file, old, replacement string) {
+		file = "shop/assets/" + file + ".sql"
+		require.Contains(t, files[file], old)
+		write(map[string]string{file: strings.Replace(files[file], old, replacement, 1)})
+	}
+	edit("scale", "scale: 2", "scale: 0")
+	edit("declared", "{name: a, type: int}\n  - {name: b, type: int}", "{name: b, type: int}\n  - {name: a, type: int}")
+	edit("refilled", "{name: a, type: int}\n  - {name: b, type: int}", "{name: b, type: int}\n  - {name: a, type: int}")
+	edit("selected", "SELECT a, b", "SELECT b, a")
+	edit("value", "SELECT a, b", "SELECT a, b + 1 AS b")
+	edit("inserted", "SELECT a, b", "SELECT b, a")
+	edit("replaced", "SELECT a, b", "SELECT b, a")
+	edit("last", "SELECT a, b", "SELECT a, b, c")
+	edit("star", "SELECT *", "SELECT id")
+	edit("hooked", "tax FROM", "tax + 1 AS tax FROM")
+	edit(fmt.Sprintf("link%02d", links-1), "SELECT id, v", "SELECT id, v + 1 AS v")
+
+	report, err := proveChanges(t.Context(), repo, "", defaultStartDate, defaultEndDate, nil)
+	require.NoError(t, err)
+	got := map[string]string{}
+	for _, a := range report.Assets {
+		switch {
+		case a.RowsChanged:
+			got[a.Name] = "rows"
+		case a.Verdict == sqlparser.QueryChanged:
+			got[a.Name] = strings.Join(append(append(a.Changed, a.Added...), a.Removed...), ",")
+		default:
+			got[a.Name] = string(a.Verdict)
+		}
+	}
+	want := map[string]string{
+		"mart.scale":    "tax",
+		"mart.declared": "rows",
+		"mart.refilled": "rows",
+		"mart.selected": "rows",
+		"mart.value":    "b",
+		"mart.inserted": "rows",
+		"mart.replaced": "", // only the order of its columns
+		"mart.last":     "c",
+		"mart.star":     "id,other columns of raw.checked",
+		"mart.hooked":   "unknown",
+		"mart.count":    "rows",
+	}
+	for i := range links {
+		want[fmt.Sprintf("chain.link%02d", i)] = "v"
+	}
+	require.Equal(t, want, got)
 }

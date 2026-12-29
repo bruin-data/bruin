@@ -134,6 +134,7 @@ The other 2 neither changed nor read a changed table.
 - Two columns that are joined with `=` have the same type. If a platform converts text to a number to compare it, one row can match several keys that are written differently.
 - On most platforms, valid SQL also means that no column name is repeated: in `SELECT *, 1 AS a FROM t`, the table `t` has no column `a`.
 - Templates are rendered for one date range and one set of variables, for a regular run and for a full refresh. A template that takes another branch on other dates or variables is only compared for the branch it took.
+- Values from sequences, `IDENTITY` columns and other automatic numbering are not compared.
 - `ORDER BY ... LIMIT` and `ROW_NUMBER()` pick the same rows when there are ties.
 - A script runs to the end in both versions, or stops at the same statement.
 - The answer is about what the new version writes. With an incremental strategy, or a script that adds to a table, rows written before the change keep their old values until a full refresh.

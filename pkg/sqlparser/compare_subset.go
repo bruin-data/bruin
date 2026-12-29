@@ -94,7 +94,7 @@ func joinsOneRow(join *sqlengine.Expr) bool {
 		return true
 	}
 	for _, condition := range flatten(query.ArgE("qualify").This(), sqlengine.KAnd) {
-		if partition, ok := numberedInPartition(condition, items); ok && fixed(partition) {
+		if partition, ok := numberedInPartition(condition); ok && fixed(partition) {
 			return true
 		}
 	}
@@ -102,7 +102,7 @@ func joinsOneRow(join *sqlengine.Expr) bool {
 }
 
 // numberedInPartition returns the expressions that ROW_NUMBER() OVER (PARTITION BY ...) = 1 keeps one row for.
-func numberedInPartition(condition *sqlengine.Expr, items []*sqlengine.Expr) (partition []*sqlengine.Expr, ok bool) {
+func numberedInPartition(condition *sqlengine.Expr) (partition []*sqlengine.Expr, ok bool) {
 	if !condition.IsA(sqlengine.KEQ) {
 		return nil, false
 	}

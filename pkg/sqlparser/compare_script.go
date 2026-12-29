@@ -76,7 +76,7 @@ func IsScript(sql, dialect string) bool {
 	last := len(trees) - 1
 	return !trees[last].UnnestSubqueryOrParen().IsA(sqlengine.KQuery) || trees[last].ArgE("into") != nil ||
 		slices.ContainsFunc(trees[:last], func(s *sqlengine.Expr) bool {
-			return (definedFunction(s, d) == "" || writesTables(routineBody(s, d))) && !(d.Name == "bigquery" && s.IsA(sqlengine.KDeclare))
+			return (definedFunction(s, d) == "" || writesTables(routineBody(s, d))) && (d.Name != dialectBigQuery || !s.IsA(sqlengine.KDeclare))
 		})
 }
 
@@ -92,7 +92,7 @@ func parseScript(sql string, d *sqlengine.Dialect) ([]*sqlengine.Expr, error) {
 	if len(sql) > DefaultMaxQueryLength {
 		return nil, errors.New("the script is too long to analyze")
 	}
-	if d.Name == "oracle" && plSQL.MatchString(sql) || slices.Contains(standardDialects, d.Name) && standardSQL.MatchString(sql) {
+	if d.Name == dialectOracle && plSQL.MatchString(sql) || slices.Contains(standardDialects, d.Name) && standardSQL.MatchString(sql) {
 		return readProcedural(sql, d)
 	}
 	if d.Is("tsql") {
@@ -103,7 +103,7 @@ func parseScript(sql string, d *sqlengine.Dialect) ([]*sqlengine.Expr, error) {
 		return nil, errors.Wrap(err, "parse error")
 	}
 	if d.Is("tsql") {
-		parsed = readCursors(parsed)
+		parsed = readCursors(parsed, d)
 		for _, s := range parsed {
 			expandCompoundAssignments(s)
 		}
@@ -125,6 +125,7 @@ var (
 	standardSQL = regexp.MustCompile(`(?i)\bBEGIN\b|\bCREATE\b[^;(]*\bPROCEDURE\b`)
 	// alterProcedure matches the ALTER PROCEDURE that has a new body, which reads like a CREATE.
 	alterProcedure = regexp.MustCompile(`(?im)^(\s*)ALTER\s+(PROC|PROCEDURE|FUNCTION)\b`)
+	setCursor      = regexp.MustCompile(`(?is)^\s*(@\w+)\s*=\s*CURSOR\b[\w\s]*?\bFOR\s+(.+)$`)
 	sqlCursor      = regexp.MustCompile(`(?is)^\s*(?:(NEXT|PRIOR|FIRST|LAST)\s+)?(?:FROM\s+)?([\w@]+)(?:\s+INTO\s+(.+))?$`)
 )
 
@@ -152,14 +153,47 @@ func expandCompoundAssignments(e *sqlengine.Expr) {
 }
 
 // readCursors replaces the OPEN and FETCH of T-SQL cursors by the assignments that they stand for.
-func readCursors(trees []*sqlengine.Expr) []*sqlengine.Expr {
+func readCursors(trees []*sqlengine.Expr, d *sqlengine.Dialect) []*sqlengine.Expr {
 	root := block(trees)
 	queries := map[string]*sqlengine.Expr{}
+	reused := map[string]bool{}
+	// A cursor reads its tables when it is opened, but its variables when it is declared. declared adds a cursor
+	// and returns what it takes from the variables.
+	declared := func(name string, query *sqlengine.Expr) *sqlengine.Expr {
+		if other := queries[name]; other != nil && treeText(other) != treeText(query) {
+			reused[name] = true // nothing tells which one an OPEN means
+		}
+		queries[name] = query
+		if used := query.FindAllList(sqlengine.KParameter); len(used) > 0 {
+			return newCall("bruin_declared", copies(used)...)
+		}
+		return nil
+	}
 	for _, item := range root.FindAllList(sqlengine.KDeclareItem) {
 		if names := childExprs(item.Arg("this")); len(names) == 1 && item.ArgE("kind").IsA(sqlengine.KVar) && item.ArgB("default") {
-			queries[strings.ToLower(names[0].Name())] = item.ArgE("default").Copy()
-			item.Set("default", nil) // it reads its tables when it is opened
+			taken := declared(strings.ToLower(names[0].Name()), item.ArgE("default").Copy())
+			item.Set("default", nil)
+			if taken != nil {
+				item.Set("default", taken)
+			}
 		}
+	}
+	for _, command := range root.FindAllList(sqlengine.KCommand) {
+		m := setCursor.FindStringSubmatch(command.Text("expression"))
+		if m == nil || !strings.EqualFold(command.Name(), "SET") {
+			continue
+		}
+		name := strings.ToLower(m[1])
+		query, err := d.ParseOne(m[2], nil)
+		if err != nil || !query.IsA(sqlengine.KQuery) {
+			reused[name] = true
+			continue
+		}
+		value := declared(name, query)
+		if value == nil {
+			value = sqlengine.New(sqlengine.KNull)
+		}
+		command.Replace(assignment(sqlengine.ToIdentifier(name, nil), value))
 	}
 	for _, command := range root.FindAllList(sqlengine.KCommand) {
 		m := sqlCursor.FindStringSubmatch(command.Text("expression"))
@@ -167,11 +201,16 @@ func readCursors(trees []*sqlengine.Expr) []*sqlengine.Expr {
 			continue
 		}
 		name := strings.ToLower(m[2])
+		if queries[name] == nil || reused[name] {
+			continue // a FETCH that is left makes the script one that is not followed
+		}
 		switch strings.ToUpper(command.Name()) {
 		case "OPEN":
-			if query := queries[name]; query != nil {
-				command.Replace(assignment(sqlengine.ToIdentifier(name, nil), sqlengine.New(sqlengine.KSubquery, "this", query.Copy())))
+			value := sqlengine.New(sqlengine.KSubquery, "this", queries[name].Copy())
+			if queries[name].Find(sqlengine.KParameter) != nil {
+				value = newCall("bruin_opened", sqlengine.New(sqlengine.KColumn, "this", sqlengine.ToIdentifier(name, nil)), value)
 			}
+			command.Replace(assignment(sqlengine.ToIdentifier(name, nil), value))
 		case "FETCH":
 			targets := []*sqlengine.Expr{sqlengine.ToIdentifier("@@fetch_status", nil)}
 			for target := range strings.SplitSeq(m[3], ",") {
@@ -335,6 +374,7 @@ type script struct {
 	dropped map[string]bool
 	views   map[string]map[string]int
 	read    map[string]bool            // every table it names
+	spelled map[string]string          // how the case of each table's name was first written
 	stops   bool                       // an earlier statement may have ended the script
 	wrote   string                     // the cell that the current statement wrote last
 	shared  map[string]bool            // the variables that outlive the routines of a package
@@ -348,13 +388,14 @@ func readScript(trees []*sqlengine.Expr, d *sqlengine.Dialect, taken func(string
 	s = &script{
 		d: d, taken: taken, steps: map[string][]*scriptStep{}, shown: map[string]string{}, temp: map[string]string{}, isTemp: map[string]bool{},
 		dropped: map[string]bool{}, views: map[string]map[string]int{}, read: map[string]bool{},
-		shared: map[string]bool{}, local: map[string]*sqlengine.Expr{},
+		shared: map[string]bool{}, local: map[string]*sqlengine.Expr{}, spelled: map[string]string{},
 	}
 	defer func() {
 		if r := recover(); r != nil {
 			s.block(fmt.Sprintf("the script could not be analyzed: %v", r))
 		}
 	}()
+	s.checkSpelling(trees)
 	for _, tree := range trees {
 		s.statement(tree.Copy(), nil, false)
 	}
@@ -373,6 +414,24 @@ func readScript(trees []*sqlengine.Expr, d *sqlengine.Dialect, taken func(string
 		}
 	}
 	return s
+}
+
+// checkSpelling blocks scripts with two tables whose names differ only in case, as the steps tell tables apart
+// without it.
+func (s *script) checkSpelling(trees []*sqlengine.Expr) {
+	for _, tree := range trees {
+		for _, t := range tree.FindAllList(sqlengine.KTable) {
+			if !t.This().IsA(sqlengine.KIdentifier) || readsCTE(t) {
+				continue
+			}
+			name := s.d.NormalizeIdentifier(t.This().Copy()).Name()
+			key := strings.ToLower(name)
+			if other, seen := s.spelled[key]; seen && other != name {
+				s.block("it uses tables whose names differ only in case, " + other + " and " + name)
+			}
+			s.spelled[key] = name
+		}
+	}
 }
 
 func (s *script) block(reason string) {
@@ -423,14 +482,6 @@ func (s *script) add(cell string, step *scriptStep) {
 	}
 }
 
-func lowerNames(names []string) map[string]bool {
-	out := map[string]bool{}
-	for _, n := range names {
-		out[strings.ToLower(n)] = true
-	}
-	return out
-}
-
 // namesIn returns the names of the columns and variables in e. A column counts under each of its parts, as
 // the first can be a variable or the struct that holds it.
 func namesIn(e *sqlengine.Expr) map[string]bool {
@@ -479,12 +530,13 @@ func (s *script) renameTemporary(e *sqlengine.Expr) {
 		t.Set("this", sqlengine.ToIdentifier(name, &quoted))
 	}
 	hashed := func(id *sqlengine.Expr) bool {
-		prefix := ""
-		if id.IsA(sqlengine.KIdentifier) && id.ArgB("temporary") {
+		var prefix string
+		switch {
+		case id.IsA(sqlengine.KIdentifier) && id.ArgB("temporary"):
 			prefix = "#"
-		} else if id.IsA(sqlengine.KIdentifier) && id.ArgB("global_") {
+		case id.IsA(sqlengine.KIdentifier) && id.ArgB("global_"):
 			prefix = "##"
-		} else {
+		default:
 			return false
 		}
 		quoted := true
@@ -640,7 +692,7 @@ func (s *script) statement(e *sqlengine.Expr, under []string, maybe bool) {
 	s.renameTemporary(e)
 	s.wrote = settingsCell
 	s.follow(e, under, maybe)
-	if !e.IsA(sqlengine.KBlock, sqlengine.KIfBlock, sqlengine.KEndStatement) && !(e.IsA(sqlengine.KCreate) && e.KindText() != "TABLE") {
+	if !e.IsA(sqlengine.KBlock, sqlengine.KIfBlock, sqlengine.KEndStatement) && (!e.IsA(sqlengine.KCreate) || e.KindText() == "TABLE") {
 		s.count(e, under, maybe)
 	}
 }
@@ -649,12 +701,12 @@ func (s *script) statement(e *sqlengine.Expr, under []string, maybe bool) {
 // that a table gave out.
 var (
 	rowCounts = map[string][]string{
-		"tsql": {"@@rowcount", "@@error", "rowcount_big"}, "bigquery": {"@@row_count"}, "snowflake": {"sqlrowcount", "sqlfound", "sqlnotfound", "sqlid", "last_query_id"},
-		"oracle": {"rowcount", "found", "notfound", "bulk_rowcount"}, "postgres": {"found", diagnosticsPrefix + "row_count"}, "mysql": {"row_count", "found_rows", diagnosticsPrefix + "row_count"},
+		"tsql": {"@@rowcount", "@@error", "rowcount_big"}, dialectBigQuery: {"@@row_count"}, dialectSnowflake: {"sqlrowcount", "sqlfound", "sqlnotfound", "sqlid", "last_query_id"},
+		dialectOracle: {"rowcount", "found", "notfound", "bulk_rowcount"}, "postgres": {"found", diagnosticsPrefix + "row_count"}, "mysql": {"row_count", "found_rows", diagnosticsPrefix + "row_count"},
 		"databricks": {diagnosticsPrefix + "row_count"}, "spark": {diagnosticsPrefix + "row_count"},
 	}
 	lastIdentities = map[string][]string{
-		"tsql": {"@@identity", "scope_identity", "ident_current"}, "oracle": {"currval"}, "postgres": {"lastval", "currval", "last_insert_id"}, "mysql": {"last_insert_id"},
+		"tsql": {"@@identity", "scope_identity", "ident_current"}, dialectOracle: {"currval"}, "postgres": {"lastval", "currval", "last_insert_id"}, "mysql": {"last_insert_id"},
 	}
 )
 
@@ -1035,7 +1087,7 @@ func (s *script) create(e *sqlengine.Expr, under []string, maybe bool) {
 	case "PACKAGE":
 		s.packaged(e, under)
 		return
-	case "FUNCTION":
+	case functionKind:
 		if body := routineBody(e, s.d); writesTables(body) || body == nil && writesSomething.MatchString(e.Text("expression")+e.Expression().Name()) {
 			s.procedure(e, under, maybe)
 			return
@@ -1100,8 +1152,10 @@ func (s *script) create(e *sqlengine.Expr, under []string, maybe bool) {
 	// What the new table's name meant until now is another table.
 	if temporary {
 		s.makeTemporary(table)
-	} else if e.ArgB("exists") {
+	}
+	if cell := tableName(table); e.ArgB("exists") && !s.dropped[cell] && (!s.isTemp[cell] || len(s.steps[cell]) > 0) {
 		step.maybe = true
+		step.text += " IF NOT EXISTS" // without it, the statement replaces the table or fails
 	}
 	if s.write(table, step) && kind == "VIEW" {
 		s.views[tableName(table)] = maps.Clone(step.reads)
@@ -1169,6 +1223,7 @@ func (s *script) procedure(e *sqlengine.Expr, under []string, maybe bool) {
 		s.add(variableCell+strings.ToLower(name), step)
 	}
 	body := routineBody(e, s.d)
+	s.checkSpelling(body)
 	if body == nil {
 		s.hide("the routine " + routineName(e) + ", whose body could not be read")
 		return
@@ -1195,7 +1250,7 @@ func (s *script) packaged(e *sqlengine.Expr, under []string) {
 	}
 	s.statement(e.ArgE("expression"), under, true)
 	for _, routine := range routines {
-		if routine.KindText() == "FUNCTION" && !writesTables(routineBody(routine, s.d)) {
+		if routine.KindText() == functionKind && !writesTables(routineBody(routine, s.d)) {
 			s.create(routine.Copy(), under, false)
 			continue
 		}
@@ -1322,7 +1377,7 @@ func (s *script) insertPerRow(e *sqlengine.Expr) *sqlengine.Expr {
 	body := slices.DeleteFunc(slices.Clone(e.Expression().Expressions()), func(e *sqlengine.Expr) bool {
 		return e.IsA(sqlengine.KEndStatement, sqlengine.KCommit)
 	})
-	if s.d.Name == "snowflake" || !source.IsA(sqlengine.KQuery) || len(body) != 1 || !body[0].IsA(sqlengine.KInsert) || strings.Contains(e.Name(), ",") {
+	if s.d.Name == dialectSnowflake || !source.IsA(sqlengine.KQuery) || len(body) != 1 || !body[0].IsA(sqlengine.KInsert) || strings.Contains(e.Name(), ",") {
 		return nil
 	}
 	insert := body[0].Copy()
@@ -1361,7 +1416,7 @@ func (s *script) drop(e *sqlengine.Expr, under []string, maybe bool) {
 				maps.DeleteFunc(s.temp, func(_, name string) bool { return strings.EqualFold(name, cell) })
 			}
 		}
-	case "PROCEDURE", "PROC", "FUNCTION", "INDEX", "SEQUENCE":
+	case "PROCEDURE", "PROC", functionKind, "INDEX", "SEQUENCE":
 	default:
 		s.hide("DROP " + kind)
 	}
@@ -1380,7 +1435,7 @@ func (s *script) insert(e *sqlengine.Expr, under []string, maybe bool) {
 		return
 	}
 	s.output(e, under, maybe)
-	if !onlyArgs(e, "this", "expression", "with_", "by_name", "hint", "overwrite") || writesWithin(e) || !table.IsA(sqlengine.KTable) || query == nil || (e.ArgB("overwrite") && s.d.Name != "snowflake") {
+	if !onlyArgs(e, "this", "expression", "with_", "by_name", "hint", "overwrite") || writesWithin(e) || !table.IsA(sqlengine.KTable) || query == nil || (e.ArgB("overwrite") && s.d.Name != dialectSnowflake) {
 		s.other(e, under, maybe)
 		return
 	}
@@ -1392,7 +1447,7 @@ func (s *script) insert(e *sqlengine.Expr, under []string, maybe bool) {
 		e.Set("with_", nil)
 		query.Set("with_", with)
 	}
-	step := s.newStep(stepInsert, nil, nil, under, maybe)
+	var step *scriptStep
 	if query.IsA(sqlengine.KQuery) && !query.IsA(sqlengine.KValues) {
 		e.Set("expression", nil)
 		query = query.Copy()

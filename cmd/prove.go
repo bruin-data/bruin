@@ -235,7 +235,7 @@ func (a *provedAsset) name() string {
 
 func (a *provedAsset) edited() bool {
 	return a.old == nil || a.new == nil || len(a.settings)+len(a.typedColumns)+len(a.files) > 0 || !slices.Equal(a.oldSQL, a.newSQL) ||
-		a.old.ExecutableFile.Content != a.new.ExecutableFile.Content
+		a.old.ExecutableFile.Content != a.new.ExecutableFile.Content || a.movedColumns()
 }
 
 // proveChanges compares the working tree with base. fetch reads a table's columns from the database, or is nil.
@@ -276,7 +276,7 @@ func proveChanges(ctx context.Context, inputPath, base string, startDate, endDat
 		return nil, err
 	}
 
-	p := &prover{ctx: ctx, startDate: startDate, endDate: endDate, assets: map[string]*provedAsset{}, changedFiles: map[string]bool{}}
+	p := &prover{startDate: startDate, endDate: endDate, assets: map[string]*provedAsset{}, changedFiles: map[string]bool{}}
 	for _, f := range changedFiles {
 		p.changedFiles[f] = true
 	}
@@ -284,21 +284,21 @@ func proveChanges(ctx context.Context, inputPath, base string, startDate, endDat
 	if err != nil {
 		return nil, err
 	}
-	if err := p.load(baseDir, inside, false); err != nil {
+	if err := p.load(ctx, baseDir, inside, false); err != nil {
 		return nil, errors.Wrapf(err, "version %s", label)
 	}
-	if err := p.load(repo.Path, inside, true); err != nil {
+	if err := p.load(ctx, repo.Path, inside, true); err != nil {
 		return nil, err
 	}
 	if len(p.order) == 0 {
 		return nil, errors.Errorf("no assets found under %q", inputPath)
 	}
-	if err := p.prepare(baseDir, repo.Path); err != nil {
+	if err := p.prepare(ctx, baseDir, repo.Path); err != nil {
 		return nil, err
 	}
 	p.schemas = &tableSchemas{p: p, fetch: fetch, read: map[tableKey]tableRead{}, built: map[*provedAsset]*sqlparser.TableColumns{}, named: map[string]bool{}}
-	p.schemas.readAll(p.affected())
-	p.run()
+	p.schemas.readAll(ctx, p.affected())
+	p.run(ctx)
 	return p.report(label), nil
 }
 
@@ -359,14 +359,14 @@ func checkoutCommit(ctx context.Context, repoPath, commit, dir string) error {
 		if !filepath.IsLocal(h.Name) {
 			continue
 		}
-		target := filepath.Join(dir, h.Name)
+		target := filepath.Join(dir, h.Name) //nolint:gosec // G305: IsLocal rules out leaving dir
 		switch h.Typeflag {
 		case tar.TypeDir:
 			err = os.MkdirAll(target, 0o755)
 		case tar.TypeReg:
 			err = writeArchived(target, r)
 		case tar.TypeSymlink:
-			if filepath.IsLocal(filepath.Join(filepath.Dir(h.Name), h.Linkname)) {
+			if filepath.IsLocal(filepath.Join(filepath.Dir(h.Name), h.Linkname)) { //nolint:gosec // G305: this is the check
 				err = os.Symlink(h.Linkname, target)
 			}
 		}
@@ -405,7 +405,6 @@ func filesChangedSince(ctx context.Context, repoPath, commit string) ([]string, 
 }
 
 type prover struct {
-	ctx                context.Context //nolint:containedctx // lives for one command
 	startDate, endDate time.Time
 	assets             map[string]*provedAsset
 	order              []*provedAsset
@@ -430,7 +429,7 @@ func (p *prover) affected() []*provedAsset {
 	})
 }
 
-func (p *prover) load(root, inside string, isNew bool) error {
+func (p *prover) load(ctx context.Context, root, inside string, isNew bool) error {
 	dir := filepath.Join(root, inside)
 	if _, err := os.Stat(dir); os.IsNotExist(err) {
 		return nil
@@ -440,7 +439,7 @@ func (p *prover) load(root, inside string, isNew bool) error {
 		return err
 	}
 	for _, pipelinePath := range pipelinePaths {
-		variants, err := DefaultPipelineBuilder.CreatePipelinesFromPath(p.ctx, pipelinePath, pipeline.WithMutate())
+		variants, err := DefaultPipelineBuilder.CreatePipelinesFromPath(ctx, pipelinePath, pipeline.WithMutate())
 		if err != nil {
 			return errors.Wrapf(err, "failed to build the pipeline at %q", pipelinePath)
 		}
@@ -480,7 +479,7 @@ func relativeTo(root, file string) string {
 }
 
 // prepare renders every asset, compares the settings and finds which assets read which.
-func (p *prover) prepare(oldRoot, newRoot string) error {
+func (p *prover) prepare(ctx context.Context, oldRoot, newRoot string) error {
 	parser, err := sqlparser.NewSQLParser(false)
 	if err != nil {
 		return errors.Wrap(err, "failed to initialize the SQL parser")
@@ -508,7 +507,7 @@ func (p *prover) prepare(oldRoot, newRoot string) error {
 				continue
 			}
 			for _, fullRefresh := range proofRuns {
-				sql, err := p.render(v.pl, v.asset, fullRefresh)
+				sql, err := p.render(ctx, v.pl, v.asset, fullRefresh)
 				if err != nil {
 					a.unreadable = errors.Wrap(err, "its template could not be rendered")
 					break
@@ -613,9 +612,9 @@ func (p *prover) tablesNamed(reader *provedAsset, names []string) []*provedAsset
 	return slices.DeleteFunc(slices.Clone(p.order), func(a *provedAsset) bool { return !found[a] })
 }
 
-func (p *prover) render(pl *pipeline.Pipeline, asset *pipeline.Asset, fullRefresh bool) (string, error) {
+func (p *prover) render(ctx context.Context, pl *pipeline.Pipeline, asset *pipeline.Asset, fullRefresh bool) (string, error) {
 	const runID = "prove"
-	ctx := context.WithValue(p.ctx, pipeline.RunConfigStartDate, p.startDate)
+	ctx = context.WithValue(ctx, pipeline.RunConfigStartDate, p.startDate)
 	ctx = context.WithValue(ctx, pipeline.RunConfigEndDate, p.endDate)
 	ctx = context.WithValue(ctx, pipeline.RunConfigExecutionDate, defaultExecutionDate)
 	ctx = context.WithValue(ctx, pipeline.RunConfigRunID, runID)
@@ -750,7 +749,7 @@ func (a *provedAsset) compareSettings(oldRoot, newRoot string) error {
 const maxProofPasses = 10
 
 // run compares the assets until what each one reads is settled, whatever order they come in.
-func (p *prover) run() {
+func (p *prover) run(ctx context.Context) {
 	schemas := [2]sqlparser.Schema{{}, {}}
 	for _, a := range p.order {
 		for i, asset := range []*pipeline.Asset{a.old, a.new} {
@@ -774,12 +773,16 @@ func (p *prover) run() {
 		maps.Copy(schema[table], columns)
 	}
 
+	order := p.upstreamsFirst()
 	for pass := 0; ; pass++ {
 		settled := true
-		for _, a := range p.order {
+		for _, a := range order {
 			var inputs []*sqlparser.QueryComparison
 			for _, r := range a.reads {
 				inputs = append(inputs, r.result...)
+			}
+			for _, t := range a.readTables { // a script can change one of its tables and nothing else
+				inputs = append(inputs, t.change(0), t.change(1))
 			}
 			if a.result != nil && slices.Equal(inputs, a.resultFor) {
 				continue
@@ -787,21 +790,44 @@ func (p *prover) run() {
 			written := a.written
 			a.written = nil
 			var result []*sqlparser.QueryComparison
-			if pass < maxProofPasses {
-				result = a.compare(schema, p.schemas)
+			if pass < maxProofPasses || a.old == nil || a.new == nil {
+				result = a.compare(ctx, schema, p.schemas)
 			} else {
 				result = a.cannotTell("it reads a table that depends on it")
 			}
 			a.resultFor = inputs
-			if !reflect.DeepEqual(result, a.result) || !reflect.DeepEqual(written, a.written) {
-				a.result = result
-				settled = false
+			if reflect.DeepEqual(result, a.result) && reflect.DeepEqual(written, a.written) {
+				a.written = written
+				continue
 			}
+			a.result = result
+			settled = false
 		}
-		if settled || pass > maxProofPasses+1 {
+		if settled {
 			return
 		}
 	}
+}
+
+// upstreamsFirst returns the assets so that each one comes after those it reads, as far as they don't read each other.
+func (p *prover) upstreamsFirst() []*provedAsset {
+	out := make([]*provedAsset, 0, len(p.order))
+	visited := map[*provedAsset]bool{}
+	var visit func(a *provedAsset)
+	visit = func(a *provedAsset) {
+		if visited[a] {
+			return
+		}
+		visited[a] = true
+		for _, r := range a.reads {
+			visit(r)
+		}
+		out = append(out, a)
+	}
+	for _, a := range p.order {
+		visit(a)
+	}
+	return out
 }
 
 func (a *provedAsset) cannotTell(reason string) []*sqlparser.QueryComparison {
@@ -832,7 +858,7 @@ func (a *provedAsset) changed(assets []*provedAsset) []string {
 	return slices.Compact(names)
 }
 
-func (a *provedAsset) compare(declared sqlparser.Schema, schemas *tableSchemas) []*sqlparser.QueryComparison {
+func (a *provedAsset) compare(ctx context.Context, declared sqlparser.Schema, schemas *tableSchemas) []*sqlparser.QueryComparison {
 	equivalent := &sqlparser.QueryComparison{Verdict: sqlparser.QueryEquivalent}
 	switch reads := a.changedReads(); {
 	case a.old == nil:
@@ -867,7 +893,13 @@ func (a *provedAsset) compare(declared sqlparser.Schema, schemas *tableSchemas) 
 		return a.cannotTell(err.Error())
 	}
 	out := make([]*sqlparser.QueryComparison, len(proofRuns))
-	tables := sqlparser.KnownTables{Declared: declared, Complete: schemas.known(a)}
+	tables := sqlparser.KnownTables{Declared: declared, Complete: schemas.known(ctx, a)}
+	var returned []string // the columns of the query
+	if declaresPositions(a.new) {
+		if t := schemas.fromSQL(ctx, a); t != nil {
+			returned = t.Columns
+		}
+	}
 	for run := range proofRuns {
 		upstreams := map[string]*sqlparser.QueryComparison{}
 		for _, t := range a.readTables {
@@ -881,7 +913,10 @@ func (a *provedAsset) compare(declared sqlparser.Schema, schemas *tableSchemas) 
 			upstreams[t.name()] = change
 		}
 		switch {
-		case len(upstreams) == 0 && a.oldSQL[run] == a.newSQL[run]:
+		case len(upstreams) == 0 && a.oldSQL[run] == a.newSQL[run] && !a.script:
+			out[run] = a.afterWriting(equivalent, returned)
+			a.written = append(a.written, nil)
+		case len(upstreams) == 0 && a.oldSQL[run] == a.newSQL[run] && len(a.typedColumns) == 0 && !a.movedColumns():
 			out[run] = equivalent
 			a.written = append(a.written, nil)
 		case a.script:
@@ -889,7 +924,7 @@ func (a *provedAsset) compare(declared sqlparser.Schema, schemas *tableSchemas) 
 			a.written = append(a.written, script.Tables)
 			var all []*sqlparser.QueryComparison
 			if script.Result != nil {
-				all = append(all, a.afterWriting(script.Result))
+				all = append(all, a.afterWriting(script.Result, returned))
 			}
 			for _, name := range slices.Sorted(maps.Keys(script.Tables)) {
 				all = append(all, script.Tables[name])
@@ -900,20 +935,61 @@ func (a *provedAsset) compare(declared sqlparser.Schema, schemas *tableSchemas) 
 			}
 			out[run] = &merged
 		default:
-			out[run] = a.afterWriting(sqlparser.CompareQueries(a.oldSQL[run], a.newSQL[run], dialect, tables, upstreams))
+			out[run] = a.afterWriting(sqlparser.CompareQueries(a.oldSQL[run], a.newSQL[run], dialect, tables, upstreams), returned)
 			a.written = append(a.written, nil)
 		}
 	}
 	if hooks := a.new.Hooks; len(hooks.Pre)+len(hooks.Post) > 0 && (len(a.changedReads()) > 0 || slices.ContainsFunc(out, func(c *sqlparser.QueryComparison) bool { return c.Verdict != sqlparser.QueryEquivalent })) {
+		a.written = nil // the hooks may write the tables of a script too
 		return a.cannotTell("its hooks run SQL that may use what changed")
 	}
 	return out
 }
 
+// declaresPositions reports whether the first column of the query goes to the first declared column, and so on,
+// whatever they are called. That is how SQL Server creates a table when every column has a type, which a full
+// refresh does with any strategy.
+func declaresPositions(asset *pipeline.Asset) bool {
+	return asset.Type == pipeline.AssetTypeMsSQLQuery && asset.Materialization.Type == pipeline.MaterializationTypeTable && len(asset.Columns) > 0 &&
+		!slices.ContainsFunc(asset.Columns, func(c pipeline.Column) bool {
+			return strings.TrimSpace(c.Name) == "" || strings.TrimSpace(c.Type) == ""
+		})
+}
+
+// movedColumns reports whether the declared columns alone put the values of the query in other columns.
+func (a *provedAsset) movedColumns() bool {
+	before, after := declaresPositions(a.old), declaresPositions(a.new)
+	return before != after || (after && !slices.EqualFunc(a.old.Columns, a.new.Columns, func(x, y pipeline.Column) bool { return strings.EqualFold(x.Name, y.Name) }))
+}
+
+// misplaces reports whether what changed can put values in other columns than the ones that the query names.
+// returned are the columns of the query, if they are known.
+func (a *provedAsset) misplaces(c *sqlparser.QueryComparison, returned []string) bool {
+	if c.Verdict == sqlparser.QueryEquivalent && !a.movedColumns() {
+		return false
+	}
+	if declaresPositions(a.old) || declaresPositions(a.new) {
+		return a.movedColumns() || !c.KeepsPositions() ||
+			!slices.EqualFunc(returned, a.new.Columns, func(name string, c pipeline.Column) bool { return strings.EqualFold(name, c.Name) })
+	}
+	switch m := a.new.Materialization; m.Strategy { //nolint:exhaustive // the others create the table or name the columns
+	case pipeline.MaterializationStrategyTruncateInsert, pipeline.MaterializationStrategyAppend, pipeline.MaterializationStrategyDeleteInsert, pipeline.MaterializationStrategyTimeInterval:
+		return !m.SchemaEvolution.IsEnabled() && !c.KeepsPositions()
+	default:
+		return false
+	}
+}
+
 // afterWriting turns what changed in the query's result into what changes in the table it is written to.
-func (a *provedAsset) afterWriting(c *sqlparser.QueryComparison) *sqlparser.QueryComparison {
+func (a *provedAsset) afterWriting(c *sqlparser.QueryComparison, returned []string) *sqlparser.QueryComparison {
 	if c.Verdict == sqlparser.QueryUnknown {
 		return c
+	}
+	if (!c.RowsChanged || c.RowsOnly != "") && a.misplaces(c, returned) {
+		return &sqlparser.QueryComparison{
+			Verdict: sqlparser.QueryChanged, RowsChanged: true, Added: c.Added, Removed: c.Removed,
+			Reason: "its columns are written by position, and that may have changed",
+		}
 	}
 	if c.RowsChanged {
 		if c.RowsOnly != "" && (!replacesTable(a.new.Materialization) || len(a.typedColumns) > 0) {
