@@ -10,14 +10,9 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
-	"sync"
 )
 
-var (
-	rwLock            = sync.RWMutex{}
-	knownRepoRoots    = make(map[string]bool)
-	ErrNoGitRepoFound = errors.New("no git repository found")
-)
+var ErrNoGitRepoFound = errors.New("no git repository found")
 
 // RepoFinder is a wrapper for finding the root path of a git repository.
 type RepoFinder struct{}
@@ -42,16 +37,11 @@ func (*RepoFinder) Repo(path string) (*Repo, error) {
 //	return (&RepoFinder{}).Repo(path)
 //}
 
+// FindRepoFromPath returns the closest git repository that contains the given path.
+//
+// The result limits which files templates can read, so do not reuse the root of a parent directory:
+// a nested repository or submodule would then get access to the files of the outer repository.
 func FindRepoFromPath(path string) (*Repo, error) {
-	rwLock.RLock()
-	for knownPath := range knownRepoRoots {
-		if strings.HasPrefix(path, knownPath+"/") {
-			rwLock.RUnlock()
-			return &Repo{Path: knownPath}, nil
-		}
-	}
-	rwLock.RUnlock()
-
 	d, err := detectGitPath(path)
 	if err != nil {
 		return nil, err
@@ -60,10 +50,6 @@ func FindRepoFromPath(path string) (*Repo, error) {
 	if runtime.GOOS == "windows" {
 		d = strings.Replace(d, "/", "\\", -1)
 	}
-
-	rwLock.Lock()
-	knownRepoRoots[d] = true
-	rwLock.Unlock()
 
 	return &Repo{
 		Path: d,
