@@ -340,7 +340,8 @@ In a SQL or Python asset's comment header: `@bruin.start_delay: 9h`.
 With `schedule: daily`, this asset starts at 09:00 UTC. It still waits for its upstreams, and it uses no compute or concurrency slot while it waits.
 
 - **Late runs and full reruns:** the delay counts from the scheduled time, not from when the run starts. If that time has passed, the asset starts right away.
-- **No delay:** manual runs, backfills, automatic retries and reruns of a single asset.
+- **Manual runs and backfills:** the delay counts from the end of the run's interval, so runs for older dates start right away.
+- **No delay:** automatic retries and reruns of a single asset.
 - **Limits:** at least `1s` and less than `24h`; `0s` means no delay. The value uses Go duration syntax, such as `9h`, `45m` or `1h30m`; days (`d`) aren't supported.
 - **Frequent schedules:** the run stays open while the asset waits. `bruin validate` warns if the delay is as long as the time between runs, or longer, because the next run can be skipped or late.
 
