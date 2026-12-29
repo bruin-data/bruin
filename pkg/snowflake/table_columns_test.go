@@ -100,12 +100,19 @@ func TestTableColumnNames(t *testing.T) {
 func TestTableColumns(t *testing.T) {
 	t.Parallel()
 	db, mock := newRelationTestDB(t, sqlmock.QueryMatcherEqual)
-	mock.ExpectQuery(`DESCRIBE TABLE ds.orders`).WillReturnRows(sqlmock.NewRows([]string{"name", "type", "kind", "null?"}).
-		AddRow("ID", "NUMBER(38,0)", "COLUMN", "N").
-		AddRow("MyId", "VARCHAR(16777216)", "COLUMN", "Y"))
+	mock.ExpectQuery(`DESCRIBE TABLE ds.orders`).WillReturnRows(sqlmock.NewRows([]string{"name", "type", "kind", "null?", "default", "primary key"}).
+		AddRow("ID", "NUMBER(38,0)", "COLUMN", "N", nil, "Y").
+		AddRow("MyId", "VARCHAR(16777216)", "COLUMN", "Y", nil, "N").
+		AddRow("NAME", "VARCHAR(16777216)", "COLUMN", "N", nil, "N").
+		AddRow("CREATED", "DATE", "COLUMN", "N", "CURRENT_DATE()", "N"))
 	got, err := db.TableColumns(t.Context(), "ds.orders")
 	require.NoError(t, err)
-	assert.Equal(t, []sqlparser.Column{{Name: "ID", Type: "NUMBER(38,0)"}, {Name: "MyId", Type: "VARCHAR(16777216)"}}, got, "types from the same DESCRIBE")
+	assert.Equal(t, []sqlparser.Column{
+		{Name: "ID", Type: "NUMBER(38,0)", Required: true, PrimaryKey: true},
+		{Name: "MyId", Type: "VARCHAR(16777216)"},
+		{Name: "NAME", Type: "VARCHAR(16777216)", Required: true},
+		{Name: "CREATED", Type: "DATE"},
+	}, got, "types, NOT NULL without a default and the primary key from the same DESCRIBE")
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

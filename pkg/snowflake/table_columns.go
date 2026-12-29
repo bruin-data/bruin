@@ -39,6 +39,17 @@ func (db *DB) readColumns(ctx context.Context, tableName string) ([]sqlparser.Co
 	}
 	col := slices.IndexFunc(res.Columns, func(c string) bool { return strings.EqualFold(c, "name") })
 	typ := slices.IndexFunc(res.Columns, func(c string) bool { return strings.EqualFold(c, "type") })
+	field := func(name string) func(row []any) string {
+		i := slices.IndexFunc(res.Columns, func(c string) bool { return strings.EqualFold(c, name) })
+		return func(row []any) string {
+			if i < 0 || i >= len(row) {
+				return ""
+			}
+			v, _ := row[i].(string)
+			return v
+		}
+	}
+	null, def, key := field("null?"), field("default"), field("primary key")
 	cols := make([]sqlparser.Column, 0, len(res.Rows))
 	for _, row := range res.Rows {
 		if col >= 0 && col < len(row) {
@@ -47,6 +58,8 @@ func (db *DB) readColumns(ctx context.Context, tableName string) ([]sqlparser.Co
 				if typ >= 0 && typ < len(row) {
 					c.Type, _ = row[typ].(string)
 				}
+				c.Required = null(row) == "N" && def(row) == "" // NOT NULL without a default
+				c.PrimaryKey = key(row) == "Y"
 				cols = append(cols, c)
 			}
 		}
