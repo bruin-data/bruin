@@ -29,7 +29,8 @@ func (c *Client) QueryColumns(ctx context.Context, q string) ([]sqlparser.Column
 }
 
 // TableSchema reads the table's columns, types, NOT NULL without a default and primary key in one SHOW CREATE TABLE,
-// for schema evolution: DESCRIBE doesn't say, and DESCRIBE ... AS JSON doesn't take Iceberg (v2) tables.
+// for schema evolution: DESCRIBE doesn't say, and DESCRIBE ... AS JSON doesn't take Iceberg (v2) tables. A table that
+// refuses SHOW CREATE TABLE is read by name only, without NOT NULL.
 func (c *Client) TableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
 	return byname.ReadSchema(ctx, tableName, c.readTableSchema, c.TableColumnNames)
 }
@@ -37,7 +38,7 @@ func (c *Client) TableSchema(ctx context.Context, tableName string) ([]sqlparser
 func (c *Client) readTableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
 	rows, err := c.Select(ctx, &query.Query{Query: "SHOW CREATE TABLE " + quoteIdentifier(tableName)})
 	if err != nil {
-		return nil, fmt.Errorf("failed to read the definition of table '%s': %w", tableName, err)
+		return nil, nil //nolint:nilerr // some tables refuse SHOW CREATE TABLE (Hive serde): read by name only
 	}
 	if len(rows) == 0 || len(rows[0]) == 0 {
 		return nil, nil
