@@ -72,7 +72,7 @@ const (
 	assetTierMustBeBetweenOneAndFive             = "Asset tier must be between 1 and 5"
 	assetTimeoutMustBeAtLeastOneSecond           = "Asset timeout must be at least 1s"
 	pipelineDefaultTimeoutMustBeAtLeastOneSecond = "Pipeline default timeout must be at least 1s"
-	startDelayOutOfRange                         = "start_delay must be at least 1s and less than 24h"
+	startDelayMustBeAtLeastOneSecond             = "start_delay must be at least 1s"
 	secretMappingKeyMustExist                    = "Secrets must have a `key` attribute"
 
 	materializationStrategyIsNotSupportedForViews     = "Materialization strategy is not supported for views"
@@ -3085,14 +3085,12 @@ func EnsurePipelineDefaultTimeoutIsValid(ctx context.Context, p *pipeline.Pipeli
 	return issues, nil
 }
 
-// EnsureStartDelayIsValidForASingleAsset rejects delays of 24h or more because a run times out after 24h, including the wait.
 func EnsureStartDelayIsValidForASingleAsset(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
 	issues := make([]*Issue, 0)
-	delay := asset.StartDelay.Duration()
-	if delay != 0 && (delay < time.Second || delay >= 24*time.Hour) {
+	if asset.StartDelay != 0 && asset.StartDelay.Duration() < time.Second {
 		issues = append(issues, &Issue{
 			Task:        asset,
-			Description: startDelayOutOfRange,
+			Description: startDelayMustBeAtLeastOneSecond,
 		})
 	}
 
