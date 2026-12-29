@@ -56,3 +56,64 @@ func DescribeQuery(ctx context.Context, conn *sqlx.DB, q string) ([]sqlparser.Co
 	}
 	return cols, nil
 }
+
+// requiredColumnsQuery lists a table's NOT NULL columns without a default (identity and computed ones have one), with
+// whether each is in the primary key, and the type and collation ALTER COLUMN restates. The table is found as
+// ObjectExists finds it: the name as written, else with every part quoted.
+const requiredColumnsQuery = `SELECT c.name,
+  CASE WHEN EXISTS (SELECT 1 FROM sys.index_columns ic JOIN sys.indexes i ON i.object_id = ic.object_id AND i.index_id = ic.index_id
+    WHERE i.is_primary_key = 1 AND ic.object_id = c.object_id AND ic.column_id = c.column_id) THEN 1 ELSE 0 END,
+  TYPE_NAME(c.user_type_id), c.max_length, c.precision, c.scale, COALESCE(c.collation_name, '')
+FROM sys.columns c
+WHERE c.object_id = COALESCE(OBJECT_ID(%s), OBJECT_ID(%s))
+  AND c.is_nullable = 0 AND c.default_object_id = 0 AND c.is_identity = 0 AND c.is_computed = 0
+ORDER BY c.column_id`
+
+// RequiredColumns reads the table's NOT NULL columns without a default from sys.columns, only when the query leaves out
+// columns. Each column's Type is its type as ALTER COLUMN takes it, with its collation.
+func (db *DB) RequiredColumns(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
+	q := fmt.Sprintf(requiredColumnsQuery, sqlStringLiteral(tableName), sqlStringLiteral(QuoteIdentifier(tableName)))
+	rows, err := db.conn.QueryContext(ctx, q)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the NOT NULL columns of table '%s': %w", tableName, err)
+	}
+	defer rows.Close()
+	var cols []sqlparser.Column
+	for rows.Next() {
+		var key, length, precision, scale int
+		var typ, collation string
+		col := sqlparser.Column{Required: true}
+		if err := rows.Scan(&col.Name, &key, &typ, &length, &precision, &scale, &collation); err != nil {
+			return nil, fmt.Errorf("failed to read the NOT NULL columns of table '%s': %w", tableName, err)
+		}
+		col.PrimaryKey = key == 1
+		col.Type = tsqlType(typ, length, precision, scale)
+		if collation != "" {
+			col.Type += " COLLATE " + collation
+		}
+		cols = append(cols, col)
+	}
+	return cols, rows.Err()
+}
+
+// tsqlType writes a column's type from sys.columns as a definition takes it: a length in characters (MAX for -1),
+// precision and scale, or the fractional seconds.
+func tsqlType(typ string, length, precision, scale int) string {
+	switch strings.ToLower(typ) {
+	case "varchar", "char", "varbinary", "binary":
+		if length < 0 {
+			return typ + "(MAX)"
+		}
+		return fmt.Sprintf("%s(%d)", typ, length)
+	case "nvarchar", "nchar":
+		if length < 0 {
+			return typ + "(MAX)"
+		}
+		return fmt.Sprintf("%s(%d)", typ, length/2)
+	case "decimal", "numeric":
+		return fmt.Sprintf("%s(%d, %d)", typ, precision, scale)
+	case "datetime2", "datetimeoffset", "time":
+		return fmt.Sprintf("%s(%d)", typ, scale)
+	}
+	return typ
+}
