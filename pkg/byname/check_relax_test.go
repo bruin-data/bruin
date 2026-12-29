@@ -2,7 +2,6 @@ package byname
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
@@ -102,38 +101,33 @@ func TestCheckRelaxesLeftOutColumns(t *testing.T) {
 	})
 }
 
-func TestCheckReadsRequiredColumnsApart(t *testing.T) {
+func TestCheckReadsTheFullSchemaOnlyWithSchemaEvolution(t *testing.T) {
 	t.Parallel()
-	on := true
-	a := &pipeline.Asset{
-		Name: "public.target", Type: pipeline.AssetTypePostgresQuery,
-		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
-	}
-	check := func(query string, r testReadingRelaxer) (*Cache, error) {
-		c := NewCache(func(_ context.Context, _, table string) ([]string, error) {
-			return map[string][]string{"public.target": {"id", "name", "note"}}[table], nil // names only, as most platforms read
+	for _, evolving := range []bool{true, false} {
+		reads := map[string]int{}
+		c := NewTypedCache(func(_ context.Context, _, name string) ([]sqlparser.Column, error) {
+			reads["plain "+name]++
+			return []sqlparser.Column{{Name: "id"}, {Name: "name"}}, nil
 		})
-		c.Adder = func(string) ColumnAdder { return r }
-		_, err := Check(WithCache(context.Background(), c), nil, Upstreams{}, "pg", a, func(context.Context) (string, error) { return query, nil })
-		return c, err
+		c.Full = func(_ context.Context, _, name string) ([]sqlparser.Column, error) {
+			reads["full "+name]++
+			return []sqlparser.Column{{Name: "id"}, {Name: "name", Required: true}}, nil
+		}
+		c.Adder = func(string) ColumnAdder { return testRelaxer{} }
+		a := &pipeline.Asset{
+			Name: relaxTarget, Type: pipeline.AssetTypeBigqueryQuery,
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+		}
+		if evolving {
+			a.Materialization.SchemaEvolution = &pipeline.SchemaEvolution{Enabled: &evolving}
+		}
+		_, err := Check(WithCache(context.Background(), c), nil, Upstreams{}, "bq", a, func(context.Context) (string, error) { return "SELECT 1 AS id", nil })
+		require.NoError(t, err)
+		if evolving {
+			assert.Equal(t, map[string]int{"full " + relaxTarget: 1}, reads, "one full read of the table")
+			assert.Equal(t, []string{"name"}, columnNames(c.RelaxColumns("bq", relaxTarget)))
+		} else {
+			assert.Equal(t, map[string]int{"plain " + relaxTarget: 1}, reads, "schema evolution off keeps its own read")
+		}
 	}
-	required := []sqlparser.Column{{Name: "id", Required: true, PrimaryKey: true}, {Name: "name", Type: "text", Required: true}}
-
-	reads := 0
-	c, err := check("SELECT 1 AS id", testReadingRelaxer{required: required, reads: &reads})
-	require.NoError(t, err)
-	assert.Equal(t, []sqlparser.Column{{Name: "name", Type: "text", Required: true}}, c.RelaxColumns("pg", "public.target"), "read apart, with its type")
-	assert.Equal(t, 1, reads)
-
-	reads = 0
-	_, err = check("SELECT 1 AS id, 'a' AS name, 'n' AS note", testReadingRelaxer{required: required, reads: &reads})
-	require.NoError(t, err)
-	assert.Equal(t, 0, reads, "no column left out: no extra read")
-
-	_, err = check("SELECT 'a' AS name", testReadingRelaxer{required: required, reads: new(int)})
-	require.ErrorContains(t, err, `the query leaves out the table's primary key column "id"`)
-
-	_, err = check("SELECT 1 AS id", testReadingRelaxer{err: errors.New("permission denied"), reads: new(int)})
-	require.ErrorContains(t, err, `the query leaves out the table's column "name", "note", and Bruin couldn't read whether it can be NULL: permission denied`,
-		"no silent guess: an unread nullability fails")
 }

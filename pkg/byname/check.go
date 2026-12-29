@@ -44,7 +44,11 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 		}
 	}()
 
-	dest, err := c.Columns(ctx, connection, a.Name)
+	readDest := c.Columns
+	if a.Materialization.SchemaEvolution.IsEnabled() {
+		readDest = c.fullColumns
+	}
+	dest, err := readDest(ctx, connection, a.Name)
 	if err != nil {
 		return nil, fail(&ProblemError{What: "Bruin couldn't read the table's columns to check this asset: " + err.Error(), Err: err})
 	}
@@ -128,7 +132,7 @@ func relaxLeftOut(ctx context.Context, c *Cache, connection string, a *pipeline.
 	if r == nil {
 		return nil
 	}
-	cols, err := c.Schema(ctx, connection, a.Name)
+	cols, err := c.FullSchema(ctx, connection, a.Name)
 	if err != nil {
 		return nil //nolint:nilerr // read just before; a failure here already failed the check
 	}
@@ -145,23 +149,6 @@ func relaxLeftOut(ctx context.Context, c *Cache, connection string, a *pipeline.
 	leftOut := notInQuery(names, tableNames, exact, own...)
 	if len(leftOut) == 0 {
 		return nil
-	}
-	if reader, ok := r.(RequiredReader); ok {
-		read, err := reader.RequiredColumns(ctx, a.Name)
-		if err != nil {
-			return &ProblemError{
-				What: fmt.Sprintf("the query leaves out the table's column %s, and Bruin couldn't read whether it can be NULL: %s", quoteList(leftOut), err),
-				Todo: fmt.Sprintf("Keep it in the query, for example CAST(NULL AS <its type>) AS %s.", leftOut[0]),
-				Err:  err,
-			}
-		}
-		byKey := map[string]sqlparser.Column{}
-		for _, col := range read {
-			byKey[nameKey(col.Name, exact)] = col
-		}
-		for _, n := range tableNames {
-			byName[n] = byKey[nameKey(n, exact)]
-		}
 	}
 	var keys []string
 	var relax []sqlparser.Column

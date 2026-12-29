@@ -75,31 +75,34 @@ func (c *Client) inOtherRedshiftDatabase(tableName string) bool {
 	return redshift && len(parts) == 3 && !strings.Contains(tableName, `"`) && !strings.EqualFold(parts[0], c.config.GetDatabase())
 }
 
-// requiredColumnsQuery lists the table's NOT NULL columns without a default (identity and generated columns have
-// one), with whether each is in the primary key; the table is found as the insert names it.
-const requiredColumnsQuery = `SELECT a.attname,
-  EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = a.attrelid AND i.indisprimary AND a.attnum = ANY(i.indkey))
+// tableSchemaQuery lists a table's columns with their types and whether each is NOT NULL without a default (identity
+// and generated columns have one); to_regclass finds the table as the insert does, through the search path.
+const tableSchemaQuery = `SELECT a.attname, format_type(a.atttypid, a.atttypmod),
+  a.attnotnull AND NOT a.atthasdef AND a.attidentity = '' AND a.attgenerated = ''
 FROM pg_attribute a
 WHERE a.attrelid = to_regclass($1) AND a.attnum > 0 AND NOT a.attisdropped
-  AND a.attnotnull AND NOT a.atthasdef AND a.attidentity = '' AND a.attgenerated = ''
 ORDER BY a.attnum`
 
-// RequiredColumns reads the table's NOT NULL columns without a default from the catalog, only when the query leaves
-// out columns. Redshift can't drop NOT NULL, so it reads none: its insert fails as it does today.
-func (c *Client) RequiredColumns(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
+// TableSchema reads the table's columns with their types and NOT NULL in one catalog query, for schema evolution.
+// Redshift reads names only. A primary key column comes back required: Postgres refuses to drop its NOT NULL.
+func (c *Client) TableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
+	return byname.ReadSchema(ctx, tableName, c.readTableSchema, c.TableColumnNames)
+}
+
+func (c *Client) readTableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
 	if _, redshift := c.config.(RedShiftConfig); redshift {
 		return nil, nil
 	}
-	rows, err := c.connection.Query(ctx, requiredColumnsQuery, QuoteIdentifier(tableName))
+	rows, err := c.connection.Query(ctx, tableSchemaQuery, QuoteIdentifier(tableName))
 	if err != nil {
-		return nil, fmt.Errorf("failed to read the NOT NULL columns of table '%s': %w", tableName, err)
+		return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
 	}
 	defer rows.Close()
 	var cols []sqlparser.Column
 	for rows.Next() {
-		col := sqlparser.Column{Required: true}
-		if err := rows.Scan(&col.Name, &col.PrimaryKey); err != nil {
-			return nil, fmt.Errorf("failed to read the NOT NULL columns of table '%s': %w", tableName, err)
+		var col sqlparser.Column
+		if err := rows.Scan(&col.Name, &col.Type, &col.Required); err != nil {
+			return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
 		}
 		cols = append(cols, col)
 	}
