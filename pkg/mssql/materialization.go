@@ -386,7 +386,7 @@ func ColumnDefinition(col sqlparser.Column, dialect string, longest StringLength
 }
 
 // DropNotNullSQL makes each column nullable in its own ALTER. T-SQL's ALTER COLUMN restates the type, so each keeps
-// the type and collation RequiredColumns read, only with NULL.
+// the type and collation TableSchema read (Definition), only with NULL.
 func (db *DB) DropNotNullSQL(asset *pipeline.Asset, columns []sqlparser.Column) ([]string, error) {
 	dialect := "tsql"
 	if asset.Type == pipeline.AssetTypeSynapseQuery {
