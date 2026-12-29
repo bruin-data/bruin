@@ -436,3 +436,10 @@ func TestAddColumnsSQL(t *testing.T) {
 		`ALTER TABLE ds.t ADD COLUMN IF NOT EXISTS "tags" ARRAY[VARCHAR(65000)]`,
 	}, got, "one ALTER per column; a string without a length (VARCHAR(80) on Vertica) gets the longest; arrays as ARRAY[T]")
 }
+
+func TestDropNotNullSQL(t *testing.T) {
+	t.Parallel()
+	got, err := (&DB{}).DropNotNullSQL(&pipeline.Asset{Name: "ds.t"}, []sqlparser.Column{{Name: "name"}, {Name: "note"}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{`ALTER TABLE ds.t ALTER COLUMN "name" DROP NOT NULL`, `ALTER TABLE ds.t ALTER COLUMN "note" DROP NOT NULL`}, got, "one ALTER per column")
+}

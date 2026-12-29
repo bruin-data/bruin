@@ -289,3 +289,16 @@ func verticaColumnType(t string) string {
 	}
 	return "VARCHAR(65000)"
 }
+
+// DropNotNullSQL drops NOT NULL from one column per ALTER, as AddColumnsSQL adds them.
+func (db *DB) DropNotNullSQL(asset *pipeline.Asset, columns []sqlparser.Column) ([]string, error) {
+	stmts := make([]string, len(columns))
+	for i, col := range columns {
+		name, err := byname.QuoteColumn(col.Name, "vertica")
+		if err != nil {
+			return nil, err
+		}
+		stmts[i] = fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s DROP NOT NULL", asset.Name, name)
+	}
+	return stmts, nil
+}
