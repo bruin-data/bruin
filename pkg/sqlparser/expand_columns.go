@@ -17,9 +17,12 @@ type TableColumns struct {
 
 // Column is an output column of a query; Type is "" when it can't be told from the SQL.
 type Column struct {
-	Name    string
-	Type    string
-	NotNull bool // a table's column declared NOT NULL, where the client reads it
+	Name string
+	Type string
+	// Required: a table's column that is NOT NULL without a default, so an insert that leaves it out fails; where the
+	// client reads it. PrimaryKey: it is in the table's primary key.
+	Required   bool
+	PrimaryKey bool
 }
 
 // ExpandColumnNames returns the query's output names with each * expanded from tables, in table order.

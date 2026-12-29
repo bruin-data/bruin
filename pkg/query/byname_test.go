@@ -65,7 +65,7 @@ func TestEvolveTable(t *testing.T) {
 	t.Run("NOT NULL is dropped from the columns the query leaves out, after the adds", func(t *testing.T) {
 		t.Parallel()
 		c := byname.NewTypedCache(func(context.Context, string, string) ([]sqlparser.Column, error) {
-			return []sqlparser.Column{{Name: "id", Type: "BIGINT", NotNull: true}, {Name: "name", Type: "VARCHAR", NotNull: true}, {Name: "note", Type: "VARCHAR"}}, nil
+			return []sqlparser.Column{{Name: "id", Type: "BIGINT", Required: true}, {Name: "name", Type: "VARCHAR", Required: true}, {Name: "note", Type: "VARCHAR"}}, nil
 		})
 		c.Adder = func(string) byname.ColumnAdder { return testRelaxer{} }
 		ctx := byname.WithCache(context.Background(), c)
@@ -112,10 +112,10 @@ func TestEvolveTable(t *testing.T) {
 // testRelaxer is a testAdder that also drops NOT NULL, one ALTER each.
 type testRelaxer struct{ testAdder }
 
-func (testRelaxer) DropNotNullSQL(a *pipeline.Asset, columns []string) ([]string, error) {
+func (testRelaxer) DropNotNullSQL(a *pipeline.Asset, columns []sqlparser.Column) ([]string, error) {
 	stmts := make([]string, len(columns))
 	for i, col := range columns {
-		name, err := byname.QuoteColumn(col, "duckdb")
+		name, err := byname.QuoteColumn(col.Name, "duckdb")
 		if err != nil {
 			return nil, err
 		}

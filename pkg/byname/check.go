@@ -132,21 +132,30 @@ func relaxLeftOut(ctx context.Context, c *Cache, connection string, a *pipeline.
 	if err != nil {
 		return nil //nolint:nilerr // read just before; a failure here already failed the check
 	}
-	notNull := map[string]bool{}
-	var tableNames []string
-	for _, col := range cols {
-		tableNames = append(tableNames, col.Name)
-		notNull[col.Name] = col.NotNull
+	byName := map[string]sqlparser.Column{}
+	tableNames := make([]string, len(cols))
+	for i, col := range cols {
+		tableNames[i] = col.Name
+		byName[col.Name] = col
 	}
 	var own []string // SCD2 writes its own columns
-	switch a.Materialization.Strategy {
-	case pipeline.MaterializationStrategySCD2ByColumn, pipeline.MaterializationStrategySCD2ByTime:
+	if s := a.Materialization.Strategy; s == pipeline.MaterializationStrategySCD2ByColumn || s == pipeline.MaterializationStrategySCD2ByTime {
 		own = scd2Columns(a)
 	}
-	var relax []string
+	var keys []string
+	var relax []sqlparser.Column
 	for _, n := range notInQuery(names, tableNames, exact, own...) {
-		if notNull[n] {
-			relax = append(relax, n)
+		switch col := byName[n]; {
+		case col.Required && col.PrimaryKey:
+			keys = append(keys, n)
+		case col.Required:
+			relax = append(relax, col)
+		}
+	}
+	if len(keys) > 0 {
+		return &ProblemError{
+			What: fmt.Sprintf("the query leaves out the table's primary key column %s, which would get NULL", quoteList(keys)),
+			Todo: "Keep it in the query.",
 		}
 	}
 	if len(relax) == 0 {
@@ -154,13 +163,21 @@ func relaxLeftOut(ctx context.Context, c *Cache, connection string, a *pipeline.
 	}
 	if _, err := r.DropNotNullSQL(a, relax); err != nil {
 		return &ProblemError{
-			What: fmt.Sprintf("the query leaves out the table's NOT NULL column %s, which would get NULL: %s", quoteList(relax), err),
-			Todo: fmt.Sprintf("Keep it in the query with a value, for example COALESCE(<value>, <default>) AS %s.", relax[0]),
+			What: fmt.Sprintf("the query leaves out the table's NOT NULL column %s, which would get NULL: %s", quoteList(columnNames(relax)), err),
+			Todo: fmt.Sprintf("Keep it in the query with a value, for example COALESCE(<value>, <default>) AS %s.", relax[0].Name),
 			Err:  err,
 		}
 	}
 	c.setRelaxColumns(connection, a.Name, relax)
 	return nil
+}
+
+func columnNames(cols []sqlparser.Column) []string {
+	names := make([]string, len(cols))
+	for i, col := range cols {
+		names[i] = col.Name
+	}
+	return names
 }
 
 // rebuildsForSCD2 are the platforms whose incremental SCD2 rebuilds the table from the query's columns.

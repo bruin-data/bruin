@@ -1584,7 +1584,7 @@ func TestAddColumnsSQL(t *testing.T) {
 func TestDropNotNullSQL(t *testing.T) {
 	t.Parallel()
 	c := &Client{}
-	got, err := c.DropNotNullSQL(&pipeline.Asset{Name: "ds.target"}, []string{"Total", "note"})
+	got, err := c.DropNotNullSQL(&pipeline.Asset{Name: "ds.target"}, []sqlparser.Column{{Name: "Total"}, {Name: "note"}})
 	require.NoError(t, err)
 	assert.Equal(t, []string{
 		`ALTER TABLE ds.target ALTER COLUMN "Total" DROP NOT NULL`,

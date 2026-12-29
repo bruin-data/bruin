@@ -31,13 +31,13 @@ func adding(c *Cache, a *pipeline.Asset) *Cache {
 // testRelaxer is a testAdder that also drops NOT NULL, all in one ALTER; it can't for a column named "locked".
 type testRelaxer struct{ testAdder }
 
-func (testRelaxer) DropNotNullSQL(a *pipeline.Asset, columns []string) ([]string, error) {
+func (testRelaxer) DropNotNullSQL(a *pipeline.Asset, columns []sqlparser.Column) ([]string, error) {
 	drops := make([]string, len(columns))
 	for i, c := range columns {
-		if c == "locked" {
+		if c.Name == "locked" {
 			return nil, errors.New("the platform can't drop NOT NULL from locked")
 		}
-		drops[i] = "ALTER COLUMN " + c + " DROP NOT NULL"
+		drops[i] = "ALTER COLUMN " + c.Name + " DROP NOT NULL"
 	}
 	return []string{"ALTER TABLE " + a.Name + " " + strings.Join(drops, ", ")}, nil
 }

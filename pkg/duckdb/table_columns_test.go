@@ -65,24 +65,25 @@ func TestClient_TableColumnsHaveTypes(t *testing.T) {
 	assert.Empty(t, missing, "first run")
 }
 
-func TestClient_TableColumnsReadNotNull(t *testing.T) {
+func TestClient_TableColumnsReadRequired(t *testing.T) {
 	t.Parallel()
 	client := newTestClient(t, "notnull.duckdb")
-	execAll(t, client, "CREATE TABLE people (id BIGINT PRIMARY KEY, name VARCHAR NOT NULL, note VARCHAR)")
+	execAll(t, client, "CREATE TABLE people (id BIGINT PRIMARY KEY, name VARCHAR NOT NULL, note VARCHAR, created DATE NOT NULL DEFAULT current_date)")
 	got, err := client.TableColumns(context.Background(), "people")
 	require.NoError(t, err)
 	assert.Equal(t, []sqlparser.Column{
-		{Name: "id", Type: "BIGINT", NotNull: true},
-		{Name: "name", Type: "VARCHAR", NotNull: true},
+		{Name: "id", Type: "BIGINT", Required: true, PrimaryKey: true},
+		{Name: "name", Type: "VARCHAR", Required: true},
 		{Name: "note", Type: "VARCHAR"},
-	}, got)
+		{Name: "created", Type: "DATE"},
+	}, got, "NOT NULL with a default isn't required: a left-out value gets the default")
 
-	stmts, err := client.DropNotNullSQL(&pipeline.Asset{Name: "people"}, []string{"name"})
+	stmts, err := client.DropNotNullSQL(&pipeline.Asset{Name: "people"}, got[1:2])
 	require.NoError(t, err)
 	execAll(t, client, stmts...)
 	got, err = client.TableColumns(context.Background(), "people")
 	require.NoError(t, err)
-	assert.False(t, got[1].NotNull, "the ALTER runs on DuckDB and drops it")
+	assert.False(t, got[1].Required, "the ALTER runs on DuckDB and drops it")
 }
 
 func TestClient_QueryColumnsDescribesAQuery(t *testing.T) {

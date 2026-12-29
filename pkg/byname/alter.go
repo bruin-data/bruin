@@ -45,9 +45,10 @@ func AddColumns(c *Cache, connection string, a *pipeline.Asset) ([]string, error
 }
 
 // NullRelaxer writes the ALTER statements that drop NOT NULL from the table's columns the query leaves out, which
-// get NULL. Platforms whose ColumnAdder doesn't implement it keep NOT NULL, and the database fails the insert.
+// get NULL; each column comes as the table read gives it, its type included. Platforms whose ColumnAdder doesn't
+// implement it keep NOT NULL, and the database fails the insert.
 type NullRelaxer interface {
-	DropNotNullSQL(a *pipeline.Asset, columns []string) ([]string, error)
+	DropNotNullSQL(a *pipeline.Asset, columns []sqlparser.Column) ([]string, error)
 }
 
 func (c *Cache) relaxer(connection string) NullRelaxer {
