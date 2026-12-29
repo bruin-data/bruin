@@ -311,6 +311,8 @@ func (s *sourceTableScan) callTargets(stmt *Expr) []string {
 		command = strings.ToUpper(stmt.Text("this"))
 	}
 	switch {
+	case stmt.Is(KInsert) && stmt.Expression().IsA(KExecute, KExecuteSql):
+		return s.callTargets(stmt.Expression())
 	case command == "CALL":
 		target, _, _ := strings.Cut(stmt.Text("expression"), "(") // Leave out the arguments.
 		return []string{target}
