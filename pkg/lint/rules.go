@@ -3105,25 +3105,39 @@ func WarnStartDelayReachesNextRun(ctx context.Context, p *pipeline.Pipeline, ass
 		return issues, nil // Cron runs are at least a minute apart.
 	}
 
-	schedule, err := cron.ParseStandard(cronExpression(p.Schedule))
-	if err != nil {
-		return issues, nil //nolint:nilerr // Not a cron schedule, or one that valid-pipeline-schedule reports.
-	}
-
-	previous := schedule.Next(time.Date(2023, 12, 31, 23, 59, 59, 0, time.UTC)) // Includes a run at midnight.
-	end := previous.AddDate(2, 0, 0)                                            // A leap year and a normal one.
-	for next := schedule.Next(previous); !next.IsZero() && next.Before(end); next = schedule.Next(next) {
-		if gap := next.Sub(previous); gap <= delay {
-			issues = append(issues, &Issue{
-				Task:        asset,
-				Description: fmt.Sprintf("start_delay is %s, but runs can be only %s apart, so the next run can be skipped or late", delay, gap),
-			})
-			break
-		}
-		previous = next
+	if gap := shortestRunGap(p.Schedule); gap > 0 && gap <= delay {
+		issues = append(issues, &Issue{
+			Task:        asset,
+			Description: fmt.Sprintf("start_delay is %s, but runs can be only %s apart, so the next run can be skipped or late", delay, gap),
+		})
 	}
 
 	return issues, nil
+}
+
+// shortestRunGaps keeps the result per schedule, so a pipeline's assets don't each repeat the scan.
+var shortestRunGaps sync.Map
+
+// shortestRunGap returns 0 if the schedule isn't a valid cron or never runs twice.
+func shortestRunGap(schedule pipeline.Schedule) time.Duration {
+	if gap, ok := shortestRunGaps.Load(schedule); ok {
+		return gap.(time.Duration)
+	}
+
+	var shortest time.Duration
+	if parsed, err := cron.ParseStandard(cronExpression(schedule)); err == nil {
+		previous := parsed.Next(time.Date(2023, 12, 31, 23, 59, 59, 0, time.UTC)) // Includes a run at midnight.
+		end := previous.AddDate(2, 0, 0)                                          // A leap year and a normal one.
+		for next := parsed.Next(previous); !next.IsZero() && next.Before(end); next = parsed.Next(next) {
+			if gap := next.Sub(previous); shortest == 0 || gap < shortest {
+				shortest = gap
+			}
+			previous = next
+		}
+	}
+
+	shortestRunGaps.Store(schedule, shortest)
+	return shortest
 }
 
 func EnsureSecretMappingsHaveKeyForASingleAsset(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
