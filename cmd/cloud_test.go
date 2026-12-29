@@ -367,6 +367,95 @@ func TestCloudCommand_ConnectionTeamIgnoredForExplicitAPIKey(t *testing.T) { //n
 	assert.Equal(t, "acme-corp", gotTeam)
 }
 
+// runCloudPermissionsCapturingToken runs "cloud permissions" from dir against a stub server and returns the token it
+// received.
+func runCloudPermissionsCapturingToken(t *testing.T, dir string, args ...string) (string, error) {
+	t.Helper()
+	var gotToken string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotToken = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("BRUIN_CLOUD_BASE_URL", server.URL)
+	t.Setenv("BRUIN_CLOUD_API_KEY", "")
+	t.Setenv("BRUIN_CLOUD_TEAM", "")
+	t.Setenv("BRUIN_CONFIG_FILE_CONTENT", "")
+	t.Chdir(dir)
+
+	isDebug := false
+	cmd := Cloud(&isDebug)
+	cmd.ExitErrHandler = func(context.Context, *cli.Command, error) {}
+	err := cmd.Run(t.Context(), append([]string{"cloud", "permissions", "-o", "json"}, args...))
+	return gotToken, err
+}
+
+const twoEnvironmentCloudYML = `default_environment: default
+environments:
+    default:
+        connections:
+            bruin:
+                - name: cloud
+                  api_token: default-token
+    prod:
+        connections:
+            bruin:
+                - name: cloud
+                  api_token: prod-token
+`
+
+func TestCloudCommand_ConfigFileAndEnvironment(t *testing.T) { //nolint:paralleltest // uses t.Chdir/t.Setenv
+	dir := writeTempConfigRepo(t, "default_environment: default\nenvironments:\n    default:\n        connections:\n            bruin:\n                - name: cloud\n                  api_token: repo-token\n")
+	other := filepath.Join(t.TempDir(), "elsewhere.yml")
+	require.NoError(t, os.WriteFile(other, []byte(twoEnvironmentCloudYML), 0o600))
+
+	for _, tc := range []struct {
+		name, envFile string
+		args          []string
+		want          string
+	}{
+		{name: "repository file by default", want: "repo-token"},
+		{name: "BRUIN_CONFIG_FILE", envFile: other, want: "default-token"},
+		{name: "--config-file", args: []string{"--config-file", other}, want: "default-token"},
+		{name: "--env picks the environment", envFile: other, args: []string{"--env", "prod"}, want: "prod-token"},
+		{name: "--environment picks the environment", args: []string{"--config-file", other, "--environment", "prod"}, want: "prod-token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("BRUIN_CONFIG_FILE", tc.envFile)
+			got, err := runCloudPermissionsCapturingToken(t, dir, tc.args...)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestCloudCommand_MissingExplicitConfigFileFails(t *testing.T) { //nolint:paralleltest // uses t.Chdir/t.Setenv
+	dir := writeTempConfigRepo(t, "")
+	t.Setenv("BRUIN_CONFIG_FILE", filepath.Join(dir, "missing.yml"))
+	_, err := runCloudPermissionsCapturingToken(t, dir)
+	require.Error(t, err)
+}
+
+func TestCloudConfigSetTeam_WritesTheConfigFile(t *testing.T) { //nolint:paralleltest // uses t.Chdir/t.Setenv
+	t.Setenv("BRUIN_CLOUD_API_KEY", "")
+	t.Setenv("BRUIN_CONFIG_FILE_CONTENT", "")
+	dir := writeTempConfigRepo(t, configWithoutCloudYML)
+	t.Chdir(dir)
+	other := filepath.Join(t.TempDir(), "elsewhere.yml")
+	require.NoError(t, os.WriteFile(other, []byte(configWithoutCloudYML), 0o600))
+	t.Setenv("BRUIN_CONFIG_FILE", other)
+
+	isDebug := false
+	require.NoError(t, Cloud(&isDebug).Run(t.Context(), []string{"cloud", "config", "set-team", "acme-corp"}))
+
+	cm, err := config.LoadFromFileOrEnv(afero.NewOsFs(), other)
+	require.NoError(t, err)
+	assert.Equal(t, "acme-corp", cm.GetDefaultTeam())
+	cm, err = config.LoadFromFileOrEnv(afero.NewOsFs(), filepath.Join(dir, ".bruin.yml"))
+	require.NoError(t, err)
+	assert.Empty(t, cm.GetDefaultTeam(), "the repository file is left alone")
+}
+
 func TestAPIErrorHint(t *testing.T) {
 	t.Parallel()
 

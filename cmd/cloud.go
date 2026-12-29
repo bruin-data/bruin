@@ -71,26 +71,33 @@ func Cloud(isDebug *bool) *cli.Command {
 	return cmd
 }
 
-// addSharedFlags adds --team and --environment to every runnable cloud command, so any of them can
-// target another team or pick the .bruin.yml environment's token. A command is runnable
+// addSharedFlags adds --team, --environment and --config-file to every runnable cloud command, so any of them can
+// target another team or pick the .bruin.yml file and environment whose token to use. A command is runnable
 // when it has an action of its own (leaves always, but also parents like
 // "agents connections" that both list and hold subcommands); recurse into any
 // parent so its children get the flags too.
 func addSharedFlags(cmd *cli.Command) {
+	addSharedFlagsTo(cmd, true)
+}
+
+func addSharedFlagsTo(cmd *cli.Command, actsOnTeam bool) {
 	for _, sub := range cmd.Commands {
-		// "cloud config" manages the default team itself; it doesn't act on a
-		// team, so it neither takes --team nor reads the default.
-		if sub.Name == "config" || sub.Name == "login" || sub.Name == "logout" {
-			continue
-		}
+		// "cloud config" manages the default team itself and login/logout manage the token; they don't act on a
+		// team, so they neither take --team nor read the default, but they use the same config file.
+		subActsOnTeam := actsOnTeam && sub.Name != "config" && sub.Name != "login" && sub.Name != "logout"
 		if sub.Action != nil || len(sub.Commands) == 0 {
-			sub.Flags = append(sub.Flags, teamFlag())
-			if !hasFlag(sub, "environment") {
-				sub.Flags = append(sub.Flags, cloudEnvironmentFlag())
+			if subActsOnTeam {
+				sub.Flags = append(sub.Flags, teamFlag())
+				if !hasFlag(sub, "environment") {
+					sub.Flags = append(sub.Flags, cloudEnvironmentFlag())
+				}
+			}
+			if !hasFlag(sub, "config-file") {
+				sub.Flags = append(sub.Flags, cloudConfigFileFlag())
 			}
 		}
 		if len(sub.Commands) > 0 {
-			addSharedFlags(sub)
+			addSharedFlagsTo(sub, subActsOnTeam)
 		}
 	}
 }
@@ -105,8 +112,17 @@ func teamFlag() *cli.StringFlag {
 
 func cloudEnvironmentFlag() *cli.StringFlag {
 	return &cli.StringFlag{
-		Name:  "environment",
-		Usage: "the .bruin.yml environment whose bruin connection to use when several have one (default: default_environment)",
+		Name:    "environment",
+		Aliases: []string{"env"},
+		Usage:   "the .bruin.yml environment whose bruin connection to use when several have one (default: default_environment)",
+	}
+}
+
+func cloudConfigFileFlag() *cli.StringFlag {
+	return &cli.StringFlag{
+		Name:    "config-file",
+		Sources: cli.EnvVars("BRUIN_CONFIG_FILE"),
+		Usage:   "the path to the .bruin.yml file (default: .bruin.yml at the git repository root)",
 	}
 }
 
@@ -182,9 +198,12 @@ func resolveAPIKey(c *cli.Command) (string, error) {
 	return auth.token, nil
 }
 
-// cloudConfigFilePath locates the .bruin.yml that stores cloud auth/config, at
-// the git repo root — the same file the token is read from.
-func cloudConfigFilePath() (string, error) {
+// cloudConfigFilePath locates the .bruin.yml that stores cloud auth/config: --config-file or BRUIN_CONFIG_FILE when
+// set, else the one at the git repo root. c may be nil.
+func cloudConfigFilePath(c *cli.Command) (string, error) {
+	if path := explicitCloudConfigFile(c); path != "" {
+		return path, nil
+	}
 	repoRoot, err := git.FindRepoFromPath(".")
 	if err != nil {
 		return "", err
@@ -192,15 +211,28 @@ func cloudConfigFilePath() (string, error) {
 	return filepath.Join(repoRoot.Path, ".bruin.yml"), nil
 }
 
+func explicitCloudConfigFile(c *cli.Command) string {
+	if c != nil {
+		if path := c.String("config-file"); path != "" {
+			return path
+		}
+	}
+	return os.Getenv("BRUIN_CONFIG_FILE")
+}
+
 // loadCloudConfig reads the CLI config without creating it. Used on the read
 // path (resolving the token and the default team), so a missing config is not a
-// side-effecting event.
-func loadCloudConfig() (*config.Config, error) {
-	configFilePath, err := cloudConfigFilePath()
+// side-effecting event, unless the file was named explicitly.
+func loadCloudConfig(c *cli.Command) (*config.Config, error) {
+	configFilePath, err := cloudConfigFilePath(c)
 	if err != nil {
 		return nil, err
 	}
-	return config.LoadFromFileOrEnv(afero.NewOsFs(), configFilePath)
+	cm, err := config.LoadFromFileOrEnv(afero.NewOsFs(), configFilePath)
+	if errors.Is(err, os.ErrNotExist) && explicitCloudConfigFile(c) != "" {
+		return nil, fmt.Errorf("config file '%s' does not exist", configFilePath)
+	}
+	return cm, err
 }
 
 // resolveTeam returns the team from config alone, in precedence order:
@@ -214,7 +246,7 @@ func resolveTeam(c *cli.Command) string {
 	if team := c.String("team"); team != "" {
 		return team
 	}
-	if cm, err := loadCloudConfig(); err == nil {
+	if cm, err := loadCloudConfig(c); err == nil {
 		return cm.GetDefaultTeam()
 	}
 	return ""
@@ -609,7 +641,7 @@ func cloudConfigSetTeam() *cli.Command {
 			// source of truth at request time.
 			warnIfTeamUnreachable(ctx, c, output, prefix)
 
-			if err := persistDefaultTeam(prefix); err != nil {
+			if err := persistDefaultTeam(c, prefix); err != nil {
 				printError(err, output, "Failed to set default team")
 				return cli.Exit("", 1)
 			}
@@ -632,7 +664,7 @@ func cloudConfigGetTeam() *cli.Command {
 			output := c.String("output")
 
 			team := ""
-			if cm, err := loadCloudConfig(); err == nil {
+			if cm, err := loadCloudConfig(c); err == nil {
 				team = cm.GetDefaultTeam()
 			}
 
@@ -663,7 +695,7 @@ func cloudConfigUnsetTeam() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			if err := persistDefaultTeam(""); err != nil {
+			if err := persistDefaultTeam(c, ""); err != nil {
 				printError(err, output, "Failed to unset default team")
 				return cli.Exit("", 1)
 			}
@@ -679,8 +711,8 @@ func cloudConfigUnsetTeam() *cli.Command {
 // YAML in place rather than re-serializing a loaded Config: a full round-trip
 // would expand ${VAR} secret references into literals and drop content injected
 // via BRUIN_CONFIG_FILE_CONTENT, either of which would corrupt the on-disk file.
-func persistDefaultTeam(team string) error {
-	configFilePath, err := cloudConfigFilePath()
+func persistDefaultTeam(c *cli.Command, team string) error {
+	configFilePath, err := cloudConfigFilePath(c)
 	if err != nil {
 		return err
 	}
@@ -2986,13 +3018,11 @@ func cloudAgentsConnectionsAdd() *cli.Command {
 				Usage: "the name of the connection",
 			},
 			&cli.StringFlag{
-				Name:  "environment",
-				Usage: "the .bruin.yml environment to read the connection from (default: selected environment)",
+				Name:    "environment",
+				Aliases: []string{"env"},
+				Usage:   "the .bruin.yml environment to read the connection from (default: selected environment)",
 			},
-			&cli.StringFlag{
-				Name:  "config-file",
-				Usage: "path to the .bruin.yml file",
-			},
+			cloudConfigFileFlag(),
 			&cli.StringFlag{
 				Name:  "type",
 				Usage: "connection type; required only with --credentials (otherwise read from .bruin.yml)",
@@ -4958,13 +4988,11 @@ func cloudConnectionsAdd() *cli.Command {
 				Usage: "the name of the connection",
 			},
 			&cli.StringFlag{
-				Name:  "environment",
-				Usage: "the .bruin.yml environment to read the connection from (default: selected environment)",
+				Name:    "environment",
+				Aliases: []string{"env"},
+				Usage:   "the .bruin.yml environment to read the connection from (default: selected environment)",
 			},
-			&cli.StringFlag{
-				Name:  "config-file",
-				Usage: "path to the .bruin.yml file",
-			},
+			cloudConfigFileFlag(),
 			&cli.StringFlag{
 				Name:  "type",
 				Usage: "connection type; required only with --credentials (otherwise read from .bruin.yml)",
@@ -5205,8 +5233,8 @@ func cloudConnectionSetsCreate() *cli.Command {
 			outputFlag(),
 			&cli.StringFlag{Name: "name", Usage: "the connection set name", Required: true},
 			&cli.StringSliceFlag{Name: "connection", Usage: "a connection name to include, read from the local .bruin.yml; repeat for multiple", Required: true},
-			&cli.StringFlag{Name: "environment", Usage: "the .bruin.yml environment to read from (default: selected environment)"},
-			&cli.StringFlag{Name: "config-file", Usage: "path to the .bruin.yml file"},
+			&cli.StringFlag{Name: "environment", Aliases: []string{"env"}, Usage: "the .bruin.yml environment to read from (default: selected environment)"},
+			cloudConfigFileFlag(),
 			&cli.BoolFlag{Name: "skip-validation", Usage: "skip the live connection test"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
@@ -5253,8 +5281,8 @@ func cloudConnectionSetsUpdate() *cli.Command {
 			&cli.IntFlag{Name: "set-id", Usage: "connection set ID", Required: true},
 			&cli.StringSliceFlag{Name: "connection", Usage: "a connection name to add or update, read from the local .bruin.yml; repeat for multiple", Required: true},
 			&cli.BoolFlag{Name: "replace", Usage: "drop the set's other connections, so the set becomes exactly these"},
-			&cli.StringFlag{Name: "environment", Usage: "the .bruin.yml environment to read from (default: selected environment)"},
-			&cli.StringFlag{Name: "config-file", Usage: "path to the .bruin.yml file"},
+			&cli.StringFlag{Name: "environment", Aliases: []string{"env"}, Usage: "the .bruin.yml environment to read from (default: selected environment)"},
+			cloudConfigFileFlag(),
 			&cli.BoolFlag{Name: "skip-validation", Usage: "skip the live connection test"},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {

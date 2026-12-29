@@ -96,7 +96,7 @@ func (c *Config) PlanVaultMove(environment, name, vault string) (*VaultMovePlan,
 	}
 
 	uri := vault + "/" + environment + "_" + name
-	ref, err := checkNewExternalVaultLink(connType, uri)
+	ref, err := checkNewExternalVaultLink(uri)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %s would not be a valid link: %w", link.where(), uri, err)
 	}
@@ -140,8 +140,8 @@ func (c *Config) UnlinkedConnections(environment string) ([]string, error) {
 }
 
 // checkNewExternalVaultLink checks a link Bruin is about to write with the same rules its provider uses to read it.
-func checkNewExternalVaultLink(connType, uri string) (externalVaultRef, error) {
-	if err := checkExternalVaultLink(connType, uri); err != nil {
+func checkNewExternalVaultLink(uri string) (externalVaultRef, error) {
+	if err := checkExternalVaultLink(uri); err != nil {
 		return externalVaultRef{}, err
 	}
 	ref, _ := parseExternalVaultRef(uri)
@@ -403,7 +403,7 @@ func (c *Config) providers() vaultProviders {
 // MoveToVault creates the planned item, reads it back, and only then replaces the moved settings in the config file
 // with the link. A failure after the item exists leaves the file as it was and says where the item is.
 func (c *Config) MoveToVault(ctx context.Context, plan *VaultMovePlan) error {
-	ref, err := checkNewExternalVaultLink(plan.Type, plan.Link)
+	ref, err := checkNewExternalVaultLink(plan.Link)
 	if err != nil {
 		return err
 	}

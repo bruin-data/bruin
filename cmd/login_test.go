@@ -113,7 +113,7 @@ func TestLoginInWorktree(t *testing.T) {
 			}
 			for _, dir := range []string{root, filepath.Join(root, "first"), filepath.Join(root, "second")} {
 				t.Chdir(dir)
-				path, err := repoLoginConfigPath()
+				path, err := repoLoginConfigPath(nil)
 				require.NoError(t, err)
 				require.Equal(t, filepath.Join(root, ".bruin.yml"), path)
 			}
@@ -197,7 +197,7 @@ func TestLoginRepositoryDetection(t *testing.T) {
 				require.NoError(t, os.MkdirAll(filepath.Dir(pipeline), 0o700))
 				require.NoError(t, os.WriteFile(pipeline, []byte("name: test\n"), 0o600))
 			}
-			path, err := repoLoginConfigPath()
+			path, err := repoLoginConfigPath(nil)
 			require.NoError(t, err)
 			if tc.found {
 				assert.Equal(t, filepath.Join(dir, ".bruin.yml"), path)

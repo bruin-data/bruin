@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"os"
 
@@ -61,7 +62,7 @@ func resolveCloudAuthWithStore(c *cli.Command, global func() (*cloudauth.Credent
 			return auth, err
 		}
 	}
-	cm, err := loadCloudConfig()
+	cm, err := loadCloudConfig(c)
 	if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, git.ErrNoGitRepoFound) {
 		return resolvedCloudAuth{}, err
 	}
@@ -71,6 +72,11 @@ func resolveCloudAuthWithStore(c *cli.Command, global func() (*cloudauth.Credent
 			return resolvedCloudAuth{}, err
 		}
 		if ref != nil {
+			resolved, err := cm.WithExternalVault(context.Background(), *ref)
+			if err != nil {
+				return resolvedCloudAuth{}, err
+			}
+			ref = &resolved
 			if err := cloudauth.CheckDestination(ref.Connection.APIURL, cloudauth.APIURL()); err != nil {
 				return resolvedCloudAuth{}, err
 			}

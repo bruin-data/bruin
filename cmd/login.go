@@ -187,7 +187,7 @@ func runOAuthLogin(ctx context.Context, c *cli.Command, deps loginDependencies) 
 	var path string
 	if !c.Bool(cloudAuthGlobal) {
 		var err error
-		path, err = repoLoginConfigPath()
+		path, err = repoLoginConfigPath(c)
 		if err != nil {
 			return err
 		}
@@ -279,7 +279,7 @@ func runOAuthLogin(ctx context.Context, c *cli.Command, deps loginDependencies) 
 		}
 		if choice == 0 {
 			if target == "repo" {
-				if selected.Connection.APIToken == "" {
+				if selected.Connection.APIToken == "" && selected.Connection.ExternalVault == "" {
 					return errors.New("selected connection has no API token; sign in again")
 				}
 				if err := cloudauth.CheckDestination(selected.Connection.APIURL, cloudauth.APIURL()); err != nil {
@@ -289,9 +289,12 @@ func runOAuthLogin(ctx context.Context, c *cli.Command, deps loginDependencies) 
 				return err
 			}
 			_, _ = fmt.Fprintln(output, "Existing login kept. No browser authorization was started.")
-			warnLoginOverride(output, target)
+			warnLoginOverride(c, output, target)
 			return nil
 		}
+	}
+	if target == "repo" && selected.Connection.ExternalVault != "" {
+		return fmt.Errorf("bruin connection %s/%s reads its token from %s; sign in and save the new token in that vault item instead", selected.Environment, selected.Connection.Name, selected.Connection.ExternalVault)
 	}
 	credential, err := deps.authorize(ctx, target, c.Bool("no-browser"), output)
 	if err != nil {
@@ -327,12 +330,12 @@ func runOAuthLogin(ctx context.Context, c *cli.Command, deps loginDependencies) 
 		_, _ = fmt.Fprintf(output, "Expires: %s\n", credential.ExpiresAt.Format(time.RFC3339))
 	}
 	_, _ = fmt.Fprintf(output, "Abilities: %s\n", strings.Join(credential.Abilities, ", "))
-	warnLoginOverride(output, target)
+	warnLoginOverride(c, output, target)
 	return nil
 }
 
-func repoLoginConfigPath() (string, error) {
-	path, err := cloudConfigFilePath()
+func repoLoginConfigPath(c *cli.Command) (string, error) {
+	path, err := cloudConfigFilePath(c)
 	if errors.Is(err, git.ErrNoGitRepoFound) {
 		return "", nil
 	}
@@ -398,11 +401,11 @@ func checkRepoLoginFile(ctx context.Context, path string) error {
 	if err == nil && !info.Mode().IsRegular() {
 		return errors.New("refusing to write a login to a non-regular .bruin.yml file")
 	}
-	command := exec.CommandContext(ctx, "git", "ls-files", "--error-unmatch", "--", ".bruin.yml")
+	command := exec.CommandContext(ctx, "git", "ls-files", "--error-unmatch", "--", filepath.Base(path))
 	command.Dir = filepath.Dir(path)
 	err = command.Run()
 	if err == nil {
-		return errors.New(".bruin.yml is tracked by Git; use --global or stop tracking the file before saving a token")
+		return fmt.Errorf("%s is tracked by Git; use --global or stop tracking the file before saving a token", filepath.Base(path))
 	}
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
@@ -411,13 +414,13 @@ func checkRepoLoginFile(ctx context.Context, path string) error {
 	return nil
 }
 
-func warnLoginOverride(output io.Writer, target string) {
+func warnLoginOverride(c *cli.Command, output io.Writer, target string) {
 	if os.Getenv("BRUIN_CLOUD_API_KEY") != "" {
 		_, _ = fmt.Fprintln(output, "BRUIN_CLOUD_API_KEY is set and takes precedence over this login.")
 		return
 	}
 	if target == cloudAuthGlobal {
-		if cm, err := loadCloudConfig(); err == nil && len(cm.CloudConnections()) > 0 {
+		if cm, err := loadCloudConfig(c); err == nil && len(cm.CloudConnections()) > 0 {
 			_, _ = fmt.Fprintln(output, "This repository has a bruin connection and takes precedence over the global login.")
 		}
 	}

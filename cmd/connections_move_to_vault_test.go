@@ -232,25 +232,25 @@ func TestMoveToVaultMovesAllUnlinkedConnectionsInOneProcess(t *testing.T) {
 		Skipped []map[string]any `json:"skipped"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(out), &result))
-	require.Len(t, result.Moved, 2)
+	require.Len(t, result.Moved, 3)
 	assert.Equal(t, "analytics_pg", result.Moved[0]["name"])
-	assert.Equal(t, "op://acme_dev/dev_events_pg", result.Moved[1]["bruin_external_vault"])
+	assert.Equal(t, "op://acme_dev/dev_cloud", result.Moved[1]["bruin_external_vault"], "the Bruin Cloud token moves too")
+	assert.Equal(t, "op://acme_dev/dev_events_pg", result.Moved[2]["bruin_external_vault"])
 	assert.Empty(t, result.Failed)
-	require.Len(t, result.Skipped, 1, "the Bruin Cloud connection can't be linked")
-	assert.Equal(t, "cloud", result.Skipped[0]["name"])
-	assert.Contains(t, result.Skipped[0]["error"], "Bruin Cloud")
+	assert.Empty(t, result.Skipped)
 
 	saved, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Contains(t, string(saved), "bruin_external_vault: op://acme_dev/dev_analytics_pg")
 	assert.Contains(t, string(saved), "bruin_external_vault: op://acme_dev/dev_events_pg")
-	assert.Contains(t, string(saved), "api_token: cloud-t0ken")
+	assert.Contains(t, string(saved), "bruin_external_vault: op://acme_dev/dev_cloud")
+	assert.NotContains(t, string(saved), "api_token:")
 	assert.NotContains(t, string(saved), "s3cret")
 
 	ids, err := os.ReadFile(parents)
 	require.NoError(t, err)
 	lines := strings.Fields(string(ids))
-	require.Len(t, lines, 6, "item list, create and get for each connection")
+	require.Len(t, lines, 9, "item list, create and get for each connection")
 	for _, id := range lines {
 		assert.Equal(t, lines[0], id, "every op call comes from the same Bruin process, so 1Password approves it once")
 	}
@@ -332,9 +332,8 @@ func TestMoveToVaultAllSucceedsWhenNothingIsLeftToMove(t *testing.T) {
 	require.Equal(t, 0, code, out)
 
 	out, code = runConnectionsCommand(t, "move-to-vault", "--config-file", path, "-e", "dev", "--all", "--vault", "op://acme_dev", "--yes", "-o", "json")
-	assert.Equal(t, 0, code, "running --all again only reports the Bruin Cloud connection")
+	assert.Equal(t, 0, code, "running --all again has nothing left to move")
 	assert.Contains(t, out, `"moved":[]`)
-	assert.Contains(t, out, `"name":"cloud"`)
 
 	out, code = runConnectionsCommand(t, "move-to-vault", "--config-file", path, "-e", "dev", "--all", "--vault", "op://acme_dev", "--yes")
 	assert.Equal(t, 0, code)
