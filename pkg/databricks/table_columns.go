@@ -115,16 +115,23 @@ func (db *DB) QueryColumns(ctx context.Context, q string) ([]sqlparser.Column, e
 	return query.DescribeQueryColumns(ctx, db.Select, q)
 }
 
-// RequiredColumns reads the table's NOT NULL columns without a default, and its primary key, from SHOW CREATE TABLE,
-// only when the query leaves out columns; the table is named as the insert names it.
-func (db *DB) RequiredColumns(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
+// TableSchema reads the table's columns, types, NOT NULL without a default and primary key in one SHOW CREATE TABLE,
+// for schema evolution, with the table named as TableColumnNames names it.
+func (db *DB) TableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
+	if !strings.Contains(tableName, ".") && db.config.Schema != "" {
+		tableName = quoteIdentifier(db.config.Schema) + "." + tableName
+	}
+	return byname.ReadSchema(ctx, tableName, db.readTableSchema, db.TableColumnNames)
+}
+
+func (db *DB) readTableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
 	rows, err := db.Select(ctx, &query.Query{Query: "SHOW CREATE TABLE " + tableName})
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the definition of table '%s': %w", tableName, err)
 	}
 	if len(rows) == 0 || len(rows[0]) == 0 {
-		return nil, fmt.Errorf("failed to read the definition of table '%s': SHOW CREATE TABLE returned nothing", tableName)
+		return nil, nil
 	}
 	create, _ := rows[0][0].(string)
-	return byname.CreateTableRequired(create), nil
+	return byname.CreateTableColumns(create), nil
 }
