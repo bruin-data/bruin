@@ -1506,7 +1506,45 @@ bruin cloud semantic-layers delete --semantic-layer-id 3
 
 ### `semantic-models`
 
-Manage the semantic models synced from your repositories.
+Find and query your team's semantic models, both saved in Bruin Cloud and defined in your repositories.
+
+#### `list`
+
+Lists each model with its connection, description, and metric, dimension, segment and join names. Time dimensions show their granularities. With more than 10 models, long descriptions are shortened; a model with more than 50 metrics or dimensions shows the first 50.
+
+```bash
+bruin cloud semantic-models list
+```
+
+```text
+orders  (connection: warehouse)
+  One row per order. Always filter created_at.
+  metrics (2): revenue, order_count
+  dimensions (2): created_at (day|week|month), status
+  joins (1): customers
+```
+
+Use `--output json` for labels, types and the description of every metric and dimension.
+
+#### `get`
+
+Prints a model's YAML definition, including its SQL. Use `--output json` to also see whether the model is saved in Bruin Cloud or comes from a repository.
+
+```bash
+bruin cloud semantic-models get --name orders
+```
+
+#### `query`
+
+Runs a query by metric and dimension name, without writing SQL.
+
+```bash
+bruin cloud semantic-models query --connection-set-id 7 --model orders \
+  --metric revenue --dimension created_at:month \
+  --filter '{"dimension":"status","operator":"equals","value":"paid"}'
+```
+
+Filter operators are `equals`, `not_equals`, `gt`, `gte`, `lt`, `lte`, `in`, `not_in`, `between`, `is_null` and `is_not_null`. If the connection set has no connection with the model's connection name, pass one from the set with `--connection`.
 
 #### `prune`
 

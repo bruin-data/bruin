@@ -8336,6 +8336,11 @@ func formatCostCell(v any) string {
 }
 
 func cloudOperation(name, usage string, flags []cli.Flag, fields map[string]string, destructive bool, call cloudOperationCall) *cli.Command {
+	return cloudOperationWithPlain(name, usage, flags, fields, destructive, call, nil)
+}
+
+// cloudOperationWithPlain is cloudOperation with its own plain output. A response plain can't format is printed as JSON.
+func cloudOperationWithPlain(name, usage string, flags []cli.Flag, fields map[string]string, destructive bool, call cloudOperationCall, plain func(json.RawMessage) (string, bool)) *cli.Command {
 	if destructive {
 		flags = append(flags, &cli.BoolFlag{Name: "yes", Usage: "confirm this change"})
 	}
@@ -8383,6 +8388,12 @@ func cloudOperation(name, usage string, flags []cli.Flag, fields map[string]stri
 				return cli.Exit("", 1)
 			}
 			if c.String("output") != "json" {
+				if plain != nil {
+					if text, ok := plain(result); ok {
+						fmt.Println(strings.TrimRight(text, "\n"))
+						return nil
+					}
+				}
 				var content struct {
 					Content string `json:"content"`
 				}
@@ -8515,15 +8526,127 @@ func cloudBackfillOperation(name, usage string, flags []cli.Flag, call func(*bru
 
 func CloudSemanticModels() *cli.Command {
 	return &cli.Command{Name: "semantic-models", Usage: "Discover and query the team's governed semantic models", Commands: []*cli.Command{
-		cloudOperation("list", "List saved and repository semantic models", nil, nil, false, (*bruincloud.APIClient).SemanticModels),
-		cloudOperation("get", "Get a semantic model definition by name", []cli.Flag{&cli.StringFlag{Name: "name", Required: true, Usage: "model name"}}, map[string]string{"name": "name"}, false, func(c *bruincloud.APIClient, ctx context.Context, input map[string]any) (json.RawMessage, error) {
+		cloudOperationWithPlain("list", "List saved and repository semantic models with their metric and dimension names", nil, nil, false, (*bruincloud.APIClient).SemanticModels, semanticModelsPlain),
+		cloudOperationWithPlain("get", "Get a semantic model's YAML definition by name", []cli.Flag{&cli.StringFlag{Name: "name", Required: true, Usage: "model name"}}, map[string]string{"name": "name"}, false, func(c *bruincloud.APIClient, ctx context.Context, input map[string]any) (json.RawMessage, error) {
 			name := input["name"].(string)
 			delete(input, "name")
 			return c.SemanticModel(ctx, name, input)
-		}),
+		}, semanticModelYAML),
 		cloudSemanticModelQuery(),
 		cloudSemanticModelsPrune(),
 	}}
+}
+
+const (
+	// Descriptions hold rules such as "always filter dt", so they are only shortened when there are many models.
+	semanticListFullDescriptions  = 10
+	semanticListDescriptionLength = 150
+	semanticListMaxNames          = 50
+)
+
+type semanticModelListing struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Connection  string `json:"connection"`
+	Metrics     []struct {
+		Name string `json:"name"`
+	} `json:"metrics"`
+	Dimensions []struct {
+		Name          string   `json:"name"`
+		Granularities []string `json:"granularities"`
+	} `json:"dimensions"`
+	Segments []struct {
+		Name string `json:"name"`
+	} `json:"segments"`
+	Joins []struct {
+		Name  string `json:"name"`
+		Model string `json:"model"`
+	} `json:"joins"`
+}
+
+// semanticModelsPlain lists each model with the names a query needs; `get` has the rest.
+func semanticModelsPlain(result json.RawMessage) (string, bool) {
+	var listing struct {
+		Models []semanticModelListing `json:"models"`
+	}
+	if err := json.Unmarshal(result, &listing); err != nil || listing.Models == nil {
+		return "", false
+	}
+	if len(listing.Models) == 0 {
+		return "No semantic models found.", true
+	}
+
+	var out strings.Builder
+	for i, model := range listing.Models {
+		if i > 0 {
+			out.WriteString("\n")
+		}
+		out.WriteString(model.Name)
+		if model.Connection != "" {
+			out.WriteString("  (connection: " + model.Connection + ")")
+		}
+		out.WriteString("\n")
+
+		description := strings.Join(strings.Fields(model.Description), " ")
+		if runes := []rune(description); len(listing.Models) > semanticListFullDescriptions && len(runes) > semanticListDescriptionLength {
+			description = strings.TrimSpace(string(runes[:semanticListDescriptionLength])) + "..."
+		}
+		if description != "" {
+			out.WriteString("  " + description + "\n")
+		}
+
+		metrics := make([]string, 0, len(model.Metrics))
+		for _, metric := range model.Metrics {
+			metrics = append(metrics, metric.Name)
+		}
+		dimensions := make([]string, 0, len(model.Dimensions))
+		for _, dimension := range model.Dimensions {
+			name := dimension.Name
+			if len(dimension.Granularities) > 0 {
+				name += " (" + strings.Join(dimension.Granularities, "|") + ")"
+			}
+			dimensions = append(dimensions, name)
+		}
+		segments := make([]string, 0, len(model.Segments))
+		for _, segment := range model.Segments {
+			segments = append(segments, segment.Name)
+		}
+		joins := make([]string, 0, len(model.Joins))
+		for _, join := range model.Joins {
+			name := join.Name
+			if join.Model != "" && join.Model != join.Name {
+				name += " (model " + join.Model + ")"
+			}
+			joins = append(joins, name)
+		}
+		writeSemanticNames(&out, "metrics", metrics, model.Name)
+		writeSemanticNames(&out, "dimensions", dimensions, model.Name)
+		writeSemanticNames(&out, "segments", segments, model.Name)
+		writeSemanticNames(&out, "joins", joins, model.Name)
+	}
+	return out.String(), true
+}
+
+func writeSemanticNames(out *strings.Builder, label string, names []string, model string) {
+	if len(names) == 0 {
+		return
+	}
+	fmt.Fprintf(out, "  %s (%d): %s", label, len(names), strings.Join(names[:min(len(names), semanticListMaxNames)], ", "))
+	if more := len(names) - semanticListMaxNames; more > 0 {
+		fmt.Fprintf(out, ", ... %d more in 'bruin cloud semantic-models get --name %s'", more, model)
+	}
+	out.WriteString("\n")
+}
+
+// semanticModelYAML unwraps the definition, which the API returns as a string inside JSON.
+func semanticModelYAML(result json.RawMessage) (string, bool) {
+	var model struct {
+		YAML string `json:"yaml"`
+	}
+	if err := json.Unmarshal(result, &model); err != nil || model.YAML == "" {
+		return "", false
+	}
+	return model.YAML, true
 }
 
 // cloudSemanticModelsPrune previews with --dry-run and deletes only with --yes, so a bare call changes nothing.
@@ -8550,7 +8673,7 @@ func cloudSemanticModelsPrune() *cli.Command {
 }
 
 func cloudSemanticModelQuery() *cli.Command {
-	flags := []cli.Flag{&cli.IntFlag{Name: "connection-set-id", Required: true, Usage: "connection set ID"}, &cli.StringFlag{Name: "model", Required: true, Usage: "model name"}, &cli.StringFlag{Name: "connection", Usage: "override the model's connection"}, &cli.StringSliceFlag{Name: "metric", Usage: "metric name; repeat for multiple"}, &cli.StringSliceFlag{Name: "dimension", Usage: "dimension or dimension:granularity"}, &cli.StringSliceFlag{Name: "filter", Usage: "semantic filter as JSON"}, &cli.StringSliceFlag{Name: "segment", Usage: "named segment"}, &cli.StringSliceFlag{Name: "sort", Usage: "name:asc or name:desc"}, &cli.IntFlag{Name: "limit", Value: 100, Usage: "maximum rows"}, &cli.BoolFlag{Name: "bypass-soft-limit", Usage: "confirm running above the soft cost limit"}}
+	flags := []cli.Flag{&cli.IntFlag{Name: "connection-set-id", Required: true, Usage: "connection set ID"}, &cli.StringFlag{Name: "model", Required: true, Usage: "model name"}, &cli.StringFlag{Name: "connection", Usage: "override the model's connection"}, &cli.StringSliceFlag{Name: "metric", Usage: "metric name; repeat for multiple"}, &cli.StringSliceFlag{Name: "dimension", Usage: "dimension or dimension:granularity"}, &cli.StringSliceFlag{Name: "filter", Usage: `semantic filter as JSON, e.g. '{"dimension":"country","operator":"equals","value":"US"}'`}, &cli.StringSliceFlag{Name: "segment", Usage: "named segment"}, &cli.StringSliceFlag{Name: "sort", Usage: "name:asc or name:desc"}, &cli.IntFlag{Name: "limit", Value: 100, Usage: "maximum rows"}, &cli.BoolFlag{Name: "bypass-soft-limit", Usage: "confirm running above the soft cost limit"}}
 	fields := map[string]string{"model": "model", "connection_set_id": "connection-set-id", "connection": "connection", "limit": "limit", "bypass_soft_limit": "bypass-soft-limit", "metrics": "metric", "dimensions": "dimension", "filters": "filter", "segments": "segment", "sort": "sort"}
 	return cloudOperation("query", "Query governed metrics through Cloud", flags, fields, false, func(client *bruincloud.APIClient, ctx context.Context, input map[string]any) (json.RawMessage, error) {
 		id := input["connection_set_id"].(int)
