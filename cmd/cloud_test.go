@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -2419,6 +2420,103 @@ func TestCloudSemanticQueryUsesGovernedEndpoint(t *testing.T) {
 	output, err := runCloudCLI(t, "semantic-models", "query", "--connection-set-id", "7", "--model", "orders", "--metric", "revenue", "--dimension", "created_at:month", "--limit", "3")
 	require.NoError(t, err)
 	require.Contains(t, output, "9007199254740993")
+}
+
+func TestCloudSemanticModelsOutput(t *testing.T) {
+	const list = `{"models":[{"name":"orders","connection":"warehouse","metrics":[{"name":"revenue","description":"Paid order total"}]}]}`
+	const get = `{"name":"orders","source":"repo","project":"shop","yaml":"name: orders\nmetrics:\n  - name: revenue\ndescription: |+\n  Orders\n\n"}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/semantic-models" {
+			_, _ = w.Write([]byte(list))
+			return
+		}
+		assert.Equal(t, "/semantic-models/orders", r.URL.Path)
+		_, _ = w.Write([]byte(get))
+	}))
+	defer server.Close()
+	t.Setenv("BRUIN_CLOUD_BASE_URL", server.URL)
+	t.Setenv("BRUIN_CLOUD_API_KEY", "test-key")
+	t.Chdir(t.TempDir())
+
+	output, err := runCloudCLI(t, "semantic-models", "list")
+	require.NoError(t, err)
+	assert.Equal(t, "orders  (connection: warehouse)\n  metrics (1): revenue\n", output)
+
+	output, err = runCloudCLI(t, "semantic-models", "list", "--output", "json")
+	require.NoError(t, err)
+	assert.JSONEq(t, list, output)
+
+	output, err = runCloudCLI(t, "semantic-models", "get", "--name", "orders")
+	require.NoError(t, err)
+	assert.Equal(t, "name: orders\nmetrics:\n  - name: revenue\ndescription: |+\n  Orders\n\n", output, "trailing blank lines are part of the YAML")
+
+	output, err = runCloudCLI(t, "semantic-models", "get", "--name", "orders", "--output", "json")
+	require.NoError(t, err)
+	assert.JSONEq(t, get, output)
+}
+
+func TestSemanticModelsPlain(t *testing.T) {
+	t.Parallel()
+	output, ok := semanticModelsPlain(json.RawMessage(`{"models":[
+		{"name":"orders","label":"Orders","description":"One row per order.\nAlways filter created_at.","connection":"warehouse",
+		 "dimensions":[{"name":"created_at","type":"time","granularities":["day","month"]},{"name":"status","description":"Order status","granularities":[]}],
+		 "metrics":[{"name":"revenue","description":"Paid order total"},{"name":"order_count"}],
+		 "segments":[{"name":"paid"}],
+		 "joins":[{"name":"customers","model":"customers"},{"name":"buyer","model":"users"}]},
+		{"name":"stores","description":null,"connection":null,"dimensions":[],"metrics":[],"segments":[],"joins":[]}]}`))
+	require.True(t, ok)
+	assert.Equal(t, `orders  (connection: warehouse)
+  One row per order. Always filter created_at.
+  metrics (2): revenue, order_count
+  dimensions (2): created_at (day|month), status
+  segments (1): paid
+  joins (2): customers, buyer (model users)
+
+stores
+`, output)
+
+	output, ok = semanticModelsPlain(json.RawMessage(`{"models":[]}`))
+	require.True(t, ok)
+	assert.Equal(t, "No semantic models found.", output)
+
+	_, ok = semanticModelsPlain(json.RawMessage(`{"success":true}`))
+	assert.False(t, ok, "an unexpected response falls back to JSON")
+	_, ok = semanticModelYAML(json.RawMessage(`{"success":true}`))
+	assert.False(t, ok, "an unexpected response falls back to JSON")
+}
+
+func TestSemanticModelsPlainShortensLongListings(t *testing.T) {
+	t.Parallel()
+	description := strings.Repeat("ş", 200)
+	for _, tc := range []struct {
+		name            string
+		models, metrics int
+		contain, absent string
+	}{
+		{"10 models keep full descriptions", 10, 1, description, "..."},
+		{"11 models shorten descriptions", 11, 1, strings.Repeat("ş", 150) + "...", strings.Repeat("ş", 151)},
+		{"50 metrics are all shown", 1, 50, "metrics (50): metric_1, ", "more in"},
+		{"51 metrics are cut", 1, 51, "metric_50, ... 1 more in 'bruin cloud semantic-models get --name model_1'", "metric_51"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			metrics := make([]map[string]any, tc.metrics)
+			for i := range metrics {
+				metrics[i] = map[string]any{"name": fmt.Sprintf("metric_%d", i+1)}
+			}
+			models := make([]map[string]any, tc.models)
+			for i := range models {
+				models[i] = map[string]any{"name": fmt.Sprintf("model_%d", i+1), "description": description, "metrics": metrics}
+			}
+			data, err := json.Marshal(map[string]any{"models": models})
+			require.NoError(t, err)
+
+			output, ok := semanticModelsPlain(data)
+			require.True(t, ok)
+			assert.Contains(t, output, tc.contain)
+			assert.NotContains(t, output, tc.absent)
+		})
+	}
 }
 
 func TestCloudLogPaginationAndLatestAttempt(t *testing.T) {
