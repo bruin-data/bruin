@@ -53,48 +53,73 @@ func CreateTableColumns(create string) []sqlparser.Column {
 // splitTopLevel splits a column list at its top-level commas, up to the ")" that closes it.
 func splitTopLevel(s string) []string {
 	var items []string
-	depth, start := 0, 0
-	for i := 0; i < len(s); i++ {
-		if skip := quotedEnd(s, i); skip > i {
-			i = skip
-			continue
-		}
-		switch s[i] {
-		case '(', '<':
-			depth++
-		case ')', '>':
-			if depth == 0 {
-				return append(items, s[start:i])
-			}
-			depth--
-		case ',':
-			if depth == 0 {
-				items = append(items, s[start:i])
-				start = i + 1
-			}
-		}
-	}
-	return append(items, s[start:])
-}
-
-// topLevelIndex is strings.Index for text outside quotes and, when nested is set, outside (...) and <...>.
-func topLevelIndex(s, sub string, nested bool) int {
-	depth := 0
+	var n nesting
+	start := 0
 	for i := 0; i < len(s); i++ {
 		if skip := quotedEnd(s, i); skip > i {
 			i = skip
 			continue
 		}
 		switch {
-		case nested && (s[i] == '(' || s[i] == '<'):
-			depth++
-		case nested && (s[i] == ')' || s[i] == '>') && depth > 0:
-			depth--
-		case depth == 0 && strings.HasPrefix(s[i:], sub):
+		case n.closes(s, i) && n.depth() == 0:
+			return append(items, s[start:i])
+		case n.step(s, i):
+		case s[i] == ',' && n.depth() == 0:
+			items = append(items, s[start:i])
+			start = i + 1
+		}
+	}
+	return append(items, s[start:])
+}
+
+// topLevelIndex is strings.Index for text outside quotes and, when nested is set, outside (...) and type <...>.
+func topLevelIndex(s, sub string, nested bool) int {
+	var n nesting
+	for i := 0; i < len(s); i++ {
+		if skip := quotedEnd(s, i); skip > i {
+			i = skip
+			continue
+		}
+		if nested && n.step(s, i) {
+			continue
+		}
+		if n.depth() == 0 && strings.HasPrefix(s[i:], sub) {
 			return i
 		}
 	}
 	return -1
+}
+
+// nesting counts parentheses and the angle brackets of STRUCT<...>, ARRAY<...> and MAP<...>; a < or > elsewhere is a
+// comparison, as in GENERATED ALWAYS AS (amount > 0).
+type nesting struct{ parens, angles int }
+
+func (n *nesting) depth() int { return n.parens + n.angles }
+
+// closes reports whether s[i] is a ")" with nothing open to close.
+func (n *nesting) closes(s string, i int) bool { return s[i] == ')' && n.parens == 0 }
+
+// step takes the bracket at s[i], if it is one, and reports whether it was.
+func (n *nesting) step(s string, i int) bool {
+	switch {
+	case s[i] == '(':
+		n.parens++
+	case s[i] == ')' && n.parens > 0:
+		n.parens--
+	case s[i] == '<' && typeOpens(s[:i]):
+		n.angles++
+	case s[i] == '>' && n.angles > 0 && n.parens == 0:
+		n.angles--
+	default:
+		return false
+	}
+	return true
+}
+
+// typeOpens reports whether text before a "<" ends with STRUCT, ARRAY or MAP.
+func typeOpens(before string) bool {
+	word := strings.ToUpper(strings.TrimRight(before, " "))
+	return strings.HasSuffix(word, "STRUCT") || strings.HasSuffix(word, "ARRAY") || strings.HasSuffix(word, "MAP")
 }
 
 // quotedEnd is the index of the quote that closes a '...', "..." or `...` starting at i, or i when none starts there.

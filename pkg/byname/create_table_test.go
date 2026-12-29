@@ -32,4 +32,13 @@ func TestCreateTableColumns(t *testing.T) {
 		{Name: "we`ird, name", Type: "DECIMAL(10,2)", Required: true, PrimaryKey: true},
 	}, CreateTableColumns(create), "table order; required is top-level NOT NULL without a default, identity or generation")
 	assert.Empty(t, CreateTableColumns("not a create table"))
+
+	compared := "CREATE TABLE t (\n  flag BOOLEAN GENERATED ALWAYS AS (amount > 0),\n  low BOOLEAN GENERATED ALWAYS AS (qty < 5),\n" +
+		"  m MAP<STRING, ARRAY<INT>> NOT NULL,\n  note STRING NOT NULL)\nUSING delta"
+	assert.Equal(t, []sqlparser.Column{
+		{Name: "flag", Type: "BOOLEAN"},
+		{Name: "low", Type: "BOOLEAN"},
+		{Name: "m", Type: "MAP<STRING, ARRAY<INT>>", Required: true},
+		{Name: "note", Type: "STRING", Required: true},
+	}, CreateTableColumns(compared), "a < or > in an expression isn't a type's bracket")
 }
