@@ -24,22 +24,24 @@ func (db *DB) readColumnNames(ctx context.Context, tableName string) ([]string, 
 	return res.Columns, nil
 }
 
-// requiredColumnsQuery lists a table's NOT NULL columns without a default (identity columns have one), with whether
-// each is in the primary key; names compare case-insensitively, as RelationExists finds the table.
+// requiredColumnsQuery lists a table's NOT NULL columns without a default, with whether each is in the primary key and
+// its schema. The catalog writes ” for no default (NULL for an identity column, left out apart). Names compare case-insensitively,
+// as RelationExists finds the table.
 const requiredColumnsQuery = `SELECT c.column_name,
-  EXISTS (SELECT 1 FROM v_catalog.primary_keys k WHERE k.table_id = c.table_id AND k.column_name = c.column_name)
+  EXISTS (SELECT 1 FROM v_catalog.primary_keys k
+    WHERE k.table_schema = c.table_schema AND k.table_name = c.table_name AND k.column_name = c.column_name),
+  c.table_schema
 FROM v_catalog.columns c
-WHERE NOT c.is_nullable AND c.column_default IS NULL AND NOT c.is_identity
-  AND LOWER(c.table_name) = LOWER(?) AND LOWER(c.table_schema) = LOWER(%s)
+WHERE NOT c.is_nullable AND COALESCE(c.column_default, '') = '' AND NOT c.is_identity AND LOWER(c.table_name) = LOWER(?)%s
 ORDER BY c.ordinal_position`
 
 // RequiredColumns reads the table's NOT NULL columns without a default from v_catalog, only when the query leaves out
-// columns.
+// columns. A name without its schema has to be in one schema only: Bruin can't follow the session's search path here.
 func (db *DB) RequiredColumns(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
 	parts := strings.Split(tableName, ".")
-	q, args := fmt.Sprintf(requiredColumnsQuery, "CURRENT_SCHEMA()"), []any{parts[len(parts)-1]}
+	q, args := fmt.Sprintf(requiredColumnsQuery, ""), []any{parts[len(parts)-1]}
 	if len(parts) == 2 {
-		q, args = fmt.Sprintf(requiredColumnsQuery, "?"), []any{parts[1], parts[0]}
+		q, args = fmt.Sprintf(requiredColumnsQuery, " AND LOWER(c.table_schema) = LOWER(?)"), []any{parts[1], parts[0]}
 	}
 	rows, err := db.conn.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -47,12 +49,21 @@ func (db *DB) RequiredColumns(ctx context.Context, tableName string) ([]sqlparse
 	}
 	defer rows.Close()
 	var cols []sqlparser.Column
+	schemas := map[string]bool{}
 	for rows.Next() {
+		var schema string
 		col := sqlparser.Column{Required: true}
-		if err := rows.Scan(&col.Name, &col.PrimaryKey); err != nil {
+		if err := rows.Scan(&col.Name, &col.PrimaryKey, &schema); err != nil {
 			return nil, fmt.Errorf("failed to read the NOT NULL columns of table '%s': %w", tableName, err)
 		}
+		schemas[strings.ToLower(schema)] = true
 		cols = append(cols, col)
 	}
-	return cols, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to read the NOT NULL columns of table '%s': %w", tableName, err)
+	}
+	if len(schemas) > 1 {
+		return nil, fmt.Errorf("table '%s' is in more than one schema; name it with its schema", tableName)
+	}
+	return cols, nil
 }
