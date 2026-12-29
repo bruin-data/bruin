@@ -64,16 +64,18 @@ func (c *Client) QueryColumns(ctx context.Context, q string) ([]sqlparser.Column
 }
 
 // requiredColumnsQuery lists a table's NOT NULL columns without a default (auto-increment and generated ones have
-// one), with whether each is in the primary key, and the definition MODIFY COLUMN restates.
-const requiredColumnsQuery = `SELECT COLUMN_NAME, COLUMN_KEY = 'PRI', COLUMN_TYPE, CHARACTER_SET_NAME, COLLATION_NAME, COLUMN_COMMENT
+// one), with whether each is in the primary key.
+const requiredColumnsQuery = `SELECT COLUMN_NAME, COLUMN_KEY = 'PRI'
 FROM information_schema.COLUMNS
 WHERE TABLE_NAME = ? AND TABLE_SCHEMA = %s AND IS_NULLABLE = 'NO' AND COLUMN_DEFAULT IS NULL
   AND EXTRA NOT LIKE '%%auto_increment%%' AND EXTRA NOT LIKE '%%GENERATED%%'
 ORDER BY ORDINAL_POSITION`
 
 // RequiredColumns reads the table's NOT NULL columns without a default from information_schema, only when the query
-// leaves out columns. Each column's Type is its definition without NULL, as MODIFY COLUMN takes it. Vitess and
-// PlanetScale, whose information_schema RelationExists doesn't trust either, read none: their insert fails as today.
+// leaves out columns. Each column's Type is its whole definition from SHOW CREATE TABLE, made nullable, as MODIFY
+// COLUMN takes it: MySQL writes it with every attribute (ON UPDATE, SRID, comment) and escapes it for the session.
+// Vitess and PlanetScale, whose information_schema RelationExists doesn't trust either, read none: their insert fails
+// as today.
 func (c *Client) RequiredColumns(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
 	switch c.config.(type) {
 	case Config, *Config:
@@ -85,27 +87,79 @@ func (c *Client) RequiredColumns(ctx context.Context, tableName string) ([]sqlpa
 	if len(parts) == 2 {
 		q, args = fmt.Sprintf(requiredColumnsQuery, "?"), []any{parts[1], parts[0]}
 	}
+	var cols []sqlparser.Column
 	rows, err := c.conn.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the NOT NULL columns of table '%s': %w", tableName, err)
 	}
 	defer rows.Close()
-	var cols []sqlparser.Column
 	for rows.Next() {
-		var typ, comment string
-		var charset, collation sql.NullString
 		col := sqlparser.Column{Required: true}
-		if err := rows.Scan(&col.Name, &col.PrimaryKey, &typ, &charset, &collation, &comment); err != nil {
+		if err := rows.Scan(&col.Name, &col.PrimaryKey); err != nil {
 			return nil, fmt.Errorf("failed to read the NOT NULL columns of table '%s': %w", tableName, err)
 		}
-		if charset.Valid && collation.Valid {
-			typ += " CHARACTER SET " + charset.String + " COLLATE " + collation.String
-		}
-		if comment != "" {
-			typ += " COMMENT '" + strings.ReplaceAll(comment, "'", "''") + "'"
-		}
-		col.Type = typ
 		cols = append(cols, col)
 	}
-	return cols, rows.Err()
+	if err := rows.Err(); err != nil || len(cols) == 0 {
+		return cols, err
+	}
+
+	var name, create string
+	if err := c.conn.QueryRowContext(ctx, "SHOW CREATE TABLE "+tableName).Scan(&name, &create); err != nil {
+		return nil, fmt.Errorf("failed to read the definition of table '%s': %w", tableName, err)
+	}
+	defs := columnDefinitions(create)
+	for i := range cols {
+		def, ok := defs[cols[i].Name]
+		if !ok {
+			return nil, fmt.Errorf("failed to find the column %s in the definition of table '%s'", cols[i].Name, tableName)
+		}
+		cols[i].Type = def
+	}
+	return cols, nil
+}
+
+// columnDefinitions reads each column's definition from SHOW CREATE TABLE, with its NOT NULL made NULL. A column line
+// is "  `name` definition,"; quoted text (ENUM values, a comment, a default) is skipped when finding NOT NULL.
+func columnDefinitions(create string) map[string]string {
+	defs := map[string]string{}
+	for _, line := range strings.Split(create, "\n") {
+		line = strings.TrimSuffix(strings.TrimSpace(line), ",")
+		if !strings.HasPrefix(line, "`") {
+			continue
+		}
+		end := strings.Index(line[1:], "` ")
+		if end < 0 {
+			continue
+		}
+		name := strings.ReplaceAll(line[1:end+1], "``", "`")
+		def := line[end+3:]
+		if at := unquotedIndex(def, " NOT NULL"); at >= 0 {
+			def = def[:at] + " NULL" + def[at+len(" NOT NULL"):]
+		}
+		defs[name] = def
+	}
+	return defs
+}
+
+// unquotedIndex is strings.Index for text outside '...' and "..." literals (with doubled or backslash-escaped quotes).
+func unquotedIndex(s, sub string) int {
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case quote != 0 && c == '\\':
+			i++
+		case quote != 0 && c == quote:
+			if i+1 < len(s) && s[i+1] == quote {
+				i++
+			} else {
+				quote = 0
+			}
+		case quote == 0 && (c == '\'' || c == '"'):
+			quote = c
+		case quote == 0 && strings.HasPrefix(s[i:], sub):
+			return i
+		}
+	}
+	return -1
 }
