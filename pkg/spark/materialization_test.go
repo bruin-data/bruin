@@ -439,3 +439,13 @@ func TestAddColumnsSQL(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"ALTER TABLE `local`.`db`.`t` ADD COLUMNS (`signup_date` DATE, `Note` DECIMAL(10, 2))"}, got, "one ALTER for all, the table quoted as the insert quotes it")
 }
+
+func TestDropNotNullSQL(t *testing.T) {
+	t.Parallel()
+	got, err := (&Client{}).DropNotNullSQL(&pipeline.Asset{Name: "local.se.t"}, []sqlparser.Column{{Name: "name"}, {Name: "Note"}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"ALTER TABLE `local`.`se`.`t` ALTER COLUMN `name` DROP NOT NULL",
+		"ALTER TABLE `local`.`se`.`t` ALTER COLUMN `Note` DROP NOT NULL",
+	}, got, "one ALTER per column, the table quoted as the insert quotes it")
+}
