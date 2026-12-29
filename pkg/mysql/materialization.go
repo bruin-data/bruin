@@ -642,22 +642,23 @@ func mysqlColumnType(t string) string {
 }
 
 // DropNotNullSQL makes all the columns nullable in one ALTER. MySQL's MODIFY COLUMN restates the whole column, so each
-// gets the definition RequiredColumns read from SHOW CREATE TABLE, already nullable, with all its other attributes. A
+// gets the definition TableSchema read from SHOW CREATE TABLE, made nullable, with all its other attributes. A
 // definition Bruin can't read back (SRID) fails: the dev environment finds the table to rename by reading the ALTER,
 // so an unread one could alter the production table.
 func (c *Client) DropNotNullSQL(asset *pipeline.Asset, columns []sqlparser.Column) ([]string, error) {
 	clauses := make([]string, len(columns))
 	for i, col := range columns {
-		if col.Type == "" {
+		if col.Definition == "" {
 			return nil, fmt.Errorf("MySQL needs the column %s's definition to make it nullable", col.Name)
 		}
+		def := nullableDefinition(col.Definition)
 		name, err := byname.QuoteColumn(col.Name, "mysql")
 		if err != nil {
 			return nil, err
 		}
-		clauses[i] = fmt.Sprintf("MODIFY COLUMN %s %s", name, col.Type)
+		clauses[i] = fmt.Sprintf("MODIFY COLUMN %s %s", name, def)
 		if !alterNames(asset.Name, fmt.Sprintf("ALTER TABLE %s %s", asset.Name, clauses[i])) {
-			return nil, fmt.Errorf("Bruin can't read back the ALTER that makes %s nullable (%s), so it can't point it at the right table", col.Name, col.Type)
+			return nil, fmt.Errorf("Bruin can't read back the ALTER that makes %s nullable (%s), so it can't point it at the right table", col.Name, def)
 		}
 	}
 	return []string{fmt.Sprintf("ALTER TABLE %s %s", asset.Name, strings.Join(clauses, ", "))}, nil

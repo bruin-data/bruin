@@ -682,54 +682,69 @@ func TestAddColumnsSQL(t *testing.T) {
 func TestDropNotNullSQL(t *testing.T) {
 	t.Parallel()
 	got, err := (&Client{}).DropNotNullSQL(&pipeline.Asset{Name: "se.t"}, []sqlparser.Column{
-		{Name: "name", Type: "varchar(20) CHARACTER SET latin1 COLLATE latin1_bin NULL COMMENT 'a name'"},
-		{Name: "n", Type: "int NULL"},
+		{Name: "name", Definition: "varchar(20) CHARACTER SET latin1 COLLATE latin1_bin NOT NULL COMMENT 'not NOT NULL'"},
+		{Name: "n", Definition: "int NOT NULL"},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"ALTER TABLE se.t MODIFY COLUMN `name` varchar(20) CHARACTER SET latin1 COLLATE latin1_bin NULL COMMENT 'a name', MODIFY COLUMN `n` int NULL"}, got,
-		"one ALTER for all, each column restated as SHOW CREATE TABLE writes it")
+	assert.Equal(t, []string{"ALTER TABLE se.t MODIFY COLUMN `name` varchar(20) CHARACTER SET latin1 COLLATE latin1_bin NULL COMMENT 'not NOT NULL', MODIFY COLUMN `n` int NULL"}, got,
+		"one ALTER for all, each column restated as SHOW CREATE TABLE writes it, made nullable")
 
 	_, err = (&Client{}).DropNotNullSQL(&pipeline.Asset{Name: "se.t"}, []sqlparser.Column{{Name: "name"}})
 	require.ErrorContains(t, err, "MySQL needs the column name's definition")
 }
 
-func TestColumnDefinitions(t *testing.T) {
+func TestCreateTableColumns(t *testing.T) {
 	t.Parallel()
 	create := "CREATE TABLE `t` (\n" +
-		"  `id` int NOT NULL,\n" +
+		"  `id` int NOT NULL AUTO_INCREMENT,\n" +
+		"  `k2` int unsigned NOT NULL,\n" +
 		"  `name` varchar(20) CHARACTER SET latin1 COLLATE latin1_bin NOT NULL COMMENT 'it''s \\\\ NOT NULL',\n" +
 		"  `kind` enum('a NOT NULL','b') NOT NULL,\n" +
 		"  `upd` timestamp NOT NULL ON UPDATE CURRENT_TIMESTAMP,\n" +
+		"  `created` varchar(5) NOT NULL DEFAULT 'x',\n" +
+		"  `note` text,\n" +
+		"  `gen` int GENERATED ALWAYS AS ((`k2` + 1)) VIRTUAL NOT NULL,\n" +
 		"  `geo` point NOT NULL /*!80003 SRID 4326 */,\n" +
 		"  `hidden` int NOT NULL /*!80023 INVISIBLE */,\n" +
-		"  `we``ird` int NOT NULL,\n" +
 		"  `a`` b` int NOT NULL,\n" +
-		"  PRIMARY KEY (`id`)\n" +
+		"  PRIMARY KEY (`id`,`k2`),\n" +
+		"  KEY `ix` (`name`)\n" +
 		") ENGINE=InnoDB"
-	assert.Equal(t, map[string]string{
-		"id":     "int NULL",
-		"name":   `varchar(20) CHARACTER SET latin1 COLLATE latin1_bin NULL COMMENT 'it''s \\ NOT NULL'`,
-		"kind":   "enum('a NOT NULL','b') NULL",
-		"upd":    "timestamp NULL ON UPDATE CURRENT_TIMESTAMP",
-		"geo":    "point NULL SRID 4326",
-		"hidden": "int NULL INVISIBLE",
-		"we`ird": "int NULL",
-		"a` b":   "int NULL",
-	}, columnDefinitions(create), "only the NOT NULL outside quotes turns NULL; versioned comments are written out")
+	assert.Equal(t, []sqlparser.Column{
+		{Name: "id", Type: "int", Definition: "int NOT NULL AUTO_INCREMENT", PrimaryKey: true},
+		{Name: "k2", Type: "int unsigned", Definition: "int unsigned NOT NULL", Required: true, PrimaryKey: true},
+		{Name: "name", Type: "varchar(20)", Definition: `varchar(20) CHARACTER SET latin1 COLLATE latin1_bin NOT NULL COMMENT 'it''s \\ NOT NULL'`, Required: true},
+		{Name: "kind", Type: "enum('a NOT NULL','b')", Definition: "enum('a NOT NULL','b') NOT NULL", Required: true},
+		{Name: "upd", Type: "timestamp", Definition: "timestamp NOT NULL ON UPDATE CURRENT_TIMESTAMP", Required: true},
+		{Name: "created", Type: "varchar(5)", Definition: "varchar(5) NOT NULL DEFAULT 'x'"},
+		{Name: "note", Type: "text", Definition: "text"},
+		{Name: "gen", Type: "int", Definition: "int GENERATED ALWAYS AS ((`k2` + 1)) VIRTUAL NOT NULL"},
+		{Name: "geo", Type: "point", Definition: "point NOT NULL SRID 4326", Required: true},
+		{Name: "hidden", Type: "int", Definition: "int NOT NULL INVISIBLE", Required: true},
+		{Name: "a` b", Type: "int", Definition: "int NOT NULL", Required: true},
+	}, createTableColumns(create), "table order; required is NOT NULL outside quotes, without a default, auto-increment or generation")
 
 	ansi := "CREATE TABLE \"t\" (\n  \"id\" int NOT NULL,\n  \"say \"\"hi\"\"\" text NOT NULL,\n  PRIMARY KEY (\"id\")\n)"
-	assert.Equal(t, map[string]string{"id": "int NULL", `say "hi"`: "text NULL"}, columnDefinitions(ansi), "ANSI_QUOTES")
+	assert.Equal(t, []sqlparser.Column{
+		{Name: "id", Type: "int", Definition: "int NOT NULL", Required: true, PrimaryKey: true},
+		{Name: `say "hi"`, Type: "text", Definition: "text NOT NULL", Required: true},
+	}, createTableColumns(ansi), "ANSI_QUOTES")
+
+	assert.Equal(t, []string{"a", "b,c", "d)e", "f"}, keyColumns("`a`,`b,c`(10),`d)e`,f) USING BTREE"), "names with commas and parens, prefix lengths")
 
 	bare := "CREATE TABLE t (\n  id int NOT NULL,\n  name text NOT NULL,\n  PRIMARY KEY (id),\n  KEY ix (name)\n)"
-	assert.Equal(t, map[string]string{"id": "int NULL", "name": "text NULL"}, columnDefinitions(bare), "sql_quote_show_create=0")
+	assert.Equal(t, []sqlparser.Column{
+		{Name: "id", Type: "int", Definition: "int NOT NULL", Required: true, PrimaryKey: true},
+		{Name: "name", Type: "text", Definition: "text NOT NULL", Required: true},
+	}, createTableColumns(bare), "sql_quote_show_create=0")
 }
 
 func TestDropNotNullSQLRefusesWhatTheDevRenameCantRead(t *testing.T) {
 	t.Parallel()
-	_, err := (&Client{}).DropNotNullSQL(&pipeline.Asset{Name: "se.t"}, []sqlparser.Column{{Name: "geo", Type: "point NULL SRID 4326"}})
+	_, err := (&Client{}).DropNotNullSQL(&pipeline.Asset{Name: "se.t"}, []sqlparser.Column{{Name: "geo", Definition: "point NOT NULL SRID 4326"}})
 	require.ErrorContains(t, err, "Bruin can't read back the ALTER that makes geo nullable (point NULL SRID 4326)")
 
-	got, err := (&Client{}).DropNotNullSQL(&pipeline.Asset{Name: "se.t"}, []sqlparser.Column{{Name: "hidden", Type: "int NULL INVISIBLE"}})
+	got, err := (&Client{}).DropNotNullSQL(&pipeline.Asset{Name: "se.t"}, []sqlparser.Column{{Name: "hidden", Definition: "int NOT NULL INVISIBLE"}})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"ALTER TABLE se.t MODIFY COLUMN `hidden` int NULL INVISIBLE"}, got)
 }

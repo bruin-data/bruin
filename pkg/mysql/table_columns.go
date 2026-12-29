@@ -64,81 +64,138 @@ func (c *Client) QueryColumns(ctx context.Context, q string) ([]sqlparser.Column
 	return cols, nil
 }
 
-// requiredColumnsQuery lists a table's NOT NULL columns without a default (auto-increment and generated ones have
-// one), with whether each is in the primary key.
-const requiredColumnsQuery = `SELECT COLUMN_NAME, COLUMN_KEY = 'PRI'
-FROM information_schema.COLUMNS
-WHERE TABLE_NAME = ? AND TABLE_SCHEMA = %s AND IS_NULLABLE = 'NO' AND COLUMN_DEFAULT IS NULL
-  AND EXTRA NOT LIKE '%%auto_increment%%' AND EXTRA NOT LIKE '%%GENERATED%%'
-ORDER BY ORDINAL_POSITION`
+// TableSchema reads the table's columns in one SHOW CREATE TABLE, for schema evolution: each column's definition as
+// MODIFY COLUMN restates it (MySQL escapes it for the session), its type, whether it's NOT NULL without a default, and
+// the primary key. Vitess and PlanetScale, whose catalog RelationExists doesn't trust either, read names only.
+func (c *Client) TableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
+	return byname.ReadSchema(ctx, tableName, c.readTableSchema, c.TableColumnNames)
+}
 
-// RequiredColumns reads the table's NOT NULL columns without a default from information_schema, only when the query
-// leaves out columns. Each column's Type is its whole definition from SHOW CREATE TABLE, made nullable, as MODIFY
-// COLUMN takes it: MySQL writes it with every attribute (ON UPDATE, SRID, comment) and escapes it for the session.
-// Vitess and PlanetScale, whose information_schema RelationExists doesn't trust either, read none: their insert fails
-// as today.
-func (c *Client) RequiredColumns(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
+func (c *Client) readTableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
 	switch c.config.(type) {
 	case Config, *Config:
 	default:
 		return nil, nil
 	}
-	parts := strings.Split(tableName, ".")
-	q, args := fmt.Sprintf(requiredColumnsQuery, "DATABASE()"), []any{parts[len(parts)-1]}
-	if len(parts) == 2 {
-		q, args = fmt.Sprintf(requiredColumnsQuery, "?"), []any{parts[1], parts[0]}
+	if err := c.initializeDB(ctx); err != nil {
+		return nil, err
 	}
-	var cols []sqlparser.Column
-	rows, err := c.conn.QueryContext(ctx, q, args...)
+	conn, done, err := c.queryConnection(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read the NOT NULL columns of table '%s': %w", tableName, err)
+		return nil, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		col := sqlparser.Column{Required: true}
-		if err := rows.Scan(&col.Name, &col.PrimaryKey); err != nil {
-			return nil, fmt.Errorf("failed to read the NOT NULL columns of table '%s': %w", tableName, err)
-		}
-		cols = append(cols, col)
-	}
-	if err := rows.Err(); err != nil || len(cols) == 0 {
-		return cols, err
-	}
-
-	var name, create string
-	if err := c.conn.QueryRowContext(ctx, "SHOW CREATE TABLE "+tableName).Scan(&name, &create); err != nil {
+	defer done()
+	rows, err := conn.QueryContext(ctx, "SHOW CREATE TABLE "+tableName)
+	if err != nil {
 		return nil, fmt.Errorf("failed to read the definition of table '%s': %w", tableName, err)
 	}
-	defs := columnDefinitions(create)
-	for i := range cols {
-		def, ok := defs[cols[i].Name]
-		if !ok {
-			return nil, fmt.Errorf("failed to find the column %s in the definition of table '%s'", cols[i].Name, tableName)
+	defer rows.Close()
+	var name, create string
+	if rows.Next() {
+		if err := rows.Scan(&name, &create); err != nil {
+			return nil, fmt.Errorf("failed to read the definition of table '%s': %w", tableName, err)
 		}
-		cols[i].Type = def
 	}
-	return cols, nil
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to read the definition of table '%s': %w", tableName, err)
+	}
+	return createTableColumns(create), nil
 }
 
-// columnDefinitions reads each column's definition from SHOW CREATE TABLE, with its NOT NULL made NULL and MySQL's
-// versioned comments (/*!80003 SRID 4326 */) written out, as this server runs them. A column line is "  name
-// definition,", the name in backticks, double quotes (ANSI_QUOTES) or bare (sql_quote_show_create=0); quoted text
-// (ENUM values, a comment, a default) is skipped when finding NOT NULL.
-func columnDefinitions(create string) map[string]string {
-	defs := map[string]string{}
+// createTableColumns reads SHOW CREATE TABLE's columns in table order, with MySQL's versioned comments
+// (/*!80003 SRID 4326 */) written out, as this server runs them. A column line is "  name definition,", the name in
+// backticks, double quotes (ANSI_QUOTES) or bare (sql_quote_show_create=0); quoted text (ENUM values, a comment, a
+// default) is skipped when reading NOT NULL and DEFAULT.
+func createTableColumns(create string) []sqlparser.Column {
+	var cols []sqlparser.Column
+	keys := map[string]bool{}
 	for _, line := range strings.Split(create, "\n") {
 		line = strings.TrimSuffix(strings.TrimSpace(line), ",")
+		if rest, ok := strings.CutPrefix(line, "PRIMARY KEY ("); ok {
+			for _, k := range keyColumns(rest) {
+				keys[k] = true
+			}
+			continue
+		}
 		name, def, ok := splitColumnLine(line)
 		if !ok {
 			continue
 		}
 		def = versionedComment.ReplaceAllString(def, "$1")
-		if at := unquotedIndex(def, " NOT NULL"); at >= 0 {
-			def = def[:at] + " NULL" + def[at+len(" NOT NULL"):]
-		}
-		defs[name] = def
+		upper := strings.ToUpper(def) + " "
+		required := unquotedIndex(upper, " NOT NULL") >= 0 && unquotedIndex(upper, " DEFAULT ") < 0 &&
+			unquotedIndex(upper, " AUTO_INCREMENT") < 0 && unquotedIndex(upper, " GENERATED ALWAYS ") < 0
+		cols = append(cols, sqlparser.Column{Name: name, Type: definitionType(def), Definition: def, Required: required})
 	}
-	return defs
+	for i := range cols {
+		cols[i].PrimaryKey = keys[cols[i].Name]
+	}
+	return cols
+}
+
+// keyColumns reads the names in a PRIMARY KEY's list, up to the ")" that closes it: "`a`,`b`(10)) USING BTREE".
+func keyColumns(list string) []string {
+	var names []string
+	depth := 0
+	for i := 0; i < len(list); i++ {
+		switch c := list[i]; {
+		case c == '`' || c == '"':
+			var name strings.Builder
+			for i++; i < len(list); i++ {
+				if list[i] == c {
+					if i+1 < len(list) && list[i+1] == c {
+						i++
+					} else {
+						break
+					}
+				}
+				name.WriteByte(list[i])
+			}
+			if depth == 0 {
+				names = append(names, name.String())
+			}
+		case c == '(':
+			depth++
+		case c == ')' && depth > 0:
+			depth--
+		case c == ')':
+			return names
+		case depth == 0 && c != ',' && c != ' ' && (i == 0 || list[i-1] == ',' || list[i-1] == ' '):
+			end := strings.IndexAny(list[i:], ",() ")
+			if end < 0 {
+				end = len(list) - i
+			}
+			names = append(names, list[i:i+end])
+			i += end - 1
+		}
+	}
+	return names
+}
+
+// definitionAttributes start the part of a column definition after its type.
+var definitionAttributes = []string{
+	"CHARACTER SET", "COLLATE", "NOT NULL", "NULL", "DEFAULT", "AUTO_INCREMENT", "COMMENT",
+	"GENERATED", "ON UPDATE", "SRID", "INVISIBLE", "VISIBLE", "STORAGE", "COLUMN_FORMAT", "ENGINE_ATTRIBUTE", "SECONDARY_ENGINE_ATTRIBUTE",
+}
+
+// definitionType is the type a column definition starts with: "int unsigned", "enum('a','b')", "varchar(20)".
+func definitionType(def string) string {
+	upper := strings.ToUpper(def) + " "
+	end := len(def)
+	for _, a := range definitionAttributes {
+		if i := unquotedIndex(upper, " "+a+" "); i >= 0 && i < end {
+			end = i
+		}
+	}
+	return strings.TrimSpace(def[:end])
+}
+
+// nullableDefinition is a column definition with its NOT NULL, outside quoted text, made NULL.
+func nullableDefinition(def string) string {
+	if at := unquotedIndex(strings.ToUpper(def), " NOT NULL"); at >= 0 {
+		return def[:at] + " NULL" + def[at+len(" NOT NULL"):]
+	}
+	return def
 }
 
 // versionedComment is a MySQL comment that a server of that version or later runs: /*!80003 SRID 4326 */.
