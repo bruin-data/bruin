@@ -57,22 +57,29 @@ func DescribeQuery(ctx context.Context, conn *sqlx.DB, q string) ([]sqlparser.Co
 	return cols, nil
 }
 
-// requiredColumnsQuery lists a table's NOT NULL columns without a default (identity and computed ones have one), with
-// whether each is in the primary key, and the type and collation ALTER COLUMN restates. The table is found as
-// ObjectExists finds it: the name as written, else with every part quoted.
+// requiredColumnsQuery lists a table's NOT NULL columns without a default, with whether each is in the primary key, and
+// the type and collation ALTER COLUMN restates. Identity, computed, rowversion and GENERATED ALWAYS columns are filled
+// by the server, so they aren't required. The table is found as ObjectExists finds it (the name as written, else with
+// every part quoted), and {db} reads the catalog of a three-part name's database.
 const requiredColumnsQuery = `SELECT c.name,
-  CASE WHEN EXISTS (SELECT 1 FROM sys.index_columns ic JOIN sys.indexes i ON i.object_id = ic.object_id AND i.index_id = ic.index_id
+  CASE WHEN EXISTS (SELECT 1 FROM {db}sys.index_columns ic JOIN {db}sys.indexes i ON i.object_id = ic.object_id AND i.index_id = ic.index_id
     WHERE i.is_primary_key = 1 AND ic.object_id = c.object_id AND ic.column_id = c.column_id) THEN 1 ELSE 0 END,
-  TYPE_NAME(c.user_type_id), c.max_length, c.precision, c.scale, COALESCE(c.collation_name, '')
-FROM sys.columns c
-WHERE c.object_id = COALESCE(OBJECT_ID(%s), OBJECT_ID(%s))
+  t.name, c.max_length, c.precision, c.scale, COALESCE(c.collation_name, '')
+FROM {db}sys.columns c JOIN {db}sys.types t ON t.user_type_id = c.user_type_id
+WHERE c.object_id = COALESCE(OBJECT_ID({name}), OBJECT_ID({quoted}))
   AND c.is_nullable = 0 AND c.default_object_id = 0 AND c.is_identity = 0 AND c.is_computed = 0
+  AND c.system_type_id <> 189 AND COALESCE(COLUMNPROPERTY(c.object_id, c.name, 'GeneratedAlwaysType'), 0) = 0
 ORDER BY c.column_id`
 
 // RequiredColumns reads the table's NOT NULL columns without a default from sys.columns, only when the query leaves out
 // columns. Each column's Type is its type as ALTER COLUMN takes it, with its collation.
 func (db *DB) RequiredColumns(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
-	q := fmt.Sprintf(requiredColumnsQuery, sqlStringLiteral(tableName), sqlStringLiteral(QuoteIdentifier(tableName)))
+	quoted := QuoteIdentifier(tableName)
+	catalog := ""
+	if parts := strings.Split(quoted, "."); len(parts) == 3 {
+		catalog = parts[0] + "."
+	}
+	q := strings.NewReplacer("{db}", catalog, "{name}", sqlStringLiteral(tableName), "{quoted}", sqlStringLiteral(quoted)).Replace(requiredColumnsQuery)
 	rows, err := db.conn.QueryContext(ctx, q)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the NOT NULL columns of table '%s': %w", tableName, err)
