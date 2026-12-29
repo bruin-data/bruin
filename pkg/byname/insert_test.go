@@ -126,3 +126,43 @@ func TestWriteColumns(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"id", "name"}, got, "setting off: the declared columns, untouched")
 }
+
+func TestSCD2InsertColumns(t *testing.T) {
+	t.Parallel()
+	on, off := true, false
+	asset := func(enabled *bool, insert []string) *pipeline.Asset {
+		return (&pipeline.Asset{
+			Name:            "ds.t",
+			Type:            pipeline.AssetTypeDatabricksQuery,
+			Materialization: pipeline.Materialization{SchemaEvolution: &pipeline.SchemaEvolution{Enabled: enabled}},
+			Columns:         []pipeline.Column{{Name: "id"}, {Name: "name"}},
+		}).WithInsertColumns(insert)
+	}
+	declared, values := []string{"id", "name"}, []string{"source.id", "source.name"}
+
+	cols, vals, err := SCD2InsertColumns(asset(&on, []string{"id", "name", "signup_date", "_is_current"}), declared, values, "source")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"`id`", "`name`", "`signup_date`"}, cols, "the query's columns, quoted, without SCD2's own")
+	assert.Equal(t, []string{"source.`id`", "source.`name`", "source.`signup_date`"}, vals)
+
+	for name, a := range map[string]*pipeline.Asset{"setting off": asset(&off, []string{"id", "name", "signup_date"}), "no names": asset(&on, nil)} {
+		cols, vals, err := SCD2InsertColumns(a, declared, values, "source")
+		require.NoError(t, err)
+		assert.Equal(t, declared, cols, name)
+		assert.Equal(t, values, vals, name)
+	}
+}
+
+func TestSCD2InsertColumnsLeavesOutThePlatformsHistoryColumns(t *testing.T) {
+	t.Parallel()
+	on := true
+	oracle := (&pipeline.Asset{
+		Name:            "SE.T",
+		Type:            pipeline.AssetTypeOracleQuery,
+		Materialization: pipeline.Materialization{SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
+		Columns:         []pipeline.Column{{Name: "ID"}},
+	}).WithInsertColumns([]string{"ID", "NOTE", "BRUIN_VALID_FROM", "_valid_from"})
+	cols, _, err := SCD2InsertColumns(oracle, nil, nil, "source")
+	require.NoError(t, err)
+	assert.Equal(t, []string{`"ID"`, `"NOTE"`, `"_valid_from"`}, cols, "Oracle's SCD2 writes bruin_valid_from itself; _valid_from is an ordinary column there")
+}

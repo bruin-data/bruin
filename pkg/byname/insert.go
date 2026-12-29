@@ -70,6 +70,23 @@ func WritesQueryColumns(a *pipeline.Asset) bool {
 // SCD2Columns are the history columns SCD2 writes itself, left out of the query's columns.
 var SCD2Columns = []string{"_valid_from", "_valid_until", "_is_current"}
 
+// SCD2InsertColumns gives the columns an SCD2 insert writes and their values: with schema evolution on, the query's
+// columns (the platform's history columns left out) read from source; otherwise cols and values as given.
+func SCD2InsertColumns(a *pipeline.Asset, cols, values []string, source string) ([]string, []string, error) {
+	if !WritesQueryColumns(a) {
+		return cols, values, nil
+	}
+	written, err := WriteColumns(a, scd2Columns(a)...)
+	if err != nil {
+		return nil, nil, err
+	}
+	vals := make([]string, len(written))
+	for i, c := range written {
+		vals[i] = source + "." + c
+	}
+	return written, vals, nil
+}
+
 // WriteColumns are the columns a merge or SCD2 writes: with schema evolution on, the query's, quoted as the by-name
 // insert quotes them, so its new columns are written too; otherwise the declared columns, as before. The query's
 // columns named in except (case ignored) are left out, such as SCD2's own history columns, which it writes itself.

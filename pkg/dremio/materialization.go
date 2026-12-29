@@ -8,6 +8,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/ansisql"
 	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
 // quoteIdentifier quotes a possibly dotted identifier (schema.table) using ANSI
@@ -181,4 +182,18 @@ func buildDDLQuery(asset *pipeline.Asset, query string) (string, error) {
 		quoteIdentifier(asset.Name),
 		strings.Join(columnDefs, ",\n"),
 	), nil
+}
+
+// AddColumnsSQL adds the query's new columns in one ALTER, the table quoted as the insert quotes it; Dremio has no
+// ADD COLUMNS IF NOT EXISTS.
+func (c *Client) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]string, error) {
+	defs := make([]string, len(cols))
+	for i, col := range cols {
+		name, err := byname.QuoteColumn(col.Name, "dremio")
+		if err != nil {
+			return nil, err
+		}
+		defs[i] = name + " " + col.Type
+	}
+	return []string{fmt.Sprintf("ALTER TABLE %s ADD COLUMNS (%s)", quoteIdentifier(asset.Name), strings.Join(defs, ", "))}, nil
 }

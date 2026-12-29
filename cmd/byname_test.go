@@ -5,14 +5,23 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/bruin-data/bruin/pkg/athena"
 	"github.com/bruin-data/bruin/pkg/clickhouse"
+	"github.com/bruin-data/bruin/pkg/databricks"
+	"github.com/bruin-data/bruin/pkg/doris"
+	"github.com/bruin-data/bruin/pkg/dremio"
 	"github.com/bruin-data/bruin/pkg/fabric"
 	"github.com/bruin-data/bruin/pkg/mssql"
 	"github.com/bruin-data/bruin/pkg/mysql"
+	"github.com/bruin-data/bruin/pkg/oracle"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/postgres"
 	"github.com/bruin-data/bruin/pkg/snowflake"
+	"github.com/bruin-data/bruin/pkg/spark"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
+	"github.com/bruin-data/bruin/pkg/starrocks"
+	"github.com/bruin-data/bruin/pkg/trino"
+	"github.com/bruin-data/bruin/pkg/vertica"
 	"github.com/snowflakedb/gosnowflake/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -99,9 +108,13 @@ func TestColumnAdder(t *testing.T) {
 	t.Parallel()
 	adder := columnAdder(fakeConnections{
 		"sf": &snowflake.DB{}, "pg": &postgres.Client{}, "mysql": &mysql.Client{}, "ch": &clickhouse.Client{}, "ms": &mssql.DB{}, "fabric": &fabric.DB{},
+		"dbx": &databricks.DB{}, "spark": &spark.Client{},
+		"trino": &trino.Client{}, "athena": &athena.DB{}, "dremio": &dremio.Client{},
+		"oracle": &oracle.Client{}, "vertica": &vertica.DB{},
+		"starrocks": &starrocks.Client{}, "doris": &doris.Client{},
 		"other": struct{}{},
 	})
-	for _, conn := range []string{"sf", "pg", "mysql", "ch", "ms", "fabric"} {
+	for _, conn := range []string{"sf", "pg", "mysql", "ch", "ms", "fabric", "dbx", "spark", "trino", "athena", "dremio", "oracle", "vertica", "starrocks", "doris"} {
 		assert.NotNil(t, adder(conn), "%s's client writes ADD COLUMN", conn)
 	}
 	assert.Nil(t, adder("other"), "a client that can't add columns")
