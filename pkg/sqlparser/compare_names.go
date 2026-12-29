@@ -274,6 +274,14 @@ func (s *querySource) rest() []string {
 	return slices.DeleteFunc(slices.Clone(s.columns), func(c string) bool { return !strings.HasPrefix(c, otherColumnsPrefix) })
 }
 
+// sharing lists the columns that can be called name, in their order: the first of them is what the name means in
+// firstDuplicateDialects.
+func (s *querySource) sharing(name string) []string {
+	return slices.DeleteFunc(slices.Clone(s.columns), func(c string) bool {
+		return !strings.EqualFold(c, name) && !strings.HasPrefix(c, otherColumnsPrefix)
+	})
+}
+
 func selectSources(sel *sqlengine.Expr) []*querySource {
 	var out []*querySource
 	var add func(e *sqlengine.Expr)
@@ -407,10 +415,7 @@ func (r *nameResolver) qualified(n *sqlengine.Expr) error {
 		return nil
 	}
 	args := []*sqlengine.Expr{sqlengine.LiteralString(name), sqlengine.LiteralString("")}
-	if src.has(name) {
-		args = append(args, n.Copy())
-	}
-	for _, c := range rest {
+	for _, c := range src.sharing(name) {
 		args = append(args, sqlengine.ColumnExpr(sqlengine.ToIdentifier(c, nil), sqlengine.ToIdentifier(n.Text("table"), nil), nil, nil, nil, nil, false))
 	}
 	call := newCall(oneOfNames, args...)
@@ -498,12 +503,18 @@ func (r *nameResolver) resolve(n *sqlengine.Expr) error {
 			// A column that came out of a * may be a guess, so the name can still belong to an outer query.
 			certain = certain || (src.derived && src.has(name) && len(src.rest()) == 0)
 			var columns []string
-			if src.open || src.has(name) {
-				columns = append(columns, name)
-			}
-			if !src.has(name) || slices.Contains(firstDuplicateDialects, r.d.Name) {
+			switch {
+			case !src.has(name):
+				if src.open {
+					columns = append(columns, name)
+				}
 				columns = append(columns, src.rest()...)
 				exact = exact && len(src.rest()) == 0
+			case slices.Contains(firstDuplicateDialects, r.d.Name):
+				columns = src.sharing(name)
+				exact = exact && len(src.rest()) == 0
+			default:
+				columns = append(columns, name)
 			}
 			for _, c := range columns {
 				candidate := sqlengine.LiteralString(c)

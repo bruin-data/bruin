@@ -46,6 +46,8 @@ func TestCompareQueries(t *testing.T) {
 		{name: "renamed column behind a star", old: "SELECT * FROM (SELECT * RENAME (b AS p) FROM t) x", new: "SELECT * FROM (SELECT * FROM t) x", want: QueryComparison{Verdict: QueryChanged, Added: []string{"b"}, Removed: []string{"p"}}},
 
 		{name: "ORDER BY that picks the row of DISTINCT ON", dialect: "postgres", old: "SELECT DISTINCT ON (a) a, b FROM t ORDER BY a, b", new: "SELECT DISTINCT ON (a) a, b FROM t ORDER BY a, b DESC", want: rows},
+		{name: "named column moved behind a star that may repeat it", old: "SELECT SUM(a) AS n FROM (SELECT g AS a, * FROM t)", new: "SELECT SUM(a) AS n FROM (SELECT *, g AS a FROM t)", want: changed("n")},
+		{name: "named column that stays behind a star", old: "SELECT a FROM (SELECT *, g AS a FROM t)", new: "SELECT a FROM (SELECT *, h, g AS a FROM t)", want: equivalent},
 		{name: "UNNEST before IN repeats rows", old: "SELECT x.a FROM (SELECT a, UNNEST(l) IN (1, 2) AS b FROM t) x", new: "SELECT a FROM t", want: rows},
 		{name: "variable set from another one", dialect: "bigquery", old: "DECLARE x INT64 DEFAULT 1; DECLARE y INT64 DEFAULT x; SELECT y AS a", new: "DECLARE x INT64 DEFAULT 2; DECLARE y INT64 DEFAULT x; SELECT y AS a", want: changed("a")},
 		{
