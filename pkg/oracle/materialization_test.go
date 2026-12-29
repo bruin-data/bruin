@@ -678,3 +678,10 @@ func TestAddColumnsSQL(t *testing.T) {
 	assert.Equal(t, []string{`ALTER TABLE SE.T ADD ("SIGNUP_DATE" DATE, "AMOUNT" NUMBER(10, 2), "NOTE" VARCHAR2(4000), "CODE" VARCHAR2(20), "C" VARCHAR2(4000), "NV" NVARCHAR2(2000), "PAYLOAD" CLOB)`}, got,
 		"one ALTER for all; a string without a length gets the longest standard one, one with a length keeps it, CLOB stays CLOB")
 }
+
+func TestDropNotNullSQL(t *testing.T) {
+	t.Parallel()
+	got, err := (&Client{}).DropNotNullSQL(&pipeline.Asset{Name: "SE.T"}, []sqlparser.Column{{Name: "NAME"}, {Name: "NOTE"}})
+	require.NoError(t, err)
+	assert.Equal(t, []string{`ALTER TABLE SE.T MODIFY ("NAME" NULL, "NOTE" NULL)`}, got, "one ALTER for all")
+}
