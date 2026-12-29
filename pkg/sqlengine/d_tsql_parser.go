@@ -1292,8 +1292,8 @@ var tsqlCURSOR_OPTIONS = newStrSet(
 	"LOCAL", "GLOBAL", "FORWARD_ONLY", "SCROLL", "STATIC", "KEYSET", "DYNAMIC", "FAST_FORWARD", "READ_ONLY", "SCROLL_LOCKS", "OPTIMISTIC", "TYPE_WARNING",
 )
 
-// tsqlParseCursor parses the CURSOR [options] FOR query of a DECLARE. It returns nil at anything else, such as
-// the CURSOR that is only the type of a variable.
+// tsqlParseCursor parses the CURSOR [options] FOR query of a DECLARE, or of a SET, which has no names. It returns
+// nil at anything else, such as the CURSOR that is only the type of a variable.
 func tsqlParseCursor(p *Parser, names []*Expr) *Expr {
 	index := p.index
 	if !p.matchTextSeq("CURSOR") {
@@ -1309,12 +1309,23 @@ func tsqlParseCursor(p *Parser, names []*Expr) *Expr {
 		return nil
 	}
 	kind = append(kind, "FOR")
-	return p.expression(New(KDeclareItem, "this", names, "kind", VarExpr(strings.Join(kind, " ")), "default", p.parseStatement()))
+	query := p.parseStatement()
+	if query.IsA(KQuery) {
+		switch {
+		case p.matchTextSeq("FOR", "READ", "ONLY"):
+			query.Set("for_", New(KForClause, "kind", "READ ONLY"))
+		case p.matchTextSeq("FOR", "UPDATE", "OF"):
+			query.Set("for_", New(KForClause, "kind", "UPDATE OF", "expressions", p.parseCSV(p.parseColumn, TK_COMMA)))
+		case p.matchTextSeq("FOR", "UPDATE"):
+			query.Set("for_", New(KForClause, "kind", "UPDATE"))
+		}
+	}
+	return New(KDeclareItem, "this", names, "kind", VarExpr(strings.Join(kind, " ")), "default", query)
 }
 
 func tsqlDeclareItemSQL(g *Generator, e *Expr) string {
 	if kind := e.ArgE("kind"); kind.IsA(KVar) && strings.HasPrefix(kind.Name(), "CURSOR") && e.ArgB("default") {
-		return g.expressions(e, exprsOpts{key: "this"}) + " " + kind.Name() + " " + g.sqlKey(e, "default")
+		return strings.TrimLeft(g.expressions(e, exprsOpts{key: "this"})+" "+kind.Name()+" "+g.sqlKey(e, "default"), " ")
 	}
 	return g.declareitemSQL(e)
 }
