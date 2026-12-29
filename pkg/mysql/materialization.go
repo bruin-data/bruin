@@ -639,3 +639,20 @@ func mysqlColumnType(t string) string {
 		return t
 	}
 }
+
+// DropNotNullSQL makes all the columns nullable in one ALTER. MySQL's MODIFY COLUMN restates the whole column, so each
+// keeps the definition RequiredColumns read (type, character set, collation, comment), only with NULL.
+func (c *Client) DropNotNullSQL(asset *pipeline.Asset, columns []sqlparser.Column) ([]string, error) {
+	clauses := make([]string, len(columns))
+	for i, col := range columns {
+		if col.Type == "" {
+			return nil, fmt.Errorf("MySQL needs the column %s's definition to make it nullable", col.Name)
+		}
+		name, err := byname.QuoteColumn(col.Name, "mysql")
+		if err != nil {
+			return nil, err
+		}
+		clauses[i] = fmt.Sprintf("MODIFY COLUMN %s %s NULL", name, col.Type)
+	}
+	return []string{fmt.Sprintf("ALTER TABLE %s %s", asset.Name, strings.Join(clauses, ", "))}, nil
+}

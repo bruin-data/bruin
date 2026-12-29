@@ -62,3 +62,50 @@ func (c *Client) QueryColumns(ctx context.Context, q string) ([]sqlparser.Column
 	}
 	return cols, nil
 }
+
+// requiredColumnsQuery lists a table's NOT NULL columns without a default (auto-increment and generated ones have
+// one), with whether each is in the primary key, and the definition MODIFY COLUMN restates.
+const requiredColumnsQuery = `SELECT COLUMN_NAME, COLUMN_KEY = 'PRI', COLUMN_TYPE, CHARACTER_SET_NAME, COLLATION_NAME, COLUMN_COMMENT
+FROM information_schema.COLUMNS
+WHERE TABLE_NAME = ? AND TABLE_SCHEMA = %s AND IS_NULLABLE = 'NO' AND COLUMN_DEFAULT IS NULL
+  AND EXTRA NOT LIKE '%%auto_increment%%' AND EXTRA NOT LIKE '%%GENERATED%%'
+ORDER BY ORDINAL_POSITION`
+
+// RequiredColumns reads the table's NOT NULL columns without a default from information_schema, only when the query
+// leaves out columns. Each column's Type is its definition without NULL, as MODIFY COLUMN takes it. Vitess and
+// PlanetScale, whose information_schema RelationExists doesn't trust either, read none: their insert fails as today.
+func (c *Client) RequiredColumns(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
+	switch c.config.(type) {
+	case Config, *Config:
+	default:
+		return nil, nil
+	}
+	parts := strings.Split(tableName, ".")
+	q, args := fmt.Sprintf(requiredColumnsQuery, "DATABASE()"), []any{parts[len(parts)-1]}
+	if len(parts) == 2 {
+		q, args = fmt.Sprintf(requiredColumnsQuery, "?"), []any{parts[1], parts[0]}
+	}
+	rows, err := c.conn.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the NOT NULL columns of table '%s': %w", tableName, err)
+	}
+	defer rows.Close()
+	var cols []sqlparser.Column
+	for rows.Next() {
+		var typ, comment string
+		var charset, collation sql.NullString
+		col := sqlparser.Column{Required: true}
+		if err := rows.Scan(&col.Name, &col.PrimaryKey, &typ, &charset, &collation, &comment); err != nil {
+			return nil, fmt.Errorf("failed to read the NOT NULL columns of table '%s': %w", tableName, err)
+		}
+		if charset.Valid && collation.Valid {
+			typ += " CHARACTER SET " + charset.String + " COLLATE " + collation.String
+		}
+		if comment != "" {
+			typ += " COMMENT '" + strings.ReplaceAll(comment, "'", "''") + "'"
+		}
+		col.Type = typ
+		cols = append(cols, col)
+	}
+	return cols, rows.Err()
+}

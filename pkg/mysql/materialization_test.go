@@ -678,3 +678,17 @@ func TestAddColumnsSQL(t *testing.T) {
 	assert.Equal(t, []string{"ALTER TABLE ds.t ADD COLUMN `b` LONGBLOB NULL, ADD COLUMN `c` LONGTEXT NULL, ADD COLUMN `bin` LONGBLOB NULL, ADD COLUMN `v` VARCHAR(5) NULL"}, bare,
 		"a string or binary without a length takes any length; one with a length keeps it")
 }
+
+func TestDropNotNullSQL(t *testing.T) {
+	t.Parallel()
+	got, err := (&Client{}).DropNotNullSQL(&pipeline.Asset{Name: "se.t"}, []sqlparser.Column{
+		{Name: "name", Type: "varchar(20) CHARACTER SET latin1 COLLATE latin1_bin COMMENT 'a name'"},
+		{Name: "n", Type: "int"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ALTER TABLE se.t MODIFY COLUMN `name` varchar(20) CHARACTER SET latin1 COLLATE latin1_bin COMMENT 'a name' NULL, MODIFY COLUMN `n` int NULL"}, got,
+		"one ALTER for all, each column restated as read, only nullable")
+
+	_, err = (&Client{}).DropNotNullSQL(&pipeline.Asset{Name: "se.t"}, []sqlparser.Column{{Name: "name"}})
+	require.ErrorContains(t, err, "MySQL needs the column name's definition")
+}
