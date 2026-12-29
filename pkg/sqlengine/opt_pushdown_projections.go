@@ -33,6 +33,17 @@ func (s *pushdownProjectionsSelection) update(other *pushdownProjectionsSelectio
 // matching Explode covers them too.
 var pushdownProjectionsSetReturningFunctions = []Kind{KExplode, KInline, KUnnest}
 
+// pushdownProjectionsMultipliesRows reports whether a projection has a set-returning function of its own.
+// One in a nested query, as in (SELECT MAX(x) FROM UNNEST(y) AS x), or in x IN UNNEST(y), adds no rows.
+func pushdownProjectionsMultipliesRows(selection, query *Expr) bool {
+	for f := range selection.FindAll(pushdownProjectionsSetReturningFunctions...) {
+		if f.FindAncestor(KSelect) == query && f.ArgKey() != "unnest" {
+			return true
+		}
+	}
+	return false
+}
+
 func pushdownProjectionsIsSelfReferencingCTE(scope *Scope) bool {
 	cte := scope.Expression.Parent()
 	if !cte.IsA(KCTE) || !cte.Parent().IsA(KWith) || !cte.Parent().ArgB("recursive") {
@@ -221,7 +232,7 @@ func pushdownProjectionsRemoveUnusedSelections(scope *Scope, parentSelections *p
 		if selectAll || parentSelections.names.Has(name) || orderRefs.Has(name) || aliasCount > 0 {
 			newSelections = append(newSelections, selection)
 			aliasCount--
-		} else if selection.Find(pushdownProjectionsSetReturningFunctions...) != nil {
+		} else if pushdownProjectionsMultipliesRows(selection, scope.Expression) {
 			// A set-returning function changes the cardinality of every output column, so this projection
 			// is kept. It is not a positional alias slot, so aliasCount is left untouched.
 			newSelections = append(newSelections, selection)

@@ -22,7 +22,12 @@ type pyError struct{ msg string }
 
 func (e *pyError) Error() string { return e.msg }
 
-const dialectSnowflake = "snowflake"
+const (
+	dialectBigQuery  = "bigquery"
+	dialectDuckDB    = "duckdb"
+	dialectOracle    = "oracle"
+	dialectSnowflake = "snowflake"
+)
 
 func getDialect(name string) (*sqlengine.Dialect, error) {
 	return sqlengine.GetDialect(name)

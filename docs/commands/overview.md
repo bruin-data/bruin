@@ -27,6 +27,7 @@ bruin validate --help
 | [`backfill`](/commands/backfill) | Execute and resume partitioned historical ranges |
 | [`validate`](/commands/validate) | Check pipeline configuration and syntax without executing |
 | [`unit-test`](/commands/unit-test) | Run asset unit tests against mocked input tables |
+| [`prove`](/commands/prove) | Prove which assets a change leaves untouched, and which columns it can affect |
 
 ### Project Management
 

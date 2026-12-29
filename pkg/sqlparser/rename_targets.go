@@ -18,7 +18,7 @@ func takesAlias(table *sqlengine.Expr, d *sqlengine.Dialect) bool {
 		case stmt.IsA(sqlengine.KCreate):
 			return false
 		case stmt.IsA(sqlengine.KInsert):
-			return d.Name == "duckdb" || d.Name == "postgres"
+			return d.Name == dialectDuckDB || d.Name == "postgres"
 		case stmt.IsA(sqlengine.KDelete) && len(stmt.ArgL("tables")) > 0:
 			return true // DELETE t FROM t JOIN ...: the FROM is a list of sources
 		}
