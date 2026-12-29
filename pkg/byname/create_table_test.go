@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestCreateTableRequired(t *testing.T) {
+func TestCreateTableColumns(t *testing.T) {
 	t.Parallel()
 	create := "CREATE TABLE local.se.a (\n" +
 		"  id INT NOT NULL,\n" +
@@ -18,13 +18,18 @@ func TestCreateTableRequired(t *testing.T) {
 		"  seq BIGINT NOT NULL GENERATED ALWAYS AS IDENTITY,\n" +
 		"  day DATE NOT NULL GENERATED ALWAYS AS (CAST(ts AS DATE)),\n" +
 		"  `we``ird, name` DECIMAL(10,2) NOT NULL,\n" +
-		"  CONSTRAINT pk PRIMARY KEY (id))\n" +
+		"  CONSTRAINT pk PRIMARY KEY (id, `we``ird, name`))\n" +
 		"USING delta\n" +
 		"TBLPROPERTIES ('a' = 'b NOT NULL')"
 	assert.Equal(t, []sqlparser.Column{
-		{Name: "id", Required: true, PrimaryKey: true},
-		{Name: "name", Required: true},
-		{Name: "we`ird, name", Required: true},
-	}, CreateTableRequired(create), "only top-level NOT NULL without a default, identity or generation")
-	assert.Empty(t, CreateTableRequired("not a create table"))
+		{Name: "id", Type: "INT", Required: true, PrimaryKey: true},
+		{Name: "name", Type: "STRING", Required: true},
+		{Name: "note", Type: "STRING"},
+		{Name: "geo", Type: "STRUCT<lat: DOUBLE NOT NULL, lon: DOUBLE>"},
+		{Name: "created", Type: "STRING"},
+		{Name: "seq", Type: "BIGINT"},
+		{Name: "day", Type: "DATE"},
+		{Name: "we`ird, name", Type: "DECIMAL(10,2)", Required: true, PrimaryKey: true},
+	}, CreateTableColumns(create), "table order; required is top-level NOT NULL without a default, identity or generation")
+	assert.Empty(t, CreateTableColumns("not a create table"))
 }

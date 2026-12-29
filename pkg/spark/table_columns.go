@@ -28,16 +28,20 @@ func (c *Client) QueryColumns(ctx context.Context, q string) ([]sqlparser.Column
 	return query.DescribeQueryColumns(ctx, c.Select, q)
 }
 
-// RequiredColumns reads the table's NOT NULL columns without a default from SHOW CREATE TABLE, only when the query
-// leaves out columns: DESCRIBE doesn't say, and DESCRIBE ... AS JSON doesn't take Iceberg (v2) tables.
-func (c *Client) RequiredColumns(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
+// TableSchema reads the table's columns, types, NOT NULL without a default and primary key in one SHOW CREATE TABLE,
+// for schema evolution: DESCRIBE doesn't say, and DESCRIBE ... AS JSON doesn't take Iceberg (v2) tables.
+func (c *Client) TableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
+	return byname.ReadSchema(ctx, tableName, c.readTableSchema, c.TableColumnNames)
+}
+
+func (c *Client) readTableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
 	rows, err := c.Select(ctx, &query.Query{Query: "SHOW CREATE TABLE " + quoteIdentifier(tableName)})
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the definition of table '%s': %w", tableName, err)
 	}
 	if len(rows) == 0 || len(rows[0]) == 0 {
-		return nil, fmt.Errorf("failed to read the definition of table '%s': SHOW CREATE TABLE returned nothing", tableName)
+		return nil, nil
 	}
 	create, _ := rows[0][0].(string)
-	return byname.CreateTableRequired(create), nil
+	return byname.CreateTableColumns(create), nil
 }

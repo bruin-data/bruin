@@ -6,11 +6,11 @@ import (
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
-// CreateTableRequired reads the columns that are NOT NULL without a default from a Spark-style SHOW CREATE TABLE
-// (Spark, Databricks), with whether each is in the primary key. Generated and identity columns are filled by the
-// table, so they aren't required. Only the top level counts: a STRUCT's NOT NULL field, a comment or a default's text
-// don't.
-func CreateTableRequired(create string) []sqlparser.Column {
+// CreateTableColumns reads a Spark-style SHOW CREATE TABLE (Spark, Databricks) in one go: the columns in table order,
+// each with its type, whether it's NOT NULL without a default (generated and identity columns are filled by the
+// table), and whether it's in the primary key. Only the top level counts: a STRUCT's NOT NULL field, a comment or a
+// default's text don't.
+func CreateTableColumns(create string) []sqlparser.Column {
 	open := topLevelIndex(create, "(", false)
 	if open < 0 {
 		return nil
@@ -22,10 +22,8 @@ func CreateTableRequired(create string) []sqlparser.Column {
 		upper := strings.ToUpper(item)
 		if at := topLevelIndex(upper, "PRIMARY KEY", true); at >= 0 && (strings.HasPrefix(upper, "CONSTRAINT ") || at == 0) {
 			if start := strings.Index(item[at:], "("); start >= 0 {
-				if end := strings.Index(item[at+start:], ")"); end >= 0 {
-					for _, k := range strings.Split(item[at+start+1:at+start+end], ",") {
-						keys[unquoteName(strings.TrimSpace(k))] = true
-					}
+				for _, k := range splitTopLevel(item[at+start+1:]) {
+					keys[unquoteName(strings.TrimSpace(k))] = true
 				}
 			}
 			continue
@@ -34,12 +32,17 @@ func CreateTableRequired(create string) []sqlparser.Column {
 		if name == "" {
 			continue
 		}
-		restUpper := " " + strings.ToUpper(rest) + " "
-		if topLevelIndex(restUpper, " NOT NULL", true) < 0 || topLevelIndex(restUpper, " DEFAULT ", true) >= 0 ||
-			topLevelIndex(restUpper, " GENERATED ", true) >= 0 {
-			continue
+		rest = " " + strings.TrimSpace(rest) + " "
+		restUpper := strings.ToUpper(rest)
+		end := len(rest)
+		for _, a := range []string{" NOT NULL", " DEFAULT ", " GENERATED ", " COMMENT ", " MASK ", " COLLATE "} {
+			if at := topLevelIndex(restUpper, a, true); at >= 0 && at < end {
+				end = at
+			}
 		}
-		cols = append(cols, sqlparser.Column{Name: name, Required: true})
+		required := topLevelIndex(restUpper, " NOT NULL", true) >= 0 && topLevelIndex(restUpper, " DEFAULT ", true) < 0 &&
+			topLevelIndex(restUpper, " GENERATED ", true) < 0
+		cols = append(cols, sqlparser.Column{Name: name, Type: strings.TrimSpace(rest[:end]), Required: required})
 	}
 	for i := range cols {
 		cols[i].PrimaryKey = keys[cols[i].Name]
