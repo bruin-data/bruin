@@ -472,6 +472,22 @@ func TestCloudConfigGetTeam_AfterUnsetTeamOnAMissingFile(t *testing.T) { //nolin
 	assert.Equal(t, "none\n", out)
 }
 
+func TestCloudConfigGetTeam_ExpandsPlaceholders(t *testing.T) { //nolint:paralleltest // uses t.Chdir/t.Setenv
+	t.Setenv("BRUIN_CLOUD_API_KEY", "")
+	t.Setenv("BRUIN_CONFIG_FILE", "")
+	t.Setenv("BRUIN_CONFIG_FILE_CONTENT", "")
+	t.Setenv("BRUIN_TEAM", "acme-corp")
+	dir := writeTempConfigRepo(t, "cloud:\n    default_team: ${BRUIN_TEAM}\n")
+	t.Chdir(dir)
+
+	isDebug := false
+	out, err := captureStdout(t, func() error {
+		return Cloud(&isDebug).Run(t.Context(), []string{"cloud", "config", "get-team"})
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "acme-corp\n", out)
+}
+
 func TestCloudConfigTeam_MissingExplicitConfigFileFails(t *testing.T) { //nolint:paralleltest // uses t.Chdir/t.Setenv
 	t.Setenv("BRUIN_CLOUD_API_KEY", "")
 	t.Setenv("BRUIN_CONFIG_FILE_CONTENT", "")

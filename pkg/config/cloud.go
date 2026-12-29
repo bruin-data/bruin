@@ -4,6 +4,7 @@ import (
 	"errors"
 	fs2 "io/fs"
 	"os"
+	"reflect"
 
 	path2 "github.com/bruin-data/bruin/pkg/path"
 	errors2 "github.com/pkg/errors"
@@ -72,15 +73,19 @@ func ReadDefaultTeam(fs afero.Fs, path string) (string, error) {
 			return "", err
 		}
 	}
-	var parsed struct {
-		Cloud struct {
-			DefaultTeam string `yaml:"default_team"`
-		} `yaml:"cloud"`
-	}
-	if err := yaml.Unmarshal(buf, &parsed); err != nil {
+	// ${VAR} placeholders are expanded as a full load does, but environments aren't checked.
+	var node yaml.Node
+	if err := yaml.Unmarshal(buf, &node); err != nil {
 		return "", errors2.Wrapf(err, "failed to parse config file %s", path)
 	}
-	return parsed.Cloud.DefaultTeam, nil
+	var parsed Config
+	if err := expandEnvVarsInYAMLValues(&node, reflect.TypeOf(parsed)); err != nil {
+		return "", err
+	}
+	if err := node.Decode(&parsed); err != nil {
+		return "", errors2.Wrapf(err, "failed to parse config file %s", path)
+	}
+	return parsed.GetDefaultTeam(), nil
 }
 
 // documentMapping returns the top-level mapping node of doc, creating an empty
