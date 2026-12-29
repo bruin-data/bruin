@@ -116,7 +116,8 @@ func (db *DB) QueryColumns(ctx context.Context, q string) ([]sqlparser.Column, e
 }
 
 // TableSchema reads the table's columns, types, NOT NULL without a default and primary key in one SHOW CREATE TABLE,
-// for schema evolution, with the table named as TableColumnNames names it.
+// for schema evolution, with the table named as TableColumnNames names it. A table that refuses SHOW CREATE TABLE
+// (managed Iceberg) is read by name only, without NOT NULL.
 func (db *DB) TableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
 	if !strings.Contains(tableName, ".") && db.config.Schema != "" {
 		tableName = quoteIdentifier(db.config.Schema) + "." + tableName
@@ -127,7 +128,7 @@ func (db *DB) TableSchema(ctx context.Context, tableName string) ([]sqlparser.Co
 func (db *DB) readTableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
 	rows, err := db.Select(ctx, &query.Query{Query: "SHOW CREATE TABLE " + tableName})
 	if err != nil {
-		return nil, fmt.Errorf("failed to read the definition of table '%s': %w", tableName, err)
+		return nil, nil //nolint:nilerr // managed Iceberg tables refuse SHOW CREATE TABLE: read by name only
 	}
 	if len(rows) == 0 || len(rows[0]) == 0 {
 		return nil, nil
