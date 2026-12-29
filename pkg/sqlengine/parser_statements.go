@@ -938,7 +938,13 @@ func (p *Parser) parseSetItemAssignment(kind string) *Expr {
 		return nil
 	}
 
-	right := p.parseStatement()
+	var right *Expr
+	if p.d.Is("tsql") {
+		right = tsqlParseCursor(p, nil)
+	}
+	if right == nil {
+		right = p.parseStatement()
+	}
 	if right == nil {
 		right = p.parseIdVar(true, nil)
 	}
@@ -1043,11 +1049,7 @@ func (p *Parser) parseAsCommand(start *Token) *Expr {
 	depth := 0
 	for p.curr.ok() {
 		if start.Type == TK_SET && p.d.Is("tsql") && tsqlStartsStatement(p) {
-			if p.prev.Type != TK_FOR {
-				break
-			}
-			p.parseStatement() // the query of SET @c = CURSOR FOR SELECT ...
-			continue
+			break
 		}
 		if p.blockDepth > 0 {
 			if p.curr.Type == TK_CASE {
@@ -1717,7 +1719,7 @@ func (p *Parser) parseDeclareitem() *Expr {
 	p.match(TK_ALIAS)
 	if p.d.Is("tsql") {
 		if cursor := tsqlParseCursor(p, vars); cursor != nil {
-			return cursor
+			return p.expression(cursor)
 		}
 	}
 	var kind *Expr
