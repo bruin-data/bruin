@@ -6,6 +6,7 @@ import (
 
 	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/query"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
 // TableColumnNames reads a table's column names in table order for the by-name insert. Only a failed read asks
@@ -20,4 +21,26 @@ func (c *Client) readColumnNames(ctx context.Context, tableName string) ([]strin
 		return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
 	}
 	return res.Columns, nil
+}
+
+// TableSchema reads the table's columns, NOT NULL, keys and auto-increment from SHOW CREATE TABLE, for schema
+// evolution: MODIFY COLUMN restates the whole column, aggregation and comment included.
+func (c *Client) TableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
+	return byname.ReadSchema(ctx, tableName, c.readTableSchema, c.TableColumnNames)
+}
+
+func (c *Client) readTableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
+	rows, err := c.Select(ctx, &query.Query{Query: "SHOW CREATE TABLE " + quoteIdentifier(tableName)})
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
+	}
+	if len(rows) == 0 || len(rows[0]) < 2 {
+		return nil, fmt.Errorf("failed to read the columns of table '%s': SHOW CREATE TABLE returned no rows", tableName)
+	}
+	create, _ := rows[0][1].(string)
+	cols, err := byname.CreateTableColumns(create, "doris")
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
+	}
+	return cols, nil
 }

@@ -24,7 +24,7 @@ export BRUIN_CLOUD_API_KEY="your-api-key-here"
 bruin cloud projects list
 ```
 
-Authentication priority is `--api-key` → `BRUIN_CLOUD_API_KEY` → [act-as session](#act-as) → repository login → global login. Run `bruin cloud auth status` to check which one you are using. If several environments have a `bruin` connection, Cloud commands use the one in `default_environment`; pick another with `--environment`.
+Authentication priority is `--api-key` → `BRUIN_CLOUD_API_KEY` → [act-as session](#act-as) → repository login → global login. Run `bruin cloud auth status` to check which one you are using. If several environments have a `bruin` connection, Cloud commands use the one in `default_environment`; pick another with `--environment` (or `--env`). Cloud commands read the `.bruin.yml` at the Git repository root, or the file named by `--config-file` or `BRUIN_CONFIG_FILE`.
 
 To save an existing token for a repository, add a `bruin` connection to its `.bruin.yml`:
 
@@ -41,6 +41,8 @@ environments:
 
 `team` is optional. Set it when the token belongs to more than one team and this repository should always act on one of them. A `--team` flag still overrides it. See [how the team is resolved](#config).
 
+To keep the token in 1Password instead, link the connection with `bruin_external_vault: op://<vault>/<item>` and put `api_token` in the item; see [1Password](/secrets/1password). Check the token with `bruin connections test --name cloud`, which reads the token's permissions like [`cloud permissions`](#permissions).
+
 Then run Cloud commands from that repository:
 
 ```bash
@@ -55,7 +57,8 @@ These flags are available on Cloud API subcommands. `cloud login` and `cloud log
 |------|------|---------|-------------|
 | `--api-key` | str | - | Bruin Cloud API key. Also reads from `BRUIN_CLOUD_API_KEY` env var or `.bruin.yml`. |
 | `--team` | str | - | Act on this team (company prefix) instead of your current team. Also reads from `BRUIN_CLOUD_TEAM`. Only applies to personal API keys, and only for teams you belong to. Omit it to fall back to the `team` on the repository's `bruin` connection, then the default set with [`cloud config set-team`](#config). |
-| `--environment` | str | `default_environment` | The `.bruin.yml` environment whose `bruin` connection to use when several environments have one. |
+| `--environment`, `--env` | str | `default_environment` | The `.bruin.yml` environment whose `bruin` connection to use when several environments have one. |
+| `--config-file` | str | `.bruin.yml` at the Git repository root | The `.bruin.yml` file to read the `bruin` connection and default team from. Also reads from `BRUIN_CONFIG_FILE`. `cloud login` and `cloud logout` take it too. |
 | `--output`, `-o` | str | `plain` | Output format: `plain` or `json`. Use `json` for scripting. |
 
 ## Subcommands

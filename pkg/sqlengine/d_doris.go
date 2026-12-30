@@ -60,6 +60,14 @@ func dorisLagLeadSQL(g *Generator, e *Expr) string {
 func customizeDoris(d *Dialect) {
 	P := d.P
 
+	// The aggregation type of a value column in an AGGREGATE KEY table, e.g. pv BIGINT SUM, and its column types
+	// https://doris.apache.org/docs/table-design/data-model/aggregate
+	for _, name := range []string{"SUM", "MAX", "MIN", "REPLACE", "REPLACE_IF_NOT_NULL", "HLL_UNION", "BITMAP_UNION", "QUANTILE_UNION"} {
+		P.CONSTRAINT_PARSERS[name] = func(p *Parser) *Expr { return VarExpr(upperText(p.prev)) }
+	}
+	P.h.parseTypes = parseNamedTypes("BITMAP", "HLL", "QUANTILE_STATE", "LARGEINT", "IPV4", "IPV6")
+	P.CONSTRAINT_PARSERS["INDEX"] = dorisParseIndexConstraint
+
 	P.FUNCTIONS["ADDDATE"] = buildDateDeltaWithInterval(KDateAdd, "DAY")
 	P.FUNCTIONS["COLLECT_SET"] = fromArgList(KArrayUniqueAgg)
 	P.FUNCTIONS["DATE_ADD"] = buildDateDeltaWithInterval(KDateAdd, "DAY")
@@ -83,6 +91,23 @@ func customizeDoris(d *Dialect) {
 
 	P.PROPERTY_PARSERS["PROPERTIES"] = noKwargs(func(p *Parser) any {
 		return p.parseWrappedProperties()
+	})
+	// AUTO PARTITION BY RANGE|LIST (...), as SHOW CREATE TABLE writes an auto partitioned table
+	P.PROPERTY_PARSERS["AUTO"] = noKwargs(func(p *Parser) any {
+		if !p.match(TK_PARTITION_BY) {
+			return anyExpr(p.parseAutoProperty())
+		}
+		if empty := dorisParseEmptyAutoPartition(p); empty != nil {
+			return empty
+		}
+		partition := mysqlCallParsePartitionProperty(p)
+		if e, ok := partition.(*Expr); ok && e.IsA(KPartitionByRangeProperty, KPartitionByListProperty) {
+			e.Set("auto", true)
+		}
+		return partition
+	})
+	P.PROPERTY_PARSERS["AGGREGATE"] = noKwargs(func(p *Parser) any {
+		return anyExpr(p.parseCompositeKeyProperty(KAggregateKeyProperty))
 	})
 	P.PROPERTY_PARSERS["UNIQUE"] = noKwargs(func(p *Parser) any {
 		return anyExpr(p.parseCompositeKeyProperty(KUniqueKeyProperty))
@@ -200,6 +225,46 @@ func dorisParsePartitioningGranularityDynamic(p *Parser) *Expr {
 	unit := p.parseVar(true, nil, false)
 	every := p.expression(New(KInterval, "this", number, "unit", unit))
 	return p.expression(New(KPartitionByRangePropertyDynamic, "start", start, "end", end, "every", every))
+}
+
+// dorisParseEmptyAutoPartition reads RANGE|LIST (...) () of an auto partitioned table without partitions yet; nil,
+// with the position kept, when partitions follow.
+func dorisParseEmptyAutoPartition(p *Parser) *Expr {
+	index := p.index
+	kind := KPartitionByListProperty
+	if p.matchTextSeq("RANGE") {
+		kind = KPartitionByRangeProperty
+	} else if !p.matchTextSeq("LIST") {
+		return nil
+	}
+	expressions := p.parseWrappedCSV(func() *Expr { return p.parseAssignment() }, TK_COMMA, false)
+	if !p.match(TK_L_PAREN) || !p.match(TK_R_PAREN) {
+		p.retreat(index)
+		return nil
+	}
+	partition := New(kind, "partition_expressions", expressions, "create_expressions", []*Expr{})
+	partition.Set("auto", true)
+	return partition
+}
+
+// dorisAutoPrefix is AUTO for an auto partitioned table's PARTITION BY.
+func dorisAutoPrefix(e *Expr) string {
+	if e.ArgB("auto") {
+		return "AUTO "
+	}
+	return ""
+}
+
+// dorisParseIndexConstraint also reads the PROPERTIES (...) after an index's USING type, as in
+// USING INVERTED PROPERTIES("parser" = "english"), and what follows it.
+func dorisParseIndexConstraint(p *Parser) *Expr {
+	index := mysqlParseIndexConstraint(p, "")
+	if !p.matchTexts("PROPERTIES") {
+		return index
+	}
+	options := append(index.ArgL("options"), New(KProperties, "expressions", p.parseWrappedProperties()))
+	index.Set("options", append(options, mysqlParseIndexConstraintOptions(p)...))
+	return index
 }
 
 // dorisParsePartitionRangeValue parses a range partition: the MySQL forms plus Doris's
@@ -320,6 +385,17 @@ func customizeDorisGenerator(d *Dialect) {
 
 	G.h.uniquekeypropertySQL = dorisUniquekeypropertySQL
 	G.h.partitionrangeSQL = dorisPartitionrangeSQL
+	// Doris writes and requires a struct's fields as name:type
+	columndefSQL := G.h.columndefSQL
+	G.h.columndefSQL = func(g *Generator, e *Expr, sep string) string {
+		if p := e.Parent(); p != nil && p.IsA(KDataType) && dhIsType(p, DT_STRUCT) {
+			sep = ":"
+		}
+		return columndefSQL(g, e, sep)
+	}
+	rangeSQL, listSQL := G.h.partitionbyrangepropertySQL, G.methods[KPartitionByListProperty]
+	G.h.partitionbyrangepropertySQL = func(g *Generator, e *Expr) string { return dorisAutoPrefix(e) + rangeSQL(g, e) }
+	G.methods[KPartitionByListProperty] = func(g *Generator, e *Expr) string { return dorisAutoPrefix(e) + listSQL(g, e) }
 	G.h.partitionbyrangepropertydynamicSQL = dorisPartitionbyrangepropertydynamicSQL
 	G.h.tableSQL = dorisTableSQL
 	G.methods[KMatch] = dorisMatchSQL

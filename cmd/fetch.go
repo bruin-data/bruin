@@ -553,7 +553,7 @@ func (q *cloudQuerier) SelectWithSchema(ctx context.Context, qq *query.Query) (*
 // (--var is ignored), so there is nothing to render or interpolate. The connection
 // set id and API key come from --cloud-connection-set-id / --cloud-api-key (or
 // their env vars).
-func prepareCloudQueryExecution(c *cli.Command, cm *config.Config) (string, interface{}, string, string, *ppInfo, error) {
+func prepareCloudQueryExecution(ctx context.Context, c *cli.Command, cm *config.Config) (string, interface{}, string, string, *ppInfo, error) {
 	if hasSemanticQueryFlags(c) {
 		return "", nil, "", "", nil, errors.New("semantic queries are not supported in cloud query mode")
 	}
@@ -564,7 +564,7 @@ func prepareCloudQueryExecution(c *cli.Command, cm *config.Config) (string, inte
 		return "", nil, "", "", nil, errors.New("cloud query mode requires both --connection and --query")
 	}
 
-	apiKey, team, err := cloudQueryAPIKey(c, cm)
+	apiKey, team, err := cloudQueryAPIKey(ctx, c, cm)
 	if err != nil {
 		return "", nil, "", "", nil, err
 	}
@@ -590,7 +590,7 @@ func prepareCloudQueryExecution(c *cli.Command, cm *config.Config) (string, inte
 
 // cloudQueryAPIKey falls back to the bruin connection in .bruin.yml, like the cloud commands do.
 // The team is the connection's own team, and only applies when its token is used.
-func cloudQueryAPIKey(c *cli.Command, cm *config.Config) (string, string, error) {
+func cloudQueryAPIKey(ctx context.Context, c *cli.Command, cm *config.Config) (string, string, error) {
 	if apiKey := c.String("cloud-api-key"); apiKey != "" {
 		return apiKey, "", nil
 	}
@@ -600,10 +600,14 @@ func cloudQueryAPIKey(c *cli.Command, cm *config.Config) (string, string, error)
 			return "", "", err
 		}
 		if ref != nil {
-			if err := cloudauth.CheckDestination(ref.Connection.APIURL, cloudauth.APIURL()); err != nil {
+			resolved, err := cm.WithExternalVault(ctx, *ref)
+			if err != nil {
 				return "", "", err
 			}
-			return ref.Connection.APIToken, ref.Connection.Team, nil
+			if err := cloudauth.CheckDestination(resolved.Connection.APIURL, cloudauth.APIURL()); err != nil {
+				return "", "", err
+			}
+			return resolved.Connection.APIToken, resolved.Connection.Team, nil
 		}
 	}
 	return "", "", errors.New("cloud query mode requires a Bruin Cloud API key (--cloud-api-key, BRUIN_CLOUD_API_KEY, or a bruin connection in .bruin.yml)")
@@ -611,7 +615,7 @@ func cloudQueryAPIKey(c *cli.Command, cm *config.Config) (string, string, error)
 
 func prepareQueryExecution(ctx context.Context, c *cli.Command, fs afero.Fs, vars map[string]any) (string, interface{}, string, string, *ppInfo, error) {
 	if c.Bool("cloud") {
-		return prepareCloudQueryExecution(c, nil)
+		return prepareCloudQueryExecution(ctx, c, nil)
 	}
 
 	assetPath := c.String("asset")
@@ -640,7 +644,7 @@ func prepareQueryExecution(ctx context.Context, c *cli.Command, fs afero.Fs, var
 			return "", nil, "", "", nil, err
 		}
 		if useCloud {
-			return prepareCloudQueryExecution(c, cm)
+			return prepareCloudQueryExecution(ctx, c, cm)
 		}
 
 		conn, connType, err := getConnectionAndTypeFromConfigWithContext(ctx, env, connectionName, fs, c.String("config-file"))

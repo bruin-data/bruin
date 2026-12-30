@@ -112,6 +112,7 @@ Without an interactive terminal, specify `--repo` or `--global`.
 | `--reauth` | Replace an existing login. |
 | `--connection <name>` | Choose the repository connection to create or update. |
 | `--environment <name>` | Choose the repository environment to use. |
+| `--config-file <path>` | Save the repository login in this file instead of `.bruin.yml` at the Git repository root. Also reads from `BRUIN_CONFIG_FILE`. |
 
 For a specific repository connection:
 

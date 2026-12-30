@@ -3,6 +3,8 @@ package config
 import (
 	"errors"
 	fs2 "io/fs"
+	"os"
+	"reflect"
 
 	path2 "github.com/bruin-data/bruin/pkg/path"
 	errors2 "github.com/pkg/errors"
@@ -58,6 +60,32 @@ func UpsertDefaultTeam(fs afero.Fs, path, team string) error {
 		return errors2.Wrapf(err, "failed to write config file %s", path)
 	}
 	return ensureConfigIsInGitignore(fs, path)
+}
+
+// ReadDefaultTeam reads cloud.default_team from the config file at path, or from BRUIN_CONFIG_FILE_CONTENT when it is
+// set, without requiring the file to define any environment or connection.
+func ReadDefaultTeam(fs afero.Fs, path string) (string, error) {
+	buf := []byte(os.Getenv("BRUIN_CONFIG_FILE_CONTENT"))
+	if len(buf) == 0 {
+		var err error
+		buf, err = readConfigYAML(fs, path)
+		if err != nil {
+			return "", err
+		}
+	}
+	// ${VAR} placeholders are expanded as a full load does, but environments aren't checked.
+	var node yaml.Node
+	if err := yaml.Unmarshal(buf, &node); err != nil {
+		return "", errors2.Wrapf(err, "failed to parse config file %s", path)
+	}
+	var parsed Config
+	if err := expandEnvVarsInYAMLValues(&node, reflect.TypeOf(parsed)); err != nil {
+		return "", err
+	}
+	if err := node.Decode(&parsed); err != nil {
+		return "", errors2.Wrapf(err, "failed to parse config file %s", path)
+	}
+	return parsed.GetDefaultTeam(), nil
 }
 
 // documentMapping returns the top-level mapping node of doc, creating an empty

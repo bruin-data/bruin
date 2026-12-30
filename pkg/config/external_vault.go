@@ -281,7 +281,7 @@ func checkExternalVaultLinks(config *Config) error {
 				continue
 			}
 			link := externalVaultLink{env: envName, connType: connType, name: nameOf(conn)}
-			if err := checkExternalVaultLink(connType, uri); err != nil {
+			if err := checkExternalVaultLink(uri); err != nil {
 				return fmt.Errorf("%s: %w", link.where(), err)
 			}
 			// With two entries of one name, the vault item's values could be paired with the other entry's host.
@@ -293,16 +293,12 @@ func checkExternalVaultLinks(config *Config) error {
 	return nil
 }
 
-func checkExternalVaultLink(connType, uri string) error {
-	// bruin login writes the token into this connection and the cloud commands read it from the file.
-	if connType == "bruin" {
-		return fmt.Errorf("the Bruin Cloud connection can't use %s yet, keep its token in the config file", externalVaultKey)
-	}
+func checkExternalVaultLink(uri string) error {
 	_, err := parseExternalVaultRef(uri)
 	return err
 }
 
-func validateExternalVaultCredential(connType string, creds map[string]any) error {
+func validateExternalVaultCredential(creds map[string]any) error {
 	value, ok := creds[externalVaultKey]
 	if !ok {
 		return nil
@@ -314,7 +310,7 @@ func validateExternalVaultCredential(connType string, creds map[string]any) erro
 	if uri == "" {
 		return nil
 	}
-	return checkExternalVaultLink(connType, uri)
+	return checkExternalVaultLink(uri)
 }
 
 // HasExternalVaultConnections reports whether any connection of the selected environment reads from a vault.

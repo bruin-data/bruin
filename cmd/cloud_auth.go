@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"os"
 
@@ -29,17 +30,17 @@ type resolvedCloudAuth struct {
 // actingAsAgent is the agent this command's credential acts as, if any, so errors can say so.
 var actingAsAgent string
 
-func resolveCloudAuth(c *cli.Command) (resolvedCloudAuth, error) {
-	return resolveCloudAuthIn(c, cloudauth.DefaultStore)
+func resolveCloudAuth(ctx context.Context, c *cli.Command) (resolvedCloudAuth, error) {
+	return resolveCloudAuthIn(ctx, c, cloudauth.DefaultStore)
 }
 
-func resolveCloudAuthIn(c *cli.Command, openStore func() (cloudauth.Store, error)) (resolvedCloudAuth, error) {
+func resolveCloudAuthIn(ctx context.Context, c *cli.Command, openStore func() (cloudauth.Store, error)) (resolvedCloudAuth, error) {
 	store, storeErr := openStore()
 	var actAs func() (resolvedCloudAuth, bool, error)
 	if storeErr == nil {
 		actAs = func() (resolvedCloudAuth, bool, error) { return resolveActAs(c, store) }
 	}
-	auth, err := resolveCloudAuthWithStore(c, func() (*cloudauth.Credential, error) {
+	auth, err := resolveCloudAuthWithStore(ctx, c, func() (*cloudauth.Credential, error) {
 		if storeErr != nil {
 			return nil, storeErr
 		}
@@ -49,7 +50,7 @@ func resolveCloudAuthIn(c *cli.Command, openStore func() (cloudauth.Store, error
 	return auth, err
 }
 
-func resolveCloudAuthWithStore(c *cli.Command, global func() (*cloudauth.Credential, error), actAs func() (resolvedCloudAuth, bool, error)) (resolvedCloudAuth, error) {
+func resolveCloudAuthWithStore(ctx context.Context, c *cli.Command, global func() (*cloudauth.Credential, error), actAs func() (resolvedCloudAuth, bool, error)) (resolvedCloudAuth, error) {
 	if token := c.String("api-key"); token != "" {
 		return resolvedCloudAuth{token: token, source: "flag or environment"}, nil
 	}
@@ -61,7 +62,7 @@ func resolveCloudAuthWithStore(c *cli.Command, global func() (*cloudauth.Credent
 			return auth, err
 		}
 	}
-	cm, err := loadCloudConfig()
+	cm, err := loadCloudConfig(c)
 	if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, git.ErrNoGitRepoFound) {
 		return resolvedCloudAuth{}, err
 	}
@@ -71,6 +72,11 @@ func resolveCloudAuthWithStore(c *cli.Command, global func() (*cloudauth.Credent
 			return resolvedCloudAuth{}, err
 		}
 		if ref != nil {
+			resolved, err := cm.WithExternalVault(ctx, *ref)
+			if err != nil {
+				return resolvedCloudAuth{}, err
+			}
+			ref = &resolved
 			if err := cloudauth.CheckDestination(ref.Connection.APIURL, cloudauth.APIURL()); err != nil {
 				return resolvedCloudAuth{}, err
 			}

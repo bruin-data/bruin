@@ -32,7 +32,7 @@ func CloudPermissions() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -68,7 +68,7 @@ func cloudPermissionsCatalog() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)

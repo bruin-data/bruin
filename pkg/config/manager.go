@@ -264,24 +264,6 @@ func GetConnectionsSchema() (string, error) {
 	return string(jsonStringSchema), nil
 }
 
-// linkableDefinitions are the schema definitions of the connection types that can use bruin_external_vault: all but
-// the ones checkExternalVaultLink refuses.
-func linkableDefinitions() map[string]bool {
-	names := map[string]bool{}
-	connections := reflect.TypeOf(Connections{})
-	for i := range connections.NumField() {
-		field := connections.Field(i)
-		if field.Type.Kind() != reflect.Slice {
-			continue
-		}
-		connType, _ := yamlTagName(field)
-		if checkExternalVaultLink(connType, "op://vault/item") == nil {
-			names[dereferenceType(field.Type.Elem()).Name()] = true
-		}
-	}
-	return names
-}
-
 // requireSettingsUnlessLinked relaxes a connection definition's settings checks for a connection that uses
 // bruin_external_vault, whose settings can come from the vault item: only its name stays required, and the other
 // required settings and the "one of these" rules apply only without a link.
@@ -325,10 +307,7 @@ func GetConfigSchema() (string, error) {
 	// Connection definitions come from the json-tag reflection so they keep the same
 	// required fields as GetConnectionsSchema; most yaml tags are omitempty.
 	for name, def := range jsonschema.Reflect(&Connections{}).Definitions {
-		if linkableDefinitions()[name] {
-			def = requireSettingsUnlessLinked(def)
-		}
-		schema.Definitions[name] = def
+		schema.Definitions[name] = requireSettingsUnlessLinked(def)
 	}
 	// default_environment falls back to "default" when omitted.
 	schema.Definitions["Config"].Required = []string{"environments"}
@@ -1036,7 +1015,7 @@ func (c *Config) AddConnection(environmentName, name, connType string, creds map
 	if !exists {
 		return fmt.Errorf("environment '%s' does not exist", environmentName)
 	}
-	if err := validateExternalVaultCredential(connType, creds); err != nil {
+	if err := validateExternalVaultCredential(creds); err != nil {
 		return err
 	}
 	if err := validateMaxConcurrentAssetsCredential(creds); err != nil {

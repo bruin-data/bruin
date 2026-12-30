@@ -44,7 +44,7 @@ func cloudDashboardNotesList() *cli.Command {
 				printError(errors.New("dashboard-id must be a positive integer"), output, "Invalid dashboard")
 				return cli.Exit("", 1)
 			}
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -248,7 +248,7 @@ func cloudDashboardNotesCreate() *cli.Command {
 				}
 				fields["dimensions"] = dimensions
 			}
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)

@@ -4060,6 +4060,8 @@ func (m *Manager) AddBruinCloudConnectionFromConfig(connection *config.BruinClou
 
 	client, err := bruincloud.NewClient(bruincloud.Config{
 		APIToken: connection.APIToken,
+		APIURL:   connection.APIURL,
+		Team:     connection.Team,
 	})
 	if err != nil {
 		return err

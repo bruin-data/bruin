@@ -5135,7 +5135,8 @@ func TestConfigSchemaRequiresSettingsOnlyForConnectionsWithoutALink(t *testing.T
 	}
 
 	bruinCloud := schema.Defs["BruinCloudConnection"]
-	assert.Nil(t, bruinCloud.If, "a connection that can't be linked keeps its required settings")
+	require.NotNil(t, bruinCloud.Else, "a linked Bruin Cloud connection can take its token from the vault item")
+	assert.Contains(t, bruinCloud.Else.Required, "api_token")
 }
 
 func TestConnectionCustomMarshalersPreserveMaxConcurrentAssets(t *testing.T) {

@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -65,13 +66,37 @@ func (c *Config) ResolveCloudConnection(environment string) (*CloudConnectionRef
 	case 0:
 		return nil, nil
 	case 1:
-		if refs[0].Connection.APIToken == "" {
+		if refs[0].Connection.APIToken == "" && refs[0].Connection.ExternalVault == "" {
 			return nil, errors.New("configured Bruin Cloud connection has no API token")
 		}
 		return &refs[0], nil
 	default:
 		return nil, fmt.Errorf("multiple Bruin Cloud connections found in environment %q; keep a single bruin connection there for Cloud commands", environment)
 	}
+}
+
+// WithExternalVault returns ref with its vault item applied when its connection uses bruin_external_vault, so the
+// API token, URL and team can come from the vault. The config itself is not changed.
+func (c *Config) WithExternalVault(ctx context.Context, ref CloudConnectionRef) (CloudConnectionRef, error) {
+	if ref.Connection.ExternalVault == "" {
+		return ref, nil
+	}
+	env, ok := c.Environments[ref.Environment]
+	if !ok {
+		return CloudConnectionRef{}, fmt.Errorf("environment '%s' not found in the configuration file", ref.Environment)
+	}
+	scoped := *c
+	scoped.SelectedEnvironmentName = ref.Environment
+	scoped.SelectedEnvironment = &env
+	resolved, err := scoped.ExternalVaultConnection(ctx, ref.Connection.Name)
+	if err != nil {
+		return CloudConnectionRef{}, err
+	}
+	ref.Connection = resolved.SelectedEnvironment.Connections.BruinCloud[0]
+	if ref.Connection.APIToken == "" {
+		return CloudConnectionRef{}, fmt.Errorf("the Bruin Cloud connection '%s' has no api_token in %s", ref.Connection.Name, ref.Connection.ExternalVault)
+	}
+	return ref, nil
 }
 
 func SaveCloudConnection(files afero.Fs, path string, expected []byte, ref CloudConnectionRef, team string) error {

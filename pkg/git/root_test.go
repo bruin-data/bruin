@@ -167,6 +167,7 @@ func TestDefaultBranchFromOrigin(t *testing.T) {
 	}{
 		{name: "local copy exists", defaultBranch: "main", clone: fullClone, want: "main"},
 		{name: "local copy exists, name has a slash", defaultBranch: "release/next", clone: fullClone, want: "release/next"},
+		{name: "local copy exists, name has an option after a slash", defaultBranch: "release/--output=probe", clone: fullClone, want: "release/--output=probe"},
 		{name: "cloned with --branch feature", defaultBranch: "main", clone: featureClone, want: "origin/main"},
 		{name: "CI checkout, main", defaultBranch: "main", clone: ciCheckout, want: "origin/main"},
 		{name: "CI checkout, master", defaultBranch: "master", clone: ciCheckout, want: "origin/master"},
@@ -260,6 +261,26 @@ func TestChangedFilesFromBase(t *testing.T) {
 		files, err := ChangedFilesFromBase(repoDir, "main")
 		require.NoError(t, err)
 		assert.ElementsMatch(t, want, files)
+	})
+
+	t.Run("does not pass the base branch to git as an option", func(t *testing.T) {
+		t.Parallel()
+		repoDir := setupTempGitRepo(t)
+		// git would write its output to "probe/x...HEAD" if it parsed the branch as an option
+		outputDir := filepath.Join(repoDir, "probe")
+		require.NoError(t, os.Mkdir(outputDir, 0o755))
+		runGit(t, repoDir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/--output=probe/x")
+
+		branch, err := DefaultBranch(repoDir)
+		require.NoError(t, err)
+		require.Equal(t, "--output=probe/x", branch)
+
+		_, err = ChangedFilesFromBase(repoDir, branch)
+		require.ErrorContains(t, err, "invalid base branch")
+
+		entries, err := os.ReadDir(outputDir)
+		require.NoError(t, err)
+		assert.Empty(t, entries)
 	})
 
 	t.Run("returns error for invalid base branch", func(t *testing.T) {
