@@ -29,7 +29,7 @@ func TestBuildMergeQuery_NullKeys(t *testing.T) {
 		return "throwIf(countIf(" + key + " IS NULL) > 0 AND (SELECT isNullable(any(" + key + ")) FROM (SELECT " + key +
 			" FROM my.asset LIMIT 0)) = 0, 'merge key " + key + " is NULL in the query result, but the column is not Nullable in my.asset')"
 	}
-	const checkFrom = " FROM " + stage + " SETTINGS aggregate_functions_null_for_empty = 0"
+	const checkFrom = " FROM " + stage + " SETTINGS aggregate_functions_null_for_empty = 0, empty_result_for_aggregation_by_empty_set = 0"
 	bothNullableCheck := "SELECT " + nullableCheck("id") + ", " + nullableCheck("region") + checkFrom
 
 	tests := []struct {

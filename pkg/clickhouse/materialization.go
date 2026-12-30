@@ -185,11 +185,7 @@ func buildMergeQuery(task *pipeline.Asset, query string) ([]string, error) {
 }
 
 // mergeDeleteCondition matches target rows whose key is staged, and reports
-// whether any key may be NULL. IN never matches a NULL key, so rows with one get
-// their own branch, where each nullable key is compared as an array: [] for NULL,
-// [value] otherwise. A plain [key] would fail when the target holds a NULL and the
-// staged column is not Nullable. The plain IN stays for all other rows because it is
-// cheaper and prunes by primary key when the target's key columns are not Nullable.
+// whether any key may be NULL. Those need their own branch: IN never matches NULL.
 func mergeDeleteCondition(task *pipeline.Asset, stagingTable string) (string, bool) {
 	var keys, nullSafeKeys, nullChecks []string
 	for i := range task.Columns {
@@ -202,6 +198,7 @@ func mergeDeleteCondition(task *pipeline.Asset, stagingTable string) (string, bo
 			nullSafeKeys = append(nullSafeKeys, col.Name)
 			continue
 		}
+		// [] for NULL, [value] otherwise. Plain [key] fails if only the target has NULLs.
 		nullSafeKeys = append(nullSafeKeys, fmt.Sprintf("arrayFilter(x -> x IS NOT NULL, [%s])", col.Name))
 		nullChecks = append(nullChecks, col.Name+" IS NULL")
 	}
@@ -224,10 +221,8 @@ func mergeDeleteCondition(task *pipeline.Asset, stagingTable string) (string, bo
 	return fmt.Sprintf("(%s OR ((%s) AND %s WHERE %s)))", condition, hasNull, in(nullSafeKeys), hasNull), true
 }
 
-// mergeNullKeyCheck fails the merge when a staged key is NULL but its target
-// column is not Nullable, or the key is declared `nullable: false`. ClickHouse
-// would store the column's default instead of the NULL, or the delete would not
-// match it, and the row would be inserted again on every run.
+// mergeNullKeyCheck fails the merge when a staged key is NULL but its target column
+// cannot store NULL: the row would be inserted again on every run.
 func mergeNullKeyCheck(task *pipeline.Asset, stagingTable string) string {
 	escape := strings.NewReplacer(`\`, `\\`, `'`, `\'`)
 	var checks []string
@@ -247,8 +242,9 @@ func mergeNullKeyCheck(task *pipeline.Asset, stagingTable string) string {
 		checks = append(checks, fmt.Sprintf("throwIf(%s, '%s')", condition, escape.Replace(message)))
 	}
 
-	// With aggregate_functions_null_for_empty, any() is always Nullable.
-	return fmt.Sprintf("SELECT %s FROM %s SETTINGS aggregate_functions_null_for_empty = 0", strings.Join(checks, ", "), stagingTable)
+	// A user profile can turn these on. any() on no rows would then always be
+	// Nullable, or return no row at all, and the check would never fail.
+	return fmt.Sprintf("SELECT %s FROM %s SETTINGS aggregate_functions_null_for_empty = 0, empty_result_for_aggregation_by_empty_set = 0", strings.Join(checks, ", "), stagingTable)
 }
 
 func buildTruncateInsertQuery(task *pipeline.Asset, query string) ([]string, error) {

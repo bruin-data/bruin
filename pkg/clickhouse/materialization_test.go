@@ -225,7 +225,7 @@ func TestMaterializer_Render(t *testing.T) {
 			want: []string{
 				"CREATE TABLE my.__bruin_tmp_abcefghi ENGINE = MergeTree() PRIMARY KEY (id) SETTINGS allow_nullable_key = 1 AS SELECT 1 as id, 'a' as name",
 				"INSERT INTO my.asset SELECT * FROM my.__bruin_tmp_abcefghi LIMIT 0",
-				"SELECT throwIf(countIf(id IS NULL) > 0 AND (SELECT isNullable(any(id)) FROM (SELECT id FROM my.asset LIMIT 0)) = 0, 'merge key id is NULL in the query result, but the column is not Nullable in my.asset') FROM my.__bruin_tmp_abcefghi SETTINGS aggregate_functions_null_for_empty = 0",
+				"SELECT throwIf(countIf(id IS NULL) > 0 AND (SELECT isNullable(any(id)) FROM (SELECT id FROM my.asset LIMIT 0)) = 0, 'merge key id is NULL in the query result, but the column is not Nullable in my.asset') FROM my.__bruin_tmp_abcefghi SETTINGS aggregate_functions_null_for_empty = 0, empty_result_for_aggregation_by_empty_set = 0",
 				"DELETE FROM my.asset WHERE (id IN (SELECT id FROM my.__bruin_tmp_abcefghi) OR ((id IS NULL) AND arrayFilter(x -> x IS NOT NULL, [id]) IN (SELECT arrayFilter(x -> x IS NOT NULL, [id]) FROM my.__bruin_tmp_abcefghi WHERE id IS NULL)))",
 				"INSERT INTO my.asset SETTINGS insert_deduplicate = 0 SELECT * FROM my.__bruin_tmp_abcefghi",
 				"DROP TABLE IF EXISTS my.__bruin_tmp_abcefghi",
@@ -249,7 +249,7 @@ func TestMaterializer_Render(t *testing.T) {
 			want: []string{
 				"CREATE TABLE my.__bruin_tmp_abcefghi ENGINE = MergeTree() PRIMARY KEY (id, dt) SETTINGS allow_nullable_key = 1 AS SELECT 1 as id, '2026-01-01' as dt, 'a' as name",
 				"INSERT INTO my.asset SELECT * FROM my.__bruin_tmp_abcefghi LIMIT 0",
-				"SELECT throwIf(countIf(id IS NULL) > 0 AND (SELECT isNullable(any(id)) FROM (SELECT id FROM my.asset LIMIT 0)) = 0, 'merge key id is NULL in the query result, but the column is not Nullable in my.asset'), throwIf(countIf(dt IS NULL) > 0 AND (SELECT isNullable(any(dt)) FROM (SELECT dt FROM my.asset LIMIT 0)) = 0, 'merge key dt is NULL in the query result, but the column is not Nullable in my.asset') FROM my.__bruin_tmp_abcefghi SETTINGS aggregate_functions_null_for_empty = 0",
+				"SELECT throwIf(countIf(id IS NULL) > 0 AND (SELECT isNullable(any(id)) FROM (SELECT id FROM my.asset LIMIT 0)) = 0, 'merge key id is NULL in the query result, but the column is not Nullable in my.asset'), throwIf(countIf(dt IS NULL) > 0 AND (SELECT isNullable(any(dt)) FROM (SELECT dt FROM my.asset LIMIT 0)) = 0, 'merge key dt is NULL in the query result, but the column is not Nullable in my.asset') FROM my.__bruin_tmp_abcefghi SETTINGS aggregate_functions_null_for_empty = 0, empty_result_for_aggregation_by_empty_set = 0",
 				"DELETE FROM my.asset WHERE ((id, dt) IN (SELECT id, dt FROM my.__bruin_tmp_abcefghi) OR ((id IS NULL OR dt IS NULL) AND (arrayFilter(x -> x IS NOT NULL, [id]), arrayFilter(x -> x IS NOT NULL, [dt])) IN (SELECT arrayFilter(x -> x IS NOT NULL, [id]), arrayFilter(x -> x IS NOT NULL, [dt]) FROM my.__bruin_tmp_abcefghi WHERE id IS NULL OR dt IS NULL)))",
 				"INSERT INTO my.asset SETTINGS insert_deduplicate = 0 SELECT * FROM my.__bruin_tmp_abcefghi",
 				"DROP TABLE IF EXISTS my.__bruin_tmp_abcefghi",
@@ -272,7 +272,7 @@ func TestMaterializer_Render(t *testing.T) {
 			want: []string{
 				"CREATE TABLE my.__bruin_tmp_abcefghi ENGINE = MergeTree() PRIMARY KEY (id) SETTINGS allow_nullable_key = 1 AS SELECT 1 as id",
 				"INSERT INTO my.asset SELECT * FROM my.__bruin_tmp_abcefghi LIMIT 0",
-				"SELECT throwIf(countIf(id IS NULL) > 0 AND (SELECT isNullable(any(id)) FROM (SELECT id FROM my.asset LIMIT 0)) = 0, 'merge key id is NULL in the query result, but the column is not Nullable in my.asset') FROM my.__bruin_tmp_abcefghi SETTINGS aggregate_functions_null_for_empty = 0",
+				"SELECT throwIf(countIf(id IS NULL) > 0 AND (SELECT isNullable(any(id)) FROM (SELECT id FROM my.asset LIMIT 0)) = 0, 'merge key id is NULL in the query result, but the column is not Nullable in my.asset') FROM my.__bruin_tmp_abcefghi SETTINGS aggregate_functions_null_for_empty = 0, empty_result_for_aggregation_by_empty_set = 0",
 				"DELETE FROM my.asset WHERE (id IN (SELECT id FROM my.__bruin_tmp_abcefghi) OR ((id IS NULL) AND arrayFilter(x -> x IS NOT NULL, [id]) IN (SELECT arrayFilter(x -> x IS NOT NULL, [id]) FROM my.__bruin_tmp_abcefghi WHERE id IS NULL))) AND (dt >= '2026-01-01')",
 				"INSERT INTO my.asset SETTINGS insert_deduplicate = 0 SELECT * FROM my.__bruin_tmp_abcefghi",
 				"DROP TABLE IF EXISTS my.__bruin_tmp_abcefghi",
@@ -842,7 +842,7 @@ func TestMaterializer_ClusterStrategies(t *testing.T) {
 			local: []string{
 				"CREATE TABLE __bruin_tmp_abcefghi ENGINE = MergeTree() PRIMARY KEY (id) SETTINGS allow_nullable_key = 1 AS " + query,
 				"INSERT INTO events SELECT * FROM __bruin_tmp_abcefghi LIMIT 0",
-				"SELECT throwIf(countIf(id IS NULL) > 0 AND (SELECT isNullable(any(id)) FROM (SELECT id FROM events LIMIT 0)) = 0, 'merge key id is NULL in the query result, but the column is not Nullable in events') FROM __bruin_tmp_abcefghi SETTINGS aggregate_functions_null_for_empty = 0",
+				"SELECT throwIf(countIf(id IS NULL) > 0 AND (SELECT isNullable(any(id)) FROM (SELECT id FROM events LIMIT 0)) = 0, 'merge key id is NULL in the query result, but the column is not Nullable in events') FROM __bruin_tmp_abcefghi SETTINGS aggregate_functions_null_for_empty = 0, empty_result_for_aggregation_by_empty_set = 0",
 				"DELETE FROM events WHERE (id IN (SELECT id FROM __bruin_tmp_abcefghi) OR ((id IS NULL) AND arrayFilter(x -> x IS NOT NULL, [id]) IN (SELECT arrayFilter(x -> x IS NOT NULL, [id]) FROM __bruin_tmp_abcefghi WHERE id IS NULL)))",
 				"INSERT INTO events SETTINGS insert_deduplicate = 0 SELECT * FROM __bruin_tmp_abcefghi",
 				"DROP TABLE IF EXISTS __bruin_tmp_abcefghi",
