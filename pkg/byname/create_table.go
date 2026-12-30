@@ -8,8 +8,8 @@ import (
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
-// CreateTableColumns reads a SHOW CREATE TABLE's columns in table order (Spark, Databricks). Required is a top-level
-// NOT NULL without a default, generation or identity, which the table fills in.
+// CreateTableColumns reads a SHOW CREATE TABLE's columns in table order (Spark, Databricks, StarRocks). Required is a
+// top-level NOT NULL without a default, generation, identity or auto-increment, which the table fills in.
 func CreateTableColumns(create, dialectName string) ([]sqlparser.Column, error) {
 	dialect, err := sqlengine.GetDialect(dialectName)
 	if err != nil {
@@ -31,6 +31,16 @@ func CreateTableColumns(create, dialectName string) ([]sqlparser.Column, error) 
 			}
 		}
 	}
+	// StarRocks' DUPLICATE, AGGREGATE and UNIQUE KEY columns can't be made nullable either.
+	if props := parsed.ArgE("properties"); props != nil {
+		for _, p := range props.Expressions() {
+			if p.IsA(sqlengine.KDuplicateKeyProperty, sqlengine.KAggregateKeyProperty, sqlengine.KUniqueKeyProperty) {
+				for _, k := range p.Expressions() {
+					keys[k.Name()] = true
+				}
+			}
+		}
+	}
 	var cols []sqlparser.Column
 	for _, item := range schema.Expressions() {
 		if !item.IsA(sqlengine.KColumnDef) {
@@ -47,13 +57,36 @@ func CreateTableColumns(create, dialectName string) ([]sqlparser.Column, error) 
 				notNull = !constraint.ArgE("kind").ArgB("allow_null")
 			case sqlengine.KPrimaryKeyColumnConstraint:
 				col.PrimaryKey = true
-			case sqlengine.KDefaultColumnConstraint, sqlengine.KComputedColumnConstraint, sqlengine.KGeneratedAsIdentityColumnConstraint:
+			case sqlengine.KDefaultColumnConstraint, sqlengine.KComputedColumnConstraint, sqlengine.KGeneratedAsIdentityColumnConstraint,
+				sqlengine.KAutoIncrementColumnConstraint:
 				filled = true
 			default:
 			}
 		}
 		col.Required = notNull && !filled
+		if col.Required && restatesColumn[dialectName] {
+			col.Definition = nullableDefinition(item, dialectName)
+		}
 		cols = append(cols, col)
 	}
 	return cols, nil
+}
+
+// restatesColumn are the dialects whose MODIFY COLUMN restates the whole column to drop its NOT NULL.
+var restatesColumn = map[string]bool{"starrocks": true}
+
+// nullableDefinition is the column written back with NULL for its NOT NULL, for platforms whose MODIFY COLUMN restates
+// the whole column (StarRocks); empty when it can't be written.
+func nullableDefinition(column *sqlengine.Expr, dialectName string) string {
+	def := column.Copy()
+	for _, constraint := range def.ArgL("constraints") {
+		if kind := constraint.ArgE("kind"); kind != nil && kind.IsA(sqlengine.KNotNullColumnConstraint) {
+			kind.Set("allow_null", true)
+		}
+	}
+	sql, err := def.SQL(dialectName, nil)
+	if err != nil {
+		return ""
+	}
+	return sql
 }
