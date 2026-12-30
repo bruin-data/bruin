@@ -1858,6 +1858,14 @@ func EnsureMaterializationValuesAreValidForSingleAsset(ctx context.Context, p *p
 			// truncate+insert doesn't require any special fields
 			return issues, nil
 		case pipeline.MaterializationStrategyMerge:
+			for _, col := range asset.Columns {
+				if !col.NullSafeMerge {
+					continue
+				}
+				if !col.PrimaryKey || asset.Type == pipeline.AssetTypeStarRocksQuery {
+					issues = append(issues, &Issue{Task: asset, Description: fmt.Sprintf("Column '%s' requires a merge key that supports NULL values for 'null_safe_merge'", col.Name)})
+				}
+			}
 			if len(asset.Columns) == 0 {
 				issues = append(issues, &Issue{
 					Task:        asset,

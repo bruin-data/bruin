@@ -957,6 +957,7 @@ type Column struct {
 	Description     string            `json:"description" yaml:"description,omitempty" mapstructure:"description"`
 	Tags            EmptyStringArray  `json:"tags" yaml:"tags,omitempty" mapstructure:"tags"`
 	PrimaryKey      bool              `json:"primary_key" yaml:"primary_key,omitempty" mapstructure:"primary_key"`
+	NullSafeMerge   bool              `json:"null_safe_merge,omitempty" yaml:"null_safe_merge,omitempty" mapstructure:"null_safe_merge"`
 	UpdateOnMerge   bool              `json:"update_on_merge" yaml:"update_on_merge,omitempty" mapstructure:"update_on_merge"`
 	MergeSQL        string            `json:"merge_sql" yaml:"merge_sql,omitempty" mapstructure:"merge_sql"`
 	Nullable        DefaultTrueBool   `json:"nullable" yaml:"nullable,omitempty" mapstructure:"nullable"`
@@ -4642,6 +4643,9 @@ func mergeColumnDefault(target *Column, defaults Column, assetName string) {
 	appendMissingStringValues(&target.Tags, defaults.Tags)
 	if !target.PrimaryKey && defaults.PrimaryKey {
 		target.PrimaryKey = true
+	}
+	if defaults.NullSafeMerge {
+		target.NullSafeMerge = true
 	}
 	if !target.UpdateOnMerge && defaults.UpdateOnMerge {
 		target.UpdateOnMerge = true

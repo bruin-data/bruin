@@ -7961,3 +7961,27 @@ func TestValidateInferenceCheckPlatform(t *testing.T) {
 		})
 	}
 }
+
+func TestNullSafeMergeValidation(t *testing.T) {
+	t.Parallel()
+	asset := &pipeline.Asset{
+		Type:            pipeline.AssetTypePostgresQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyMerge},
+		Columns:         []pipeline.Column{{Name: "id", PrimaryKey: true}, {Name: "region", NullSafeMerge: true}},
+	}
+	check := func() []*Issue {
+		t.Helper()
+		issues, err := EnsureMaterializationValuesAreValidForSingleAsset(t.Context(), &pipeline.Pipeline{}, asset)
+		require.NoError(t, err)
+		return issues
+	}
+	issues := check()
+	require.Len(t, issues, 1)
+	require.Contains(t, issues[0].Description, "null_safe_merge")
+	asset.Columns[1].PrimaryKey = true
+	require.Empty(t, check())
+	asset.Type = pipeline.AssetTypeStarRocksQuery
+	issues = check()
+	require.Len(t, issues, 1)
+	require.Contains(t, issues[0].Description, "null_safe_merge")
+}

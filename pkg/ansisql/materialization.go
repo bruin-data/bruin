@@ -21,6 +21,34 @@ func GetColumnsWithMergeLogic(asset *pipeline.Asset) []pipeline.Column {
 	return columns
 }
 
+// MergeKeyConditions keeps plain equality on unmarked keys so the planner
+// can still use them for a hash join or an index lookup.
+func MergeKeyConditions(columns []pipeline.Column, target, source string, quote func(string) string, nullSafe func(string, string) string) []string {
+	var conditions []string
+	for _, col := range columns {
+		if !col.PrimaryKey {
+			continue
+		}
+		key := col.Name
+		if quote != nil {
+			key = quote(key)
+		}
+		left, right := target+"."+key, source+"."+key
+		if col.NullSafeMerge {
+			conditions = append(conditions, nullSafe(left, right))
+		} else {
+			conditions = append(conditions, left+" = "+right)
+		}
+	}
+	return conditions
+}
+
+func NotDistinct(left, right string) string   { return left + " IS NOT DISTINCT FROM " + right }
+func NullSafeEqual(left, right string) string { return left + " <=> " + right }
+func EqualOrBothNull(left, right string) string {
+	return fmt.Sprintf("(%[1]s = %[2]s OR (%[1]s IS NULL AND %[2]s IS NULL))", left, right)
+}
+
 // AddIncrementalPredicate appends the user-provided SQL predicate to a merge
 // match condition. The predicate is intentionally treated as plain SQL so it
 // can use database-specific syntax and the target/source aliases exposed by

@@ -143,10 +143,7 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 
 	mergeColumns := getColumnsWithMergeLogic(asset)
 
-	on := make([]string, 0, len(primaryKeys))
-	for _, key := range primaryKeys {
-		on = append(on, fmt.Sprintf("target.%s = source.%s", QuoteIdentifier(key), QuoteIdentifier(key)))
-	}
+	on := ansisql.MergeKeyConditions(asset.Columns, "target", "source", QuoteIdentifier, ansisql.NotDistinct)
 	on = ansisql.AddIncrementalPredicate(on, asset.Materialization.IncrementalPredicate)
 	onQuery := strings.Join(on, " AND ")
 
@@ -206,10 +203,7 @@ func buildRedshiftMergeQuery(asset *pipeline.Asset, query string) (string, error
 	// In Redshift MERGE, target table doesn't have an alias, so we use the table name directly
 	targetTableName := QuoteIdentifier(asset.Name)
 
-	on := make([]string, 0, len(primaryKeys))
-	for _, key := range primaryKeys {
-		on = append(on, fmt.Sprintf("%s.%s = source.%s", targetTableName, QuoteIdentifier(key), QuoteIdentifier(key)))
-	}
+	on := ansisql.MergeKeyConditions(asset.Columns, targetTableName, "source", QuoteIdentifier, ansisql.EqualOrBothNull)
 	onQuery := strings.Join(on, " AND ")
 
 	// Quote all column names for INSERT clause

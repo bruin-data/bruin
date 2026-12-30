@@ -328,7 +328,20 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 	}
 	query = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(query), ";"))
 
-	on := ansisql.AddIncrementalPredicate(buildPKConditions(primaryKeys, "target", "source"), asset.Materialization.IncrementalPredicate)
+	// Keep an ordinary join key when the schema guarantees a non-null value.
+	var on []string
+	for _, col := range asset.Columns {
+		if !col.PrimaryKey {
+			continue
+		}
+		left, right := "target."+col.Name, "source."+col.Name
+		if col.Nullable.Bool() || col.NullSafeMerge {
+			on = append(on, ansisql.EqualOrBothNull(left, right))
+		} else {
+			on = append(on, left+" = "+right)
+		}
+	}
+	on = ansisql.AddIncrementalPredicate(on, asset.Materialization.IncrementalPredicate)
 	onQuery := strings.Join(on, " AND ")
 
 	insertCols := strings.Join(columnNames, ", ")

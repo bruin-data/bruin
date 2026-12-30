@@ -319,6 +319,7 @@ type column struct {
 	Description   string            `yaml:"description"`
 	Tests         []columnCheck     `yaml:"checks"`
 	PrimaryKey    bool              `yaml:"primary_key"`
+	NullSafeMerge bool              `yaml:"null_safe_merge"`
 	UpdateOnMerge bool              `yaml:"update_on_merge"`
 	MergeSQL      string            `yaml:"merge_sql"`
 	Nullable      *bool             `yaml:"nullable"`
@@ -672,6 +673,7 @@ func taskDefinitionToAsset(definition taskDefinition) (*Asset, error) {
 			Checks:          tests,
 			PrimaryKey:      column.PrimaryKey,
 			UpdateOnMerge:   column.UpdateOnMerge,
+			NullSafeMerge:   column.NullSafeMerge,
 			MergeSQL:        column.MergeSQL,
 			Nullable:        DefaultTrueBool{Value: column.Nullable},
 			Default:         column.Default,

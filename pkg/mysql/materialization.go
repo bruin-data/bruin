@@ -241,8 +241,8 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 	selectClause := strings.Join(selectColumns, ", ")
 
 	tempTableName := "__bruin_merge_tmp_" + helpers.PrefixGenerator()
-	onClause := buildJoinConditions(primaryKeys, "target", "source")
-	onClause = strings.Join(ansisql.AddIncrementalPredicate([]string{onClause}, asset.Materialization.IncrementalPredicate), " AND ")
+	on := ansisql.MergeKeyConditions(asset.Columns, "target", "source", nil, ansisql.NullSafeEqual)
+	onClause := strings.Join(ansisql.AddIncrementalPredicate(on, asset.Materialization.IncrementalPredicate), " AND ")
 
 	queries := []string{
 		"START TRANSACTION",
@@ -294,14 +294,6 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 	)
 
 	return strings.Join(queries, ";\n") + ";", nil
-}
-
-func buildJoinConditions(keys []string, leftAlias, rightAlias string) string {
-	conditions := make([]string, len(keys))
-	for i, key := range keys {
-		conditions[i] = fmt.Sprintf("%s.%s = %s.%s", leftAlias, key, rightAlias, key)
-	}
-	return strings.Join(conditions, " AND ")
 }
 
 func buildSCD2ByTimeQuery(asset *pipeline.Asset, query string) (string, error) {

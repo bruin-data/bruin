@@ -496,10 +496,7 @@ func buildMergeQuery(asset *pipeline.Asset, query string) ([]string, error) {
 		return nil, err
 	}
 
-	on := make([]string, 0, len(primaryKeys))
-	for _, key := range primaryKeys {
-		on = append(on, fmt.Sprintf("target.%s = source.%s", key, key))
-	}
+	on := ansisql.MergeKeyConditions(asset.Columns, "target", "source", nil, ansisql.NullSafeEqual)
 	on = ansisql.AddIncrementalPredicate(on, asset.Materialization.IncrementalPredicate)
 	onQuery := strings.Join(on, " AND ")
 

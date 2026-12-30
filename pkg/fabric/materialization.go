@@ -93,7 +93,7 @@ func buildDeleteInsertQuery(asset *pipeline.Asset, query string) (string, error)
 		return "", errors.New("delete+insert strategy requires columns to be defined")
 	}
 
-	pkCols := getPrimaryKeyColumns(asset)
+	pkCols := asset.ColumnNamesWithPrimaryKey()
 	if len(pkCols) == 0 {
 		return "", errors.New("delete+insert strategy requires primary key columns")
 	}
@@ -101,7 +101,12 @@ func buildDeleteInsertQuery(asset *pipeline.Asset, query string) (string, error)
 	tableName := QuoteIdentifier(asset.Name)
 	tempName := QuoteIdentifier(asset.Name + "__bruin_tmp")
 
-	deleteCondition := buildDeleteCondition(pkCols, tableName, tempName)
+	var deleteCondition string
+	if asset.Materialization.Strategy == pipeline.MaterializationStrategyMerge {
+		deleteCondition = strings.Join(ansisql.MergeKeyConditions(asset.Columns, tableName, tempName, QuoteIdentifier, ansisql.EqualOrBothNull), " AND ")
+	} else {
+		deleteCondition = buildDeleteCondition(pkCols, tableName, tempName)
+	}
 	query = strings.TrimSuffix(query, ";")
 	insert, err := insertInto(asset, "SELECT * FROM "+tempName)
 	if err != nil {
@@ -185,16 +190,6 @@ func buildDDLQuery(asset *pipeline.Asset, _ string) (string, error) {
 		QuoteIdentifier(asset.Name),
 		strings.Join(columnDefs, ",\n"),
 	), nil
-}
-
-func getPrimaryKeyColumns(asset *pipeline.Asset) []string {
-	var pkCols []string
-	for _, col := range asset.Columns {
-		if col.PrimaryKey {
-			pkCols = append(pkCols, col.Name)
-		}
-	}
-	return pkCols
 }
 
 func buildDeleteCondition(pkCols []string, targetAlias, sourceAlias string) string {

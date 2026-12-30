@@ -709,6 +709,7 @@ Some strategies also read column-level settings from the asset's [`columns`](./c
 | Column key | Used by | Effect |
 | --- | --- | --- |
 | `primary_key: true` | `merge`, SCD2, Data Vault, `ddl` | Identifies a row. Required by `merge` and both SCD2 strategies. |
+| `null_safe_merge: true` | `merge` | Treat two NULLs as a match for this key column. See [nullable merge keys](#nullable-merge-keys). |
 | `update_on_merge: true` | `merge` | When a row matches, overwrite this column with the new value. |
 | `merge_sql: <expression>` | `merge` | When a row matches, set this column to a custom expression such as `GREATEST(target.score, source.score)`. Takes precedence over `update_on_merge`. |
 | `meta.datavault_role` | Data Vault | Marks a column's [Data Vault role](#data-vault-column-roles). |
@@ -1006,6 +1007,28 @@ WHEN NOT MATCHED THEN INSERT (player_id, username, high_score)
 - `incremental_key` cannot be combined with `merge`. To limit the rows read from the source, filter the query. To limit the destination rows scanned, use `incremental_predicate`.
 - `merge_sql` is supported on BigQuery, Snowflake, PostgreSQL, Redshift, MySQL, MSSQL, Oracle, Athena (Iceberg), DuckDB, Spark, Doris, and Vertica. Databricks, Synapse, ClickHouse, and Fabric ignore it, and StarRocks rejects it.
 - Spark `merge` needs a catalog and table format that implement row-level `MERGE INTO`, such as Iceberg with the Spark SQL extensions enabled.
+
+##### Nullable merge keys {#nullable-merge-keys}
+
+If a key can contain `NULL`, ordinary SQL equality can insert another copy of the row on each run. Set `null_safe_merge: true` on each key column where two nulls identify the same record. For example, these columns let a second run update the row for `(42, NULL)` while keeping `(42, 0)` separate.
+
+```yaml
+columns:
+  - name: account_id
+    primary_key: true
+    nullable: false
+  - name: region_id
+    primary_key: true
+    null_safe_merge: true
+  - name: amount
+    update_on_merge: true
+```
+
+PostgreSQL, Redshift, Snowflake, Athena, Databricks, MySQL, SQL Server, Synapse, Fabric Warehouse, Doris and Vertica keep ordinary equality on unmarked keys. On PostgreSQL, retaining a selective equality condition can prevent a nested loop over the entire target. Check the query plan before enabling null matching on every key.
+
+ClickHouse wraps each marked key in a tuple for the delete condition and excludes it from the staging table's sorting key. BigQuery, DuckDB, Spark (including Fabric Spark), and Oracle already match null keys by default. Oracle can use ordinary equality for keys explicitly declared `nullable: false`. StarRocks requires non-null primary keys.
+
+This setting only controls matching. The destination must accept nulls, and the source must produce at most one row per key. Existing duplicates need separate cleanup.
 
 ##### `incremental_predicate` {#incremental-predicate}
 

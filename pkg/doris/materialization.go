@@ -221,14 +221,10 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 		return "", err
 	}
 
-	primaryKeys := asset.ColumnNamesWithPrimaryKey()
 	mergeColumns := ansisql.GetColumnsWithMergeLogic(asset)
 	columnNames := asset.ColumnNames()
 
-	on := make([]string, 0, len(primaryKeys))
-	for _, key := range primaryKeys {
-		on = append(on, fmt.Sprintf("target.%s = source.%s", quoteColumnName(key), quoteColumnName(key)))
-	}
+	on := ansisql.MergeKeyConditions(asset.Columns, "target", "source", quoteColumnName, ansisql.NullSafeEqual)
 	on = ansisql.AddIncrementalPredicate(on, asset.Materialization.IncrementalPredicate)
 
 	mergeLines := []string{

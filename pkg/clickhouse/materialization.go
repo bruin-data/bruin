@@ -146,7 +146,26 @@ func buildMergeQuery(task *pipeline.Asset, query string) ([]string, error) {
 		tempTableName = "__bruin_tmp_" + helpers.PrefixGenerator()
 	}
 
-	keys := strings.Join(primaryKeys, ", ")
+	// A NULL component makes IN miss the row. A tuple containing a NULL
+	// is itself non-null, and preserves the distinction from zero/empty values.
+	// Keep nullable columns out of the staging table's sorting key.
+	var matchKeys, sortingKeys []string
+	for _, column := range task.Columns {
+		if !column.PrimaryKey {
+			continue
+		}
+		if column.NullSafeMerge {
+			matchKeys = append(matchKeys, "tuple("+column.Name+")")
+		} else {
+			matchKeys = append(matchKeys, column.Name)
+			sortingKeys = append(sortingKeys, column.Name)
+		}
+	}
+	ordering := "ORDER BY tuple()"
+	if len(sortingKeys) > 0 {
+		ordering = "PRIMARY KEY (" + strings.Join(sortingKeys, ", ") + ")"
+	}
+	keys := strings.Join(matchKeys, ", ")
 	deleteCondition := keys
 	if len(primaryKeys) > 1 {
 		deleteCondition = "(" + deleteCondition + ")"
@@ -168,7 +187,7 @@ func buildMergeQuery(task *pipeline.Asset, query string) ([]string, error) {
 		return nil, err
 	}
 	queries := []string{
-		fmt.Sprintf("CREATE TABLE %s ENGINE = MergeTree() PRIMARY KEY (%s) AS %s", tempTableName, keys, query),
+		fmt.Sprintf("CREATE TABLE %s ENGINE = MergeTree() %s AS %s", tempTableName, ordering, query),
 		probe,
 		fmt.Sprintf("DELETE FROM %s WHERE %s", task.Name, deleteCondition),
 		insert,
