@@ -142,11 +142,11 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 
 	if len(mergeColumns) > 0 {
 		matchedUpdateStatements := make([]string, 0, len(mergeColumns))
-		for _, col := range mergeColumns {
+		for _, col := range mergeColumns { // Vertica rejects a table alias on the column being set
 			if col.MergeSQL != "" {
-				matchedUpdateStatements = append(matchedUpdateStatements, fmt.Sprintf("target.%s = %s", col.Name, col.MergeSQL))
+				matchedUpdateStatements = append(matchedUpdateStatements, fmt.Sprintf("%s = %s", col.Name, col.MergeSQL))
 			} else {
-				matchedUpdateStatements = append(matchedUpdateStatements, fmt.Sprintf("target.%s = source.%s", col.Name, col.Name))
+				matchedUpdateStatements = append(matchedUpdateStatements, fmt.Sprintf("%s = source.%s", col.Name, col.Name))
 			}
 		}
 
