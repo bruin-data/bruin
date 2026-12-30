@@ -25,16 +25,20 @@ func (db *Client) readColumnNames(ctx context.Context, tableName string) ([]stri
 	return res.Columns, nil
 }
 
-// tableSchemaQuery lists a table's columns with their type parts and whether each is NOT NULL without a default
-// (identity columns have one), for the current schema or the one the name gives.
+// tableSchemaQuery lists a table's columns with their type parts, whether each is NOT NULL without a default
+// (identity columns have one) and whether it is in the primary key, for the current schema or the one the name gives.
 const tableSchemaQuery = `SELECT c.column_name, c.data_type, c.data_precision, c.data_scale, c.char_length, c.char_used,
-  CASE WHEN c.nullable = 'N' AND c.data_default IS NULL AND c.identity_column = 'NO' THEN 1 ELSE 0 END
+  CASE WHEN c.nullable = 'N' AND c.data_default IS NULL AND c.identity_column = 'NO' THEN 1 ELSE 0 END,
+  CASE WHEN EXISTS (SELECT 1 FROM all_constraints k JOIN all_cons_columns kc
+      ON kc.owner = k.owner AND kc.constraint_name = k.constraint_name AND kc.table_name = k.table_name
+    WHERE k.constraint_type = 'P' AND k.owner = c.owner AND k.table_name = c.table_name AND kc.column_name = c.column_name)
+  THEN 1 ELSE 0 END
 FROM all_tab_columns c
 WHERE c.table_name = UPPER(:1) AND c.owner = %s
 ORDER BY c.column_id`
 
-// TableSchema reads the table's columns with their types and NOT NULL in one catalog query, for schema evolution. A
-// primary key column comes back required: Oracle refuses to make it nullable (ORA-01451).
+// TableSchema reads the table's columns with their types, NOT NULL and primary key in one catalog query, for schema
+// evolution.
 func (db *Client) TableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
 	return byname.ReadSchema(ctx, tableName, db.readTableSchema, db.TableColumnNames)
 }
@@ -54,11 +58,11 @@ func (db *Client) readTableSchema(ctx context.Context, tableName string) ([]sqlp
 		var name, dataType string
 		var precision, scale, charLength sql.NullInt64
 		var charUsed sql.NullString
-		var required int
-		if err := rows.Scan(&name, &dataType, &precision, &scale, &charLength, &charUsed, &required); err != nil {
+		var required, primaryKey int
+		if err := rows.Scan(&name, &dataType, &precision, &scale, &charLength, &charUsed, &required, &primaryKey); err != nil {
 			return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
 		}
-		cols = append(cols, sqlparser.Column{Name: name, Type: oracleType(dataType, precision, scale, charLength, charUsed), Required: required == 1})
+		cols = append(cols, sqlparser.Column{Name: name, Type: oracleType(dataType, precision, scale, charLength, charUsed), Required: required == 1, PrimaryKey: primaryKey == 1})
 	}
 	return cols, rows.Err()
 }
