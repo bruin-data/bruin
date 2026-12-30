@@ -1,5 +1,7 @@
 package sqlengine
 
+import "strings"
+
 func init() { registerCustomizer("spark", customizeSpark) }
 
 func customizeSpark(d *Dialect) {
@@ -118,11 +120,21 @@ func sparkParseFieldDef(p *Parser) *Expr {
 	return p.parseColumnDef(p.parseColumnOps(sparkParseFieldName(p)), true)
 }
 
-// sparkStartsColumnDef says whether a plain word followed by a data type starts, as a column (select STRING,
-// constraint INT); a subquery or table constraint goes on with a name, "(" or a key word instead.
+// sparkStartsColumnDef says whether a plain word followed by a data type starts a column (select STRING,
+// constraint INT), unless a constraint keyword follows, as in CONSTRAINT date CHECK (...).
 func sparkStartsColumnDef(p *Parser) bool {
-	return p.curr.ok() && p.curr.Type != TK_IDENTIFIER && p.curr.Type != TK_STRING && isSafeIdentifier(p.curr.Text) &&
-		p.next.ok() && p.s.TYPE_TOKENS.Has(p.next.Type)
+	if !p.curr.ok() || p.curr.Type == TK_IDENTIFIER || p.curr.Type == TK_STRING || !isSafeIdentifier(p.curr.Text) ||
+		!p.next.ok() || !p.s.TYPE_TOKENS.Has(p.next.Type) {
+		return false
+	}
+	if i := p.index + 2; i < p.tokensSize {
+		// The tokenizer reads PRIMARY KEY and FOREIGN KEY as one token.
+		switch word, _, _ := strings.Cut(strings.ToUpper(p.tokens[i].Text), " "); word {
+		case "PRIMARY", "FOREIGN", "CHECK", "UNIQUE":
+			return false
+		}
+	}
+	return true
 }
 
 func sparkParseConstraint(p *Parser) *Expr {

@@ -51,6 +51,8 @@ func TestSparkColumnNamedLikeAKeyword(t *testing.T) {
 			"CREATE TABLE t (a INT, d DATE) USING ICEBERG PARTITIONED BY (MONTHS(d))": "CREATE TABLE t (a INT, d DATE) USING ICEBERG PARTITIONED BY (MONTHS(d))",
 			"CREATE TABLE t (a INT, CONSTRAINT pk PRIMARY KEY (a))":                   "CREATE TABLE t (a INT, CONSTRAINT pk PRIMARY KEY (a))",
 			"CREATE TABLE t (a INT, PRIMARY KEY (a))":                                 "CREATE TABLE t (a INT, PRIMARY KEY (a))",
+			"CREATE TABLE t (a INT, CONSTRAINT int PRIMARY KEY (a))":                  "CREATE TABLE t (a INT, CONSTRAINT int PRIMARY KEY (a))",
+			"CREATE TABLE t (a DATE, CONSTRAINT date CHECK (a > '2020-01-01'))":       "CREATE TABLE t (a DATE, CONSTRAINT date CHECK (a > '2020-01-01'))",
 			"INSERT INTO t (SELECT date FROM s)":                                      "INSERT INTO t (SELECT date FROM s)",
 		} {
 			e, err := d.ParseOne(sql, nil)
