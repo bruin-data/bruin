@@ -1,6 +1,9 @@
 package sqlengine
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestSparkColumnNamedLikeAKeyword checks that a column definition's name may be any word in Spark and Databricks, as
 // Spark allows and as SHOW CREATE TABLE writes an Iceberg table's columns: unquoted, even when reserved.
@@ -11,28 +14,44 @@ func TestSparkColumnNamedLikeAKeyword(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range []string{"select", "case", "not", "true", "null", "current_date", "from", "id"} {
-			sql := "CREATE TABLE t (x INT, " + name + " STRING NOT NULL, z INT)"
-			e, err := d.ParseOne(sql, nil)
-			if err != nil {
-				t.Errorf("%s: %s: %v", dialect, name, err)
-				continue
-			}
-			cols := e.This().Expressions()
-			if len(cols) != 3 || cols[1].Name() != name || !cols[1].IsA(KColumnDef) {
-				t.Errorf("%s: %s: columns %v", dialect, name, cols)
-				continue
-			}
-			out, err := e.SQL(dialect, nil)
-			if err != nil || out != sql {
-				t.Errorf("%s: %s: wrote %q (%v), want %q", dialect, name, out, err, sql)
+		names := []string{"select", "with", "case", "not", "true", "null", "current_date", "from", "constraint", "unique", "like", "exclude", "id"}
+		for _, name := range names {
+			// First, in the middle and last: a leading SELECT or WITH isn't a subquery here.
+			for _, sql := range []string{
+				"CREATE TABLE t (" + name + " STRING NOT NULL, z INT)",
+				"CREATE TABLE t (x INT, " + name + " STRING NOT NULL, z INT)",
+				"CREATE TABLE t (x INT, " + name + " STRING NOT NULL)",
+			} {
+				e, err := d.ParseOne(sql, nil)
+				if err != nil {
+					t.Errorf("%s: %s: %v", dialect, sql, err)
+					continue
+				}
+				var got []string
+				if schema := e.This(); schema != nil && schema.IsA(KSchema) {
+					for _, c := range schema.Expressions() {
+						if c.IsA(KColumnDef) {
+							got = append(got, c.Name())
+						}
+					}
+				}
+				if !slicesContain(got, name) || len(got) != strings.Count(sql, ",")+1 {
+					t.Errorf("%s: %s: columns %v", dialect, sql, got)
+					continue
+				}
+				if out, err := e.SQL(dialect, nil); err != nil || out != sql {
+					t.Errorf("%s: wrote %q (%v), want %q", dialect, out, err, sql)
+				}
 			}
 		}
-		// Quoted names, and a dotted path naming a struct's field, keep their own parsing.
+		// Quoted names, dotted struct paths, transforms, table constraints and an INSERT's subquery keep their parsing.
 		for sql, want := range map[string]string{
 			"CREATE TABLE t (`select` STRING, `a b` INT)":                             "CREATE TABLE t (`select` STRING, `a b` INT)",
 			"ALTER TABLE t ADD COLUMNS (a.b INT)":                                     "ALTER TABLE t ADD COLUMNS (a.b INT)",
 			"CREATE TABLE t (a INT, d DATE) USING ICEBERG PARTITIONED BY (MONTHS(d))": "CREATE TABLE t (a INT, d DATE) USING ICEBERG PARTITIONED BY (MONTHS(d))",
+			"CREATE TABLE t (a INT, CONSTRAINT pk PRIMARY KEY (a))":                   "CREATE TABLE t (a INT, CONSTRAINT pk PRIMARY KEY (a))",
+			"CREATE TABLE t (a INT, PRIMARY KEY (a))":                                 "CREATE TABLE t (a INT, PRIMARY KEY (a))",
+			"INSERT INTO t (SELECT date FROM s)":                                      "INSERT INTO t (SELECT date FROM s)",
 		} {
 			e, err := d.ParseOne(sql, nil)
 			if err != nil {
@@ -44,4 +63,13 @@ func TestSparkColumnNamedLikeAKeyword(t *testing.T) {
 			}
 		}
 	}
+}
+
+func slicesContain(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
 }

@@ -7,6 +7,7 @@ var _ iter.Seq[*Expr]
 // parserHooks holds the parser methods that dialects override (virtual dispatch).
 // Base implementations are named base<Method>; call sites use the wrapper methods.
 type parserHooks struct {
+	startsColumnDef                    func(p *Parser) bool
 	negateRange                        func(p *Parser, this *Expr) *Expr
 	parseAlias                         func(p *Parser, this *Expr, explicit bool) *Expr
 	parseAlterDropAction               func(p *Parser) *Expr
@@ -129,6 +130,7 @@ func defaultParserHooks() parserHooks {
 		parseCommitOrRollback:              (*Parser).baseParseCommitOrRollback,
 		parseConnectWithPrior:              (*Parser).baseParseConnectWithPrior,
 		parseConstraint:                    (*Parser).baseParseConstraint,
+		startsColumnDef:                    func(*Parser) bool { return false },
 		parseConvert:                       (*Parser).baseParseConvert,
 		parseCreate:                        (*Parser).baseParseCreate,
 		parseCte:                           (*Parser).baseParseCte,
