@@ -179,6 +179,7 @@ func (c *Client) Select(ctx context.Context, queryObj *query.Query) ([][]interfa
 		if err := rows.Scan(pointers...); err != nil {
 			return nil, errors.Wrap(err, "failed to scan Spark result row")
 		}
+		ownValues(row)
 		result = append(result, row)
 	}
 	if err := rows.Err(); err != nil {
@@ -224,6 +225,7 @@ func (c *Client) SelectWithSchema(ctx context.Context, queryObj *query.Query) (*
 		if err := rows.Scan(pointers...); err != nil {
 			return nil, errors.Wrap(err, "failed to scan Spark result row")
 		}
+		ownValues(row)
 		result.Rows = append(result.Rows, row)
 	}
 	if err := rows.Err(); err != nil {

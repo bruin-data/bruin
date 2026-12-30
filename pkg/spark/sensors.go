@@ -189,7 +189,8 @@ func currentSparkNamespace(ctx context.Context, connection adbc.Connection) (str
 	values := make([]string, 2)
 	for index := range values {
 		if !record.Column(index).IsNull(0) {
-			values[index] = strings.TrimSpace(record.Column(index).ValueStr(0))
+			// ValueStr points into the record, which is released on return.
+			values[index] = strings.Clone(strings.TrimSpace(record.Column(index).ValueStr(0)))
 		}
 	}
 	return values[0], values[1], nil

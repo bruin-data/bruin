@@ -137,7 +137,8 @@ func queryStrings(ctx context.Context, conn Queryer, query, column string) ([]st
 		switch value := row[index].(type) {
 		case nil:
 		case string:
-			values = append(values, value)
+			// Over Thrift the driver's strings point into buffers it reuses for the next rows.
+			values = append(values, strings.Clone(value))
 		case []byte:
 			values = append(values, string(value))
 		default:
