@@ -197,13 +197,9 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 	return strings.Join(mergeLines, "\n") + ";", nil
 }
 
-// mergeKeyCondition matches one merge key. A key may hold NULL unless it is declared `nullable: false`, and
-// `target.k = source.k` never matches NULL, so such a row would be inserted again on every run.
-//
-// Nullable keys need both parts. CHECKSUM is equal for equal values and for NULLs of the same type, which gives the
-// optimizer an equality to hash on: the OR alone can compare every source row with every target row. The constant
-// CASE gives both sides the same type, since equal values of different types can have different checksums. The second
-// part decides the match, because different values can share a checksum, and lets the engine use an index on the key.
+// mergeKeyCondition matches one merge key, NULL to NULL unless declared `nullable: false`. The OR decides the match but can force
+// an all-pairs join, so CHECKSUM adds an equality to hash on. The constant CASE gives both sides one type, as equal
+// values of different types can have different checksums.
 func mergeKeyCondition(col pipeline.Column) string {
 	target, source := "target."+col.Name, "source."+col.Name
 	if !col.Nullable.Bool() {

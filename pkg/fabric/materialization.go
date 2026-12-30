@@ -208,13 +208,9 @@ func buildDeleteCondition(pkCols []string, targetAlias, sourceAlias string) stri
 	return strings.Join(conditions, " AND ")
 }
 
-// buildMergeDeleteCondition matches the merge keys. A key may hold NULL unless it is declared `nullable: false`, and
-// `target.k = source.k` never matches NULL, so such a row would be inserted again on every run.
-//
-// Nullable keys need both parts. CHECKSUM is equal for equal values and for NULLs of the same type, which gives the
-// optimizer an equality to hash on: the OR alone can compare every source row with every target row. The constant
-// CASE gives both sides the same type, since equal values of different types can have different checksums. The second
-// part decides the match, because different values can share a checksum, and lets the engine use an index on the key.
+// buildMergeDeleteCondition matches the merge keys, NULL to NULL unless declared `nullable: false`. The OR decides the match but can force
+// an all-pairs join, so CHECKSUM adds an equality to hash on. The constant CASE gives both sides one type, as equal
+// values of different types can have different checksums.
 func buildMergeDeleteCondition(asset *pipeline.Asset, targetName, sourceName string) string {
 	conditions := make([]string, 0, len(asset.Columns))
 	for _, col := range asset.Columns {
