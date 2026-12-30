@@ -546,3 +546,16 @@ func oracleColumnType(t string) string {
 		return t
 	}
 }
+
+// DropNotNullSQL drops NOT NULL from all the columns in one ALTER.
+func (db *Client) DropNotNullSQL(asset *pipeline.Asset, columns []sqlparser.Column) ([]string, error) {
+	defs := make([]string, len(columns))
+	for i, col := range columns {
+		name, err := byname.QuoteColumn(col.Name, "oracle")
+		if err != nil {
+			return nil, err
+		}
+		defs[i] = name + " NULL"
+	}
+	return []string{fmt.Sprintf("ALTER TABLE %s MODIFY (%s)", asset.Name, strings.Join(defs, ", "))}, nil
+}
