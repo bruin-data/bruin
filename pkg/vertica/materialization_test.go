@@ -160,7 +160,7 @@ func TestMaterializer_Render(t *testing.T) {
 			},
 			query: "SELECT 1 as id, 'abc' as name",
 			want: "^MERGE INTO my\\.asset target\n" +
-				"USING \\(SELECT 1 as id, 'abc' as name\\) source ON target\\.id = source.id\n" +
+				"USING \\(SELECT 1 as id, 'abc' as name\\) source ON target\\.id <=> source\\.id\n" +
 				"WHEN MATCHED THEN UPDATE SET target\\.name = source\\.name\n" +
 				"WHEN NOT MATCHED THEN INSERT\\(id, name\\) VALUES\\(source\\.id, source\\.name\\);$",
 		},
@@ -182,7 +182,7 @@ func TestMaterializer_Render(t *testing.T) {
 			},
 			query: "SELECT pk, col1, col2, col3, col4 from input_table",
 			want: "^MERGE INTO my\\.asset target\n" +
-				"USING \\(SELECT pk, col1, col2, col3, col4 from input_table\\) source ON target\\.pk = source.pk\n" +
+				"USING \\(SELECT pk, col1, col2, col3, col4 from input_table\\) source ON target\\.pk <=> source\\.pk\n" +
 				"WHEN MATCHED THEN UPDATE SET target\\.col1 = min\\(target\\.col1, source\\.col1\\), target\\.col2 = target\\.col1 - source\\.col1, target\\.col3 = source\\.col3\n" +
 				"WHEN NOT MATCHED THEN INSERT\\(pk, col1, col2, col3, col4\\) VALUES\\(source\\.pk, source\\.col1, source\\.col2, source\\.col3, source\\.col4\\);$",
 		},
@@ -203,7 +203,7 @@ func TestMaterializer_Render(t *testing.T) {
 			},
 			query: "SELECT id, value, count, status FROM source",
 			want: "^MERGE INTO my\\.asset target\n" +
-				"USING \\(SELECT id, value, count, status FROM source\\) source ON target\\.id = source.id\n" +
+				"USING \\(SELECT id, value, count, status FROM source\\) source ON target\\.id <=> source\\.id\n" +
 				"WHEN MATCHED THEN UPDATE SET target\\.value = GREATEST\\(target\\.value, source\\.value\\), target\\.count = target\\.count \\+ source\\.count\n" +
 				"WHEN NOT MATCHED THEN INSERT\\(id, value, count, status\\) VALUES\\(source\\.id, source\\.value, source\\.count, source\\.status\\);$",
 		},
@@ -224,7 +224,7 @@ func TestMaterializer_Render(t *testing.T) {
 			},
 			query: "SELECT id, col1, col2, col3 FROM source",
 			want: "^MERGE INTO my\\.asset target\n" +
-				"USING \\(SELECT id, col1, col2, col3 FROM source\\) source ON target\\.id = source.id\n" +
+				"USING \\(SELECT id, col1, col2, col3 FROM source\\) source ON target\\.id <=> source\\.id\n" +
 				"WHEN MATCHED THEN UPDATE SET target\\.col1 = COALESCE\\(source\\.col1, target\\.col1\\), target\\.col2 = source\\.col2\n" +
 				"WHEN NOT MATCHED THEN INSERT\\(id, col1, col2, col3\\) VALUES\\(source\\.id, source\\.col1, source\\.col2, source\\.col3\\);$",
 		},
