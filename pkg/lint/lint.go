@@ -208,7 +208,7 @@ func (l *Linter) LintAsset(ctx context.Context, rootPath string, pipelineDefinit
 	}
 
 	rules := l.rules
-	policyRules, err := loadPolicy(assetPipeline.DefinitionFile.Path, l.sqlParser)
+	policyRules, err := loadPolicy(ctx, assetPipeline.DefinitionFile.Path, l.sqlParser)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load policy: %w", err)
 	}
@@ -493,7 +493,7 @@ func RunLintRulesOnPipeline(ctx context.Context, p *pipeline.Pipeline, rules []R
 	if !ok {
 		excludeTag = ""
 	}
-	policyRules, err := loadPolicy(p.DefinitionFile.Path, sqlParser)
+	policyRules, err := loadPolicy(ctx, p.DefinitionFile.Path, sqlParser)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load policy: %w", err)
 	}

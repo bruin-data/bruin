@@ -67,6 +67,39 @@ func TestCloneForAssetDoesNotRetainPreviousRepository(t *testing.T) {
 	require.Empty(t, out)
 }
 
+func TestCloneForAssetNestedRepositoryCannotReadOuterRepository(t *testing.T) {
+	t.Parallel()
+	outer := t.TempDir()
+	nested := filepath.Join(outer, "nested")
+	for root, value := range map[string]string{outer: "outer-value", nested: "nested-value"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(root, ".git"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(root, "value.sql"), []byte(value), 0o600))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(outer, "outer-only.sql"), []byte("private-sentinel"), 0o600))
+
+	render := func(root, source string) (string, error) {
+		pipe := &pipeline.Pipeline{Name: "test"}
+		pipe.DefinitionFile.Path = filepath.Join(root, "pipeline", "pipeline.yml")
+		renderer, err := NewRenderer(Context{}).CloneForAsset(t.Context(), pipe, &pipeline.Asset{})
+		require.NoError(t, err)
+		return renderer.Render(source)
+	}
+
+	// Commands resolve the outer repository before they render the pipelines below it.
+	out, err := render(outer, `{% include 'value.sql' %}`)
+	require.NoError(t, err)
+	require.Equal(t, "outer-value", out)
+
+	out, err = render(nested, `{% include 'value.sql' %}`)
+	require.NoError(t, err)
+	require.Equal(t, "nested-value", out)
+
+	out, err = render(nested, `{% include 'outer-only.sql' %}`)
+	require.Error(t, err)
+	require.Empty(t, out)
+	require.NotContains(t, err.Error(), "private-sentinel")
+}
+
 func TestTemplateFileAccessDenied(t *testing.T) {
 	t.Parallel()
 	parent := t.TempDir()

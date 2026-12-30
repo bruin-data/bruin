@@ -57,6 +57,35 @@ func TestRepo(t *testing.T) {
 	}
 }
 
+func TestFindRepoFromPathPrefersClosestRepo(t *testing.T) {
+	t.Parallel()
+
+	outer := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(outer, ".git"), 0o755))
+
+	nested := filepath.Join(outer, "vendor", "nested")
+	require.NoError(t, os.MkdirAll(filepath.Join(nested, ".git"), 0o755))
+
+	// submodules and worktrees have a .git file instead of a directory
+	submodule := filepath.Join(outer, "vendor", "submodule")
+	require.NoError(t, os.MkdirAll(submodule, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(submodule, ".git"), []byte("gitdir: ../../.git/modules/submodule\n"), 0o600))
+
+	// The outer repository is looked up first and last: earlier lookups must not affect later ones.
+	for _, tt := range []struct{ path, want string }{
+		{path: outer, want: outer},
+		{path: nested, want: nested},
+		{path: filepath.Join(nested, "pipeline", "assets"), want: nested},
+		{path: submodule, want: submodule},
+		{path: filepath.Join(submodule, "pipeline", "assets"), want: submodule},
+		{path: filepath.Join(outer, "pipeline", "assets"), want: outer},
+	} {
+		repo, err := FindRepoFromPath(tt.path)
+		require.NoError(t, err)
+		assert.Equal(t, tt.want, repo.Path, "path: %s", tt.path)
+	}
+}
+
 // setupTempGitRepo creates a temporary git repository with a main branch and an initial commit.
 func setupTempGitRepo(t *testing.T) string {
 	t.Helper()

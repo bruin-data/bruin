@@ -376,9 +376,28 @@ func addBoundaryAnchors(pattern string) string {
 	return pattern
 }
 
-func loadPolicy(path string, sqlParser sqlparser.Parser) (rules []Rule, err error) {
+const policyRootKey contextKey = "policy-root"
+
+// WithPolicyRoot applies the policy of the repository that contains path to every validated pipeline,
+// including pipelines in nested repositories. Without it, or if path is not in a repository, each
+// pipeline follows the policy of its own repository.
+func WithPolicyRoot(ctx context.Context, path string) context.Context {
+	return context.WithValue(ctx, policyRootKey, path)
+}
+
+func findPolicyRepo(ctx context.Context, pipelinePath string) (*git.Repo, error) {
+	if root, ok := ctx.Value(policyRootKey).(string); ok {
+		repo, err := git.FindRepoFromPath(root)
+		if !errors.Is(err, git.ErrNoGitRepoFound) {
+			return repo, err
+		}
+	}
+	return git.FindRepoFromPath(pipelinePath)
+}
+
+func loadPolicy(ctx context.Context, pipelinePath string, sqlParser sqlparser.Parser) (rules []Rule, err error) {
 	// TODO(turtledev): utilize cached FS to improve performance
-	repo, err := git.FindRepoFromPath(path)
+	repo, err := findPolicyRepo(ctx, pipelinePath)
 	if errors.Is(err, git.ErrNoGitRepoFound) {
 		return nil, nil
 	}
