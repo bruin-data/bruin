@@ -384,3 +384,24 @@ func ColumnDefinition(col sqlparser.Column, dialect string, longest StringLength
 	}
 	return fmt.Sprintf("%s %s NULL", name, typ), nil
 }
+
+// DropNotNullSQL makes each column nullable in its own ALTER. T-SQL's ALTER COLUMN restates the type, so each keeps
+// the type and collation TableSchema read (Definition), only with NULL.
+func (db *DB) DropNotNullSQL(asset *pipeline.Asset, columns []sqlparser.Column) ([]string, error) {
+	dialect := "tsql"
+	if asset.Type == pipeline.AssetTypeSynapseQuery {
+		dialect = "synapse"
+	}
+	stmts := make([]string, len(columns))
+	for i, col := range columns {
+		if col.Definition == "" {
+			return nil, fmt.Errorf("SQL Server needs the column %s's type to make it nullable", col.Name)
+		}
+		name, err := byname.QuoteColumn(col.Name, dialect)
+		if err != nil {
+			return nil, err
+		}
+		stmts[i] = fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s %s NULL", asset.Name, name, col.Definition)
+	}
+	return stmts, nil
+}

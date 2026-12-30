@@ -56,3 +56,78 @@ func DescribeQuery(ctx context.Context, conn *sqlx.DB, q string) ([]sqlparser.Co
 	}
 	return cols, nil
 }
+
+// tableSchemaQuery lists a table's columns with type parts, collation, NOT NULL without a default (server-filled
+// columns have one) and primary key; {db} is a three-part name's database, the table found as ObjectExists finds it.
+const tableSchemaQuery = `SELECT c.name, t.name, c.max_length, c.precision, c.scale, COALESCE(c.collation_name, ''),
+  CASE WHEN c.is_nullable = 0 AND c.default_object_id = 0 AND c.is_identity = 0 AND c.is_computed = 0
+    AND c.system_type_id <> 189{generated} THEN 1 ELSE 0 END,
+  CASE WHEN pk.column_id IS NULL THEN 0 ELSE 1 END
+FROM {db}sys.columns c JOIN {db}sys.types t ON t.user_type_id = c.user_type_id
+LEFT JOIN (SELECT ic.object_id, ic.column_id FROM {db}sys.indexes i
+    JOIN {db}sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id
+    WHERE i.is_primary_key = 1) pk ON pk.object_id = c.object_id AND pk.column_id = c.column_id
+WHERE c.object_id = COALESCE(OBJECT_ID({name}), OBJECT_ID({quoted}))
+ORDER BY c.column_id`
+
+// TableSchema reads the table's columns with their types, NOT NULL and primary key in one catalog query, for schema
+// evolution. Each column's Definition is its type with its collation, as ALTER COLUMN restates it.
+func (db *DB) TableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
+	return byname.ReadSchema(ctx, tableName, db.readTableSchema, db.TableColumnNames)
+}
+
+func (db *DB) readTableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
+	quoted := QuoteIdentifier(tableName)
+	catalog := ""
+	if parts := strings.Split(quoted, "."); len(parts) == 3 {
+		catalog = parts[0] + "."
+	}
+	generated := " AND c.generated_always_type = 0" // read from the table's own database, as {db}sys.columns is
+	if db.config != nil && db.config.Synapse {
+		generated = "" // a dedicated SQL pool has no GENERATED ALWAYS columns
+	}
+	q := strings.NewReplacer("{db}", catalog, "{name}", sqlStringLiteral(tableName), "{quoted}", sqlStringLiteral(quoted),
+		"{generated}", generated).Replace(tableSchemaQuery)
+	rows, err := db.conn.QueryContext(ctx, q)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
+	}
+	defer rows.Close()
+	var cols []sqlparser.Column
+	for rows.Next() {
+		var required, primaryKey, length, precision, scale int
+		var name, typ, collation string
+		if err := rows.Scan(&name, &typ, &length, &precision, &scale, &collation, &required, &primaryKey); err != nil {
+			return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
+		}
+		col := sqlparser.Column{Name: name, Type: tsqlType(typ, length, precision, scale), Required: required == 1, PrimaryKey: primaryKey == 1}
+		col.Definition = col.Type
+		if collation != "" {
+			col.Definition += " COLLATE " + collation
+		}
+		cols = append(cols, col)
+	}
+	return cols, rows.Err()
+}
+
+// tsqlType writes a column's type from sys.columns as a definition takes it: a length in characters (MAX for -1),
+// precision and scale, or the fractional seconds.
+func tsqlType(typ string, length, precision, scale int) string {
+	switch strings.ToLower(typ) {
+	case "varchar", "char", "varbinary", "binary":
+		if length < 0 {
+			return typ + "(MAX)"
+		}
+		return fmt.Sprintf("%s(%d)", typ, length)
+	case "nvarchar", "nchar":
+		if length < 0 {
+			return typ + "(MAX)"
+		}
+		return fmt.Sprintf("%s(%d)", typ, length/2)
+	case "decimal", "numeric":
+		return fmt.Sprintf("%s(%d, %d)", typ, precision, scale)
+	case "datetime2", "datetimeoffset", "time":
+		return fmt.Sprintf("%s(%d)", typ, scale)
+	}
+	return typ
+}

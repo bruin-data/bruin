@@ -506,3 +506,38 @@ func TestAddColumnsSQL(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"ALTER TABLE dbo.t ADD [note] VARCHAR(8000) NULL, [label] NVARCHAR(4000) NULL"}, synapse, "Synapse's longest lengths")
 }
+
+func TestDropNotNullSQL(t *testing.T) {
+	t.Parallel()
+	got, err := (&DB{}).DropNotNullSQL(&pipeline.Asset{Name: "dbo.t"}, []sqlparser.Column{
+		{Name: "name", Type: "varchar(20)", Definition: "varchar(20) COLLATE Latin1_General_CS_AS"},
+		{Name: "amount", Type: "decimal(10, 2)", Definition: "decimal(10, 2)"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"ALTER TABLE dbo.t ALTER COLUMN [name] varchar(20) COLLATE Latin1_General_CS_AS NULL",
+		"ALTER TABLE dbo.t ALTER COLUMN [amount] decimal(10, 2) NULL",
+	}, got, "one ALTER per column, each restating its type and collation, only nullable")
+
+	_, err = (&DB{}).DropNotNullSQL(&pipeline.Asset{Name: "dbo.t"}, []sqlparser.Column{{Name: "name"}})
+	require.ErrorContains(t, err, "needs the column name's type")
+}
+
+func TestTSQLType(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		typ                      string
+		length, precision, scale int
+		want                     string
+	}{
+		{"varchar", 20, 0, 0, "varchar(20)"},
+		{"varchar", -1, 0, 0, "varchar(MAX)"},
+		{"nvarchar", 40, 0, 0, "nvarchar(20)"},
+		{"nvarchar", -1, 0, 0, "nvarchar(MAX)"},
+		{"decimal", 9, 10, 2, "decimal(10, 2)"},
+		{"datetime2", 8, 27, 7, "datetime2(7)"},
+		{"int", 4, 10, 0, "int"},
+	} {
+		assert.Equal(t, tt.want, tsqlType(tt.typ, tt.length, tt.precision, tt.scale), tt.typ)
+	}
+}
