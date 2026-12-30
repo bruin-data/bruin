@@ -1,7 +1,6 @@
 package spark
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"database/sql/driver"
@@ -233,19 +232,6 @@ func (c *Client) SelectWithSchema(ctx context.Context, queryObj *query.Query) (*
 		return nil, errors.Wrap(err, "failed while reading Spark result rows")
 	}
 	return result, nil
-}
-
-// ownValues copies a scanned row's text: over Thrift the driver's strings point into buffers it reuses for the next
-// rows, so a kept value would change.
-func ownValues(row []interface{}) {
-	for i, value := range row {
-		switch v := value.(type) {
-		case string:
-			row[i] = strings.Clone(v)
-		case []byte:
-			row[i] = bytes.Clone(v)
-		}
-	}
 }
 
 func (c *Client) Ping(ctx context.Context) error {
