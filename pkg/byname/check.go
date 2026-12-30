@@ -24,8 +24,10 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 		return nil, nil
 	}
 	if a.Materialization.SchemaEvolution.IsEnabled() {
-		c.setNewColumns(connection, a.Name, nil, nil) // only this check's result is kept, never an earlier one's
+		// only this check's result is kept, never an earlier one's
+		c.setNewColumns(connection, a.Name, nil, nil)
 		c.setRelaxColumns(connection, a.Name, nil)
+		c.setTypeChanges(connection, a.Name, nil)
 	}
 	dialect, _ := sqlparser.AssetTypeToDialect(a.Type)
 	fail := func(p *ProblemError) error {
@@ -90,22 +92,43 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 				Todo: fmt.Sprintf("Keep it in the query, for example CAST(NULL AS <its type>) AS %s.", dropped[0]),
 			})
 		}
-		var added []string
+		widening := a.Materialization.SchemaEvolution.Widening()
+		switch widening {
+		case pipeline.WidenTypesLossless, pipeline.WidenTypesLossy, pipeline.WidenTypesOff:
+		default:
+			return nil, fail(&ProblemError{What: fmt.Sprintf("schema_evolution.widen_types is %q", widening), Todo: "Set it to lossless, lossy or off."})
+		}
+		var added, compared []string
 		if m != nil {
 			added = m.NotInTable
 		}
+		if widening != pipeline.WidenTypesOff && c.widener(connection) != nil {
+			compared = inBoth(names, dest, exactNamesFor(dialect))
+		}
+		var types map[string]string
+		if want := append(append([]string{}, added...), compared...); len(want) > 0 {
+			types = up.Types(ctx, a, q, dialect, want)
+		}
 		var newCols []sqlparser.Column
-		if len(added) > 0 {
-			types := up.Types(ctx, a, q, dialect, added)
-			for _, n := range added {
-				newCols = append(newCols, sqlparser.Column{Name: n, Type: types[n]})
-			}
+		for _, n := range added {
+			newCols = append(newCols, sqlparser.Column{Name: n, Type: types[n]})
 		}
 		untyped := describeUntyped(ctx, c, connection, q, dialect, newCols)
 		c.setNewColumns(connection, a.Name, newCols, untyped)
 		if p := relaxLeftOut(ctx, c, connection, a, names, exactNamesFor(dialect)); p != nil {
 			return nil, fail(p)
 		}
+		changes, p := typeChanges(ctx, c, connection, a.Name, q, dialect, widening, compared, types)
+		if p != nil {
+			return nil, fail(p)
+		}
+		if len(changes) > 0 {
+			// the platform's own limits fail here, so validate reports them before a run
+			if _, err := c.widener(connection).WidenColumnsSQL(a, changes); err != nil {
+				return nil, fail(&ProblemError{What: err.Error(), Err: err})
+			}
+		}
+		c.setTypeChanges(connection, a.Name, changes)
 		if !switching {
 			if c.AddsColumns(connection) {
 				return names, nil // merge and SCD2 write the query's columns, new ones included (WriteColumns)
@@ -284,4 +307,82 @@ func useKind(stmt *sqlengine.Expr) string {
 		return strings.ToUpper(k.Name())
 	}
 	return ""
+}
+
+// inBoth are the query's columns the table has too.
+func inBoth(names, dest []string, exact bool) []string {
+	var out []string
+	for _, n := range names {
+		for _, d := range dest {
+			if sameName(n, d, exact) {
+				out = append(out, n)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// typeChanges finds the existing columns whose type has to widen to hold the query's values. An ALTER isn't undone,
+// so where the database can describe the query, its types decide over the SQL's. A lossy change needs widen_types:
+// lossy. A column whose type isn't known isn't widened: the database checks the insert as it does today.
+func typeChanges(ctx context.Context, c *Cache, connection, table, q, dialect, widening string, compared []string, types map[string]string) ([]TypeChange, *ProblemError) {
+	if len(compared) == 0 {
+		return nil, nil
+	}
+	cols, err := c.FullSchema(ctx, connection, table) // the read Check just made
+	if err != nil {
+		return nil, &ProblemError{What: "Bruin couldn't read the table's column types: " + err.Error(), Err: err}
+	}
+	exact := exactNamesFor(dialect)
+	find := func() (changes []TypeChange, unknown bool) {
+		for _, n := range compared {
+			if types[n] == "" {
+				unknown = true
+				continue
+			}
+			for _, col := range cols {
+				if !sameName(col.Name, n, exact) {
+					continue
+				}
+				if to, w := WidenedType(col.Type, types[n], dialect); w != WidenNone {
+					changes = append(changes, TypeChange{Column: col.Name, From: col.Type, To: to, Lossy: w == WidenLossy})
+				}
+				break
+			}
+		}
+		return changes, unknown
+	}
+	changes, unknown := find()
+	if (len(changes) > 0 || unknown) && c.Describe != nil {
+		body, err := withoutTerminator(q, dialect)
+		if err != nil {
+			body = q
+		}
+		described, err := c.Describe(ctx, connection, body)
+		if err != nil {
+			if len(changes) == 0 {
+				return nil, nil //nolint:nilerr // only unknown types: left to the insert, as above
+			}
+			return nil, &ProblemError{What: "asking the database for the query's column types, to widen " + changes[0].Column + ", failed: " + err.Error(), Err: err}
+		}
+		for _, n := range compared {
+			if t := typeOf(described, n, exact); t != "" {
+				types[n] = t
+			}
+		}
+		changes, _ = find()
+	}
+	if widening == pipeline.WidenTypesLossy {
+		return changes, nil
+	}
+	for _, ch := range changes {
+		if ch.Lossy {
+			return nil, &ProblemError{
+				What: fmt.Sprintf("the query's column %s doesn't fit the table's type %s, and widening it to %s can change its values", ch.Column, ch.From, ch.To),
+				Todo: fmt.Sprintf("Set materialization.schema_evolution.widen_types: lossy to allow it, or CAST it in the query: CAST(%s AS %s) AS %s.", ch.Column, ch.From, ch.Column),
+			}
+		}
+	}
+	return changes, nil
 }

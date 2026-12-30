@@ -1875,10 +1875,27 @@ func (a *Asset) FullRefreshEnabled(runFullRefresh bool) bool {
 // SchemaEvolution is the materialization's schema evolution setting; when enabled, rows are inserted by column name.
 type SchemaEvolution struct {
 	Enabled *bool `json:"enabled,omitempty" yaml:"enabled,omitempty" mapstructure:"enabled"`
+	// WidenTypes is how far an existing column's type may be widened to the query's: lossless (default), lossy or off.
+	WidenTypes string `json:"widen_types,omitempty" yaml:"widen_types,omitempty" mapstructure:"widen_types"`
 }
+
+// The widen_types values.
+const (
+	WidenTypesLossless = "lossless"
+	WidenTypesLossy    = "lossy"
+	WidenTypesOff      = "off"
+)
 
 func (s *SchemaEvolution) IsEnabled() bool {
 	return s != nil && s.Enabled != nil && *s.Enabled
+}
+
+// Widening is the widen_types setting, lossless when unset.
+func (s *SchemaEvolution) Widening() string {
+	if s == nil || s.WidenTypes == "" {
+		return WidenTypesLossless
+	}
+	return s.WidenTypes
 }
 
 // FirstRun returns a copy of the asset to run when its table does not exist yet.
@@ -4563,9 +4580,19 @@ func mergeMaterializationDefaults(target *Materialization, defaults Materializat
 	if target.TimeGranularity == "" {
 		target.TimeGranularity = defaults.TimeGranularity
 	}
-	if defaults.SchemaEvolution != nil && (target.SchemaEvolution == nil || target.SchemaEvolution.Enabled == nil) {
-		// an asset's own enabled wins; each asset gets its own copy of the default's value
-		target.SchemaEvolution = &SchemaEvolution{Enabled: cloneBoolPtr(defaults.SchemaEvolution.Enabled)}
+	if defaults.SchemaEvolution != nil {
+		// an asset's own values win, each separately; each asset gets its own copy of the default's
+		merged := SchemaEvolution{}
+		if target.SchemaEvolution != nil {
+			merged = *target.SchemaEvolution
+		}
+		if merged.Enabled == nil {
+			merged.Enabled = cloneBoolPtr(defaults.SchemaEvolution.Enabled)
+		}
+		if merged.WidenTypes == "" {
+			merged.WidenTypes = defaults.SchemaEvolution.WidenTypes
+		}
+		target.SchemaEvolution = &merged
 	}
 }
 

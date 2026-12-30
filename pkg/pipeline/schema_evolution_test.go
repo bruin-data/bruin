@@ -19,8 +19,10 @@ func TestSchemaEvolutionParsing(t *testing.T) {
 		yaml    string
 		enabled bool
 		isNil   bool
+		widen   string
 	}{
-		{name: "enabled", yaml: "  schema_evolution:\n    enabled: true\n", enabled: true},
+		{name: "enabled", yaml: "  schema_evolution:\n    enabled: true\n", enabled: true, widen: "lossless"},
+		{name: "lossy widening", yaml: "  schema_evolution:\n    enabled: true\n    widen_types: lossy\n", enabled: true, widen: "lossy"},
 		{name: "disabled", yaml: "  schema_evolution:\n    enabled: false\n"},
 		{name: "empty object", yaml: "  schema_evolution: {}\n"},
 		{name: "not set", isNil: true},
@@ -37,6 +39,9 @@ func TestSchemaEvolutionParsing(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tt.isNil, asset.Materialization.SchemaEvolution == nil)
 			assert.Equal(t, tt.enabled, asset.Materialization.SchemaEvolution.IsEnabled())
+			if tt.widen != "" {
+				assert.Equal(t, tt.widen, asset.Materialization.SchemaEvolution.Widening())
+			}
 		})
 	}
 }
@@ -79,6 +84,17 @@ func TestPipelineSchemaEvolutionDefault(t *testing.T) {
 	empty, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{Name: "f", Materialization: pipeline.Materialization{SchemaEvolution: &pipeline.SchemaEvolution{}}}, &p)
 	require.NoError(t, err)
 	assert.True(t, empty.Materialization.SchemaEvolution.IsEnabled(), "an empty schema_evolution inherits the default")
+
+	var widening pipeline.Pipeline
+	require.NoError(t, yaml.Unmarshal([]byte("name: p\ndefault:\n  materialization:\n    schema_evolution:\n      enabled: true\n      widen_types: off\n"), &widening))
+	lossy, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{Name: "g", Materialization: pipeline.Materialization{SchemaEvolution: &pipeline.SchemaEvolution{WidenTypes: "lossy"}}}, &widening)
+	require.NoError(t, err)
+	assert.True(t, lossy.Materialization.SchemaEvolution.IsEnabled(), "enabled comes from the default")
+	assert.Equal(t, "lossy", lossy.Materialization.SchemaEvolution.Widening(), "the asset's own widen_types wins")
+	inheritedOff, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{Name: "h"}, &widening)
+	require.NoError(t, err)
+	assert.Equal(t, "off", inheritedOff.Materialization.SchemaEvolution.Widening(), "widen_types comes from the default")
+	assert.Equal(t, "lossless", (*pipeline.SchemaEvolution)(nil).Widening(), "lossless when unset")
 
 	var none pipeline.Pipeline
 	require.NoError(t, yaml.Unmarshal([]byte("name: p\n"), &none))

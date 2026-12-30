@@ -41,3 +41,17 @@ func (testRelaxer) DropNotNullSQL(a *pipeline.Asset, columns []sqlparser.Column)
 	}
 	return []string{"ALTER TABLE " + a.Name + " " + strings.Join(drops, ", ")}, nil
 }
+
+// testWidener stands in for a platform client that also widens columns, all in one ALTER; it can't change a DATE.
+type testWidener struct{ testAdder }
+
+func (testWidener) WidenColumnsSQL(a *pipeline.Asset, changes []TypeChange) ([]string, error) {
+	alters := make([]string, len(changes))
+	for i, ch := range changes {
+		if ch.From == "DATE" {
+			return nil, errors.New("this platform can't change the column " + ch.Column + " from DATE")
+		}
+		alters[i] = "ALTER COLUMN " + ch.Column + " SET DATA TYPE " + ch.To
+	}
+	return []string{"ALTER TABLE " + a.Name + " " + strings.Join(alters, ", ")}, nil
+}
