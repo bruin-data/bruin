@@ -408,6 +408,8 @@ func customizeTSQLGenerator(d *Dialect) {
 	G.h.offsetSQL = tsqlOffsetSQL
 	G.h.versionSQL = tsqlVersionSQL
 	G.h.returningSQL = tsqlReturningSQL
+	G.methods[KDeclareItem] = tsqlDeclareItemSQL
+	G.methods[KReturn] = func(g *Generator, e *Expr) string { return strings.TrimSpace("RETURN " + g.sqlKey(e, "this")) }
 	G.h.transactionSQL = tsqlTransactionSQL
 	G.h.commitSQL = tsqlCommitSQL
 	G.h.rollbackSQL = tsqlRollbackSQL

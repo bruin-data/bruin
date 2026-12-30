@@ -235,7 +235,9 @@ func (p *Parser) baseParseColumnConstraint() *Expr {
 		_, procedureOptionFollows = p.s.PROCEDURE_OPTIONS[upperText(p.next)]
 	}
 
-	if !procedureOptionFollows && matchTextKeys(p, p.s.CONSTRAINT_PARSERS) {
+	statementFollows := p.d.Is("tsql") && p.curr.Type == TK_WITH && tsqlStartsStatement(p)
+
+	if !procedureOptionFollows && !statementFollows && matchTextKeys(p, p.s.CONSTRAINT_PARSERS) {
 		constraint := p.s.CONSTRAINT_PARSERS[upperText(p.prev)](p)
 		if constraint == nil {
 			p.retreat(p.index - 1)
@@ -268,7 +270,7 @@ func (p *Parser) baseParseConstraint() *Expr {
 
 func (p *Parser) parseUnnamedConstraints() []*Expr {
 	constraints := []*Expr{}
-	for {
+	for !(p.d.Is("tsql") && tsqlStartsStatement(p)) {
 		constraint := p.parseUnnamedConstraint(nil)
 		if constraint == nil {
 			constraint = p.parseFunction(nil, false, true, false)

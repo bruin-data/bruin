@@ -194,6 +194,9 @@ func (p *Parser) parseProperties(before bool) *Expr {
 	properties := []*Expr{}
 	for {
 		var prop any
+		if p.d.Is("tsql") && (p.curr.Type == TK_WITH && tsqlStartsStatement(p) || p.curr.Type == TK_EXECUTE && !pyUpperEq(p.next.Text, "AS")) {
+			break // the next statement
+		}
 		if before {
 			prop = p.parsePropertyBefore()
 		} else {

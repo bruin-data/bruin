@@ -179,8 +179,8 @@ func (s *sourceTableScan) loopExit(stmt *Expr) bool {
 	case stmt.IsA(KLeave, KIterate):
 		exit.ends = stmt.Is(KLeave)
 		exit.labeled = stmt.This() != nil && !stmt.This().Is(KVar)
-	case tsql && stmt.Is(KColumn) && strings.EqualFold(stmt.Name(), "BREAK"):
-	case tsql && stmt.Is(KColumn) && strings.EqualFold(stmt.Name(), "CONTINUE"):
+	case tsql && stmt.Is(KCommand) && strings.EqualFold(stmt.Name(), "BREAK"):
+	case tsql && stmt.Is(KCommand) && strings.EqualFold(stmt.Name(), "CONTINUE"):
 		exit.ends = false
 	default:
 		return false
@@ -311,6 +311,8 @@ func (s *sourceTableScan) callTargets(stmt *Expr) []string {
 		command = strings.ToUpper(stmt.Text("this"))
 	}
 	switch {
+	case stmt.Is(KInsert) && stmt.Expression().IsA(KExecute, KExecuteSql):
+		return s.callTargets(stmt.Expression())
 	case command == "CALL":
 		target, _, _ := strings.Cut(stmt.Text("expression"), "(") // Leave out the arguments.
 		return []string{target}

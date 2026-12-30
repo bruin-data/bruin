@@ -924,8 +924,8 @@ func (g *Generator) baseOptionsModifier(expression *Expr) string {
 
 func (g *Generator) forclauseSQL(expression *Expr) string {
 	kind := expression.Arg("kind")
-	if s, ok := kind.(string); ok && s == "BROWSE" {
-		return g.sep1() + "FOR BROWSE"
+	if s, ok := kind.(string); ok && (s == "BROWSE" || s == "READ ONLY" || s == "UPDATE") {
+		return g.sep1() + "FOR " + s
 	}
 	// FOR XML/JSON always carry at least AUTO/PATH. An empty rendering means
 	// the target dialect doesn't support QueryOption, so we drop the clause.

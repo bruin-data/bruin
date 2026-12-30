@@ -517,7 +517,7 @@ func (p *Parser) parseAlter() *Expr {
 		}
 		cascade := p.d.S.ALTER_TABLE_SUPPORTS_CASCADE && p.matchTextSeq("CASCADE")
 
-		if !p.curr.ok() {
+		if !p.curr.ok() || (p.d.Is("tsql") && p.atStatementEnd()) {
 			return p.expression(New(
 				KAlter,
 				"this", this,
@@ -532,6 +532,11 @@ func (p *Parser) parseAlter() *Expr {
 				"cascade", cascade,
 				"iceberg", iceberg,
 			))
+		}
+		if p.d.Is("tsql") {
+			command := tsqlParseCommandRest(p, start, true)
+			command.Meta()["unparsed"] = true
+			return command
 		}
 	}
 
@@ -933,7 +938,13 @@ func (p *Parser) parseSetItemAssignment(kind string) *Expr {
 		return nil
 	}
 
-	right := p.parseStatement()
+	var right *Expr
+	if p.d.Is("tsql") {
+		right = tsqlParseCursor(p, nil)
+	}
+	if right == nil {
+		right = p.parseStatement()
+	}
 	if right == nil {
 		right = p.parseIdVar(true, nil)
 	}
@@ -978,7 +989,7 @@ func (p *Parser) baseParseSet(unset bool, tag bool) *Expr {
 		"tag", tag,
 	))
 
-	if p.curr.ok() && (p.blockDepth == 0 || p.curr.Type != TK_END) {
+	if !p.atStatementEnd() {
 		p.retreat(index)
 		return p.parseAsCommand(p.prev)
 	}
@@ -1037,6 +1048,9 @@ func (p *Parser) parseAsCommand(start *Token) *Expr {
 	// Inside a block the command ends before the END that closes the block, outside any CASE.
 	depth := 0
 	for p.curr.ok() {
+		if start.Type == TK_SET && p.d.Is("tsql") && tsqlStartsStatement(p) {
+			break
+		}
 		if p.blockDepth > 0 {
 			if p.curr.Type == TK_CASE {
 				depth++
@@ -1277,7 +1291,7 @@ func (p *Parser) parseTruncateTable() *Expr {
 
 	partition := p.parsePartition()
 
-	if p.curr.ok() {
+	if p.curr.ok() && !(p.d.Is("tsql") && p.atStatementEnd()) {
 		return p.parseAsCommand(start)
 	}
 
@@ -1588,7 +1602,7 @@ func (p *Parser) parseGrant() *Expr {
 
 	grantOption := p.matchTextSeq("WITH", "GRANT", "OPTION")
 
-	if p.curr.ok() {
+	if p.curr.ok() && !(p.d.Is("tsql") && p.atStatementEnd()) {
 		return p.parseAsCommand(start)
 	}
 
@@ -1620,7 +1634,7 @@ func (p *Parser) parseRevoke() *Expr {
 		cascade = upperText(p.prev)
 	}
 
-	if p.curr.ok() {
+	if p.curr.ok() && !(p.d.Is("tsql") && p.atStatementEnd()) {
 		return p.parseAsCommand(start)
 	}
 
@@ -1703,6 +1717,11 @@ func (p *Parser) parseDeclareitem() *Expr {
 	}
 
 	p.match(TK_ALIAS)
+	if p.d.Is("tsql") {
+		if cursor := tsqlParseCursor(p, vars); cursor != nil {
+			return p.expression(cursor)
+		}
+	}
 	var kind *Expr
 	if p.match(TK_TABLE) {
 		kind = p.parseSchema(nil)
@@ -1721,7 +1740,7 @@ func (p *Parser) parseDeclare() *Expr {
 		return p.parseCSV(p.parseDeclareitem, TK_COMMA)
 	}, false, func(l []*Expr) bool { return len(l) == 0 })
 
-	if len(expressions) == 0 || p.curr.ok() {
+	if len(expressions) == 0 || (p.curr.ok() && !(p.d.Is("tsql") && p.atStatementEnd())) {
 		return p.parseAsCommand(start)
 	}
 

@@ -10,6 +10,7 @@ func customizeSynapse(d *Dialect) {
 	// BEGIN ... END blocks, IF and WHILE parse as in T-SQL.
 	tsqlReserveEnd(d)
 	P := d.P
+	tsqlParseCompoundAssignments(P)
 	// CREATE TABLE ... WITH (CLUSTERED COLUMNSTORE INDEX [ORDER (...)] | CLUSTERED INDEX (...),
 	// PARTITION (...)). DISTRIBUTION = ... and HEAP already parse as properties.
 	clusteredBy := P.PROPERTY_PARSERS["CLUSTERED"]

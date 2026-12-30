@@ -621,7 +621,7 @@ func (p *Parser) parseIndexParams() *Expr {
 	}
 	partitionBy := p.parsePartitionBy()
 	var withStorage any = false
-	if p.match(TK_WITH) {
+	if !(p.d.Is("tsql") && tsqlStartsStatement(p)) && p.match(TK_WITH) {
 		withStorage = p.parseWrappedProperties()
 	}
 	var tablespace *Expr
@@ -705,7 +705,7 @@ func (p *Parser) parseTableHints() []*Expr {
 			}, TK_COMMA),
 		)))
 		p.matchRParen(nil)
-	} else {
+	} else if !p.d.Is("tsql") || p.next.Type == TK_INDEX { // USE db is the next statement
 		// https://dev.mysql.com/doc/refman/8.0/en/index-hints.html
 		for p.matchSet(p.s.TABLE_INDEX_HINT_TOKENS) {
 			hint := New(KIndexTableHint, "this", upperText(p.prev))

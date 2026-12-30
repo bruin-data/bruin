@@ -569,13 +569,37 @@ func (e *Expr) updatePositionsFrom(other *Expr) *Expr {
 
 func (p *Parser) parseBatchStatements(parseMethod func(p *Parser) *Expr, sepFirstStatement bool) []*Expr {
 	var expressions []*Expr
+	// A statement may follow a block, or any T-SQL statement, without a semicolon.
+	parseRest := func() {
+		for p.index < p.tokensSize {
+			last := expressions[len(expressions)-1]
+			afterBlock := isProceduralBlock(last) && (p.prev.Type == TK_END || upperText(p.prev) == "CATCH")
+			if !afterBlock && !(p.d.Is("tsql") && tsqlStartsStatement(p)) || sepFirstStatement && tsqlEndsBatch(p) {
+				break
+			}
+			index := p.index
+			expressions = append(expressions, parseMethod(p))
+			if p.index == index {
+				break
+			}
+		}
+	}
 	if sepFirstStatement {
 		p.match(TK_BEGIN)
 		expressions = append(expressions, parseMethod(p))
+		if p.d.Is("tsql") {
+			parseRest()
+			if tsqlEndsBatch(p) {
+				return expressions
+			}
+		}
 	}
 	chunksLength := len(p.chunks)
 	for p.chunkIndex < chunksLength {
 		p.advanceChunk()
+		if sepFirstStatement && tsqlEndsBatch(p) {
+			return expressions
+		}
 		if p.matchNoAdvance(TK_ELSE) {
 			// Inside a block (T-SQL IF ... ELSE), ELSE ends the block. At the top level it is
 			// a statement of its own: keep it, and every statement after it.
@@ -594,24 +618,22 @@ func (p *Parser) parseBatchStatements(parseMethod func(p *Parser) *Expr, sepFirs
 			continue
 		}
 		expressions = append(expressions, parseMethod(p))
-		// A statement may follow a block or a T-SQL BEGIN TRAN without a semicolon.
-		for p.index < p.tokensSize {
-			last := expressions[len(expressions)-1]
-			afterBlock := isProceduralBlock(last) && (p.prev.Type == TK_END || upperText(p.prev) == "CATCH")
-			if !afterBlock && !(last.IsA(KTransaction) && p.d.Is("tsql") && tsqlStartsStatement(p)) {
-				break
-			}
-			index := p.index
-			expressions = append(expressions, parseMethod(p))
-			if p.index == index {
-				break
-			}
+		parseRest()
+		if sepFirstStatement && tsqlEndsBatch(p) {
+			return expressions
 		}
 		if p.index < p.tokensSize {
 			p.raiseError("Invalid expression / Unexpected token", nil)
 		}
 	}
 	return expressions
+}
+
+// atStatementEnd reports whether the statement being parsed can end here: at the end of its chunk, before
+// the END that closes a block or, in T-SQL, before the next statement, as that needs no semicolon.
+func (p *Parser) atStatementEnd() bool {
+	return !p.curr.ok() || (p.blockDepth > 0 && p.curr.Type == TK_END) ||
+		(p.d.Is("tsql") && (p.curr.Type == TK_ELSE || tsqlStartsStatement(p)))
 }
 
 // isProceduralBlock reports whether e is a block statement, such as BEGIN ... END, IF or WHILE:
