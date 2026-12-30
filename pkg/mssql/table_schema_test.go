@@ -22,19 +22,19 @@ func TestReadTableSchema(t *testing.T) {
 			})
 			db, mock := newMockDB(t, matcher)
 			db.config = &Config{Synapse: synapse}
-			mock.ExpectQuery(`FROM \[se2\]\.sys\.columns`).WillReturnRows(sqlmock.NewRows([]string{"name", "type", "len", "p", "s", "coll", "required"}).
-				AddRow("id", "int", 4, 10, 0, "", 0).
-				AddRow("name", "varchar", 20, 0, 0, "Latin1_General_CS_AS", 1))
+			mock.ExpectQuery(`FROM \[se2\]\.sys\.columns`).WillReturnRows(sqlmock.NewRows([]string{"name", "type", "len", "p", "s", "coll", "required", "pk"}).
+				AddRow("id", "int", 4, 10, 0, "", 1, 1).
+				AddRow("name", "varchar", 20, 0, 0, "Latin1_General_CS_AS", 1, 0))
 
 			cols, err := db.readTableSchema(t.Context(), "se2.dbo.t")
 			require.NoError(t, err)
 			assert.Equal(t, []sqlparser.Column{
-				{Name: "id", Type: "int", Definition: "int"},
+				{Name: "id", Type: "int", Definition: "int", Required: true, PrimaryKey: true},
 				{Name: "name", Type: "varchar(20)", Definition: "varchar(20) COLLATE Latin1_General_CS_AS", Required: true},
 			}, cols)
 			assert.Equal(t, !synapse, strings.Contains(got, "c.generated_always_type = 0"), "read from the table's own database; none on a dedicated SQL pool")
 			assert.NotContains(t, got, "COLUMNPROPERTY", "COLUMNPROPERTY looks in the current database only")
-			assert.NotContains(t, got, "is_primary_key", "no primary key join")
+			assert.Contains(t, got, "FROM [se2].sys.indexes i", "the primary key from the table's own database")
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}

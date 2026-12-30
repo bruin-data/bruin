@@ -57,19 +57,21 @@ func DescribeQuery(ctx context.Context, conn *sqlx.DB, q string) ([]sqlparser.Co
 	return cols, nil
 }
 
-// tableSchemaQuery lists a table's columns with their type parts and collation, and whether each is NOT NULL without a
-// default: identity, computed, rowversion and GENERATED ALWAYS columns are filled by the server. The table is found as
-// ObjectExists finds it (the name as written, else with every part quoted); {db} is a three-part name's database.
+// tableSchemaQuery lists a table's columns with type parts, collation, NOT NULL without a default (server-filled
+// columns have one) and primary key; {db} is a three-part name's database, the table found as ObjectExists finds it.
 const tableSchemaQuery = `SELECT c.name, t.name, c.max_length, c.precision, c.scale, COALESCE(c.collation_name, ''),
   CASE WHEN c.is_nullable = 0 AND c.default_object_id = 0 AND c.is_identity = 0 AND c.is_computed = 0
-    AND c.system_type_id <> 189{generated} THEN 1 ELSE 0 END
+    AND c.system_type_id <> 189{generated} THEN 1 ELSE 0 END,
+  CASE WHEN pk.column_id IS NULL THEN 0 ELSE 1 END
 FROM {db}sys.columns c JOIN {db}sys.types t ON t.user_type_id = c.user_type_id
+LEFT JOIN (SELECT ic.object_id, ic.column_id FROM {db}sys.indexes i
+    JOIN {db}sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id
+    WHERE i.is_primary_key = 1) pk ON pk.object_id = c.object_id AND pk.column_id = c.column_id
 WHERE c.object_id = COALESCE(OBJECT_ID({name}), OBJECT_ID({quoted}))
 ORDER BY c.column_id`
 
-// TableSchema reads the table's columns with their types and NOT NULL in one catalog query, for schema evolution. A
-// primary key column comes back required: SQL Server refuses to make it nullable. Each column's Definition is its type
-// with its collation, as ALTER COLUMN restates it.
+// TableSchema reads the table's columns with their types, NOT NULL and primary key in one catalog query, for schema
+// evolution. Each column's Definition is its type with its collation, as ALTER COLUMN restates it.
 func (db *DB) TableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
 	return byname.ReadSchema(ctx, tableName, db.readTableSchema, db.TableColumnNames)
 }
@@ -93,12 +95,12 @@ func (db *DB) readTableSchema(ctx context.Context, tableName string) ([]sqlparse
 	defer rows.Close()
 	var cols []sqlparser.Column
 	for rows.Next() {
-		var required, length, precision, scale int
+		var required, primaryKey, length, precision, scale int
 		var name, typ, collation string
-		if err := rows.Scan(&name, &typ, &length, &precision, &scale, &collation, &required); err != nil {
+		if err := rows.Scan(&name, &typ, &length, &precision, &scale, &collation, &required, &primaryKey); err != nil {
 			return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
 		}
-		col := sqlparser.Column{Name: name, Type: tsqlType(typ, length, precision, scale), Required: required == 1}
+		col := sqlparser.Column{Name: name, Type: tsqlType(typ, length, precision, scale), Required: required == 1, PrimaryKey: primaryKey == 1}
 		col.Definition = col.Type
 		if collation != "" {
 			col.Definition += " COLLATE " + collation
