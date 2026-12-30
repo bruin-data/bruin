@@ -127,16 +127,7 @@ func getColumnsWithMergeLogic(asset *pipeline.Asset) []pipeline.Column {
 	return columns
 }
 
-// mergeKeyCondition matches a merge key between target and source. NULL matches NULL, unless the column is declared
-// `nullable: false`, which keeps the cheaper plain equality.
-//
-// A nullable key needs both parts. The array equality treats NULLs as equal and can be hashed or sorted, which avoids
-// the all-pairs join that IS NOT DISTINCT FROM forces; its constant CASEs give both arrays the same element type when
-// the column types differ (int and bigint), and are folded away at planning. The second part keeps the exact meaning
-// of `=` and lets Postgres use an index on the key.
-//
-// The target stays in the ELSE arms because ELSE picks the type between varchar and char(n), where char(n) ignores
-// trailing spaces. Swapping the arms would insert a padded varchar source into a char(n) target on every run.
+// mergeKeyCondition matches a merge key, with NULL matching NULL unless the column is declared `nullable: false`.
 func mergeKeyCondition(col pipeline.Column) string {
 	name := QuoteIdentifier(col.Name)
 	target, source := "target."+name, "source."+name
@@ -144,6 +135,9 @@ func mergeKeyCondition(col pipeline.Column) string {
 		return fmt.Sprintf("%s = %s", target, source)
 	}
 
+	// The arrays treat NULLs as equal and, unlike IS NOT DISTINCT FROM, can be hashed or sorted. The constant CASEs give
+	// both the same type; keep the target in ELSE, or padded varchar sources never match char(n) targets.
+	// The second line keeps the exact meaning of `=` and allows index use.
 	return fmt.Sprintf(
 		"ARRAY[CASE WHEN FALSE THEN %[2]s ELSE %[1]s END] = ARRAY[CASE WHEN TRUE THEN %[2]s ELSE %[1]s END]"+
 			" AND (%[1]s = %[2]s OR (%[1]s IS NULL AND %[2]s IS NULL))",
