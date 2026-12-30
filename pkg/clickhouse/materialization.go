@@ -686,6 +686,23 @@ func (c *Client) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) (
 	return []string{fmt.Sprintf("ALTER TABLE %s%s %s", asset.Name, onCluster, strings.Join(clauses, ", "))}, nil
 }
 
+// DropNotNullSQL makes the columns Nullable in one ALTER; MODIFY COLUMN with only the type keeps each column's
+// comment and codec.
+func (c *Client) DropNotNullSQL(asset *pipeline.Asset, columns []sqlparser.Column) ([]string, error) {
+	clauses := make([]string, len(columns))
+	for i, col := range columns {
+		if col.Definition == "" {
+			return nil, fmt.Errorf("can't make the column %s nullable: its ClickHouse type can't be Nullable", col.Name)
+		}
+		clauses[i] = "MODIFY COLUMN " + col.Definition
+	}
+	onCluster := ""
+	if cluster := c.GetCluster(); cluster != "" {
+		onCluster = onClusterClause(cluster)
+	}
+	return []string{fmt.Sprintf("ALTER TABLE %s%s %s", asset.Name, onCluster, strings.Join(clauses, ", "))}, nil
+}
+
 func onClusterClause(cluster string) string {
 	return " ON CLUSTER `" + strings.NewReplacer("\\", "\\\\", "`", "\\`").Replace(cluster) + "`"
 }
