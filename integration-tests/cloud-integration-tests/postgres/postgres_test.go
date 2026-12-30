@@ -638,6 +638,7 @@ func TestPostgresWorkflows(t *testing.T) {
 						Command: binary,
 						Args: append(append([]string{"query"}, configFlags...), "--connection", "postgres-default", "--output", "csv", "--query",
 							"SELECT 'all_null' AS table_name, COUNT(*) AS row_count, SUM(amount) AS total FROM public.null_key_merge_all_null "+
+								"UNION ALL SELECT 'mixed_types', COUNT(*), SUM(amount) FROM public.null_key_merge_mixed_types "+
 								"UNION ALL SELECT 'no_update', COUNT(*), SUM(amount) FROM public.null_key_merge_no_update "+
 								"UNION ALL SELECT 'null_key', COUNT(*), SUM(amount) FROM public.null_key_merge ORDER BY table_name"),
 						Env: []string{},

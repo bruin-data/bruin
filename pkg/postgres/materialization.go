@@ -134,6 +134,9 @@ func getColumnsWithMergeLogic(asset *pipeline.Asset) []pipeline.Column {
 // the all-pairs join that IS NOT DISTINCT FROM forces; its constant CASEs give both arrays the same element type when
 // the column types differ (int and bigint), and are folded away at planning. The second part keeps the exact meaning
 // of `=` and lets Postgres use an index on the key.
+//
+// The target stays in the ELSE arms because ELSE picks the type between varchar and char(n), where char(n) ignores
+// trailing spaces. Swapping the arms would insert a padded varchar source into a char(n) target on every run.
 func mergeKeyCondition(col pipeline.Column) string {
 	name := QuoteIdentifier(col.Name)
 	target, source := "target."+name, "source."+name

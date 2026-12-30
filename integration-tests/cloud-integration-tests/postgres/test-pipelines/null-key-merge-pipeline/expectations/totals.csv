@@ -1,4 +1,5 @@
 table_name,row_count,total
 all_null,1,50
+mixed_types,3,195
 no_update,2,103
 null_key,2,190
