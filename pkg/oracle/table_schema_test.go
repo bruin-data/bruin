@@ -30,7 +30,7 @@ func TestReadTableSchema(t *testing.T) {
 	require.NoError(t, err)
 	defer mockDB.Close()
 	cols := []string{"column_name", "data_type", "data_precision", "data_scale", "char_length", "char_used", "required", "pk"}
-	mock.ExpectQuery(`FROM all_tab_columns c\s+WHERE c.table_name = UPPER\(:1\) AND c.owner = UPPER\(:2\)`).
+	mock.ExpectQuery(`WITH t AS \(SELECT UPPER\(:1\) AS name, UPPER\(:2\) AS owner FROM dual\)`).
 		WithArgs("orders", "sales").
 		WillReturnRows(sqlmock.NewRows(cols).
 			AddRow("ID", "NUMBER", 10, 0, nil, nil, 1, 1).
