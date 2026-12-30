@@ -28,21 +28,33 @@ func (c *Client) QueryColumns(ctx context.Context, q string) ([]sqlparser.Column
 	return query.DescribeQueryColumns(ctx, c.Select, q)
 }
 
-// TableSchema reads the table's columns, types, NOT NULL without a default and primary key in one SHOW CREATE TABLE,
-// for schema evolution: DESCRIBE doesn't say, and DESCRIBE ... AS JSON doesn't take Iceberg (v2) tables. A table that
-// refuses SHOW CREATE TABLE is read by name only, without NOT NULL.
+// TableSchema reads the table's columns and which are NOT NULL from the schema of the same SELECT the names come from,
+// for schema evolution: Spark reports each column's nullability there, as typed fields.
 func (c *Client) TableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
 	return byname.ReadSchema(ctx, tableName, c.readTableSchema, c.TableColumnNames)
 }
 
 func (c *Client) readTableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
-	rows, err := c.Select(ctx, &query.Query{Query: "SHOW CREATE TABLE " + quoteIdentifier(tableName)})
+	conn, err := c.conn(ctx)
 	if err != nil {
-		return nil, nil //nolint:nilerr // some tables refuse SHOW CREATE TABLE (Hive serde): read by name only
+		return nil, err
 	}
-	if len(rows) == 0 || len(rows[0]) == 0 {
-		return nil, nil
+	rows, err := conn.QueryContext(ctx, "SELECT * FROM "+quoteIdentifier(tableName)+" LIMIT 0")
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
 	}
-	create, _ := rows[0][0].(string)
-	return byname.CreateTableColumns(create), nil
+	defer rows.Close()
+	types, err := rows.ColumnTypes()
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
+	}
+	cols := make([]sqlparser.Column, len(types))
+	for i, t := range types {
+		nullable, known := t.Nullable()
+		if !known {
+			return nil, fmt.Errorf("failed to read the columns of table '%s': nullability of %s isn't reported", tableName, t.Name())
+		}
+		cols[i] = sqlparser.Column{Name: t.Name(), Required: !nullable}
+	}
+	return cols, rows.Err()
 }
