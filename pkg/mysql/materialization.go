@@ -242,7 +242,7 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 	selectClause := strings.Join(selectColumns, ", ")
 
 	tempTableName := "__bruin_merge_tmp_" + helpers.PrefixGenerator()
-	onClause := buildJoinConditions(primaryKeys, "target", "source")
+	onClause := buildJoinConditions(asset.Columns, "target", "source")
 	onClause = strings.Join(ansisql.AddIncrementalPredicate([]string{onClause}, asset.Materialization.IncrementalPredicate), " AND ")
 
 	queries := []string{
@@ -297,10 +297,19 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 	return strings.Join(queries, ";\n") + ";", nil
 }
 
-func buildJoinConditions(keys []string, leftAlias, rightAlias string) string {
-	conditions := make([]string, len(keys))
-	for i, key := range keys {
-		conditions[i] = fmt.Sprintf("%s.%s = %s.%s", leftAlias, key, rightAlias, key)
+// buildJoinConditions matches rows on the primary keys. Plain equality never matches NULL keys, which would insert
+// those rows again on every run, so only the keys declared `nullable: false` use it.
+func buildJoinConditions(columns []pipeline.Column, leftAlias, rightAlias string) string {
+	conditions := make([]string, 0, len(columns))
+	for _, col := range columns {
+		if !col.PrimaryKey {
+			continue
+		}
+		operator := "<=>"
+		if !col.Nullable.Bool() {
+			operator = "="
+		}
+		conditions = append(conditions, fmt.Sprintf("%s.%s %s %s.%s", leftAlias, col.Name, operator, rightAlias, col.Name))
 	}
 	return strings.Join(conditions, " AND ")
 }
