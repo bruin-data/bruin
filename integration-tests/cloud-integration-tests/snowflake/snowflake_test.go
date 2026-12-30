@@ -543,3 +543,50 @@ func TestSnowflakeTablePrefix(t *testing.T) {
 	}
 	require.NoError(t, workflow.Run())
 }
+
+// TestSnowflakeMergeNullKeys merges the same rows four times into a table that already holds them.
+// One row has a NULL key, which must be matched and not inserted again.
+func TestSnowflakeMergeNullKeys(t *testing.T) {
+	t.Parallel()
+
+	currentFolder, err := os.Getwd()
+	require.NoError(t, err)
+	projectRoot := filepath.Join(currentFolder, "../../../")
+	binary := filepath.Join(projectRoot, "bin/bruin")
+	configPath := filepath.Join(projectRoot, "integration-tests/cloud-integration-tests/.bruin.cloud.yml")
+	assetPath := filepath.Join(currentFolder, "test-pipelines/merge-null-keys-pipeline/assets/merge_null_keys.sql")
+
+	runTask := func(name string, flags ...string) e2e.Task {
+		args := append([]string{"run", "--config-file", configPath, "--env", "default"}, flags...)
+		return e2e.Task{
+			Name:     name,
+			Command:  binary,
+			Args:     append(args, assetPath),
+			Expected: e2e.Output{ExitCode: 0},
+			Asserts:  []func(*e2e.Task) error{e2e.AssertByExitCode},
+		}
+	}
+	queryTask := func(name, sql string, contains ...string) e2e.Task {
+		return e2e.Task{
+			Name:     name,
+			Command:  binary,
+			Args:     []string{"query", "--config-file", configPath, "--env", "default", "--connection", "snowflake-default", "--output", "json", "--query", sql},
+			Expected: e2e.Output{ExitCode: 0, Contains: contains},
+			Asserts:  []func(*e2e.Task) error{e2e.AssertByExitCode, e2e.AssertByContains},
+		}
+	}
+
+	workflow := e2e.Workflow{
+		Name: "merge-null-keys",
+		Steps: []e2e.Task{
+			runTask("create the table", "--full-refresh"),
+			runTask("merge 1"),
+			runTask("merge 2"),
+			runTask("merge 3"),
+			runTask("merge 4"),
+			queryTask("the NULL key row is not duplicated", "SELECT 'rows=' || COUNT(*) || ' sum=' || SUM(amount) AS result FROM dataset.merge_null_keys", "rows=2 sum=190"),
+			queryTask("cleanup: drop merge_null_keys", "DROP TABLE IF EXISTS dataset.merge_null_keys"),
+		},
+	}
+	require.NoError(t, workflow.Run())
+}
