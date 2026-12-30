@@ -1875,27 +1875,27 @@ func (a *Asset) FullRefreshEnabled(runFullRefresh bool) bool {
 // SchemaEvolution is the materialization's schema evolution setting; when enabled, rows are inserted by column name.
 type SchemaEvolution struct {
 	Enabled *bool `json:"enabled,omitempty" yaml:"enabled,omitempty" mapstructure:"enabled"`
-	// WidenTypes is how far an existing column's type may be widened to the query's: lossless (default), lossy or off.
-	WidenTypes string `json:"widen_types,omitempty" yaml:"widen_types,omitempty" mapstructure:"widen_types"`
+	// TypeChanges is how far an existing column's type may be widened to the query's: safe (default), all or off.
+	TypeChanges string `json:"type_changes,omitempty" yaml:"type_changes,omitempty" mapstructure:"type_changes"`
 }
 
-// The widen_types values.
+// The type_changes values: safe keeps every value, all also allows changes that can alter values.
 const (
-	WidenTypesLossless = "lossless"
-	WidenTypesLossy    = "lossy"
-	WidenTypesOff      = "off"
+	TypeChangesSafe = "safe"
+	TypeChangesAll  = "all"
+	TypeChangesOff  = "off"
 )
 
 func (s *SchemaEvolution) IsEnabled() bool {
 	return s != nil && s.Enabled != nil && *s.Enabled
 }
 
-// Widening is the widen_types setting, lossless when unset.
+// Widening is the type_changes setting, safe when unset.
 func (s *SchemaEvolution) Widening() string {
-	if s == nil || s.WidenTypes == "" {
-		return WidenTypesLossless
+	if s == nil || s.TypeChanges == "" {
+		return TypeChangesSafe
 	}
-	return s.WidenTypes
+	return s.TypeChanges
 }
 
 // FirstRun returns a copy of the asset to run when its table does not exist yet.
@@ -4589,8 +4589,8 @@ func mergeMaterializationDefaults(target *Materialization, defaults Materializat
 		if merged.Enabled == nil {
 			merged.Enabled = cloneBoolPtr(defaults.SchemaEvolution.Enabled)
 		}
-		if merged.WidenTypes == "" {
-			merged.WidenTypes = defaults.SchemaEvolution.WidenTypes
+		if merged.TypeChanges == "" {
+			merged.TypeChanges = defaults.SchemaEvolution.TypeChanges
 		}
 		target.SchemaEvolution = &merged
 	}

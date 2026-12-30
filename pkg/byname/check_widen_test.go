@@ -48,19 +48,19 @@ func TestCheckWidensColumns(t *testing.T) {
 			name:         "a lossy widening fails by default, with what to do",
 			query:        "SELECT id, CAST(amount AS FLOAT64) AS amount, signup FROM raw.src",
 			describe:     []sqlparser.Column{{Name: "amount", Type: "FLOAT64"}},
-			wantErr:      "cannot insert by column name: the query's column amount doesn't fit the table's type INT64, and widening it to FLOAT64 can change its values. Set materialization.schema_evolution.widen_types: lossy to allow it, or CAST it in the query: CAST(amount AS INT64) AS amount.",
+			wantErr:      "cannot insert by column name: the query's column amount doesn't fit the table's type INT64, and widening it to FLOAT64 can change its values. Set materialization.schema_evolution.type_changes: all to allow it, or CAST it in the query: CAST(amount AS INT64) AS amount.",
 			wantDescribe: true,
 		},
 		{
-			name:         "widen_types lossy allows it",
-			widen:        "lossy",
+			name:         "type_changes all allows it",
+			widen:        "all",
 			query:        "SELECT id, CAST(amount AS FLOAT64) AS amount, signup FROM raw.src",
 			describe:     []sqlparser.Column{{Name: "amount", Type: "FLOAT64"}},
 			want:         []TypeChange{{Column: "amount", From: "INT64", To: "FLOAT64", Lossy: true}},
 			wantDescribe: true,
 		},
 		{
-			name:  "widen_types off: types aren't compared",
+			name:  "type_changes off: types aren't compared",
 			widen: "off",
 			query: "SELECT id, CAST(amount AS FLOAT64) AS amount, signup FROM raw.src",
 		},
@@ -84,10 +84,10 @@ func TestCheckWidensColumns(t *testing.T) {
 			noWidener: true,
 		},
 		{
-			name:    "an unknown widen_types fails",
+			name:    "an unknown type_changes fails",
 			widen:   "sometimes",
 			query:   "SELECT id, amount, signup FROM raw.src",
-			wantErr: `schema_evolution.widen_types is "sometimes". Set it to lossless, lossy or off.`,
+			wantErr: `schema_evolution.type_changes is "sometimes". Set it to safe, all or off.`,
 		},
 	}
 	for _, tt := range tests {
@@ -98,7 +98,7 @@ func TestCheckWidensColumns(t *testing.T) {
 				Type: pipeline.AssetTypeBigqueryQuery,
 				Materialization: pipeline.Materialization{
 					Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend,
-					SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on, WidenTypes: tt.widen},
+					SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on, TypeChanges: tt.widen},
 				},
 			}
 			c := NewTypedCache(func(_ context.Context, _, table string) ([]sqlparser.Column, error) {
