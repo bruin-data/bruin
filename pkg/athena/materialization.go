@@ -483,12 +483,13 @@ func buildMergeQuery(asset *pipeline.Asset, query, location string) ([]string, e
 	whenMatchedThenQuery := ""
 
 	if len(mergeColumns) > 0 {
+		// Trino's MERGE grammar takes only a bare column name on the left of SET, as do Athena's docs.
 		matchedUpdateStatements := make([]string, 0, len(mergeColumns))
 		for _, col := range mergeColumns {
 			if col.MergeSQL != "" {
-				matchedUpdateStatements = append(matchedUpdateStatements, fmt.Sprintf("target.%s = %s", col.Name, col.MergeSQL))
+				matchedUpdateStatements = append(matchedUpdateStatements, fmt.Sprintf("%s = %s", col.Name, col.MergeSQL))
 			} else {
-				matchedUpdateStatements = append(matchedUpdateStatements, fmt.Sprintf("target.%s = source.%s", col.Name, col.Name))
+				matchedUpdateStatements = append(matchedUpdateStatements, fmt.Sprintf("%s = source.%s", col.Name, col.Name))
 			}
 		}
 

@@ -75,7 +75,7 @@ func TestBuildMergeQuery_NullKeys(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, []string{
 				"MERGE INTO my.asset target USING (SELECT id, region, v FROM src) source ON " + tt.wantOn +
-					" WHEN MATCHED THEN UPDATE SET target.v = source.v" +
+					" WHEN MATCHED THEN UPDATE SET v = source.v" +
 					" WHEN NOT MATCHED THEN INSERT(id, region, v) VALUES(source.id, source.region, source.v)",
 			}, got)
 		})
