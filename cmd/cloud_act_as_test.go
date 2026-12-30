@@ -124,9 +124,9 @@ func runActAsCLIWith(t *testing.T, store cloudauth.Store, relogin func(context.C
 func resolveIn(t *testing.T, store cloudauth.Store, args ...string) (resolvedCloudAuth, error) {
 	t.Helper()
 	var auth resolvedCloudAuth
-	command := &cli.Command{Name: "test", Flags: []cli.Flag{apiKeyFlag(), teamFlag()}, Action: func(_ context.Context, c *cli.Command) error {
+	command := &cli.Command{Name: "test", Flags: []cli.Flag{apiKeyFlag(), teamFlag()}, Action: func(ctx context.Context, c *cli.Command) error {
 		var err error
-		auth, err = resolveCloudAuthIn(c, func() (cloudauth.Store, error) { return store, nil })
+		auth, err = resolveCloudAuthIn(ctx, c, func() (cloudauth.Store, error) { return store, nil })
 		return err
 	}}
 	err := command.Run(t.Context(), append([]string{"test"}, args...))

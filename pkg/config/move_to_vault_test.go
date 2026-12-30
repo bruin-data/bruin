@@ -153,7 +153,6 @@ environments:
 		{name: "duplicate name", env: "dev", conn: "twice", vault: "op://v", err: "another connection in the environment has the same name"},
 		{name: "shared entry", env: "dev", conn: "shared_pg", vault: "op://v", err: sharedInFile},
 		{name: "nothing to move", env: "dev", conn: "only_bruin_settings", vault: "op://v", err: "none of its settings can be moved"},
-		{name: "Bruin Cloud", env: "dev", conn: "cloud", vault: "op://v", err: "the Bruin Cloud connection can't use bruin_external_vault"},
 		{name: "vault with an item", env: "dev", conn: "only_bruin_settings", vault: "op://v/item", err: "op://v/item/dev_only_bruin_settings would not be a valid link: not a valid 1Password reference"},
 		{name: "vault like a flag", env: "dev", conn: "only_bruin_settings", vault: "op://-v", err: "not a valid 1Password reference"},
 		{name: "no scheme", env: "dev", conn: "only_bruin_settings", vault: "acme_dev", err: "is not a vault reference"},
@@ -165,6 +164,25 @@ environments:
 			require.ErrorContains(t, err, tc.err)
 		})
 	}
+}
+
+func TestPlanVaultMoveMovesTheBruinCloudToken(t *testing.T) {
+	t.Parallel()
+
+	cfg := loadForMove(t, `
+default_environment: dev
+environments:
+  dev:
+    connections:
+      bruin:
+        - name: cloud
+          api_token: t0ken
+          team: acme
+`)
+	plan, err := cfg.PlanVaultMove("dev", "cloud", "op://v")
+	require.NoError(t, err)
+	assert.Equal(t, "op://v/dev_cloud", plan.Link)
+	assert.Contains(t, plan.Moves, VaultMoveSetting{Name: "api_token", Secret: true})
 }
 
 func TestPlanVaultMoveRefusesAnEntryReachedThroughASharedParent(t *testing.T) {

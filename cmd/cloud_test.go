@@ -35,7 +35,7 @@ func TestResolveAPIKey_FlagPriority(t *testing.T) {
 			apiKeyFlag(),
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			key, err := resolveAPIKey(c)
+			key, err := resolveAPIKey(ctx, c)
 			require.NoError(t, err)
 			assert.Equal(t, "flag-key", key)
 			return nil
@@ -55,7 +55,7 @@ func TestResolveAPIKey_EnvVarFallback(t *testing.T) {
 			apiKeyFlag(),
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			key, err := resolveAPIKey(c)
+			key, err := resolveAPIKey(ctx, c)
 			require.NoError(t, err)
 			assert.Equal(t, "env-key", key)
 			return nil
@@ -79,7 +79,7 @@ func TestResolveAPIKey_NoKeyError(t *testing.T) {
 			apiKeyFlag(),
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
-			_, err := resolveAPIKey(c)
+			_, err := resolveAPIKey(ctx, c)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "API key is required")
 			return nil
@@ -365,6 +365,178 @@ func TestCloudCommand_ConnectionTeamIgnoredForExplicitAPIKey(t *testing.T) { //n
 	gotTeam, present := runCloudProjectsListCapturingTeam(t, configWithConnectionTeamYML)
 	assert.True(t, present)
 	assert.Equal(t, "acme-corp", gotTeam)
+}
+
+// runCloudPermissionsCapturingToken runs "cloud permissions" from dir against a stub server and returns the token it
+// received.
+func runCloudPermissionsCapturingToken(t *testing.T, dir string, args ...string) (string, error) {
+	t.Helper()
+	var gotToken string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotToken = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("BRUIN_CLOUD_BASE_URL", server.URL)
+	t.Setenv("BRUIN_CLOUD_API_KEY", "")
+	t.Setenv("BRUIN_CLOUD_TEAM", "")
+	t.Setenv("BRUIN_CONFIG_FILE_CONTENT", "")
+	t.Chdir(dir)
+
+	isDebug := false
+	cmd := Cloud(&isDebug)
+	cmd.ExitErrHandler = func(context.Context, *cli.Command, error) {}
+	err := cmd.Run(t.Context(), append([]string{"cloud", "permissions", "-o", "json"}, args...))
+	return gotToken, err
+}
+
+const twoEnvironmentCloudYML = `default_environment: default
+environments:
+    default:
+        connections:
+            bruin:
+                - name: cloud
+                  api_token: default-token
+    prod:
+        connections:
+            bruin:
+                - name: cloud
+                  api_token: prod-token
+`
+
+func TestCloudCommand_ConfigFileAndEnvironment(t *testing.T) { //nolint:paralleltest // uses t.Chdir/t.Setenv
+	dir := writeTempConfigRepo(t, "default_environment: default\nenvironments:\n    default:\n        connections:\n            bruin:\n                - name: cloud\n                  api_token: repo-token\n")
+	other := filepath.Join(t.TempDir(), "elsewhere.yml")
+	require.NoError(t, os.WriteFile(other, []byte(twoEnvironmentCloudYML), 0o600))
+
+	for _, tc := range []struct {
+		name, envFile string
+		args          []string
+		want          string
+	}{
+		{name: "repository file by default", want: "repo-token"},
+		{name: "BRUIN_CONFIG_FILE", envFile: other, want: "default-token"},
+		{name: "--config-file", args: []string{"--config-file", other}, want: "default-token"},
+		{name: "--env picks the environment", envFile: other, args: []string{"--env", "prod"}, want: "prod-token"},
+		{name: "--environment picks the environment", args: []string{"--config-file", other, "--environment", "prod"}, want: "prod-token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("BRUIN_CONFIG_FILE", tc.envFile)
+			got, err := runCloudPermissionsCapturingToken(t, dir, tc.args...)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestCloudCommand_MissingExplicitConfigFileFails(t *testing.T) { //nolint:paralleltest // uses t.Chdir/t.Setenv
+	dir := writeTempConfigRepo(t, "")
+	t.Setenv("BRUIN_CONFIG_FILE", filepath.Join(dir, "missing.yml"))
+	_, err := runCloudPermissionsCapturingToken(t, dir)
+	require.Error(t, err)
+}
+
+func TestCloudConfigSetTeam_WritesTheConfigFile(t *testing.T) { //nolint:paralleltest // uses t.Chdir/t.Setenv
+	t.Setenv("BRUIN_CLOUD_API_KEY", "")
+	t.Setenv("BRUIN_CONFIG_FILE_CONTENT", "")
+	dir := writeTempConfigRepo(t, configWithoutCloudYML)
+	t.Chdir(dir)
+	other := filepath.Join(t.TempDir(), "elsewhere.yml")
+	require.NoError(t, os.WriteFile(other, []byte(configWithoutCloudYML), 0o600))
+	t.Setenv("BRUIN_CONFIG_FILE", other)
+
+	isDebug := false
+	require.NoError(t, Cloud(&isDebug).Run(t.Context(), []string{"cloud", "config", "set-team", "acme-corp"}))
+
+	cm, err := config.LoadFromFileOrEnv(afero.NewOsFs(), other)
+	require.NoError(t, err)
+	assert.Equal(t, "acme-corp", cm.GetDefaultTeam())
+	cm, err = config.LoadFromFileOrEnv(afero.NewOsFs(), filepath.Join(dir, ".bruin.yml"))
+	require.NoError(t, err)
+	assert.Empty(t, cm.GetDefaultTeam(), "the repository file is left alone")
+}
+
+func TestCloudConfigGetTeam_AfterUnsetTeamOnAMissingFile(t *testing.T) { //nolint:paralleltest // uses t.Chdir/t.Setenv
+	t.Setenv("BRUIN_CLOUD_API_KEY", "")
+	t.Setenv("BRUIN_CONFIG_FILE", "")
+	t.Setenv("BRUIN_CONFIG_FILE_CONTENT", "")
+	dir := writeTempConfigRepo(t, "")
+	t.Chdir(dir)
+
+	isDebug := false
+	require.NoError(t, Cloud(&isDebug).Run(t.Context(), []string{"cloud", "config", "unset-team"}))
+	out, err := captureStdout(t, func() error {
+		return Cloud(&isDebug).Run(t.Context(), []string{"cloud", "config", "get-team"})
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "none\n", out)
+}
+
+func TestCloudConfigGetTeam_ExpandsPlaceholders(t *testing.T) { //nolint:paralleltest // uses t.Chdir/t.Setenv
+	t.Setenv("BRUIN_CLOUD_API_KEY", "")
+	t.Setenv("BRUIN_CONFIG_FILE", "")
+	t.Setenv("BRUIN_CONFIG_FILE_CONTENT", "")
+	t.Setenv("BRUIN_TEAM", "acme-corp")
+	dir := writeTempConfigRepo(t, "cloud:\n    default_team: ${BRUIN_TEAM}\n")
+	t.Chdir(dir)
+
+	isDebug := false
+	out, err := captureStdout(t, func() error {
+		return Cloud(&isDebug).Run(t.Context(), []string{"cloud", "config", "get-team"})
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "acme-corp\n", out)
+}
+
+func TestCloudConfigTeam_MissingExplicitConfigFileFails(t *testing.T) { //nolint:paralleltest // uses t.Chdir/t.Setenv
+	t.Setenv("BRUIN_CLOUD_API_KEY", "")
+	t.Setenv("BRUIN_CONFIG_FILE_CONTENT", "")
+	dir := writeTempConfigRepo(t, configWithDefaultTeamYML)
+	t.Chdir(dir)
+	missing := filepath.Join(t.TempDir(), "missing.yml")
+	t.Setenv("BRUIN_CONFIG_FILE", missing)
+
+	for _, args := range [][]string{{"get-team"}, {"set-team", "acme-corp"}, {"unset-team"}} {
+		isDebug := false
+		cmd := Cloud(&isDebug)
+		cmd.ExitErrHandler = func(context.Context, *cli.Command, error) {}
+		_, err := captureStdout(t, func() error {
+			return cmd.Run(t.Context(), append([]string{"cloud", "config"}, args...))
+		})
+		require.Error(t, err, args)
+		assert.NoFileExists(t, missing, args)
+	}
+}
+
+//nolint:paralleltest // it replaces PATH.
+func TestCloudQueryAPIKey_ReadsTheTokenFromTheVault(t *testing.T) {
+	fakeOnePasswordCLI(t, `echo '{"id":"i","vault":{"id":"v"},"fields":[{"label":"api_token","value":"vault-token"}]}'`)
+	t.Setenv("BRUIN_CLOUD_BASE_URL", "")
+	path := filepath.Join(t.TempDir(), ".bruin.yml")
+	require.NoError(t, os.WriteFile(path, []byte(`default_environment: default
+environments:
+    default:
+        connections:
+            bruin:
+                - name: cloud
+                  team: acme
+                  bruin_external_vault: op://Private/bruin-cloud
+`), 0o600))
+	cm, err := config.LoadFromFileOrEnv(afero.NewOsFs(), path)
+	require.NoError(t, err)
+
+	app := &cli.Command{
+		Name:  "query",
+		Flags: []cli.Flag{&cli.StringFlag{Name: "cloud-api-key"}, &cli.StringFlag{Name: "environment"}},
+		Action: func(ctx context.Context, c *cli.Command) error {
+			token, team, err := cloudQueryAPIKey(ctx, c, cm)
+			require.NoError(t, err)
+			assert.Equal(t, "vault-token", token)
+			assert.Equal(t, "acme", team)
+			return nil
+		},
+	}
+	require.NoError(t, app.Run(t.Context(), []string{"query"}))
 }
 
 func TestAPIErrorHint(t *testing.T) {
