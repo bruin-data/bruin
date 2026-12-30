@@ -734,6 +734,13 @@ func TestCreateTableColumns(t *testing.T) {
 
 	assert.Equal(t, []string{"a", "b,c", "d)e", "f"}, keyColumns("`a`,`b,c`(10),`d)e`,f) USING BTREE"), "names with commas and parens, prefix lengths")
 
+	unicode := "CREATE TABLE `t` (\n  `u` enum('ı','ß') not null COMMENT 'ı',\n  `v` varchar(3) NOT NULL DEFAULT 'ı'\n)"
+	assert.Equal(t, []sqlparser.Column{
+		{Name: "u", Type: "enum('ı','ß')", Definition: "enum('ı','ß') not null COMMENT 'ı'", Required: true},
+		{Name: "v", Type: "varchar(3)", Definition: "varchar(3) NOT NULL DEFAULT 'ı'"},
+	}, createTableColumns(unicode), "letters whose upper case has another length, lower-case keywords")
+	assert.Equal(t, "enum('ı','ß') NULL COMMENT 'ı'", nullableDefinition("enum('ı','ß') not null COMMENT 'ı'"))
+
 	bare := "CREATE TABLE t (\n  id int NOT NULL,\n  name text NOT NULL,\n  PRIMARY KEY (id),\n  KEY ix (name)\n)"
 	assert.Equal(t, []sqlparser.Column{
 		{Name: "id", Type: "int", Definition: "int NOT NULL", Required: true, PrimaryKey: true},

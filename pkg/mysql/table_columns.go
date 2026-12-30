@@ -125,9 +125,9 @@ func createTableColumns(create string) []sqlparser.Column {
 			continue
 		}
 		def = unwrapVersioned(def)
-		upper := strings.ToUpper(def) + " "
-		required := unquotedIndex(upper, " NOT NULL") >= 0 && unquotedIndex(upper, " DEFAULT ") < 0 &&
-			unquotedIndex(upper, " AUTO_INCREMENT") < 0 && unquotedIndex(upper, " GENERATED ALWAYS ") < 0
+		padded := def + " "
+		required := unquotedIndex(padded, " NOT NULL") >= 0 && unquotedIndex(padded, " DEFAULT ") < 0 &&
+			unquotedIndex(padded, " AUTO_INCREMENT") < 0 && unquotedIndex(padded, " GENERATED ALWAYS ") < 0
 		cols = append(cols, sqlparser.Column{Name: name, Type: definitionType(def), Definition: def, Required: required})
 	}
 	for i := range cols {
@@ -183,10 +183,10 @@ var definitionAttributes = []string{
 
 // definitionType is the type a column definition starts with: "int unsigned", "enum('a','b')", "varchar(20)".
 func definitionType(def string) string {
-	upper := strings.ToUpper(def) + " "
+	padded := def + " "
 	end := len(def)
 	for _, a := range definitionAttributes {
-		if i := unquotedIndex(upper, " "+a+" "); i >= 0 && i < end {
+		if i := unquotedIndex(padded, " "+a+" "); i >= 0 && i < end {
 			end = i
 		}
 	}
@@ -195,7 +195,7 @@ func definitionType(def string) string {
 
 // nullableDefinition is a column definition with its NOT NULL, outside quoted text, made NULL.
 func nullableDefinition(def string) string {
-	if at := unquotedIndex(strings.ToUpper(def), " NOT NULL"); at >= 0 {
+	if at := unquotedIndex(def, " NOT NULL"); at >= 0 {
 		return def[:at] + " NULL" + def[at+len(" NOT NULL"):]
 	}
 	return def
@@ -258,7 +258,7 @@ func splitColumnLine(line string) (string, string, bool) {
 	return name, def, ok
 }
 
-// unquotedIndex is strings.Index for text outside '...' and "..." literals (with doubled or backslash-escaped quotes).
+// unquotedIndex is a case-insensitive strings.Index for text outside '...' and "..." literals (with doubled or backslash-escaped quotes).
 func unquotedIndex(s, sub string) int {
 	var quote byte
 	for i := 0; i < len(s); i++ {
@@ -273,7 +273,7 @@ func unquotedIndex(s, sub string) int {
 			}
 		case quote == 0 && (c == '\'' || c == '"'):
 			quote = c
-		case quote == 0 && strings.HasPrefix(s[i:], sub):
+		case quote == 0 && len(s)-i >= len(sub) && strings.EqualFold(s[i:i+len(sub)], sub):
 			return i
 		}
 	}
