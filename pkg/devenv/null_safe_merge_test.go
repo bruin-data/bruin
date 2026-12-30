@@ -75,6 +75,12 @@ columns:
 			require.NoError(t, err)
 			sql := strings.Join(statements, ";")
 			require.Contains(t, sql, tc.want)
+			if tc.kind == pipeline.AssetTypeOracleQuery {
+				asset.Columns[1].NullSafeMerge = false
+				statements, err = tc.render(asset, query)
+				require.NoError(t, err)
+				require.Contains(t, statements[0], "(target.id = source.id OR (target.id IS NULL AND source.id IS NULL))")
+			}
 			if tc.kind == pipeline.AssetTypeMySQLQuery {
 				require.Equal(t, 2, strings.Count(sql, tc.want))
 			}

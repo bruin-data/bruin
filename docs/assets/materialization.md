@@ -1026,7 +1026,9 @@ columns:
 
 PostgreSQL, Redshift, Snowflake, Athena, Databricks, MySQL, SQL Server, Synapse, Fabric Warehouse, Doris and Vertica keep ordinary equality on unmarked keys. On PostgreSQL, retaining a selective equality condition can prevent a nested loop over the entire target. Check the query plan before enabling null matching on every key.
 
-ClickHouse wraps each marked key in a tuple for the delete condition and excludes it from the staging table's sorting key. BigQuery, DuckDB, Spark (including Fabric Spark), and Oracle already match null keys by default. Oracle can use ordinary equality for keys explicitly declared `nullable: false`. StarRocks requires non-null primary keys.
+ClickHouse wraps each marked key in a tuple for the delete condition and excludes it from the staging table's sorting key. For first runs and full refreshes, set the destination's physical key separately. In the example above, use `clickhouse: {primary_key: [account_id]}` to keep the nullable region out of the index.
+
+BigQuery, DuckDB, Spark (including Fabric Spark), and Oracle already match null keys by default. When you enable `null_safe_merge` on an Oracle key, Bruin uses ordinary equality for other keys declared `nullable: false`. Make sure those keys never contain nulls. StarRocks requires non-null primary keys.
 
 This setting only controls matching. The destination must accept nulls, and the source must produce at most one row per key. Existing duplicates need separate cleanup.
 

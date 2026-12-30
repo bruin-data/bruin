@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/ansisql"
@@ -328,14 +329,18 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 	}
 	query = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(query), ";"))
 
-	// Keep an ordinary join key when the schema guarantees a non-null value.
+	// CTAS can leave declared non-null keys nullable. Preserve the existing
+	// NULL-safe comparisons unless the asset opts into per-key matching.
+	perKey := slices.ContainsFunc(asset.Columns, func(col pipeline.Column) bool {
+		return col.PrimaryKey && col.NullSafeMerge
+	})
 	var on []string
 	for _, col := range asset.Columns {
 		if !col.PrimaryKey {
 			continue
 		}
 		left, right := "target."+col.Name, "source."+col.Name
-		if col.Nullable.Bool() || col.NullSafeMerge {
+		if !perKey || col.Nullable.Bool() || col.NullSafeMerge {
 			on = append(on, ansisql.EqualOrBothNull(left, right))
 		} else {
 			on = append(on, left+" = "+right)
