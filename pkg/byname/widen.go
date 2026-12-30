@@ -67,6 +67,12 @@ func WidenedType(table, query, dialect string) (string, Widening) {
 		return widenedWithin(a, b, dialect)
 	}
 	if (a.kind == kindFloat && b.kind == kindDecimal) || (a.kind == kindDecimal && b.kind == kindFloat) {
+		if floatTakesDecimal[dialect] {
+			if a.kind == kindFloat {
+				return "", WidenNone // the insert converts the decimal
+			}
+			return b.rendered, WidenLossy
+		}
 		return fallback(a, b, dialect) // neither holds the other's values exactly
 	}
 	if a.kind == kindDecimal && b.kind == kindInt {
@@ -143,6 +149,7 @@ type shape struct {
 	rendered string
 	digits   int    // integers and decimals: digits before the point
 	scale    int    // decimals: digits after the point
+	big      bool   // decimals: the dialect's BIGDECIMAL, which never narrows back to DECIMAL
 	bits     int    // integers and floats
 	length   int    // text and binary: 0 is unbounded
 	element  string // arrays: the element type
@@ -217,7 +224,7 @@ func widenedWithin(a, b shape, dialect string) (string, Widening) {
 			return "", WidenNone
 		}
 		digits, scale := max(a.digits, b.digits), max(a.scale, b.scale)
-		return renderDecimal(digits+scale, scale, dialect), WidenLossless
+		return renderDecimal(digits+scale, scale, a.big, dialect), WidenLossless
 	case kindText, kindBinary:
 		if a.length != 0 && (b.length == 0 || b.length > a.length) {
 			return b.rendered, WidenLossless
@@ -242,19 +249,20 @@ var intBits = map[sqlengine.DType]int{
 // intDigits are the digits an integer of so many bits has.
 var intDigits = map[int]int{8: 3, 16: 5, 32: 10, 64: 19}
 
-// decimalLimits are the largest precision and scale of the dialect's DECIMAL; a larger one is a BIGDECIMAL.
+// floatTakesDecimal are the dialects whose float column takes a decimal as is and whose decimal column can become a
+// float (BigQuery's assignment and ALTER COLUMN rules), where ingestr's rules use a string.
+var floatTakesDecimal = map[string]bool{"bigquery": true}
+
+// decimalLimits are the most integer digits and scale of the dialect's DECIMAL; more is a BIGDECIMAL.
 var decimalLimits = map[string][2]int{
-	"bigquery": {38, 9},
+	"bigquery": {29, 9},
 }
 
-// renderDecimal writes a decimal of that precision and scale, bare when it's the dialect's default.
-func renderDecimal(precision, scale int, dialect string) string {
-	limit, ok := decimalLimits[dialect]
-	if !ok {
-		limit = [2]int{38, precision}
-	}
+// renderDecimal writes a decimal of that precision and scale, bare when it's the dialect's default; big keeps a
+// BIGDECIMAL one.
+func renderDecimal(precision, scale int, big bool, dialect string) string {
 	name := sqlengine.DT_DECIMAL
-	if precision > limit[0] || scale > limit[1] {
+	if limit, ok := decimalLimits[dialect]; big || ok && (precision-scale > limit[0] || scale > limit[1]) {
 		name = sqlengine.DT_BIGDECIMAL
 	}
 	names := map[sqlengine.DType]string{sqlengine.DT_DECIMAL: "DECIMAL", sqlengine.DT_BIGDECIMAL: "BIGDECIMAL"}
@@ -300,7 +308,7 @@ func shapeOf(t, dialect string) shape {
 		if !ok {
 			return shape{}
 		}
-		s.kind, s.digits, s.scale = kindDecimal, p-sc, sc
+		s.kind, s.digits, s.scale, s.big = kindDecimal, p-sc, sc, d == sqlengine.DT_BIGDECIMAL
 	case d == sqlengine.DT_BOOLEAN:
 		s.kind = kindBool
 	case d == sqlengine.DT_DATE || d == sqlengine.DT_DATE32:

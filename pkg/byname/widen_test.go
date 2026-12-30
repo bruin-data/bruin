@@ -40,7 +40,7 @@ func TestWidenedType(t *testing.T) {
 		{"NUMERIC(10, 4)", "NUMERIC(12, 2)", "NUMERIC(14, 4)", WidenLossless},
 		{"NUMERIC(5, 2)", "INT64", "NUMERIC(21, 2)", WidenLossless},
 		{"INT64", "NUMERIC(10, 2)", "NUMERIC(21, 2)", WidenLossless},
-		// BigQuery's NUMERIC has at most 38 digits and a scale of 9; more is a BIGNUMERIC, bare at its default
+		// BigQuery's NUMERIC has at most 29 integer digits and a scale of 9; more is a BIGNUMERIC, bare at its default
 		{"NUMERIC(10, 2)", "BIGNUMERIC(20, 12)", "BIGNUMERIC(20, 12)", WidenLossless},
 		{"NUMERIC(38, 9)", "BIGNUMERIC(20, 12)", "BIGNUMERIC(41, 12)", WidenLossless}, // ingestr: "no limit widens"
 		{"NUMERIC(29, 0)", "NUMERIC(10, 9)", "NUMERIC", WidenLossless},
@@ -51,10 +51,15 @@ func TestWidenedType(t *testing.T) {
 		{"ARRAY<INT64>", "ARRAY<STRING>", "ARRAY<STRING>", WidenLossy},
 		// lossy: values or their meaning can change
 		{"INT64", "FLOAT64", "FLOAT64", WidenLossy},
-		// ingestr: neither a float nor a decimal holds the other's values exactly
-		{"FLOAT64", "NUMERIC", "STRING", WidenLossy},
-		{"NUMERIC", "FLOAT64", "STRING", WidenLossy},
-		{"ARRAY<NUMERIC>", "ARRAY<FLOAT64>", "ARRAY<STRING>", WidenLossy},
+		// BigQuery's FLOAT64 column takes a NUMERIC as is, and a NUMERIC column can become FLOAT64 (lossy)
+		{"FLOAT64", "NUMERIC", "", WidenNone},
+		{"FLOAT64", "BIGNUMERIC", "", WidenNone},
+		{"NUMERIC", "FLOAT64", "FLOAT64", WidenLossy},
+		{"ARRAY<NUMERIC>", "ARRAY<FLOAT64>", "ARRAY<FLOAT64>", WidenLossy},
+		// a BIGNUMERIC never narrows to NUMERIC, and NUMERIC(P, S) has at most 29 integer digits
+		{"BIGNUMERIC(10, 2)", "NUMERIC", "BIGNUMERIC(38, 9)", WidenLossless},
+		{"BIGNUMERIC(10, 2)", "NUMERIC(12, 6)", "BIGNUMERIC(14, 6)", WidenLossless},
+		{"NUMERIC(30, 0)", "NUMERIC(10, 5)", "BIGNUMERIC(35, 5)", WidenLossless},
 		{"DATETIME", "TIMESTAMP", "TIMESTAMP", WidenLossy},
 		{"INT64", "STRING", "STRING", WidenLossy},
 		{"DATE", "STRING", "STRING", WidenLossy},

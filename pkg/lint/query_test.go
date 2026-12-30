@@ -1174,3 +1174,54 @@ func (testAdder) AddColumnsSQL(a *pipeline.Asset, cols []sqlparser.Column) ([]st
 	}
 	return stmts, nil
 }
+
+func TestQueryValidatorRule_ReportsTypeChanges(t *testing.T) {
+	t.Parallel()
+	on := true
+	q := "SELECT id, CAST(amount AS NUMERIC) AS amount FROM raw.src"
+	asset := &pipeline.Asset{
+		Name:            "ds.t",
+		Type:            pipeline.AssetTypeBigqueryQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
+		ExecutableFile:  pipeline.ExecutableFile{Content: q},
+	}
+	c := byname.NewTypedCache(func(context.Context, string, string) ([]sqlparser.Column, error) {
+		return []sqlparser.Column{{Name: "id", Type: "INT64"}, {Name: "amount", Type: "INT64"}}, nil
+	})
+	c.Validating = true
+	c.Adder = func(string) byname.ColumnAdder { return testWidener{} }
+	ctx := byname.WithCache(t.Context(), c)
+	p := &pipeline.Pipeline{Name: "p", Assets: []*pipeline.Asset{asset}, DefaultConnections: map[string]string{"google_cloud_platform": "gcp"}}
+	validator := new(mockValidator)
+	// the table is INT64 until the run widens it, so the dry run checks the query alone
+	validator.On("IsValid", mock.Anything, mock.MatchedBy(func(qq *query.Query) bool { return qq.Query == q })).Return(true, nil)
+	connections := new(mockConnectionManager)
+	connections.On("GetConnection", "gcp").Return(validator)
+	mat := new(mockMaterializer)
+	mat.On("Render", mock.Anything, q).Return("INSERT INTO ds.t (`id`, `amount`) "+q, nil)
+	rule := &QueryValidatorRule{
+		TaskType:     pipeline.AssetTypeBigqueryQuery,
+		Connections:  connections,
+		Extractor:    &query.WholeFileExtractor{Renderer: jinja.NewRendererWithYesterday("p", "run")},
+		Materializer: mat,
+		WorkerCount:  1,
+		Logger:       zap.NewNop().Sugar(),
+	}
+	issues, err := rule.ValidateAsset(ctx, p, asset)
+	require.NoError(t, err)
+	require.Len(t, issues, 1)
+	assert.Contains(t, issues[0].Description, `The run will widen the table's columns (schema evolution): "amount" INT64 to NUMERIC.`)
+	assert.NotNil(t, issues[0].warning)
+	validator.AssertExpectations(t)
+}
+
+// testWidener stands in for a platform client that adds columns and widens their types.
+type testWidener struct{ testAdder }
+
+func (testWidener) WidenColumnsSQL(a *pipeline.Asset, changes []byname.TypeChange) ([]string, error) {
+	stmts := make([]string, len(changes))
+	for i, ch := range changes {
+		stmts[i] = "ALTER TABLE " + a.Name + " ALTER COLUMN " + ch.Column + " SET DATA TYPE " + ch.To
+	}
+	return stmts, nil
+}

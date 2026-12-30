@@ -304,9 +304,15 @@ func (q *QueryValidatorRule) byName(ctx context.Context, p *pipeline.Pipeline, a
 		text := oneLine(strings.TrimPrefix(strings.TrimSpace(warning.String()), "warning: "))
 		return renderAsset, &Issue{Task: asset, Description: text, warning: insertByNameWarning}, false
 	}
-	if report, issue := newColumns(ctx, asset, connName); report || issue != nil {
-		// still rendered, for its errors; the table has the columns only once the run adds them, so the dry run
-		// checks the query alone
+	added, addIssue := newColumns(ctx, asset, connName)
+	widened, widenIssue := widenedColumns(ctx, asset, connName)
+	if added || widened {
+		// still rendered, for its errors; the table has the columns and types only once the run changes them, so
+		// the dry run checks the query alone
+		issue := addIssue
+		if issue == nil || issue.warning != nil && widenIssue != nil && widenIssue.warning == nil {
+			issue = widenIssue
+		}
 		if issue != nil && issue.warning != nil && q.ExcludeWarnings {
 			issue = nil
 		}
@@ -340,6 +346,34 @@ func newColumns(ctx context.Context, asset *pipeline.Asset, connName string) (bo
 		Task:        asset,
 		Description: "The run will add the query's new columns to the table (schema evolution): " + strings.Join(list, ", ") + ".",
 		warning:     newColumnsReport,
+	}
+}
+
+// typeChangesReport lists the column types a run widens (schema evolution on); validate never changes them.
+var typeChangesReport = &SimpleRule{Identifier: "schema-evolution-type-changes", Severity: ValidatorSeverityWarning}
+
+// widenedColumns reports the table's columns whose type the run would widen, or why it can't.
+func widenedColumns(ctx context.Context, asset *pipeline.Asset, connName string) (bool, *Issue) {
+	if !asset.Materialization.SchemaEvolution.IsEnabled() {
+		return false, nil
+	}
+	c := byname.CacheFromContext(ctx)
+	stmts, err := byname.WidenColumns(c, connName, asset)
+	if err != nil {
+		return true, &Issue{Task: asset, Description: err.Error()}
+	}
+	if len(stmts) == 0 {
+		return false, nil
+	}
+	changes := c.TypeChanges(connName, asset.Name)
+	list := make([]string, len(changes))
+	for i, ch := range changes {
+		list[i] = fmt.Sprintf("%q %s to %s", ch.Column, ch.From, ch.To)
+	}
+	return true, &Issue{
+		Task:        asset,
+		Description: "The run will widen the table's columns (schema evolution): " + strings.Join(list, ", ") + ".",
+		warning:     typeChangesReport,
 	}
 }
 
