@@ -1,10 +1,14 @@
 package oracle
 
 import (
+	"context"
 	"database/sql"
 	"testing"
 
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestOracleType(t *testing.T) {
@@ -18,4 +22,25 @@ func TestOracleType(t *testing.T) {
 	assert.Equal(t, "NVARCHAR2(20)", oracleType("NVARCHAR2", none, none, n(20), sql.NullString{String: "C", Valid: true}))
 	assert.Equal(t, "DATE", oracleType("DATE", none, none, none, sql.NullString{}))
 	assert.Equal(t, "TIMESTAMP(6)", oracleType("TIMESTAMP(6)", none, n(6), none, sql.NullString{}))
+}
+
+func TestReadTableSchema(t *testing.T) {
+	t.Parallel()
+	mockDB, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer mockDB.Close()
+	cols := []string{"column_name", "data_type", "data_precision", "data_scale", "char_length", "char_used", "required", "pk"}
+	mock.ExpectQuery(`FROM all_tab_columns c\s+WHERE c.table_name = UPPER\(:1\) AND c.owner = UPPER\(:2\)`).
+		WithArgs("orders", "sales").
+		WillReturnRows(sqlmock.NewRows(cols).
+			AddRow("ID", "NUMBER", 10, 0, nil, nil, 1, 1).
+			AddRow("NOTE", "VARCHAR2", nil, nil, 20, "C", 0, 0))
+
+	got, err := (&Client{conn: mockDB}).readTableSchema(context.Background(), "sales.orders")
+	require.NoError(t, err)
+	assert.Equal(t, []sqlparser.Column{
+		{Name: "ID", Type: "NUMBER(10,0)", Required: true, PrimaryKey: true},
+		{Name: "NOTE", Type: "VARCHAR2(20 CHAR)"},
+	}, got)
+	require.NoError(t, mock.ExpectationsWereMet())
 }
