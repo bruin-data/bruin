@@ -7,6 +7,8 @@ import "strings"
 func init() {
 	registerCustomizer("starrocks", customizeStarRocks)
 	mysqlPartitionPropertyImpls["starrocks"] = starrocksParsePartitionProperty
+	// SHOW CREATE TABLE writes every range partition as VALUES [(start), (end)), as Doris does.
+	mysqlPartitionRangeValueImpls["starrocks"] = dorisParsePartitionRangeValue
 }
 
 func customizeStarRocks(d *Dialect) {
@@ -52,10 +54,11 @@ func customizeStarRocks(d *Dialect) {
 
 	// The aggregation type of a value column in an AGGREGATE KEY table, e.g. pv BIGINT SUM
 	// https://docs.starrocks.io/docs/sql-reference/sql-statements/table_bucket_part_index/CREATE_TABLE/
-	for _, name := range []string{"SUM", "MAX", "MIN", "REPLACE", "REPLACE_IF_NOT_NULL", "HLL_UNION"} {
+	for _, name := range []string{"SUM", "MAX", "MIN", "REPLACE", "REPLACE_IF_NOT_NULL", "HLL_UNION", "BITMAP_UNION", "PERCENTILE_UNION"} {
 		P.CONSTRAINT_PARSERS[name] = func(p *Parser) *Expr { return VarExpr(upperText(p.prev)) }
 	}
 
+	P.h.parseTypes = starrocksParseTypes
 	P.h.parseCreate = starrocksParseCreate
 	P.h.parseUnnest = starrocksParseUnnest
 	P.h.parsePartitionedBy = starrocksParsePartitionedBy
@@ -63,6 +66,15 @@ func customizeStarRocks(d *Dialect) {
 	P.h.parseBracket = starrocksParseBracket
 
 	customizeStarRocksGenerator(d)
+}
+
+// starrocksParseTypes also reads StarRocks' BITMAP and PERCENTILE column types, kept by name; a field named like
+// one (STRUCT<percentile STRING>) is followed by its type.
+func starrocksParseTypes(p *Parser, checkFunc bool, schema bool, allowIdentifiers bool, withCollation bool) *Expr {
+	if !checkFunc && (p.next == nil || !p.s.TYPE_TOKENS.Has(p.next.Type)) && p.matchTexts("BITMAP", "PERCENTILE") {
+		return p.expression(New(KDataType, "this", DT_USERDEFINED, "kind", upperText(p.prev)))
+	}
+	return p.baseParseTypes(checkFunc, schema, allowIdentifiers, withCollation)
 }
 
 // starrocksParseBracket parses a map{key: value, ...} literal as a map rather than a struct; map
@@ -387,6 +399,7 @@ func starrocksTomapSQL(g *Generator, e *Expr) string {
 func customizeStarRocksGenerator(d *Dialect) {
 	G := d.G
 	T := G.TRANSFORMS
+	G.h.partitionrangeSQL = dorisPartitionrangeSQL
 
 	// StarRocks uses the native TRIM(str, chars)/LTRIM/RTRIM function form, not
 	// MySQL's TRIM(chars FROM str) syntax, so it falls back to the base generator.
