@@ -593,9 +593,9 @@ func TestDatabricksWorkflows(t *testing.T) {
 						},
 					},
 					{
-						Name:    "merge-null-keys: initialize git repository",
-						Command: "git",
-						Args:    []string{"init"},
+						Name:       "merge-null-keys: initialize git repository",
+						Command:    "git",
+						Args:       []string{"init"},
 						WorkingDir: filepath.Join(tempDir, "test-merge-null-keys"),
 						Expected: e2e.Output{
 							ExitCode: 0,
@@ -605,9 +605,9 @@ func TestDatabricksWorkflows(t *testing.T) {
 						},
 					},
 					{
-						Name:    "merge-null-keys: copy pipeline files",
-						Command: "cp",
-						Args:    []string{"-a", filepath.Join(currentFolder, "test-pipelines/merge-null-keys-pipeline"), filepath.Join(tempDir, "test-merge-null-keys")},
+						Name:       "merge-null-keys: copy pipeline files",
+						Command:    "cp",
+						Args:       []string{"-a", filepath.Join(currentFolder, "test-pipelines/merge-null-keys-pipeline"), filepath.Join(tempDir, "test-merge-null-keys")},
 						WorkingDir: filepath.Join(tempDir, "test-merge-null-keys"),
 						Expected: e2e.Output{
 							ExitCode: 0,
