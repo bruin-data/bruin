@@ -577,6 +577,149 @@ func TestDatabricksWorkflows(t *testing.T) {
 			},
 		},
 		{
+			name: "merge-null-keys",
+			workflow: e2e.Workflow{
+				Name: "merge-null-keys",
+				Steps: []e2e.Task{
+					{
+						Name:    "merge-null-keys: create test directory",
+						Command: "mkdir",
+						Args:    []string{"-p", filepath.Join(tempDir, "test-merge-null-keys")},
+						Expected: e2e.Output{
+							ExitCode: 0,
+						},
+						Asserts: []func(*e2e.Task) error{
+							e2e.AssertByExitCode,
+						},
+					},
+					{
+						Name:    "merge-null-keys: initialize git repository",
+						Command: "git",
+						Args:    []string{"init"},
+						WorkingDir: filepath.Join(tempDir, "test-merge-null-keys"),
+						Expected: e2e.Output{
+							ExitCode: 0,
+						},
+						Asserts: []func(*e2e.Task) error{
+							e2e.AssertByExitCode,
+						},
+					},
+					{
+						Name:    "merge-null-keys: copy pipeline files",
+						Command: "cp",
+						Args:    []string{"-a", filepath.Join(currentFolder, "test-pipelines/merge-null-keys-pipeline"), filepath.Join(tempDir, "test-merge-null-keys")},
+						WorkingDir: filepath.Join(tempDir, "test-merge-null-keys"),
+						Expected: e2e.Output{
+							ExitCode: 0,
+						},
+						Asserts: []func(*e2e.Task) error{
+							e2e.AssertByExitCode,
+						},
+					},
+					{
+						Name:    "merge-null-keys: drop the table",
+						Command: binary,
+						Args:    append(append([]string{"query"}, configFlags...), "--connection", "databricks-default", "--query", "DROP TABLE IF EXISTS test.sales_merge_null_keys;"),
+						Expected: e2e.Output{
+							ExitCode: 0,
+						},
+						Asserts: []func(*e2e.Task) error{
+							e2e.AssertByExitCode,
+						},
+					},
+					{
+						Name:    "merge-null-keys: create the table",
+						Command: binary,
+						Args:    append(append([]string{"run"}, configFlags...), "--full-refresh", "--env", "default", filepath.Join(tempDir, "test-merge-null-keys/merge-null-keys-pipeline")),
+						Expected: e2e.Output{
+							ExitCode: 0,
+							Contains: []string{"Finished: test.sales_merge_null_keys"},
+						},
+						Asserts: []func(*e2e.Task) error{
+							e2e.AssertByExitCode,
+							e2e.AssertByContains,
+						},
+					},
+					{
+						Name:    "merge-null-keys: merge run 1",
+						Command: binary,
+						Args:    append(append([]string{"run"}, configFlags...), "--env", "default", filepath.Join(tempDir, "test-merge-null-keys/merge-null-keys-pipeline")),
+						Expected: e2e.Output{
+							ExitCode: 0,
+							Contains: []string{"Finished: test.sales_merge_null_keys"},
+						},
+						Asserts: []func(*e2e.Task) error{
+							e2e.AssertByExitCode,
+							e2e.AssertByContains,
+						},
+					},
+					{
+						Name:    "merge-null-keys: merge run 2",
+						Command: binary,
+						Args:    append(append([]string{"run"}, configFlags...), "--env", "default", filepath.Join(tempDir, "test-merge-null-keys/merge-null-keys-pipeline")),
+						Expected: e2e.Output{
+							ExitCode: 0,
+							Contains: []string{"Finished: test.sales_merge_null_keys"},
+						},
+						Asserts: []func(*e2e.Task) error{
+							e2e.AssertByExitCode,
+							e2e.AssertByContains,
+						},
+					},
+					{
+						Name:    "merge-null-keys: merge run 3",
+						Command: binary,
+						Args:    append(append([]string{"run"}, configFlags...), "--env", "default", filepath.Join(tempDir, "test-merge-null-keys/merge-null-keys-pipeline")),
+						Expected: e2e.Output{
+							ExitCode: 0,
+							Contains: []string{"Finished: test.sales_merge_null_keys"},
+						},
+						Asserts: []func(*e2e.Task) error{
+							e2e.AssertByExitCode,
+							e2e.AssertByContains,
+						},
+					},
+					{
+						Name:    "merge-null-keys: merge run 4",
+						Command: binary,
+						Args:    append(append([]string{"run"}, configFlags...), "--env", "default", filepath.Join(tempDir, "test-merge-null-keys/merge-null-keys-pipeline")),
+						Expected: e2e.Output{
+							ExitCode: 0,
+							Contains: []string{"Finished: test.sales_merge_null_keys"},
+						},
+						Asserts: []func(*e2e.Task) error{
+							e2e.AssertByExitCode,
+							e2e.AssertByContains,
+						},
+					},
+					{
+						Name:    "merge-null-keys: query row count and sum",
+						Command: binary,
+						Args:    append(append([]string{"query"}, configFlags...), "--connection", "databricks-default", "--query", "SELECT COUNT(*) AS row_count, SUM(amount) AS total FROM test.sales_merge_null_keys;", "--output", "csv"),
+						Expected: e2e.Output{
+							ExitCode: 0,
+							CSVFile:  filepath.Join(tempDir, "test-merge-null-keys/merge-null-keys-pipeline/expectations/totals_expected.csv"),
+						},
+						Asserts: []func(*e2e.Task) error{
+							e2e.AssertByExitCode,
+							e2e.AssertByCSV,
+						},
+					},
+					{
+						Name:    "merge-null-keys: drop table",
+						Command: binary,
+						Args:    append(append([]string{"query"}, configFlags...), "--connection", "databricks-default", "--query", "DROP TABLE IF EXISTS test.sales_merge_null_keys;"),
+						Expected: e2e.Output{
+							ExitCode: 0,
+						},
+						Asserts: []func(*e2e.Task) error{
+							e2e.AssertByExitCode,
+						},
+					},
+				},
+			},
+		},
+		{
 			name: "delete-insert-materialization",
 			workflow: e2e.Workflow{
 				Name: "delete-insert-materialization",

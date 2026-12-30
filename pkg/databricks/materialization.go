@@ -497,8 +497,16 @@ func buildMergeQuery(asset *pipeline.Asset, query string) ([]string, error) {
 	}
 
 	on := make([]string, 0, len(primaryKeys))
-	for _, key := range primaryKeys {
-		on = append(on, fmt.Sprintf("target.%s = source.%s", key, key))
+	for _, col := range asset.Columns {
+		if !col.PrimaryKey {
+			continue
+		}
+		// `=` never matches NULL, so a row with a NULL key would be inserted again on every run.
+		operator := "<=>"
+		if !col.Nullable.Bool() {
+			operator = "="
+		}
+		on = append(on, fmt.Sprintf("target.%s %s source.%s", col.Name, operator, col.Name))
 	}
 	on = ansisql.AddIncrementalPredicate(on, asset.Materialization.IncrementalPredicate)
 	onQuery := strings.Join(on, " AND ")
