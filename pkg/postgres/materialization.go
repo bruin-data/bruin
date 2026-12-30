@@ -9,6 +9,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
+	"github.com/bruin-data/bruin/pkg/sqlengine"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
@@ -210,7 +211,6 @@ func buildRedshiftMergeQuery(asset *pipeline.Asset, query string) (string, error
 	for _, key := range primaryKeys {
 		on = append(on, fmt.Sprintf("%s.%s = source.%s", targetTableName, QuoteIdentifier(key), QuoteIdentifier(key)))
 	}
-	onQuery := strings.Join(on, " AND ")
 
 	// Quote all column names for INSERT clause
 	quotedColumnNames, err := writeColumns(asset)
@@ -221,33 +221,163 @@ func buildRedshiftMergeQuery(asset *pipeline.Asset, query string) (string, error
 	for _, col := range quotedColumnNames {
 		quotedColumnValues = append(quotedColumnValues, "source."+col)
 	}
-	allColumnNamesStr := strings.Join(quotedColumnNames, ", ")
-	allColumnValuesStr := strings.Join(quotedColumnValues, ", ")
 
-	whenMatchedThenQuery := ""
+	matchedUpdateStatements := make([]string, 0, len(mergeColumns))
+	for _, col := range mergeColumns {
+		if col.MergeSQL != "" {
+			matchedUpdateStatements = append(matchedUpdateStatements, fmt.Sprintf("%s = %s", QuoteIdentifier(col.Name), col.MergeSQL))
+		} else {
+			matchedUpdateStatements = append(matchedUpdateStatements, fmt.Sprintf("%s = source.%s", QuoteIdentifier(col.Name), QuoteIdentifier(col.Name)))
+		}
+	}
 
-	if len(mergeColumns) > 0 {
-		matchedUpdateStatements := make([]string, 0, len(mergeColumns))
-		for _, col := range mergeColumns {
-			if col.MergeSQL != "" {
-				matchedUpdateStatements = append(matchedUpdateStatements, fmt.Sprintf("%s = %s", QuoteIdentifier(col.Name), col.MergeSQL))
-			} else {
-				matchedUpdateStatements = append(matchedUpdateStatements, fmt.Sprintf("%s = source.%s", QuoteIdentifier(col.Name), QuoteIdentifier(col.Name)))
-			}
+	merge := redshiftMerge{
+		target:  targetTableName,
+		on:      strings.Join(on, " AND "),
+		set:     strings.Join(matchedUpdateStatements, ", "),
+		columns: strings.Join(quotedColumnNames, ", "),
+		values:  strings.Join(quotedColumnValues, ", "),
+	}
+
+	for _, col := range asset.Columns {
+		if col.PrimaryKey && col.Nullable.Bool() {
+			return merge.nullSafeStatements(asset, query), nil
+		}
+	}
+
+	return merge.statement(strings.TrimSuffix(query, ";")) + ";", nil
+}
+
+// redshiftMerge holds the SQL fragments a Redshift merge is built from.
+type redshiftMerge struct {
+	target  string // quoted table name; the target is never aliased, so merge_sql resolves the same way everywhere
+	on      string // plain equality on every key
+	set     string // SET list for matched rows, empty when no column is updated
+	columns string
+	values  string
+}
+
+// statement is the native MERGE of the rows that source selects.
+func (m redshiftMerge) statement(source string) string {
+	whenMatched := ""
+	if m.set != "" {
+		whenMatched = "WHEN MATCHED THEN UPDATE SET " + m.set
+	}
+	return strings.Join([]string{
+		"MERGE INTO " + m.target,
+		fmt.Sprintf("USING (%s) source ON %s", source, m.on),
+		whenMatched,
+		fmt.Sprintf("WHEN NOT MATCHED THEN INSERT(%s) VALUES(%s)", m.columns, m.values),
+	}, "\n")
+}
+
+// insertUnmatched inserts the rows of source that have no counterpart in existing.
+func (m redshiftMerge) insertUnmatched(source, existing, match, filter string) string {
+	return fmt.Sprintf(`INSERT INTO %s (%s)
+SELECT %s
+FROM %s source
+LEFT JOIN (%s) existing ON %s
+WHERE %sexisting."__bruin_matched" IS NULL`, m.target, m.columns, m.values, source, existing, match, filter)
+}
+
+// nullSafeStatements merges a source whose keys may hold NULL. MERGE cannot match those rows, because its ON clause
+// takes only equality between columns, so they go through UPDATE and INSERT while the rest keep the native MERGE.
+// It all runs in one transaction, so a failure leaves the target untouched.
+func (m redshiftMerge) nullSafeStatements(asset *pipeline.Asset, query string) string {
+	prefix := helpers.PrefixGenerator()
+	staged := "__bruin_tmp_" + prefix
+	stagedNulls := "__bruin_tmp_nulls_" + prefix
+
+	var keys, nullable, typedKeys, isNull, isNotNull, targetIsNull, updateMatch, insertMatch, plainMatch []string
+	for _, col := range asset.Columns {
+		if !col.PrimaryKey {
+			continue
+		}
+		key := QuoteIdentifier(col.Name)
+		keys = append(keys, key)
+		plainMatch = append(plainMatch, fmt.Sprintf("existing.%s = source.%s", key, key))
+		if !col.Nullable.Bool() {
+			updateMatch = append(updateMatch, fmt.Sprintf("%s.%s = source.%s", m.target, key, key))
+			insertMatch = append(insertMatch, fmt.Sprintf("existing.%s = source.%s", key, key))
+			continue
 		}
 
-		matchedUpdateQuery := strings.Join(matchedUpdateStatements, ", ")
-		whenMatchedThenQuery = "WHEN MATCHED THEN UPDATE SET " + matchedUpdateQuery
+		typedKey := fmt.Sprintf(`"__bruin_key_%d"`, len(nullable)+1)
+		nullable = append(nullable, key)
+		typedKeys = append(typedKeys, fmt.Sprintf("typed.%s AS %s", key, typedKey))
+		isNull = append(isNull, key+" IS NULL")
+		isNotNull = append(isNotNull, key+" IS NOT NULL")
+		targetIsNull = append(targetIsNull, fmt.Sprintf("%s.%s IS NULL", m.target, key))
+		updateMatch = append(updateMatch, redshiftNullSafeMatch(m.target+"."+key, "source."+typedKey, col.Type))
+		insertMatch = append(insertMatch, redshiftNullSafeMatch("existing."+key, "source."+typedKey, col.Type))
+	}
+	keyList := strings.Join(keys, ", ")
+	nullableList := strings.Join(nullable, ", ")
+	anyNull := strings.Join(isNull, " OR ")
+	noNull := strings.Join(isNotNull, " AND ")
+
+	statements := []string{
+		"BEGIN TRANSACTION",
+		// The query ends with a newline so that a trailing "--" comment cannot hide the semicolon.
+		fmt.Sprintf("CREATE TEMP TABLE %s AS\n%s\n", staged, trimMaterializationQuery(query)),
 	}
 
-	mergeLines := []string{
-		"MERGE INTO " + targetTableName,
-		fmt.Sprintf("USING (%s) source ON %s", strings.TrimSuffix(query, ";"), onQuery),
-		whenMatchedThenQuery,
-		fmt.Sprintf("WHEN NOT MATCHED THEN INSERT(%s) VALUES(%s)", allColumnNamesStr, allColumnValuesStr),
+	if m.set != "" {
+		statements = append(statements, m.statement(fmt.Sprintf("SELECT * FROM %s WHERE %s", staged, noNull)))
+	} else {
+		statements = append(statements, m.insertUnmatched(
+			staged,
+			fmt.Sprintf(`SELECT %s, 1 AS "__bruin_matched" FROM %s`, keyList, m.target),
+			strings.Join(plainMatch, " AND "),
+			"source."+strings.Join(isNotNull, " AND source.")+" AND ",
+		))
 	}
 
-	return strings.Join(mergeLines, "\n") + ";", nil
+	// FNV_HASH hashes the bytes of a value, so 1::int and 1::bigint differ. The keys are copied into columns that take
+	// their types from the target, which makes equal keys hash the same on both sides.
+	statements = append(
+		statements,
+		fmt.Sprintf("CREATE TEMP TABLE %s AS\nSELECT source.*, %s\nFROM %s source CROSS JOIN (SELECT %s FROM %s WHERE 1 = 0) typed",
+			stagedNulls, strings.Join(typedKeys, ", "), staged, nullableList, m.target),
+		fmt.Sprintf("INSERT INTO %s SELECT *, %s FROM %s WHERE %s", stagedNulls, nullableList, staged, anyNull),
+	)
+
+	if m.set != "" {
+		statements = append(
+			statements,
+			// MERGE fails when several source rows match one target row; UPDATE would silently pick one.
+			"SET LOCAL error_on_nondeterministic_update TO true",
+			fmt.Sprintf("UPDATE %s SET %s\nFROM %s source\nWHERE (%s) AND %s",
+				m.target, m.set, stagedNulls, strings.Join(targetIsNull, " OR "), strings.Join(updateMatch, " AND ")),
+		)
+	}
+
+	statements = append(
+		statements,
+		m.insertUnmatched(
+			stagedNulls,
+			fmt.Sprintf(`SELECT %s, 1 AS "__bruin_matched" FROM %s WHERE %s`, keyList, m.target, anyNull),
+			strings.Join(insertMatch, " AND "),
+			"",
+		),
+		"DROP TABLE IF EXISTS "+stagedNulls,
+		"DROP TABLE IF EXISTS "+staged,
+		"COMMIT",
+	)
+
+	return strings.Join(statements, ";\n") + ";"
+}
+
+// redshiftNullSafeMatch matches two keys, NULL with NULL. The hash equality gives the planner something to hash join
+// on, since the exact comparison next to it would otherwise force a nested loop.
+func redshiftNullSafeMatch(target, source, columnType string) string {
+	hash := "COALESCE(FNV_HASH(%s), 0)"
+	// `=` ignores trailing spaces in strings, FNV_HASH does not.
+	if t := byname.ParseColumnType(columnType, "redshift"); t != nil && sqlengine.DataType_TEXT_TYPES.Has(t.DTypeOf()) {
+		hash = "COALESCE(FNV_HASH(RTRIM(%s)), 0)"
+	}
+	return fmt.Sprintf("%s = %s AND (%s = %s OR (%s IS NULL AND %s IS NULL))",
+		fmt.Sprintf(hash, target), fmt.Sprintf(hash, source), target, source, target, source)
 }
 
 func buildCreateReplaceQuery(task *pipeline.Asset, query string) (string, error) {

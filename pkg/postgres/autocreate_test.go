@@ -275,7 +275,13 @@ func TestAutoCreateFirstRun(t *testing.T) {
 		incremental map[pipeline.AssetType]string
 	}{
 		{strategy: pipeline.MaterializationStrategyAppend, incremental: sameForBoth(`INSERT INTO "demo"."items" SELECT`)},
-		{strategy: pipeline.MaterializationStrategyMerge, incremental: sameForBoth(`MERGE INTO "demo"."items"`)},
+		{
+			strategy: pipeline.MaterializationStrategyMerge,
+			incremental: map[pipeline.AssetType]string{
+				pipeline.AssetTypePostgresQuery: `MERGE INTO "demo"."items"`,
+				pipeline.AssetTypeRedshiftQuery: `CREATE TEMP TABLE __bruin_tmp_`,
+			},
+		},
 		{strategy: pipeline.MaterializationStrategyDeleteInsert, incrementalKey: "id", incremental: sameForBoth(`DELETE FROM "demo"."items" WHERE "id" in`)},
 		{strategy: pipeline.MaterializationStrategyTruncateInsert, incremental: sameForBoth(`TRUNCATE TABLE "demo"."items"`)},
 		{

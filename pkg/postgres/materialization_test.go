@@ -238,7 +238,7 @@ WHEN MATCHED THEN UPDATE SET "name" = source\."name"
 WHEN NOT MATCHED THEN INSERT\("id", "name"\) VALUES\("id", "name"\);$`,
 		},
 		{
-			name: "redshift merge with primary keys",
+			name: "redshift merge with non-null primary keys",
 			task: &pipeline.Asset{
 				Name: "my.asset",
 				Type: "rs.sql",
@@ -247,7 +247,7 @@ WHEN NOT MATCHED THEN INSERT\("id", "name"\) VALUES\("id", "name"\);$`,
 					Strategy: pipeline.MaterializationStrategyMerge,
 				},
 				Columns: []pipeline.Column{
-					{Name: "id", Type: "int", PrimaryKey: true},
+					{Name: "id", Type: "int", PrimaryKey: true, Nullable: pipeline.DefaultTrueBool{Value: new(bool)}},
 					{Name: "name", Type: "varchar", PrimaryKey: false, UpdateOnMerge: true},
 				},
 			},
