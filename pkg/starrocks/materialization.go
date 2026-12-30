@@ -1317,6 +1317,19 @@ func (c *Client) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) (
 	return stmts, nil
 }
 
+// DropNotNullSQL makes the columns nullable in one ALTER, whose MODIFY COLUMN restates each whole column (type,
+// aggregation, comment) as SHOW CREATE TABLE wrote it.
+func (c *Client) DropNotNullSQL(asset *pipeline.Asset, columns []sqlparser.Column) ([]string, error) {
+	clauses := make([]string, len(columns))
+	for i, col := range columns {
+		if col.Definition == "" {
+			return nil, fmt.Errorf("can't make the column %s nullable: Bruin couldn't restate it for StarRocks' MODIFY COLUMN", col.Name)
+		}
+		clauses[i] = "MODIFY COLUMN " + col.Definition
+	}
+	return []string{fmt.Sprintf("ALTER TABLE %s %s", quoteIdentifier(asset.Name), strings.Join(clauses, ", "))}, nil
+}
+
 // aggregationOf is a column's starrocks.aggregations method, matched as StarRocks matches column names: case ignored.
 func aggregationOf(asset *pipeline.Asset, column string) string {
 	for name, method := range asset.StarRocks.Aggregations {
