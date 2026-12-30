@@ -1,5 +1,7 @@
 package sqlengine
 
+import "strings"
+
 func init() { registerCustomizer("spark", customizeSpark) }
 
 func customizeSpark(d *Dialect) {
@@ -96,6 +98,8 @@ func customizeSparkParser(d *Dialect) {
 	P.STATEMENT_PARSERS[TK_DECLARE] = func(p *Parser) *Expr { return p.parseDeclare() }
 
 	P.h.parseFieldDef = sparkParseFieldDef
+	P.h.startsColumnDef = sparkStartsColumnDef
+	P.h.parseConstraint = sparkParseConstraint
 	// BD literals keep their trailing zeros; exponent literals get a zero scale.
 	P.h.buildCast = hiveBuildCast(false, false)
 	P.h.parseGeneratedAsIdentity = sparkParseGeneratedAsIdentity
@@ -113,7 +117,42 @@ func sparkParseQueryParameter(p *Parser) *Expr {
 // sparkParseFieldDef parses a column definition whose name may be a dotted path, as in
 // ALTER TABLE ... ADD COLUMNS (a.b INT), which adds field b to the struct column a.
 func sparkParseFieldDef(p *Parser) *Expr {
-	return p.parseColumnDef(p.parseColumnOps(p.parseField(true, nil, false)), true)
+	return p.parseColumnDef(p.parseColumnOps(sparkParseFieldName(p)), true)
+}
+
+// sparkStartsColumnDef says whether a plain word followed by a data type starts a column (select STRING,
+// constraint INT), unless a constraint keyword follows, as in CONSTRAINT date CHECK (...).
+func sparkStartsColumnDef(p *Parser) bool {
+	if !p.curr.ok() || p.curr.Type == TK_IDENTIFIER || p.curr.Type == TK_STRING || !isSafeIdentifier(p.curr.Text) ||
+		!p.next.ok() || !p.s.TYPE_TOKENS.Has(p.next.Type) {
+		return false
+	}
+	if i := p.index + 2; i < p.tokensSize {
+		// The tokenizer reads PRIMARY KEY and FOREIGN KEY as one token.
+		switch word, _, _ := strings.Cut(strings.ToUpper(p.tokens[i].Text), " "); word {
+		case "PRIMARY", "FOREIGN", "CHECK", "UNIQUE":
+			return false
+		}
+	}
+	return true
+}
+
+func sparkParseConstraint(p *Parser) *Expr {
+	if sparkStartsColumnDef(p) {
+		return nil
+	}
+	return p.baseParseConstraint()
+}
+
+// sparkParseFieldName reads a column definition's name, which Spark lets be any word, reserved or not (select, case,
+// true), as SHOW CREATE TABLE writes Iceberg's; a word before "(" is a transform such as MONTHS(y).
+func sparkParseFieldName(p *Parser) *Expr {
+	if p.curr.ok() && p.curr.Type != TK_IDENTIFIER && p.curr.Type != TK_STRING && isSafeIdentifier(p.curr.Text) &&
+		p.next.ok() && p.next.Type != TK_DOT && p.next.Type != TK_L_PAREN {
+		p.advance(1)
+		return p.identifierExpression(nil, TriFalse)
+	}
+	return p.parseField(true, nil, false)
 }
 
 func sparkParseGeneratedAsIdentity(p *Parser) *Expr {

@@ -515,6 +515,7 @@ func (p *Parser) baseParseCreate() *Expr {
 		p.match(TK_COMMA)
 		extendProps(p.parseProperties(true))
 
+		p.createColumns = true
 		this = p.parseSchema(tableParts)
 
 		// Properties at Loc_POST_SCHEMA and Loc_POST_WITH

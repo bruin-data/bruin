@@ -863,6 +863,8 @@ func (p *Parser) baseParseLambda(alias bool) *Expr {
 // parseSchema parses a parenthesized list of column definitions and constraints after this; it
 // retreats when the parenthesis opens a query.
 func (p *Parser) parseSchema(this *Expr) *Expr {
+	createColumns := p.createColumns
+	p.createColumns = false
 	index := p.index
 	if !p.match(TK_L_PAREN) {
 		return this
@@ -870,7 +872,7 @@ func (p *Parser) parseSchema(this *Expr) *Expr {
 
 	// Disambiguate between schema and subquery/CTE, e.g. in INSERT INTO table (<expr>),
 	// expr can be of both types
-	if p.matchSet(p.s.SELECT_START_TOKENS) || p.isTableQuery() {
+	if !(createColumns && p.s.h.startsColumnDef(p)) && (p.matchSet(p.s.SELECT_START_TOKENS) || p.isTableQuery()) {
 		p.retreat(index)
 		return this
 	}
