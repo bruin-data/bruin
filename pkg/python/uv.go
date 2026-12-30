@@ -3,6 +3,7 @@ package python
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -432,6 +433,17 @@ func (u *UvPythonRunner) runWithMaterialization(ctx context.Context, execCtx *ex
 	arrowScript = strings.ReplaceAll(arrowScript, "$MODULE_PATH", modulePath)
 	arrowScript = strings.ReplaceAll(arrowScript, "$ARROW_FILE_PATH", strings.ReplaceAll(arrowFilePath, "\\", "\\\\"))
 
+	destConnectionName, err := execCtx.pipeline.GetConnectionNameForAsset(asset)
+	if err != nil {
+		return err
+	}
+	destConn := u.conn.GetConnection(destConnectionName)
+	declaredColumns, err := json.Marshal(emptyResultColumns(asset, TypeHintOverlayForConnection(destConn), TypeWrappersForConnection(destConn)))
+	if err != nil {
+		return fmt.Errorf("failed to encode column types: %w", err)
+	}
+	arrowScript = strings.ReplaceAll(arrowScript, "$DECLARED_COLUMNS", string(declaredColumns))
+
 	// For pyproject-based execution, strip inline script metadata (PEP 723) so that uv
 	// stays in project mode and uses pyproject.toml dependencies. Without this, uv enters
 	// script mode which creates an isolated env with only pyarrow, ignoring project deps.
@@ -503,12 +515,10 @@ func (u *UvPythonRunner) runWithMaterialization(ctx context.Context, execCtx *ex
 		asset.Parameters["incremental_key"] = mat.IncrementalKey
 	}
 
-	destConnectionName, err := execCtx.pipeline.GetConnectionNameForAsset(asset)
-	if err != nil {
-		return err
-	}
+	// Values set under parameters win, because they were the only ones applied before.
+	setParameterIfEmpty(asset.Parameters, "partition_by", mat.PartitionBy)
+	setParameterIfEmpty(asset.Parameters, "cluster_by", strings.Join(mat.ClusterBy, ","))
 
-	destConn := u.conn.GetConnection(destConnectionName)
 	// build ingestr flags
 	cmdArgs, err := ConsolidatedParameters(ctx, asset, []string{
 		"ingest",
@@ -769,6 +779,7 @@ const PythonArrowTemplate = `
 # ]
 # ///
 
+import itertools
 import sys
 import importlib.util
 from pathlib import Path
@@ -813,13 +824,20 @@ def convert_and_write(df):
 
     def write_arrow_tables(tables):
         iterator = iter(tables)
-        try:
-            first_table = next(iterator)
-        except StopIteration:
+        leading = []
+        for table in iterator:
+            if not isinstance(table, pa.Table):
+                raise TypeError(f"Unsupported return type: {type(table)}")
+            leading.append(table)
+            if table.num_rows > 0:
+                break
+        if not leading:
             return
-
-        if not isinstance(first_table, pa.Table):
-            raise TypeError(f"Unsupported return type: {type(first_table)}")
+        first_table = leading[0]
+        if leading[-1].num_rows == 0:
+            write_empty(first_table.schema)
+            return
+        iterator = itertools.chain(leading[1:], iterator)
 
         with pa.OSFile("$ARROW_FILE_PATH", 'wb') as f:
             writer = ipc.new_file(f, first_table.schema)
@@ -832,11 +850,35 @@ def convert_and_write(df):
                 writer.write_table(next_table)
             writer.close()
 
+    # Without rows, pandas and polars columns often have no type, or are missing. Take those from
+    # the columns declared on the asset. The file has no record batches, which tells ingestr that
+    # the load is empty.
+    def write_empty(schema):
+        types = {
+            "bigint": pa.int64(), "double": pa.float64(),
+            "bool": pa.bool_(), "date": pa.date32(), "time": pa.time64("us"),
+            "timestamp": pa.timestamp("us", tz="UTC"), "timestamp_ntz": pa.timestamp("us"),
+            "binary": pa.binary(), "json": pa.struct([("value", pa.string())]),
+        }
+        declared = {name.lower(): (name, types.get(kind, pa.string())) for name, kind in $DECLARED_COLUMNS}
+        fields = []
+        for field in schema:
+            if field.name.startswith("__index_level_"):
+                continue
+            _, declared_type = declared.pop(field.name.lower(), (None, pa.string()))
+            fields.append(pa.field(field.name, declared_type if pa.types.is_null(field.type) else field.type))
+        fields.extend(pa.field(name, kind) for name, kind in declared.values())
+        with pa.OSFile("$ARROW_FILE_PATH", 'wb') as f:
+            ipc.new_file(f, pa.schema(fields)).close()
+
     # Polars can write Arrow IPC directly, avoiding the extra PyArrow writer
     # memory peak seen when converting through a PyArrow Table first.
     if is_polars_dataframe(df):
         if pl is None:
             raise TypeError(f"Unsupported return type: {type(df)}. polars DataFrame detected but polars cannot be imported.")
+        if df.height == 0:
+            write_empty(df.to_arrow().schema)
+            return
         df.write_ipc("$ARROW_FILE_PATH")
         return
 
