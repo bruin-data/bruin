@@ -772,12 +772,12 @@ func TestBuildSCD2ByColumnQuery(t *testing.T) {
 				"\tSELECT t.id, t.col1, t.col2,\n" +
 				"\tt._valid_from,\n" +
 				"\t\tCASE\n" +
-				"\t\t\tWHEN _matched_by_source IS NOT NULL AND (t.col1 != s.col1 OR t.col2 != s.col2) THEN (SELECT now FROM time_now)\n" +
+				"\t\t\tWHEN _matched_by_source IS NOT NULL AND (t.col1 IS DISTINCT FROM s.col1 OR t.col2 IS DISTINCT FROM s.col2) THEN (SELECT now FROM time_now)\n" +
 				"\t\t\tWHEN _matched_by_source IS NULL AND t._is_current THEN (SELECT now FROM time_now)\n" +
 				"\t\t\tELSE t._valid_until\n" +
 				"\t\tEND AS _valid_until,\n" +
 				"\t\tCASE\n" +
-				"\t\t\tWHEN _matched_by_source IS NOT NULL AND (t.col1 != s.col1 OR t.col2 != s.col2) THEN FALSE\n" +
+				"\t\t\tWHEN _matched_by_source IS NOT NULL AND (t.col1 IS DISTINCT FROM s.col1 OR t.col2 IS DISTINCT FROM s.col2) THEN FALSE\n" +
 				"\t\t\tWHEN _matched_by_source IS NULL THEN FALSE\n" +
 				"\t\t\tELSE t._is_current\n" +
 				"\t\tEND AS _is_current\n" +
@@ -792,7 +792,7 @@ func TestBuildSCD2ByColumnQuery(t *testing.T) {
 				"\tTRUE AS _is_current\n" +
 				"\tFROM source s\n" +
 				"\tLEFT JOIN current_data t ON (t.id = s.id)\n" +
-				"\tWHERE (_matched_by_target IS NULL) OR (t.col1 != s.col1 OR t.col2 != s.col2)\n" +
+				"\tWHERE (_matched_by_target IS NULL) OR (t.col1 IS DISTINCT FROM s.col1 OR t.col2 IS DISTINCT FROM s.col2)\n" +
 				")\n" +
 				"SELECT id, col1, col2, _valid_from, _valid_until, _is_current FROM to_keep\n" +
 				"UNION ALL\n" +
@@ -838,12 +838,12 @@ func TestBuildSCD2ByColumnQuery(t *testing.T) {
 				"\tSELECT t.id, t.category, t.name,\n" +
 				"\tt._valid_from,\n" +
 				"\t\tCASE\n" +
-				"\t\t\tWHEN _matched_by_source IS NOT NULL AND (t.name != s.name) THEN (SELECT now FROM time_now)\n" +
+				"\t\t\tWHEN _matched_by_source IS NOT NULL AND (t.name IS DISTINCT FROM s.name) THEN (SELECT now FROM time_now)\n" +
 				"\t\t\tWHEN _matched_by_source IS NULL AND t._is_current THEN (SELECT now FROM time_now)\n" +
 				"\t\t\tELSE t._valid_until\n" +
 				"\t\tEND AS _valid_until,\n" +
 				"\t\tCASE\n" +
-				"\t\t\tWHEN _matched_by_source IS NOT NULL AND (t.name != s.name) THEN FALSE\n" +
+				"\t\t\tWHEN _matched_by_source IS NOT NULL AND (t.name IS DISTINCT FROM s.name) THEN FALSE\n" +
 				"\t\t\tWHEN _matched_by_source IS NULL THEN FALSE\n" +
 				"\t\t\tELSE t._is_current\n" +
 				"\t\tEND AS _is_current\n" +
@@ -858,7 +858,7 @@ func TestBuildSCD2ByColumnQuery(t *testing.T) {
 				"\tTRUE AS _is_current\n" +
 				"\tFROM source s\n" +
 				"\tLEFT JOIN current_data t ON (t.id = s.id AND t.category = s.category)\n" +
-				"\tWHERE (_matched_by_target IS NULL) OR (t.name != s.name)\n" +
+				"\tWHERE (_matched_by_target IS NULL) OR (t.name IS DISTINCT FROM s.name)\n" +
 				")\n" +
 				"SELECT id, category, name, _valid_from, _valid_until, _is_current FROM to_keep\n" +
 				"UNION ALL\n" +
@@ -905,12 +905,12 @@ func TestBuildSCD2ByColumnQuery(t *testing.T) {
 				"\tSELECT t.id, t.col1, t.updated_at,\n" +
 				"\tt._valid_from,\n" +
 				"\t\tCASE\n" +
-				"\t\t\tWHEN _matched_by_source IS NOT NULL AND (t.col1 != s.col1 OR t.updated_at != s.updated_at) THEN CAST(s.updated_at AS TIMESTAMP) AT TIME ZONE 'UTC'\n" +
+				"\t\t\tWHEN _matched_by_source IS NOT NULL AND (t.col1 IS DISTINCT FROM s.col1 OR t.updated_at IS DISTINCT FROM s.updated_at) THEN CAST(s.updated_at AS TIMESTAMP) AT TIME ZONE 'UTC'\n" +
 				"\t\t\tWHEN _matched_by_source IS NULL AND t._is_current THEN (SELECT now FROM time_now)\n" +
 				"\t\t\tELSE t._valid_until\n" +
 				"\t\tEND AS _valid_until,\n" +
 				"\t\tCASE\n" +
-				"\t\t\tWHEN _matched_by_source IS NOT NULL AND (t.col1 != s.col1 OR t.updated_at != s.updated_at) THEN FALSE\n" +
+				"\t\t\tWHEN _matched_by_source IS NOT NULL AND (t.col1 IS DISTINCT FROM s.col1 OR t.updated_at IS DISTINCT FROM s.updated_at) THEN FALSE\n" +
 				"\t\t\tWHEN _matched_by_source IS NULL THEN FALSE\n" +
 				"\t\t\tELSE t._is_current\n" +
 				"\t\tEND AS _is_current\n" +
@@ -925,7 +925,7 @@ func TestBuildSCD2ByColumnQuery(t *testing.T) {
 				"\tTRUE AS _is_current\n" +
 				"\tFROM source s\n" +
 				"\tLEFT JOIN current_data t ON (t.id = s.id)\n" +
-				"\tWHERE (_matched_by_target IS NULL) OR (t.col1 != s.col1 OR t.updated_at != s.updated_at)\n" +
+				"\tWHERE (_matched_by_target IS NULL) OR (t.col1 IS DISTINCT FROM s.col1 OR t.updated_at IS DISTINCT FROM s.updated_at)\n" +
 				")\n" +
 				"SELECT id, col1, updated_at, _valid_from, _valid_until, _is_current FROM to_keep\n" +
 				"UNION ALL\n" +
