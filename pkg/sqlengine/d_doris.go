@@ -60,6 +60,14 @@ func dorisLagLeadSQL(g *Generator, e *Expr) string {
 func customizeDoris(d *Dialect) {
 	P := d.P
 
+	// The aggregation type of a value column in an AGGREGATE KEY table, e.g. pv BIGINT SUM, and its column types
+	// https://doris.apache.org/docs/table-design/data-model/aggregate
+	for _, name := range []string{"SUM", "MAX", "MIN", "REPLACE", "REPLACE_IF_NOT_NULL", "HLL_UNION", "BITMAP_UNION", "QUANTILE_UNION"} {
+		P.CONSTRAINT_PARSERS[name] = func(p *Parser) *Expr { return VarExpr(upperText(p.prev)) }
+	}
+	P.h.parseTypes = parseNamedTypes("BITMAP", "HLL", "QUANTILE_STATE")
+	P.CONSTRAINT_PARSERS["INDEX"] = dorisParseIndexConstraint
+
 	P.FUNCTIONS["ADDDATE"] = buildDateDeltaWithInterval(KDateAdd, "DAY")
 	P.FUNCTIONS["COLLECT_SET"] = fromArgList(KArrayUniqueAgg)
 	P.FUNCTIONS["DATE_ADD"] = buildDateDeltaWithInterval(KDateAdd, "DAY")
@@ -83,6 +91,9 @@ func customizeDoris(d *Dialect) {
 
 	P.PROPERTY_PARSERS["PROPERTIES"] = noKwargs(func(p *Parser) any {
 		return p.parseWrappedProperties()
+	})
+	P.PROPERTY_PARSERS["AGGREGATE"] = noKwargs(func(p *Parser) any {
+		return anyExpr(p.parseCompositeKeyProperty(KAggregateKeyProperty))
 	})
 	P.PROPERTY_PARSERS["UNIQUE"] = noKwargs(func(p *Parser) any {
 		return anyExpr(p.parseCompositeKeyProperty(KUniqueKeyProperty))
@@ -200,6 +211,18 @@ func dorisParsePartitioningGranularityDynamic(p *Parser) *Expr {
 	unit := p.parseVar(true, nil, false)
 	every := p.expression(New(KInterval, "this", number, "unit", unit))
 	return p.expression(New(KPartitionByRangePropertyDynamic, "start", start, "end", end, "every", every))
+}
+
+// dorisParseIndexConstraint also reads the PROPERTIES (...) after an index's USING type, as in
+// USING INVERTED PROPERTIES("parser" = "english"), and what follows it.
+func dorisParseIndexConstraint(p *Parser) *Expr {
+	index := mysqlParseIndexConstraint(p, "")
+	if !p.matchTexts("PROPERTIES") {
+		return index
+	}
+	options := append(index.ArgL("options"), New(KProperties, "expressions", p.parseWrappedProperties()))
+	index.Set("options", append(options, mysqlParseIndexConstraintOptions(p)...))
+	return index
 }
 
 // dorisParsePartitionRangeValue parses a range partition: the MySQL forms plus Doris's
