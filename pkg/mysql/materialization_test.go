@@ -1,11 +1,13 @@
 package mysql
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"testing"
 	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/bruin-data/bruin/pkg/jinja"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
@@ -755,4 +757,45 @@ func TestColumnFields(t *testing.T) {
 			assert.Equal(t, tt.want, tt.f.column())
 		})
 	}
+}
+
+func TestAddColumnChecks(t *testing.T) {
+	t.Parallel()
+	cols := func() []sqlparser.Column {
+		return []sqlparser.Column{
+			{Name: "j", Required: true, Definition: "longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL"},
+			{Name: "n", Required: true, Definition: "int NULL"},
+			{Name: "geo", Required: true},
+			{Name: "id"},
+		}
+	}
+	q := fmt.Sprintf(columnChecksQuery, "?")
+
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+	mock.ExpectQuery(q).WithArgs("se", "t").WillReturnRows(sqlmock.NewRows([]string{"CONSTRAINT_NAME", "CHECK_CLAUSE"}).
+		AddRow("J", "json_valid(`j`)").AddRow("other", "`other` > 0"))
+	got := cols()
+	addColumnChecks(t.Context(), db, q, []any{"se", "t"}, got)
+	assert.Equal(t, "longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL CHECK (json_valid(`j`))", got[0].Definition)
+	assert.Equal(t, "int NULL", got[1].Definition, "no check")
+	assert.Empty(t, got[2].Definition, "still nothing to restate")
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	failing, fmock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer failing.Close()
+	fmock.ExpectQuery(q).WithArgs("se", "t").WillReturnError(errors.New("unknown column LEVEL"))
+	got = cols()
+	addColumnChecks(t.Context(), failing, q, []any{"se", "t"}, got)
+	assert.Empty(t, got[0].Definition, "checks unknown: making it nullable fails instead of dropping a check")
+	assert.Empty(t, got[1].Definition)
+	require.NoError(t, fmock.ExpectationsWereMet())
+
+	unused, umock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer unused.Close()
+	addColumnChecks(t.Context(), unused, q, nil, []sqlparser.Column{{Name: "id"}, {Name: "geo", Required: true}})
+	require.NoError(t, umock.ExpectationsWereMet(), "nothing to relax: no query")
 }

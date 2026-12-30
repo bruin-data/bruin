@@ -65,7 +65,8 @@ func (c *Client) QueryColumns(ctx context.Context, q string) ([]sqlparser.Column
 	return cols, nil
 }
 
-// TableSchema reads the table's columns from information_schema in one query, for schema evolution: each column's
+// TableSchema reads the table's columns from information_schema in one query (two on MariaDB when a column could be
+// made nullable), for schema evolution: each column's
 // type, whether it's NOT NULL without a default, whether it's in the primary key, and the definition MODIFY COLUMN
 // makes it nullable with. A view, or Vitess and PlanetScale (whose catalog RelationExists doesn't trust either), read
 // names only.
@@ -76,7 +77,8 @@ func (c *Client) TableSchema(ctx context.Context, tableName string) ([]sqlparser
 // tableSchemaQuery reads the base table's columns in table order, with the primary key from STATISTICS' PRIMARY index
 // (COLUMN_KEY also says PRI for a UNIQUE NOT NULL index when there's no primary key; KEY_COLUMN_USAGE is slow to join).
 const tableSchemaQuery = `SELECT c.COLUMN_NAME, c.DATA_TYPE, c.COLUMN_TYPE, c.IS_NULLABLE = 'YES', c.COLUMN_DEFAULT IS NOT NULL,
-  c.EXTRA, c.CHARACTER_SET_NAME, c.COLLATION_NAME, c.COLUMN_COMMENT, k.COLUMN_NAME IS NOT NULL, @@SESSION.sql_mode
+  c.EXTRA, c.CHARACTER_SET_NAME, c.COLLATION_NAME, c.COLUMN_COMMENT, k.COLUMN_NAME IS NOT NULL, @@SESSION.sql_mode,
+  @@version
 FROM information_schema.COLUMNS c
 JOIN information_schema.TABLES t
   ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME AND t.TABLE_TYPE = 'BASE TABLE'
@@ -100,29 +102,82 @@ func (c *Client) readTableSchema(ctx context.Context, tableName string) ([]sqlpa
 		return nil, err
 	}
 	defer done()
-	q, args := fmt.Sprintf(tableSchemaQuery, "DATABASE()"), []any{tableName}
-	if schema, table, qualified := strings.Cut(tableName, "."); qualified {
-		q, args = fmt.Sprintf(tableSchemaQuery, "?"), []any{schema, table}
+	schema, args := "DATABASE()", []any{tableName}
+	if s, table, qualified := strings.Cut(tableName, "."); qualified {
+		schema, args = "?", []any{s, table}
 	}
-	rows, err := conn.QueryContext(ctx, q, args...)
+	cols, mariaDB, err := readColumnFields(ctx, conn, fmt.Sprintf(tableSchemaQuery, schema), args)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
 	}
+	if mariaDB {
+		addColumnChecks(ctx, conn, fmt.Sprintf(columnChecksQuery, schema), args, cols)
+	}
+	return cols, nil
+}
+
+func readColumnFields(ctx context.Context, conn queryExecutor, q string, args []any) ([]sqlparser.Column, bool, error) {
+	rows, err := conn.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, false, err
+	}
 	defer rows.Close()
 	var cols []sqlparser.Column
+	mariaDB := false
 	for rows.Next() {
 		var f columnFields
 		var charset, collation sql.NullString
-		var sqlMode string
+		var sqlMode, version string
 		if err := rows.Scan(&f.name, &f.dataType, &f.columnType, &f.nullable, &f.hasDefault, &f.extra, &charset, &collation,
-			&f.comment, &f.primaryKey, &sqlMode); err != nil {
-			return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
+			&f.comment, &f.primaryKey, &sqlMode, &version); err != nil {
+			return nil, false, err
 		}
 		f.charset, f.collation = charset.String, collation.String
 		f.backslashEscapes = !strings.Contains(strings.ToUpper(sqlMode), "NO_BACKSLASH_ESCAPES")
+		mariaDB = strings.Contains(strings.ToLower(version), "mariadb")
 		cols = append(cols, f.column())
 	}
-	return cols, rows.Err()
+	return cols, mariaDB, rows.Err()
+}
+
+// columnChecksQuery reads MariaDB's column-level CHECKs (JSON is LONGTEXT CHECK (json_valid(...))), which are part of
+// the column, so MODIFY COLUMN drops one it doesn't restate. MySQL's CHECKs belong to the table and stay.
+const columnChecksQuery = `SELECT CONSTRAINT_NAME, CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS
+WHERE CONSTRAINT_SCHEMA = %s AND TABLE_NAME = ? AND LEVEL = 'Column'`
+
+// addColumnChecks adds each relaxable column's CHECK to its definition. If they can't be read, those columns get no
+// definition, so making one nullable fails instead of dropping its CHECK.
+func addColumnChecks(ctx context.Context, conn queryExecutor, q string, args []any, cols []sqlparser.Column) {
+	if !slices.ContainsFunc(cols, func(c sqlparser.Column) bool { return c.Definition != "" }) {
+		return
+	}
+	checks, err := readColumnChecks(ctx, conn, q, args)
+	for i := range cols {
+		switch clause, ok := checks[strings.ToLower(cols[i].Name)]; {
+		case cols[i].Definition == "":
+		case err != nil:
+			cols[i].Definition = ""
+		case ok:
+			cols[i].Definition += " CHECK (" + clause + ")"
+		}
+	}
+}
+
+func readColumnChecks(ctx context.Context, conn queryExecutor, q string, args []any) (map[string]string, error) {
+	rows, err := conn.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	checks := map[string]string{}
+	for rows.Next() {
+		var name, clause string
+		if err := rows.Scan(&name, &clause); err != nil {
+			return nil, err
+		}
+		checks[strings.ToLower(name)] = clause
+	}
+	return checks, rows.Err()
 }
 
 // columnFields is one information_schema.COLUMNS row.
