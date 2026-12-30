@@ -1174,7 +1174,7 @@ A date-only `--end-date` means midnight at the start of that day. That is enough
 **Good to know:**
 
 - Bruin deletes the window but does not filter your query. Filter the query to the same window with the [date variables](../variables/built-in.md), or rows outside the window are inserted next to the existing ones.
-- Use `date` for a `DATE` column and `timestamp` for a `TIMESTAMP` column.
+- Use `date` for a `DATE` column and `timestamp` for a `TIMESTAMP` column. With `date` on a `TIMESTAMP` column, the delete stops at midnight at the start of the window's last day, so a rerun duplicates that day's later rows. [`bruin validate`](../commands/validate.md) warns about a mismatch that can duplicate rows when the column's type is declared in `columns`.
 - `BETWEEN` includes both ends of the window.
 - [Interval modifiers](./interval-modifiers.md) can widen the window, for example to reprocess late-arriving data. On the CLI they apply only with `--apply-interval-modifiers`; Bruin Cloud applies them automatically.
 - BigQuery, Snowflake, PostgreSQL, Redshift, DuckDB, MySQL, MSSQL, Vertica, and Oracle run the delete and insert in one transaction. Other platforms run them as separate statements, so a failed insert can leave the window empty until you rerun.

@@ -1952,6 +1952,61 @@ func EnsureMaterializationValuesAreValidForSingleAsset(ctx context.Context, p *p
 	return issues, nil
 }
 
+// WarnTimeGranularityColumnTypeMismatch flags time_interval assets whose DELETE misses rows of the
+// run's window because time_granularity doesn't fit the incremental key's declared type.
+func WarnTimeGranularityColumnTypeMismatch(ctx context.Context, p *pipeline.Pipeline, asset *pipeline.Asset) ([]*Issue, error) {
+	issues := make([]*Issue, 0)
+	mat := asset.Materialization
+	if mat.Type != pipeline.MaterializationTypeTable || mat.Strategy != pipeline.MaterializationStrategyTimeInterval {
+		return issues, nil
+	}
+
+	column := asset.GetColumnWithName(mat.IncrementalKey)
+	if column == nil {
+		return issues, nil
+	}
+
+	columnType := strings.ToLower(strings.TrimSpace(column.Type))
+	if inner, ok := strings.CutPrefix(columnType, "nullable("); ok { // ClickHouse
+		columnType = strings.TrimSuffix(inner, ")")
+	}
+	isTimestamp := strings.HasPrefix(columnType, "timestamp") || strings.HasPrefix(columnType, "datetime") || columnType == "smalldatetime"
+	isDate := columnType == "date" || columnType == "date32"
+
+	switch {
+	case mat.TimeGranularity == pipeline.MaterializationTimeGranularityDate && isTimestamp:
+		issues = append(issues, &Issue{
+			Task: asset,
+			Description: fmt.Sprintf(
+				"'time_granularity' is 'date', but the incremental key '%s' is declared as %s: the DELETE stops at midnight at the start of the window's last day, so a rerun duplicates that day's later rows. Set 'time_granularity' to 'timestamp' and filter the query from start_timestamp to end_timestamp.",
+				column.Name, column.Type,
+			),
+		})
+	case mat.TimeGranularity == pipeline.MaterializationTimeGranularityTimestamp && isDate && comparesDatesAsTimestamps(asset.Type):
+		issues = append(issues, &Issue{
+			Task: asset,
+			Description: fmt.Sprintf(
+				"'time_granularity' is 'timestamp', but the incremental key '%s' is declared as %s: the DELETE skips the first day when the window starts after midnight, so a rerun can duplicate that day's rows. Set 'time_granularity' to 'date' and filter the query from start_date to end_date.",
+				column.Name, column.Type,
+			),
+		})
+	}
+
+	return issues, nil
+}
+
+// comparesDatesAsTimestamps reports whether the platform reads a DATE as midnight when time_interval
+// compares it to timestamp bounds. DuckDB, Postgres, SQL Server, Spark and StarRocks cut the bounds
+// down to dates instead, and Trino rejects the query.
+func comparesDatesAsTimestamps(assetType pipeline.AssetType) bool {
+	switch assetType {
+	case pipeline.AssetTypeMySQLQuery, pipeline.AssetTypeClickHouse, pipeline.AssetTypeDorisQuery, pipeline.AssetTypeSailQuery:
+		return true
+	default:
+		return false
+	}
+}
+
 func availableMaterializationTypesForAsset(assetType pipeline.AssetType) []pipeline.MaterializationType {
 	switch assetType {
 	case pipeline.AssetTypeBigqueryQuery:

@@ -1,6 +1,7 @@
 package lint
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -7922,6 +7923,84 @@ func TestEnsureTimeIntervalIsValidForAssetReportsBrokenPipelineMacros(t *testing
 	require.Len(t, issues, 1)
 	assert.Same(t, asset, issues[0].Task)
 	assert.Equal(t, "failed to render the time interval for asset dataset.table: 'some_macro' is not callable, make sure it is a defined macro or function", issues[0].Description)
+}
+
+func TestTimeGranularityColumnTypeMismatchRule(t *testing.T) {
+	t.Parallel()
+
+	const ruleName = "time-granularity-matches-column-type"
+	findRule := func(excludeWarnings bool) Rule {
+		rules, err := GetRules(afero.NewMemMapFs(), nil, excludeWarnings, nil, false)
+		require.NoError(t, err)
+		for _, rule := range rules {
+			if rule.Name() == ruleName {
+				return rule
+			}
+		}
+		return nil
+	}
+	rule := findRule(false)
+	require.NotNil(t, rule)
+	assert.Equal(t, ValidatorSeverityWarning, rule.GetSeverity())
+	assert.Nil(t, findRule(true), "live run validation excludes warning rules")
+
+	const useTimestamp = "Set 'time_granularity' to 'timestamp'"
+	const useDate = "Set 'time_granularity' to 'date'"
+	tests := []struct {
+		name        string
+		assetType   pipeline.AssetType
+		strategy    pipeline.MaterializationStrategy
+		key         string
+		granularity pipeline.MaterializationTimeGranularity
+		columnType  string
+		want        string
+	}{
+		{name: "date on TIMESTAMP", granularity: "date", columnType: "TIMESTAMP", want: useTimestamp},
+		{name: "date on zoned timestamp", granularity: "date", columnType: "timestamp(6) with time zone", want: useTimestamp},
+		{name: "date on TIMESTAMP_NTZ", granularity: "date", columnType: "TIMESTAMP_NTZ", want: useTimestamp},
+		{name: "date on DATETIME", granularity: "date", columnType: "DATETIME", want: useTimestamp},
+		{name: "date on smalldatetime", granularity: "date", columnType: "smalldatetime", want: useTimestamp},
+		{name: "date on nullable DateTime64", assetType: pipeline.AssetTypeClickHouse, granularity: "date", columnType: "Nullable(DateTime64(3, 'UTC'))", want: useTimestamp},
+		{name: "key in another case", key: "TS", granularity: "date", columnType: "TIMESTAMP", want: useTimestamp},
+		{name: "date on DATE", granularity: "date", columnType: "DATE"},
+		{name: "timestamp on TIMESTAMP", granularity: "timestamp", columnType: "TIMESTAMP"},
+		{name: "timestamp on DATE in MySQL", assetType: pipeline.AssetTypeMySQLQuery, granularity: "timestamp", columnType: "DATE", want: useDate},
+		{name: "timestamp on nullable Date in ClickHouse", assetType: pipeline.AssetTypeClickHouse, granularity: "timestamp", columnType: "Nullable(Date)", want: useDate},
+		{name: "timestamp on DATETIME in MySQL", assetType: pipeline.AssetTypeMySQLQuery, granularity: "timestamp", columnType: "DATETIME"},
+		{name: "timestamp on DATE where bounds are cut to dates", assetType: pipeline.AssetTypeDuckDBQuery, granularity: "timestamp", columnType: "DATE"},
+		{name: "type not declared", granularity: "date"},
+		{name: "column not declared", key: "other", granularity: "date", columnType: "TIMESTAMP"},
+		{name: "type without a time", granularity: "date", columnType: "STRING"},
+		{name: "another strategy", strategy: pipeline.MaterializationStrategyDeleteInsert, granularity: "date", columnType: "TIMESTAMP"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			asset := &pipeline.Asset{
+				Name: "dataset.events",
+				Type: cmp.Or(tt.assetType, pipeline.AssetTypeBigqueryQuery),
+				Materialization: pipeline.Materialization{
+					Type:            pipeline.MaterializationTypeTable,
+					Strategy:        cmp.Or(tt.strategy, pipeline.MaterializationStrategyTimeInterval),
+					IncrementalKey:  cmp.Or(tt.key, "ts"),
+					TimeGranularity: tt.granularity,
+				},
+				Columns: []pipeline.Column{{Name: "ts", Type: tt.columnType}},
+			}
+
+			issues, err := rule.ValidateAsset(t.Context(), &pipeline.Pipeline{}, asset)
+			require.NoError(t, err)
+			if tt.want == "" {
+				assert.Empty(t, issues)
+				return
+			}
+			require.Len(t, issues, 1)
+			assert.Same(t, asset, issues[0].Task)
+			assert.Contains(t, issues[0].Description, tt.want)
+		})
+	}
 }
 
 type staticConnectionTypes map[string]string
