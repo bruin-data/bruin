@@ -42,7 +42,14 @@ parameters:
   source_connection: my_iggy
   source_table: 'orders'
   destination: postgres
+  incremental_strategy: merge
+
+columns:
+  - name: iggy_msg_id
+    primary_key: true
 ```
+
+With `merge`, each run adds messages to the table, and loading the same message again does not duplicate it. Without `incremental_strategy`, the strategy is `replace`: each run replaces the whole table with the messages from its date range, even if there are none.
 
 ### Step 3: [Run](/commands/run) asset to ingest data
 
@@ -50,7 +57,13 @@ parameters:
 bruin run assets/iggy_orders.asset.yml
 ```
 
-A normal run records the last offset of every partition when it starts and reads the retained messages up to those offsets. It does not change consumer offsets, and it uses the `replace` strategy by default. `--start-date` and `--end-date` filter messages by the time the broker received them.
+A run loads the messages that the Iggy server received between `--start-date` and `--end-date`. The default is the previous UTC day, so messages sent today are not loaded. To load other messages, set the dates. For example, this loads all messages from 2026 that are still on the server:
+
+```bash
+bruin run --start-date 2026-01-01 --end-date 2027-01-01 assets/iggy_orders.asset.yml
+```
+
+Messages that arrive after the run starts are not included. A run does not change consumer offsets.
 
 ## Continuous (streaming) ingestion
 
