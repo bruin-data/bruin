@@ -55,6 +55,26 @@ func TestReadTableSchemaUniqueKeyTable(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+// TestReadTableSchemaTypes checks columns whose types only Doris has, restated as Doris accepts them.
+func TestReadTableSchemaTypes(t *testing.T) {
+	t.Parallel()
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+	create := "CREATE TABLE `ty` (\n  `id` int NOT NULL,\n  `big` largeint NOT NULL,\n  `ip` ipv4 NOT NULL,\n" +
+		"  `s` struct<a:int,b:text> NOT NULL\n) ENGINE=OLAP\nDUPLICATE KEY(`id`)\nDISTRIBUTED BY HASH(`id`) BUCKETS 1"
+	mock.ExpectQuery("SHOW CREATE TABLE `se`.`ty`").WillReturnRows(sqlmock.NewRows([]string{"Table", "Create Table"}).AddRow("ty", create))
+	got, err := (&Client{conn: sqlx.NewDb(db, "sqlmock")}).readTableSchema(t.Context(), "se.ty")
+	require.NoError(t, err)
+	assert.Equal(t, []sqlparser.Column{
+		{Name: "id", Type: "INT", Required: true, PrimaryKey: true, Definition: "`id` INT NULL"},
+		{Name: "big", Type: "LARGEINT", Required: true, Definition: "`big` LARGEINT NULL"},
+		{Name: "ip", Type: "IPV4", Required: true, Definition: "`ip` IPV4 NULL"},
+		{Name: "s", Type: "STRUCT<a:INT, b:STRING>", Required: true, Definition: "`s` STRUCT<a:INT, b:STRING> NULL"},
+	}, got)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestDropNotNullSQL(t *testing.T) {
 	t.Parallel()
 	got, err := (&Client{}).DropNotNullSQL(&pipeline.Asset{Name: "se.ag"}, []sqlparser.Column{

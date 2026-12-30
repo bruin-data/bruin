@@ -3,8 +3,8 @@ package sqlengine
 import "testing"
 
 // TestDorisShowCreateTable checks that Doris' own SHOW CREATE TABLE output parses as a CREATE TABLE and is written back:
-// aggregate tables with their aggregations and BITMAP, HLL and QUANTILE_STATE columns, index PROPERTIES, and auto
-// partitioned tables.
+// aggregate tables with their aggregations, BITMAP, HLL, QUANTILE_STATE, LARGEINT, IPV4 and IPV6 columns, struct fields
+// as name:type, index PROPERTIES, and auto partitioned tables.
 func TestDorisShowCreateTable(t *testing.T) {
 	t.Parallel()
 	d, err := GetDialect("doris")
@@ -35,6 +35,10 @@ func TestDorisShowCreateTable(t *testing.T) {
 		{
 			sql:  "CREATE TABLE `ar` (\n  `dt` datetime NOT NULL\n) ENGINE=OLAP\nDUPLICATE KEY(`dt`)\nAUTO PARTITION BY RANGE (date_trunc(`dt`, 'month'))\n()\nDISTRIBUTED BY HASH(`dt`) BUCKETS 1",
 			want: "CREATE TABLE `ar` (`dt` DATETIME NOT NULL) ENGINE=OLAP DUPLICATE KEY (`dt`) AUTO PARTITION BY RANGE (DATE_TRUNC(`dt`, 'MONTH')) () DISTRIBUTED BY HASH (`dt`) BUCKETS 1",
+		},
+		{
+			sql:  "CREATE TABLE `ty` (\n  `id` int NOT NULL,\n  `big` largeint NOT NULL,\n  `ip4` ipv4 NULL,\n  `ip6` ipv6 NULL,\n  `s` struct<a:int,b:text> NOT NULL,\n  `arr` array<struct<x:int>> NULL\n) ENGINE=OLAP\nDUPLICATE KEY(`id`)\nDISTRIBUTED BY HASH(`id`) BUCKETS 1",
+			want: "CREATE TABLE `ty` (`id` INT NOT NULL, `big` LARGEINT NOT NULL, `ip4` IPV4 NULL, `ip6` IPV6 NULL, `s` STRUCT<a:INT, b:STRING> NOT NULL, `arr` ARRAY<STRUCT<x:INT>> NULL) ENGINE=OLAP DUPLICATE KEY (`id`) DISTRIBUTED BY HASH (`id`) BUCKETS 1",
 		},
 		{
 			sql:  "ALTER TABLE se.ag MODIFY COLUMN `total` BIGINT SUM NULL COMMENT 'sum it', MODIFY COLUMN `mx` INT MAX NULL DEFAULT '0'",

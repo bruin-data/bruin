@@ -65,7 +65,7 @@ func customizeDoris(d *Dialect) {
 	for _, name := range []string{"SUM", "MAX", "MIN", "REPLACE", "REPLACE_IF_NOT_NULL", "HLL_UNION", "BITMAP_UNION", "QUANTILE_UNION"} {
 		P.CONSTRAINT_PARSERS[name] = func(p *Parser) *Expr { return VarExpr(upperText(p.prev)) }
 	}
-	P.h.parseTypes = parseNamedTypes("BITMAP", "HLL", "QUANTILE_STATE")
+	P.h.parseTypes = parseNamedTypes("BITMAP", "HLL", "QUANTILE_STATE", "LARGEINT", "IPV4", "IPV6")
 	P.CONSTRAINT_PARSERS["INDEX"] = dorisParseIndexConstraint
 
 	P.FUNCTIONS["ADDDATE"] = buildDateDeltaWithInterval(KDateAdd, "DAY")
@@ -385,6 +385,14 @@ func customizeDorisGenerator(d *Dialect) {
 
 	G.h.uniquekeypropertySQL = dorisUniquekeypropertySQL
 	G.h.partitionrangeSQL = dorisPartitionrangeSQL
+	// Doris writes and requires a struct's fields as name:type
+	columndefSQL := G.h.columndefSQL
+	G.h.columndefSQL = func(g *Generator, e *Expr, sep string) string {
+		if p := e.Parent(); p != nil && p.IsA(KDataType) && dhIsType(p, DT_STRUCT) {
+			sep = ":"
+		}
+		return columndefSQL(g, e, sep)
+	}
 	rangeSQL, listSQL := G.h.partitionbyrangepropertySQL, G.methods[KPartitionByListProperty]
 	G.h.partitionbyrangepropertySQL = func(g *Generator, e *Expr) string { return dorisAutoPrefix(e) + rangeSQL(g, e) }
 	G.methods[KPartitionByListProperty] = func(g *Generator, e *Expr) string { return dorisAutoPrefix(e) + listSQL(g, e) }

@@ -675,9 +675,6 @@ func temporaryTableName(assetName, runID, suffix string) string {
 	return strings.Join(parts, ".")
 }
 
-// AddColumnsSQL adds the query's new columns, one ALTER per column as ingestr writes them (main's parser, which a dev
-// run rewrites them with, doesn't read ADD COLUMN (...)), the table quoted as the insert quotes it. A string type
-// without a length, as the SQL types give a literal's, is STRING: a bare VARCHAR is short.
 // DropNotNullSQL makes the columns nullable in one ALTER, whose MODIFY COLUMN restates each whole column (type,
 // aggregation, comment) as SHOW CREATE TABLE wrote it.
 func (c *Client) DropNotNullSQL(asset *pipeline.Asset, columns []sqlparser.Column) ([]string, error) {
@@ -691,6 +688,9 @@ func (c *Client) DropNotNullSQL(asset *pipeline.Asset, columns []sqlparser.Colum
 	return []string{fmt.Sprintf("ALTER TABLE %s %s", quoteIdentifier(asset.Name), strings.Join(clauses, ", "))}, nil
 }
 
+// AddColumnsSQL adds the query's new columns, one ALTER per column as ingestr writes them (main's parser, which a dev
+// run rewrites them with, doesn't read ADD COLUMN (...)), the table quoted as the insert quotes it. A string type
+// without a length, as the SQL types give a literal's, is STRING: a bare VARCHAR is short.
 func (c *Client) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]string, error) {
 	stmts := make([]string, len(cols))
 	for i, col := range cols {
