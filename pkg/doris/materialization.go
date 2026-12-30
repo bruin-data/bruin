@@ -221,13 +221,20 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 		return "", err
 	}
 
-	primaryKeys := asset.ColumnNamesWithPrimaryKey()
 	mergeColumns := ansisql.GetColumnsWithMergeLogic(asset)
 	columnNames := asset.ColumnNames()
 
-	on := make([]string, 0, len(primaryKeys))
-	for _, key := range primaryKeys {
-		on = append(on, fmt.Sprintf("target.%s = source.%s", quoteColumnName(key), quoteColumnName(key)))
+	on := make([]string, 0, len(asset.Columns))
+	for _, col := range asset.Columns {
+		if !col.PrimaryKey {
+			continue
+		}
+		// Plain equality never matches NULL keys. `<=>` does, and Doris can still hash join on it.
+		operator := "<=>"
+		if !col.Nullable.Bool() {
+			operator = "="
+		}
+		on = append(on, fmt.Sprintf("target.%[1]s %[2]s source.%[1]s", quoteColumnName(col.Name), operator))
 	}
 	on = ansisql.AddIncrementalPredicate(on, asset.Materialization.IncrementalPredicate)
 

@@ -221,7 +221,7 @@ func TestMaterializer_Render(t *testing.T) {
 			query: "SELECT id, status, balance FROM staging",
 			want: "MERGE INTO `analytics`.`accounts` target\n" +
 				"USING (SELECT id, status, balance FROM staging) source\n" +
-				"ON target.`id` = source.`id`\n" +
+				"ON target.`id` <=> source.`id`\n" +
 				"WHEN MATCHED THEN UPDATE SET `status` = source.`status`, `balance` = target.`balance` + source.`balance`\n" +
 				"WHEN NOT MATCHED THEN INSERT (`id`, `status`, `balance`) VALUES (source.`id`, source.`status`, source.`balance`);",
 		},

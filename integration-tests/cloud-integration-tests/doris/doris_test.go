@@ -289,6 +289,41 @@ environments:
 			},
 		},
 		{
+			// The unique key collapses duplicates by itself, so the row count and sum alone
+			// would pass without NULL-safe matching; merge_count shows the rows were matched.
+			name: "merge-null-keys",
+			workflow: e2e.Workflow{
+				Name: "merge-null-keys",
+				Steps: []e2e.Task{
+					runAssetWithArgs("merge null keys: create table with nullable keys", "merge-null-keys-pipeline/assets/create_merge_null_keys.sql"),
+					runAssetWithArgs("merge null keys: first merge", "merge-null-keys-pipeline/assets/merge_null_keys.sql"),
+					runAssetWithArgs("merge null keys: second merge", "merge-null-keys-pipeline/assets/merge_null_keys.sql"),
+					runAssetWithArgs("merge null keys: third merge", "merge-null-keys-pipeline/assets/merge_null_keys.sql"),
+					runAssetWithArgs("merge null keys: fourth merge", "merge-null-keys-pipeline/assets/merge_null_keys.sql"),
+					queryContains(
+						"merge null keys: verify row count, sum and merges per row",
+						"SELECT COUNT(*) AS row_count, SUM(amount) AS total, MIN(merge_count) AS min_merges, MAX(merge_count) AS max_merges FROM `bruin_test`.`merge_null_keys`",
+						"2,190,4,4",
+					),
+				},
+			},
+		},
+		{
+			name: "merge-null-keys-without-update-columns",
+			workflow: e2e.Workflow{
+				Name: "merge-null-keys-without-update-columns",
+				Steps: []e2e.Task{
+					runAssetWithArgs("merge null keys without update columns: create table with nullable keys", "merge-null-keys-pipeline/assets/create_merge_null_keys_no_update.sql"),
+					runAssetWithArgs("merge null keys without update columns: merge new values", "merge-null-keys-pipeline/assets/merge_null_keys_no_update.sql"),
+					queryContains(
+						"merge null keys without update columns: verify matched rows were left alone",
+						"SELECT COUNT(*) AS row_count, SUM(amount) AS total FROM `bruin_test`.`merge_null_keys_no_update`",
+						"2,190",
+					),
+				},
+			},
+		},
+		{
 			name: "truncate-insert-missing-target-materialization",
 			workflow: e2e.Workflow{
 				Name: "truncate-insert-missing-target-materialization",
