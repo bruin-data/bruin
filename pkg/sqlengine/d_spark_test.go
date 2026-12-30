@@ -75,3 +75,31 @@ func slicesContain(list []string, s string) bool {
 	}
 	return false
 }
+
+// TestSparkColumnMask checks Unity Catalog column masks, as Databricks writes them in SHOW CREATE TABLE.
+func TestSparkColumnMask(t *testing.T) {
+	t.Parallel()
+	for _, dialect := range []string{"spark", "databricks"} {
+		d, err := GetDialect(dialect)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for sql, want := range map[string]string{
+			"CREATE TABLE t (id INT NOT NULL, ssn STRING NOT NULL MASK `cat`.`sch`.`mask_ssn`)":           "CREATE TABLE t (id INT NOT NULL, ssn STRING NOT NULL MASK `cat`.`sch`.`mask_ssn`)",
+			"CREATE TABLE t (id INT, ssn STRING COMMENT 'c' MASK cat.sch.mask_by USING COLUMNS(id, 'x'))": "CREATE TABLE t (id INT, ssn STRING COMMENT 'c' MASK cat.sch.mask_by USING COLUMNS (id, 'x'))",
+			"CREATE TABLE t (id INT, ssn STRING MASK f, note STRING NOT NULL)":                            "CREATE TABLE t (id INT, ssn STRING MASK f, note STRING NOT NULL)",
+		} {
+			e, err := d.ParseOne(sql, nil)
+			if err != nil {
+				t.Errorf("%s: %s: %v", dialect, sql, err)
+				continue
+			}
+			if out, err := e.SQL(dialect, nil); err != nil || out != want {
+				t.Errorf("%s: wrote %q (%v), want %q", dialect, out, err, want)
+			}
+			if mask := e.Find(KMaskingPolicyColumnConstraint); mask == nil {
+				t.Errorf("%s: %s: no mask", dialect, sql)
+			}
+		}
+	}
+}

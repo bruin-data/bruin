@@ -44,6 +44,8 @@ func sparkBuildDateadd(args []*Expr, d *Dialect) *Expr {
 func customizeSparkParser(d *Dialect) {
 	P := d.P
 
+	P.CONSTRAINT_PARSERS["MASK"] = sparkParseMaskConstraint
+
 	P.SET_PARSERS["VAR"] = func(p *Parser) *Expr { return p.parseSetItemAssignment("VARIABLE") }
 	P.SET_PARSERS["VARIABLE"] = func(p *Parser) *Expr { return p.parseSetItemAssignment("VARIABLE") }
 
@@ -112,6 +114,20 @@ func sparkParseQueryParameter(p *Parser) *Expr {
 	this := p.parseIdVar(true, nil)
 	p.match(TK_R_BRACE)
 	return p.expression(New(KPlaceholder, "this", this, "widget", true))
+}
+
+// sparkParseMaskConstraint parses a Unity Catalog column mask, MASK fn [USING COLUMNS (col, 'literal', ...)], as
+// Databricks writes it in SHOW CREATE TABLE.
+func sparkParseMaskConstraint(p *Parser) *Expr {
+	this := p.parseColumn()
+	if this != nil && this.IsA(KColumn) {
+		this = this.ToDot(true)
+	}
+	var expressions any = false
+	if p.matchTextSeq("USING", "COLUMNS") {
+		expressions = p.parseWrappedCSV(p.parseBitwise, TK_COMMA, false)
+	}
+	return p.expression(New(KMaskingPolicyColumnConstraint, "this", this, "expressions", expressions))
 }
 
 // sparkParseFieldDef parses a column definition whose name may be a dotted path, as in
@@ -219,6 +235,14 @@ func sparkGroupconcatSQL(g *Generator, e *Expr) string {
 
 func customizeSparkGenerator(d *Dialect) {
 	T := d.G.TRANSFORMS
+
+	T[KMaskingPolicyColumnConstraint] = func(g *Generator, e *Expr) string {
+		using := g.expressions(e, exprsOpts{flat: true})
+		if using != "" {
+			using = " USING COLUMNS (" + using + ")"
+		}
+		return "MASK " + g.sqlKey(e, "this") + using
+	}
 
 	T[KArrayConstructCompact] = func(g *Generator, e *Expr) string {
 		return g.fn("ARRAY_COMPACT", g.fn("ARRAY", dhExprsToAny(e.Expressions())...))
