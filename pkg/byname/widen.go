@@ -231,6 +231,10 @@ func widenedWithin(a, b shape, dialect string) (string, Widening) {
 		}
 	case kindArray:
 		elem, w := WidenedType(a.element, b.element, dialect)
+		// BigQuery takes a decimal into a float column, but not an ARRAY<NUMERIC> into an ARRAY<FLOAT64>
+		if ea, eb := shapeOf(a.element, dialect), shapeOf(b.element, dialect); elem == "" && ea.kind == kindFloat && eb.kind == kindDecimal {
+			elem, w = fallback(ea, eb, dialect)
+		}
 		if elem == "" {
 			return "", WidenNone
 		}

@@ -56,6 +56,7 @@ func TestWidenedType(t *testing.T) {
 		{"FLOAT64", "BIGNUMERIC", "", WidenNone},
 		{"NUMERIC", "FLOAT64", "FLOAT64", WidenLossy},
 		{"ARRAY<NUMERIC>", "ARRAY<FLOAT64>", "ARRAY<FLOAT64>", WidenLossy},
+		{"ARRAY<FLOAT64>", "ARRAY<NUMERIC>", "ARRAY<STRING>", WidenLossy}, // BigQuery doesn't take it as it takes a scalar
 		// a BIGNUMERIC never narrows to NUMERIC, and NUMERIC(P, S) has at most 29 integer digits
 		{"BIGNUMERIC(10, 2)", "NUMERIC", "BIGNUMERIC(38, 9)", WidenLossless},
 		{"BIGNUMERIC(10, 2)", "NUMERIC(12, 6)", "BIGNUMERIC(14, 6)", WidenLossless},
