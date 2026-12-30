@@ -1428,8 +1428,8 @@ func (d *Client) WidenColumnsSQL(asset *pipeline.Asset, changes []byname.TypeCha
 	clauses := make([]string, len(changes))
 	for i, ch := range changes {
 		if !bigQueryWidensType(byname.ParseColumnType(ch.From, "bigquery"), byname.ParseColumnType(ch.To, "bigquery")) {
-			return nil, fmt.Errorf("BigQuery can't change the column %s from %s to %s: it only widens INT64 and NUMERIC to a wider number and makes a length or precision larger, and can't change an array's element type. CAST it in the query to %s, or run a full refresh",
-				ch.Column, ch.From, ch.To, ch.From)
+			return nil, fmt.Errorf("BigQuery can't change the column %s from %s to %s: it only widens INT64 and NUMERIC to a wider number and makes a length or precision larger, and can't change an array's element type. Convert it in the query: %s, or run a full refresh",
+				ch.Column, ch.From, ch.To, byname.ConvertHint(ch.Column, ch.From, "bigquery"))
 		}
 		name, err := byname.QuoteColumn(ch.Column, "bigquery")
 		if err != nil {

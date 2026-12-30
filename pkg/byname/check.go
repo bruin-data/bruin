@@ -378,10 +378,14 @@ func typeChanges(ctx context.Context, c *Cache, connection, table, q, dialect, w
 	}
 	for _, ch := range changes {
 		if ch.Lossy {
-			return nil, &ProblemError{
+			e := &ProblemError{
 				What: fmt.Sprintf("the query's column %s doesn't fit the table's type %s, and widening it to %s can change its values", ch.Column, ch.From, ch.To),
-				Todo: fmt.Sprintf("Set materialization.schema_evolution.type_changes: all to allow it, or CAST it in the query: CAST(%s AS %s) AS %s.", ch.Column, ch.From, ch.Column),
+				Todo: "Set materialization.schema_evolution.type_changes: all to allow it, or CAST it in the query: " + ConvertHint(ch.Column, ch.From, dialect) + ".",
 			}
+			if exactArrays[dialect] && shapeOf(ch.From, dialect).kind == kindArray {
+				e.Todo = "Convert it in the query: " + ConvertHint(ch.Column, ch.From, dialect) + ", or run a full refresh."
+			}
+			return nil, e
 		}
 	}
 	return changes, nil

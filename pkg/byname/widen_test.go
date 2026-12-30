@@ -47,7 +47,11 @@ func TestWidenedType(t *testing.T) {
 		// arrays widen their element
 		{"ARRAY<INT64>", "ARRAY<NUMERIC>", "ARRAY<NUMERIC>", WidenLossless},
 		{"ARRAY<STRING(5)>", "ARRAY<STRING>", "ARRAY<STRING>", WidenLossless},
-		{"ARRAY<NUMERIC>", "ARRAY<INT64>", "", WidenNone},
+		// BigQuery inserts an array only with the same element type
+		{"ARRAY<NUMERIC>", "ARRAY<INT64>", "ARRAY<STRING>", WidenLossy},
+		{"ARRAY<FLOAT64>", "ARRAY<INT64>", "ARRAY<STRING>", WidenLossy},
+		{"ARRAY<BIGNUMERIC>", "ARRAY<NUMERIC>", "ARRAY<STRING>", WidenLossy},
+		{"ARRAY<DATETIME>", "ARRAY<DATE>", "ARRAY<STRING>", WidenLossy},
 		{"ARRAY<INT64>", "ARRAY<STRING>", "ARRAY<STRING>", WidenLossy},
 		// lossy: values or their meaning can change
 		{"INT64", "FLOAT64", "FLOAT64", WidenLossy},
@@ -56,7 +60,7 @@ func TestWidenedType(t *testing.T) {
 		{"FLOAT64", "BIGNUMERIC", "", WidenNone},
 		{"NUMERIC", "FLOAT64", "FLOAT64", WidenLossy},
 		{"ARRAY<NUMERIC>", "ARRAY<FLOAT64>", "ARRAY<FLOAT64>", WidenLossy},
-		{"ARRAY<FLOAT64>", "ARRAY<NUMERIC>", "ARRAY<STRING>", WidenLossy}, // BigQuery doesn't take it as it takes a scalar
+		{"ARRAY<FLOAT64>", "ARRAY<NUMERIC>", "ARRAY<STRING>", WidenLossy},
 		// a BIGNUMERIC never narrows to NUMERIC, and NUMERIC(P, S) has at most 29 integer digits
 		{"BIGNUMERIC(10, 2)", "NUMERIC", "BIGNUMERIC(38, 9)", WidenLossless},
 		{"BIGNUMERIC(10, 2)", "NUMERIC(12, 6)", "BIGNUMERIC(14, 6)", WidenLossless},
@@ -118,4 +122,12 @@ func TestWidenedTypeIntegerBits(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+func TestConvertHint(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, "CAST(amount AS INT64) AS amount", ConvertHint("amount", "INT64", "bigquery"))
+	// BigQuery can't CAST between array element types
+	assert.Equal(t, "ARRAY(SELECT CAST(x AS FLOAT64) FROM UNNEST(f) AS x) AS f", ConvertHint("f", "ARRAY<FLOAT64>", "bigquery"))
+	assert.Equal(t, "CAST(f AS INT[]) AS f", ConvertHint("f", "INT[]", "postgres"))
 }

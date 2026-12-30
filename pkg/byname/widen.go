@@ -231,8 +231,8 @@ func widenedWithin(a, b shape, dialect string) (string, Widening) {
 		}
 	case kindArray:
 		elem, w := WidenedType(a.element, b.element, dialect)
-		// BigQuery takes a decimal into a float column, but not an ARRAY<NUMERIC> into an ARRAY<FLOAT64>
-		if ea, eb := shapeOf(a.element, dialect), shapeOf(b.element, dialect); elem == "" && ea.kind == kindFloat && eb.kind == kindDecimal {
+		// BigQuery takes an array only with the same element type: one the column's elements would hold isn't enough
+		if ea, eb := shapeOf(a.element, dialect), shapeOf(b.element, dialect); elem == "" && exactArrays[dialect] && ea.rendered != eb.rendered {
 			elem, w = fallback(ea, eb, dialect)
 		}
 		if elem == "" {
@@ -256,6 +256,18 @@ var intDigits = map[int]int{8: 3, 16: 5, 32: 10, 64: 19}
 // floatTakesDecimal are the dialects whose float column takes a decimal as is and whose decimal column can become a
 // float (BigQuery's assignment and ALTER COLUMN rules), where ingestr's rules use a string.
 var floatTakesDecimal = map[string]bool{"bigquery": true}
+
+// ConvertHint is the query expression that gives the column the table's type: a CAST, or on a dialect that can't
+// CAST between array element types, the array rebuilt from its CAST elements.
+func ConvertHint(column, typ, dialect string) string {
+	if s := shapeOf(typ, dialect); exactArrays[dialect] && s.kind == kindArray {
+		return fmt.Sprintf("ARRAY(SELECT CAST(x AS %s) FROM UNNEST(%s) AS x) AS %s", s.element, column, column)
+	}
+	return fmt.Sprintf("CAST(%s AS %s) AS %s", column, typ, column)
+}
+
+// exactArrays are the dialects that insert an array only into one of the same element type.
+var exactArrays = map[string]bool{"bigquery": true}
 
 // decimalLimits are the most integer digits and scale of the dialect's DECIMAL; more is a BIGDECIMAL.
 var decimalLimits = map[string][2]int{
