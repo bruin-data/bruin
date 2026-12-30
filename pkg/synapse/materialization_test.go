@@ -183,7 +183,7 @@ func TestMaterializer_Render(t *testing.T) {
 			},
 			query: "SELECT 1 as id, 'abc' as name",
 			want: []string{"^MERGE INTO my\\.asset target\n" +
-				"USING \\(SELECT 1 as id, 'abc' as name\\) source ON target\\.id = source.id\n" +
+				"USING \\(SELECT 1 as id, 'abc' as name\\) source ON CHECKSUM\\(CASE WHEN 1 = 0 THEN source\\.id ELSE target\\.id END\\) = CHECKSUM\\(CASE WHEN 1 = 0 THEN target\\.id ELSE source\\.id END\\) AND \\(target\\.id = source\\.id OR \\(target\\.id IS NULL AND source\\.id IS NULL\\)\\)\n" +
 				"WHEN MATCHED THEN UPDATE SET target\\.name = source\\.name\n" +
 				"WHEN NOT MATCHED THEN INSERT\\(id, name\\) VALUES\\(id, name\\);$"},
 		},
