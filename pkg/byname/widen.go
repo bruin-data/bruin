@@ -258,10 +258,17 @@ var intDigits = map[int]int{8: 3, 16: 5, 32: 10, 64: 19}
 var floatTakesDecimal = map[string]bool{"bigquery": true}
 
 // ConvertHint is the query expression that gives the column the table's type: a CAST, or on a dialect that can't
-// CAST between array element types, the array rebuilt from its CAST elements.
+// CAST between array element types, the array rebuilt in order from its CAST elements.
 func ConvertHint(column, typ, dialect string) string {
+	quote := func(name string) (string, error) { return QuoteColumn(name, dialect) }
+	if exactArrays[dialect] { // BigQuery: quoted only when it must be, as names aren't case sensitive
+		quote = func(name string) (string, error) { return sqlengine.ToIdentifier(name, nil).SQL(dialect, nil) }
+	}
+	if q, err := quote(column); err == nil {
+		column = q
+	}
 	if s := shapeOf(typ, dialect); exactArrays[dialect] && s.kind == kindArray {
-		return fmt.Sprintf("ARRAY(SELECT CAST(x AS %s) FROM UNNEST(%s) AS x) AS %s", s.element, column, column)
+		return fmt.Sprintf("ARRAY(SELECT CAST(x AS %s) FROM UNNEST(%s) AS x WITH OFFSET AS o ORDER BY o) AS %s", s.element, column, column)
 	}
 	return fmt.Sprintf("CAST(%s AS %s) AS %s", column, typ, column)
 }
