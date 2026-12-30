@@ -465,8 +465,10 @@ func buildMergeQuery(asset *pipeline.Asset, query, location string) ([]string, e
 	}
 
 	on := make([]string, 0, len(primaryKeys))
-	for _, key := range primaryKeys {
-		on = append(on, fmt.Sprintf("target.%s = source.%s", key, key))
+	for _, col := range asset.Columns {
+		if col.PrimaryKey {
+			on = append(on, mergeKeyCondition(col))
+		}
 	}
 	on = ansisql.AddIncrementalPredicate(on, asset.Materialization.IncrementalPredicate)
 	onQuery := strings.Join(on, " AND ")
@@ -502,6 +504,19 @@ func buildMergeQuery(asset *pipeline.Asset, query, location string) ([]string, e
 	}
 
 	return withAthenaMaintenance(asset, strings.Join(queries, " ")), nil
+}
+
+// mergeKeyCondition matches a merge key so that NULL equals NULL, unless the column is declared `nullable: false`.
+// It compares arrays, empty for NULL, because that is still an equality Trino can hash join on. IS NOT DISTINCT FROM
+// compares every pair of rows and can miss matches: https://github.com/trinodb/trino/issues/26257.
+func mergeKeyCondition(col pipeline.Column) string {
+	if !col.Nullable.Bool() {
+		return fmt.Sprintf("target.%s = source.%s", col.Name, col.Name)
+	}
+	return fmt.Sprintf(
+		"IF(target.%[1]s IS NULL, ARRAY[], ARRAY[target.%[1]s]) = IF(source.%[1]s IS NULL, ARRAY[], ARRAY[source.%[1]s])",
+		col.Name,
+	)
 }
 
 func buildCreateReplaceQuery(task *pipeline.Asset, query, location string) ([]string, error) {

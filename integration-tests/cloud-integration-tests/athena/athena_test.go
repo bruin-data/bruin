@@ -1,6 +1,7 @@
 package athena
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -436,6 +437,14 @@ func TestAthenaWorkflows(t *testing.T) {
 			},
 		},
 		{
+			name:     "athena-merge-null-keys",
+			workflow: mergeNullKeysWorkflow("merge_null_keys", binary, currentFolder, configFlags),
+		},
+		{
+			name:     "athena-merge-all-null-key",
+			workflow: mergeNullKeysWorkflow("merge_all_null_key", binary, currentFolder, configFlags),
+		},
+		{
 			name: "table-sensor",
 			workflow: e2e.Workflow{
 				Name: "table-sensor",
@@ -591,4 +600,35 @@ func TestAthenaIndividualTasks(t *testing.T) {
 			t.Logf("Task '%s' completed successfully", task.Name)
 		})
 	}
+}
+
+// mergeNullKeysWorkflow creates the asset's table, merges the same rows four more times, and expects no duplicates.
+func mergeNullKeysWorkflow(table, binary, currentFolder string, configFlags []string) e2e.Workflow {
+	pipelineDir := filepath.Join(currentFolder, "test-pipelines/merge-null-keys-pipeline")
+	asset := filepath.Join(pipelineDir, "assets", table+".sql")
+
+	step := func(name string, args ...string) e2e.Task {
+		return e2e.Task{
+			Name:     table + ": " + name,
+			Command:  binary,
+			Args:     args,
+			Env:      []string{},
+			Expected: e2e.Output{ExitCode: 0},
+			Asserts:  []func(*e2e.Task) error{e2e.AssertByExitCode},
+		}
+	}
+	command := func(name string, args ...string) []string {
+		return append(append([]string{name}, configFlags...), args...)
+	}
+
+	steps := []e2e.Task{step("create the table", command("run", "--full-refresh", "--env", "default", asset)...)}
+	for i := 1; i <= 4; i++ {
+		steps = append(steps, step(fmt.Sprintf("merge %d", i), command("run", "--env", "default", asset)...))
+	}
+
+	query := step("expect one row per key", command("query", "--connection", "athena-default", "--query", "SELECT COUNT(*) AS n, SUM(v) AS total FROM "+table, "--output", "csv")...)
+	query.Expected.CSVFile = filepath.Join(pipelineDir, "expected_totals.csv")
+	query.Asserts = append(query.Asserts, e2e.AssertByCSV)
+
+	return e2e.Workflow{Name: "athena-" + table, Steps: append(steps, query)}
 }
