@@ -1,0 +1,2 @@
+name: null-key-merge-pipeline
+description: Test pipeline for repeated merges on composite keys that contain NULL

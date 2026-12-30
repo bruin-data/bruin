@@ -25,6 +25,22 @@ func TestPostgresWorkflows(t *testing.T) {
 
 	tempDir := t.TempDir()
 
+	nullKeyMergeRun := func(name string, flags ...string) e2e.Task {
+		args := append(append([]string{"run"}, configFlags...), "--env", "default")
+		return e2e.Task{
+			Name:    "null-key-merge-pipeline: " + name,
+			Command: binary,
+			Args:    append(append(args, flags...), filepath.Join(currentFolder, "test-pipelines/null-key-merge-pipeline")),
+			Env:     []string{},
+			Expected: e2e.Output{
+				ExitCode: 0,
+			},
+			Asserts: []func(*e2e.Task) error{
+				e2e.AssertByExitCode,
+			},
+		}
+	}
+
 	tests := []struct {
 		name     string
 		workflow e2e.Workflow
@@ -598,6 +614,36 @@ func TestPostgresWorkflows(t *testing.T) {
 						Expected: e2e.Output{
 							ExitCode: 0,
 							CSVFile:  filepath.Join(currentFolder, "test-pipelines/merge-sql-pipeline/expectations/target_table.csv"),
+						},
+						Asserts: []func(*e2e.Task) error{
+							e2e.AssertByExitCode,
+							e2e.AssertByCSV,
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "null-key-merge-pipeline",
+			workflow: e2e.Workflow{
+				Name: "null-key-merge-pipeline",
+				Steps: []e2e.Task{
+					nullKeyMergeRun("create the tables", "--full-refresh"),
+					nullKeyMergeRun("merge 1"),
+					nullKeyMergeRun("merge 2"),
+					nullKeyMergeRun("merge 3"),
+					nullKeyMergeRun("merge 4"),
+					{
+						Name:    "null-key-merge-pipeline: rows with NULL keys were matched, not inserted again",
+						Command: binary,
+						Args: append(append([]string{"query"}, configFlags...), "--connection", "postgres-default", "--output", "csv", "--query",
+							"SELECT 'all_null' AS table_name, COUNT(*) AS row_count, SUM(amount) AS total FROM public.null_key_merge_all_null "+
+								"UNION ALL SELECT 'no_update', COUNT(*), SUM(amount) FROM public.null_key_merge_no_update "+
+								"UNION ALL SELECT 'null_key', COUNT(*), SUM(amount) FROM public.null_key_merge ORDER BY table_name"),
+						Env: []string{},
+						Expected: e2e.Output{
+							ExitCode: 0,
+							CSVFile:  filepath.Join(currentFolder, "test-pipelines/null-key-merge-pipeline/expectations/totals.csv"),
 						},
 						Asserts: []func(*e2e.Task) error{
 							e2e.AssertByExitCode,

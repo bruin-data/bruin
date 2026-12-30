@@ -127,6 +127,27 @@ func getColumnsWithMergeLogic(asset *pipeline.Asset) []pipeline.Column {
 	return columns
 }
 
+// mergeKeyCondition matches a merge key between target and source. NULL matches NULL, unless the column is declared
+// `nullable: false`, which keeps the cheaper plain equality.
+//
+// A nullable key needs both parts. The array equality treats NULLs as equal and can be hashed or sorted, which avoids
+// the all-pairs join that IS NOT DISTINCT FROM forces; its constant CASEs give both arrays the same element type when
+// the column types differ (int and bigint), and are folded away at planning. The second part keeps the exact meaning
+// of `=` and lets Postgres use an index on the key.
+func mergeKeyCondition(col pipeline.Column) string {
+	name := QuoteIdentifier(col.Name)
+	target, source := "target."+name, "source."+name
+	if !col.Nullable.Bool() {
+		return fmt.Sprintf("%s = %s", target, source)
+	}
+
+	return fmt.Sprintf(
+		"ARRAY[CASE WHEN FALSE THEN %[2]s ELSE %[1]s END] = ARRAY[CASE WHEN TRUE THEN %[2]s ELSE %[1]s END]"+
+			" AND (%[1]s = %[2]s OR (%[1]s IS NULL AND %[2]s IS NULL))",
+		target, source,
+	)
+}
+
 func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 	if asset.Type == pipeline.AssetTypeRedshiftQuery {
 		return buildRedshiftMergeQuery(asset, query)
@@ -144,8 +165,10 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 	mergeColumns := getColumnsWithMergeLogic(asset)
 
 	on := make([]string, 0, len(primaryKeys))
-	for _, key := range primaryKeys {
-		on = append(on, fmt.Sprintf("target.%s = source.%s", QuoteIdentifier(key), QuoteIdentifier(key)))
+	for _, col := range asset.Columns {
+		if col.PrimaryKey {
+			on = append(on, mergeKeyCondition(col))
+		}
 	}
 	on = ansisql.AddIncrementalPredicate(on, asset.Materialization.IncrementalPredicate)
 	onQuery := strings.Join(on, " AND ")

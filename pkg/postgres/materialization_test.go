@@ -233,7 +233,7 @@ COMMIT;`,
 			},
 			query: "SELECT 1 as id, 'abc' as name",
 			want: `^MERGE INTO "my"\."asset" target
-USING \(SELECT 1 as id, 'abc' as name\) source ON target\."id" = source\."id"
+USING \(SELECT 1 as id, 'abc' as name\) source ON ARRAY\[CASE WHEN FALSE THEN source\."id" ELSE target\."id" END\] = ARRAY\[CASE WHEN TRUE THEN source\."id" ELSE target\."id" END\] AND \(target\."id" = source\."id" OR \(target\."id" IS NULL AND source\."id" IS NULL\)\)
 WHEN MATCHED THEN UPDATE SET "name" = source\."name"
 WHEN NOT MATCHED THEN INSERT\("id", "name"\) VALUES\("id", "name"\);$`,
 		},
@@ -273,7 +273,7 @@ WHEN NOT MATCHED THEN INSERT\("id", "name"\) VALUES\(source."id", source."name"\
 			},
 			query: "SELECT 1 as id, 'abc' as name",
 			want: `^MERGE INTO "my"\."asset" target
-USING \(SELECT 1 as id, 'abc' as name\) source ON target\."id" = source\."id" AND \(target\.event_date >= DATE '2026-07-01'\)
+USING \(SELECT 1 as id, 'abc' as name\) source ON ARRAY\[CASE WHEN FALSE THEN source\."id" ELSE target\."id" END\] = ARRAY\[CASE WHEN TRUE THEN source\."id" ELSE target\."id" END\] AND \(target\."id" = source\."id" OR \(target\."id" IS NULL AND source\."id" IS NULL\)\) AND \(target\.event_date >= DATE '2026-07-01'\)
 WHEN MATCHED THEN UPDATE SET "name" = source\."name"
 WHEN NOT MATCHED THEN INSERT\("id", "name"\) VALUES\("id", "name"\);$`,
 		},
@@ -312,7 +312,7 @@ WHEN NOT MATCHED THEN INSERT\("id", "name"\) VALUES\("id", "name"\);$`,
 			},
 			query: `SELECT 'ABC' as code, 1 as "iLeft", 2 as "iRight", 'test' as translation`,
 			want: `^MERGE INTO "my"\."asset" target
-USING \(SELECT 'ABC' as code, 1 as "iLeft", 2 as "iRight", 'test' as translation\) source ON target\."code" = source\."code"
+USING \(SELECT 'ABC' as code, 1 as "iLeft", 2 as "iRight", 'test' as translation\) source ON ARRAY\[CASE WHEN FALSE THEN source\."code" ELSE target\."code" END\] = ARRAY\[CASE WHEN TRUE THEN source\."code" ELSE target\."code" END\] AND \(target\."code" = source\."code" OR \(target\."code" IS NULL AND source\."code" IS NULL\)\)
 WHEN MATCHED THEN UPDATE SET "iLeft" = source\."iLeft", "iRight" = source\."iRight", "translation" = source\."translation"
 WHEN NOT MATCHED THEN INSERT\("code", "iLeft", "iRight", "translation"\) VALUES\("code", "iLeft", "iRight", "translation"\);$`,
 		},
@@ -333,7 +333,7 @@ WHEN NOT MATCHED THEN INSERT\("code", "iLeft", "iRight", "translation"\) VALUES\
 			},
 			query: "SELECT 1 as id, 15 as col_a, 50 as col_b, 'updated' as col_c",
 			want: `^MERGE INTO "my"\."asset" target
-USING \(SELECT 1 as id, 15 as col_a, 50 as col_b, 'updated' as col_c\) source ON target\."id" = source\."id"
+USING \(SELECT 1 as id, 15 as col_a, 50 as col_b, 'updated' as col_c\) source ON ARRAY\[CASE WHEN FALSE THEN source\."id" ELSE target\."id" END\] = ARRAY\[CASE WHEN TRUE THEN source\."id" ELSE target\."id" END\] AND \(target\."id" = source\."id" OR \(target\."id" IS NULL AND source\."id" IS NULL\)\)
 WHEN MATCHED THEN UPDATE SET "col_a" = GREATEST\(target\.col_a, source\.col_a\), "col_b" = target\.col_b \+ source\.col_b, "col_c" = source\."col_c"
 WHEN NOT MATCHED THEN INSERT\("id", "col_a", "col_b", "col_c"\) VALUES\("id", "col_a", "col_b", "col_c"\);$`,
 		},
@@ -352,7 +352,7 @@ WHEN NOT MATCHED THEN INSERT\("id", "col_a", "col_b", "col_c"\) VALUES\("id", "c
 			},
 			query: "SELECT 1 as id, 15 as col_a",
 			want: `^MERGE INTO "my"\."asset" target
-USING \(SELECT 1 as id, 15 as col_a\) source ON target\."id" = source\."id"
+USING \(SELECT 1 as id, 15 as col_a\) source ON ARRAY\[CASE WHEN FALSE THEN source\."id" ELSE target\."id" END\] = ARRAY\[CASE WHEN TRUE THEN source\."id" ELSE target\."id" END\] AND \(target\."id" = source\."id" OR \(target\."id" IS NULL AND source\."id" IS NULL\)\)
 WHEN MATCHED THEN UPDATE SET "col_a" = LEAST\(target\.col_a, source\.col_a\)
 WHEN NOT MATCHED THEN INSERT\("id", "col_a"\) VALUES\("id", "col_a"\);$`,
 		},
@@ -371,7 +371,7 @@ WHEN NOT MATCHED THEN INSERT\("id", "col_a"\) VALUES\("id", "col_a"\);$`,
 			},
 			query: "SELECT 1 as id, 15 as col_a",
 			want: `^MERGE INTO "my"\."asset" target
-USING \(SELECT 1 as id, 15 as col_a\) source ON target\."id" = source\."id"
+USING \(SELECT 1 as id, 15 as col_a\) source ON ARRAY\[CASE WHEN FALSE THEN source\."id" ELSE target\."id" END\] = ARRAY\[CASE WHEN TRUE THEN source\."id" ELSE target\."id" END\] AND \(target\."id" = source\."id" OR \(target\."id" IS NULL AND source\."id" IS NULL\)\)
 WHEN MATCHED THEN UPDATE SET "col_a" = COALESCE\(source\.col_a, target\.col_a\)
 WHEN NOT MATCHED THEN INSERT\("id", "col_a"\) VALUES\("id", "col_a"\);$`,
 		},
