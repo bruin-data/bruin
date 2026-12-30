@@ -105,6 +105,7 @@ func createTableColumns(create string) ([]sqlparser.Column, error) {
 				col.PrimaryKey = true
 			case sqlengine.KDefaultColumnConstraint, sqlengine.KComputedColumnConstraint, sqlengine.KGeneratedAsIdentityColumnConstraint:
 				filled = true
+			default:
 			}
 		}
 		col.Required = notNull && !filled
