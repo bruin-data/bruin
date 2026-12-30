@@ -1,4 +1,4 @@
-pandas==2.2.0
+pandas==2.2.3
 requests==2.31.0
 python-dateutil==2.8.2
-pyarrow==14.0.1
+pyarrow==26.0.1
