@@ -105,6 +105,9 @@ type Parser struct {
 	// blockDepth counts the procedural blocks being parsed. Inside one, END closes the block, so
 	// a statement that would otherwise take it as text stops before it.
 	blockDepth int
+	// createColumns is set while CREATE TABLE starts its column list, where a dialect's startsColumnDef may read a
+	// leading SELECT or WITH as a column's name.
+	createColumns bool
 	// maxIndex and stall implement the no-progress guard (see tick).
 	maxIndex int
 	stall    int
