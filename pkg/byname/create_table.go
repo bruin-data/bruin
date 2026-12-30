@@ -8,7 +8,7 @@ import (
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
-// CreateTableColumns reads a SHOW CREATE TABLE's columns in table order (Spark, Databricks, StarRocks). Required is a
+// CreateTableColumns reads a SHOW CREATE TABLE's columns in table order (Spark, Databricks, StarRocks, Doris). Required is a
 // top-level NOT NULL without a default, generation, identity or auto-increment, which the table fills in.
 func CreateTableColumns(create, dialectName string) ([]sqlparser.Column, error) {
 	dialect, err := sqlengine.GetDialect(dialectName)
@@ -33,7 +33,7 @@ func CreateTableColumns(create, dialectName string) ([]sqlparser.Column, error) 
 			}
 		}
 	}
-	// StarRocks' DUPLICATE, AGGREGATE and UNIQUE KEY columns can't be made nullable either.
+	// StarRocks' and Doris' DUPLICATE, AGGREGATE and UNIQUE KEY columns can't be made nullable either.
 	if props := parsed.ArgE("properties"); props != nil {
 		for _, p := range props.Expressions() {
 			if p.IsA(sqlengine.KDuplicateKeyProperty, sqlengine.KAggregateKeyProperty, sqlengine.KUniqueKeyProperty) {
@@ -83,10 +83,10 @@ func CreateTableColumns(create, dialectName string) ([]sqlparser.Column, error) 
 var partialUpdates = map[string]bool{"starrocks": true}
 
 // restatesColumn are the dialects whose MODIFY COLUMN restates the whole column to drop its NOT NULL.
-var restatesColumn = map[string]bool{"starrocks": true}
+var restatesColumn = map[string]bool{"starrocks": true, "doris": true}
 
 // nullableDefinition is the column written back with NULL for its NOT NULL, for platforms whose MODIFY COLUMN restates
-// the whole column (StarRocks); empty when it can't be written.
+// the whole column (StarRocks, Doris); empty when it can't be written.
 func nullableDefinition(column *sqlengine.Expr, dialectName string) string {
 	def := column.Copy()
 	for _, constraint := range def.ArgL("constraints") {
