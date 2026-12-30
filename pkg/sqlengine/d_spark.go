@@ -113,7 +113,18 @@ func sparkParseQueryParameter(p *Parser) *Expr {
 // sparkParseFieldDef parses a column definition whose name may be a dotted path, as in
 // ALTER TABLE ... ADD COLUMNS (a.b INT), which adds field b to the struct column a.
 func sparkParseFieldDef(p *Parser) *Expr {
-	return p.parseColumnDef(p.parseColumnOps(p.parseField(true, nil, false)), true)
+	return p.parseColumnDef(p.parseColumnOps(sparkParseFieldName(p)), true)
+}
+
+// sparkParseFieldName reads a column definition's name, which Spark lets be any word, reserved or not (select, case,
+// true), as SHOW CREATE TABLE writes Iceberg's; a word before "(" is a transform such as MONTHS(y).
+func sparkParseFieldName(p *Parser) *Expr {
+	if p.curr.ok() && p.curr.Type != TK_IDENTIFIER && p.curr.Type != TK_STRING && isSafeIdentifier(p.curr.Text) &&
+		p.next.ok() && p.next.Type != TK_DOT && p.next.Type != TK_L_PAREN {
+		p.advance(1)
+		return p.identifierExpression(nil, TriFalse)
+	}
+	return p.parseField(true, nil, false)
 }
 
 func sparkParseGeneratedAsIdentity(p *Parser) *Expr {
