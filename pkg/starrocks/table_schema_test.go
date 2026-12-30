@@ -38,6 +38,26 @@ func TestReadTableSchema(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+// TestReadTableSchemaPrimaryKeyTable checks that a primary key table's non-key columns count as filled: StarRocks'
+// INSERT with a column list is a partial update there, so nothing is relaxed; a left-out key still fails.
+func TestReadTableSchemaPrimaryKeyTable(t *testing.T) {
+	t.Parallel()
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+	create := "CREATE TABLE `pm` (\n  `id` int(11) NOT NULL COMMENT \"\",\n  `name` varchar(20) NOT NULL COMMENT \"\",\n" +
+		"  `b` bitmap NULL COMMENT \"\"\n) ENGINE=OLAP \nPRIMARY KEY(`id`)\nDISTRIBUTED BY HASH(`id`) BUCKETS 1 \nPROPERTIES (\n\"replication_num\" = \"1\"\n);"
+	mock.ExpectQuery("SHOW CREATE TABLE `se`.`pm`").WillReturnRows(sqlmock.NewRows([]string{"Table", "Create Table"}).AddRow("pm", create))
+	got, err := (&Client{conn: sqlx.NewDb(db, "sqlmock")}).readTableSchema(t.Context(), "se.pm")
+	require.NoError(t, err)
+	assert.Equal(t, []sqlparser.Column{
+		{Name: "id", Type: "INT(11)", Required: true, PrimaryKey: true, Definition: "`id` INT(11) NULL COMMENT ''"},
+		{Name: "name", Type: "VARCHAR(20)"},
+		{Name: "b", Type: "BITMAP"},
+	}, got)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestDropNotNullSQL(t *testing.T) {
 	t.Parallel()
 	got, err := (&Client{}).DropNotNullSQL(&pipeline.Asset{Name: "se.ag"}, []sqlparser.Column{

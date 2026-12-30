@@ -24,8 +24,10 @@ func CreateTableColumns(create, dialectName string) ([]sqlparser.Column, error) 
 		return nil, errors.New("SHOW CREATE TABLE didn't return a table's columns")
 	}
 	keys := map[string]bool{}
+	primaryKeyTable := false
 	for _, item := range schema.Expressions() {
 		if pk := item.Find(sqlengine.KPrimaryKey); pk != nil && !item.IsA(sqlengine.KColumnDef) {
+			primaryKeyTable = true
 			for _, k := range pk.Expressions() {
 				keys[k.Name()] = true
 			}
@@ -63,6 +65,11 @@ func CreateTableColumns(create, dialectName string) ([]sqlparser.Column, error) 
 			default:
 			}
 		}
+		// A StarRocks primary key table updates rows partially: a left-out column keeps its value, or gets its type's
+		// empty value in a new row.
+		if primaryKeyTable && partialUpdates[dialectName] && !col.PrimaryKey {
+			filled = true
+		}
 		col.Required = notNull && !filled
 		if col.Required && restatesColumn[dialectName] {
 			col.Definition = nullableDefinition(item, dialectName)
@@ -71,6 +78,9 @@ func CreateTableColumns(create, dialectName string) ([]sqlparser.Column, error) 
 	}
 	return cols, nil
 }
+
+// partialUpdates are the dialects whose INSERT with a column list into a primary key table is a partial update.
+var partialUpdates = map[string]bool{"starrocks": true}
 
 // restatesColumn are the dialects whose MODIFY COLUMN restates the whole column to drop its NOT NULL.
 var restatesColumn = map[string]bool{"starrocks": true}
