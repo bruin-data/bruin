@@ -649,9 +649,9 @@ func (c *Client) DropNotNullSQL(asset *pipeline.Asset, columns []sqlparser.Colum
 	clauses := make([]string, len(columns))
 	for i, col := range columns {
 		if col.Definition == "" {
-			return nil, fmt.Errorf("MySQL needs the column %s's definition to make it nullable", col.Name)
+			return nil, fmt.Errorf("can't make the column %s nullable: MySQL's MODIFY COLUMN restates the whole column, and Bruin can't restate this one (a spatial type, or an attribute it doesn't know)", col.Name)
 		}
-		def := nullableDefinition(col.Definition)
+		def := col.Definition
 		name, err := byname.QuoteColumn(col.Name, "mysql")
 		if err != nil {
 			return nil, err

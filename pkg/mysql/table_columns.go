@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/byname"
@@ -64,12 +65,26 @@ func (c *Client) QueryColumns(ctx context.Context, q string) ([]sqlparser.Column
 	return cols, nil
 }
 
-// TableSchema reads the table's columns in one SHOW CREATE TABLE, for schema evolution: each column's definition as
-// MODIFY COLUMN restates it (MySQL escapes it for the session), its type, whether it's NOT NULL without a default, and
-// the primary key. Vitess and PlanetScale, whose catalog RelationExists doesn't trust either, read names only.
+// TableSchema reads the table's columns from information_schema in one query, for schema evolution: each column's
+// type, whether it's NOT NULL without a default, whether it's in the primary key, and the definition MODIFY COLUMN
+// makes it nullable with. A view, or Vitess and PlanetScale (whose catalog RelationExists doesn't trust either), read
+// names only.
 func (c *Client) TableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
 	return byname.ReadSchema(ctx, tableName, c.readTableSchema, c.TableColumnNames)
 }
+
+// tableSchemaQuery reads the base table's columns in table order, with the primary key from KEY_COLUMN_USAGE
+// (COLUMN_KEY also says PRI for a UNIQUE NOT NULL index when there's no primary key).
+const tableSchemaQuery = `SELECT c.COLUMN_NAME, c.DATA_TYPE, c.COLUMN_TYPE, c.IS_NULLABLE = 'YES', c.COLUMN_DEFAULT IS NOT NULL,
+  c.EXTRA, c.CHARACTER_SET_NAME, c.COLLATION_NAME, c.COLUMN_COMMENT, k.COLUMN_NAME IS NOT NULL, @@SESSION.sql_mode
+FROM information_schema.COLUMNS c
+JOIN information_schema.TABLES t
+  ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME AND t.TABLE_TYPE = 'BASE TABLE'
+LEFT JOIN information_schema.KEY_COLUMN_USAGE k
+  ON k.TABLE_SCHEMA = c.TABLE_SCHEMA AND k.TABLE_NAME = c.TABLE_NAME AND k.COLUMN_NAME = c.COLUMN_NAME
+  AND k.CONSTRAINT_NAME = 'PRIMARY'
+WHERE c.TABLE_SCHEMA = %s AND c.TABLE_NAME = ?
+ORDER BY c.ORDINAL_POSITION`
 
 func (c *Client) readTableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
 	switch c.config.(type) {
@@ -85,197 +100,84 @@ func (c *Client) readTableSchema(ctx context.Context, tableName string) ([]sqlpa
 		return nil, err
 	}
 	defer done()
-	rows, err := conn.QueryContext(ctx, "SHOW CREATE TABLE "+tableName)
+	q, args := fmt.Sprintf(tableSchemaQuery, "DATABASE()"), []any{tableName}
+	if schema, table, qualified := strings.Cut(tableName, "."); qualified {
+		q, args = fmt.Sprintf(tableSchemaQuery, "?"), []any{schema, table}
+	}
+	rows, err := conn.QueryContext(ctx, q, args...)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read the definition of table '%s': %w", tableName, err)
+		return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
 	}
 	defer rows.Close()
-	if fields, err := rows.Columns(); err != nil || len(fields) != 2 {
-		return nil, nil //nolint:nilerr // a view (four fields): read by name only
-	}
-	var name, create string
-	if rows.Next() {
-		if err := rows.Scan(&name, &create); err != nil {
-			return nil, fmt.Errorf("failed to read the definition of table '%s': %w", tableName, err)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("failed to read the definition of table '%s': %w", tableName, err)
-	}
-	return createTableColumns(create), nil
-}
-
-// createTableColumns reads SHOW CREATE TABLE's columns in table order, with MySQL's versioned comments
-// (/*!80003 SRID 4326 */) written out, as this server runs them. A column line is "  name definition,", the name in
-// backticks, double quotes (ANSI_QUOTES) or bare (sql_quote_show_create=0); quoted text (ENUM values, a comment, a
-// default) is skipped when reading NOT NULL and DEFAULT.
-func createTableColumns(create string) []sqlparser.Column {
 	var cols []sqlparser.Column
-	keys := map[string]bool{}
-	for _, line := range strings.Split(create, "\n") {
-		line = strings.TrimSuffix(strings.TrimSpace(line), ",")
-		if rest, ok := strings.CutPrefix(line, "PRIMARY KEY ("); ok {
-			for _, k := range keyColumns(rest) {
-				keys[k] = true
-			}
-			continue
+	for rows.Next() {
+		var f columnFields
+		var charset, collation sql.NullString
+		var sqlMode string
+		if err := rows.Scan(&f.name, &f.dataType, &f.columnType, &f.nullable, &f.hasDefault, &f.extra, &charset, &collation,
+			&f.comment, &f.primaryKey, &sqlMode); err != nil {
+			return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
 		}
-		name, def, ok := splitColumnLine(line)
-		if !ok {
-			continue
-		}
-		def = unwrapVersioned(def)
-		padded := def + " "
-		required := unquotedIndex(padded, " NOT NULL") >= 0 && unquotedIndex(padded, " DEFAULT ") < 0 &&
-			unquotedIndex(padded, " AUTO_INCREMENT") < 0 && unquotedIndex(padded, " GENERATED ALWAYS ") < 0
-		cols = append(cols, sqlparser.Column{Name: name, Type: definitionType(def), Definition: def, Required: required})
+		f.charset, f.collation = charset.String, collation.String
+		f.backslashEscapes = !strings.Contains(strings.ToUpper(sqlMode), "NO_BACKSLASH_ESCAPES")
+		cols = append(cols, f.column())
 	}
-	for i := range cols {
-		cols[i].PrimaryKey = keys[cols[i].Name]
-	}
-	return cols
+	return cols, rows.Err()
 }
 
-// keyColumns reads the names in a PRIMARY KEY's list, up to the ")" that closes it: "`a`,`b`(10)) USING BTREE".
-func keyColumns(list string) []string {
-	var names []string
-	depth := 0
-	for i := 0; i < len(list); i++ {
-		switch c := list[i]; {
-		case c == '`' || c == '"':
-			var name strings.Builder
-			for i++; i < len(list); i++ {
-				if list[i] == c {
-					if i+1 < len(list) && list[i+1] == c {
-						i++
-					} else {
-						break
-					}
-				}
-				name.WriteByte(list[i])
-			}
-			if depth == 0 {
-				names = append(names, name.String())
-			}
-		case c == '(':
-			depth++
-		case c == ')' && depth > 0:
-			depth--
-		case c == ')':
-			return names
-		case depth == 0 && c != ',' && c != ' ' && (i == 0 || list[i-1] == ',' || list[i-1] == ' '):
-			end := strings.IndexAny(list[i:], ",() ")
-			if end < 0 {
-				end = len(list) - i
-			}
-			names = append(names, list[i:i+end])
-			i += end - 1
-		}
+// columnFields is one information_schema.COLUMNS row.
+type columnFields struct {
+	name, dataType, columnType, extra, charset, collation, comment string
+	nullable, hasDefault, primaryKey, backslashEscapes             bool
+}
+
+// onUpdate reads EXTRA for a column without a default, auto-increment or generation: "", "on update
+// CURRENT_TIMESTAMP(3)", "INVISIBLE", or both.
+var onUpdate = regexp.MustCompile(`(?i)^(?:on update (\S+))?\s*(INVISIBLE)?$`)
+
+var spatialTypes = []string{"geometry", "point", "linestring", "polygon", "multipoint", "multilinestring", "multipolygon", "geometrycollection", "geomcollection"}
+
+func (f columnFields) column() sqlparser.Column {
+	extra := strings.ToLower(f.extra)
+	generated := strings.Contains(extra, "auto_increment") || strings.Contains(extra, "generated")
+	col := sqlparser.Column{
+		Name: f.name, Type: f.columnType, PrimaryKey: f.primaryKey,
+		Required: !f.nullable && !f.hasDefault && !generated,
 	}
-	return names
-}
-
-// definitionAttributes start the part of a column definition after its type.
-var definitionAttributes = []string{
-	"CHARACTER SET", "COLLATE", "NOT NULL", "NULL", "DEFAULT", "AUTO_INCREMENT", "COMMENT",
-	"GENERATED", "ON UPDATE", "SRID", "INVISIBLE", "VISIBLE", "STORAGE", "COLUMN_FORMAT", "ENGINE_ATTRIBUTE", "SECONDARY_ENGINE_ATTRIBUTE",
-}
-
-// definitionType is the type a column definition starts with: "int unsigned", "enum('a','b')", "varchar(20)".
-func definitionType(def string) string {
-	padded := def + " "
-	end := len(def)
-	for _, a := range definitionAttributes {
-		if i := unquotedIndex(padded, " "+a+" "); i >= 0 && i < end {
-			end = i
-		}
+	if col.Required {
+		col.Definition = f.nullableDefinition()
 	}
-	return strings.TrimSpace(def[:end])
+	return col
 }
 
-// nullableDefinition is a column definition with its NOT NULL, outside quoted text, made NULL.
-func nullableDefinition(def string) string {
-	if at := unquotedIndex(def, " NOT NULL"); at >= 0 {
-		return def[:at] + " NULL" + def[at+len(" NOT NULL"):]
+// nullableDefinition restates the column for MODIFY COLUMN with NULL: type, character set and collation, NULL, ON
+// UPDATE, INVISIBLE and comment. It's empty for what it can't restate: a spatial type (its SRID isn't listed) or
+// anything else in EXTRA.
+func (f columnFields) nullableDefinition() string {
+	m := onUpdate.FindStringSubmatch(strings.TrimSpace(f.extra))
+	if m == nil || slices.Contains(spatialTypes, strings.ToLower(f.dataType)) {
+		return ""
+	}
+	def := f.columnType
+	if f.charset != "" {
+		def += " CHARACTER SET " + f.charset
+	}
+	if f.collation != "" {
+		def += " COLLATE " + f.collation
+	}
+	def += " NULL"
+	if m[1] != "" {
+		def += " ON UPDATE " + m[1]
+	}
+	if m[2] != "" {
+		def += " INVISIBLE"
+	}
+	if f.comment != "" {
+		comment := f.comment
+		if f.backslashEscapes {
+			comment = strings.ReplaceAll(comment, `\`, `\\`)
+		}
+		def += " COMMENT '" + strings.ReplaceAll(comment, "'", "''") + "'"
 	}
 	return def
-}
-
-// unwrapVersioned writes out the versioned comments outside quoted text: /*!80003 SRID 4326 */ is SRID 4326.
-func unwrapVersioned(def string) string {
-	var b strings.Builder
-	for {
-		at := unquotedIndex(def, "/*!")
-		if at < 0 {
-			b.WriteString(def)
-			return b.String()
-		}
-		loc := versionedComment.FindStringSubmatchIndex(def[at:])
-		if loc == nil || loc[0] != 0 {
-			b.WriteString(def)
-			return b.String()
-		}
-		b.WriteString(def[:at])
-		b.WriteString(def[at+loc[2] : at+loc[3]])
-		def = def[at+loc[1]:]
-	}
-}
-
-// versionedComment is a MySQL comment that a server of that version or later runs: /*!80003 SRID 4326 */.
-var versionedComment = regexp.MustCompile(`/\*!\d{5}\s*(.*?)\s*\*/`)
-
-// tableLineKeywords start SHOW CREATE TABLE lines that aren't columns, when names are written bare.
-var tableLineKeywords = []string{"PRIMARY KEY", "KEY ", "UNIQUE ", "INDEX ", "CONSTRAINT ", "FOREIGN KEY", "FULLTEXT ", "SPATIAL ", "CHECK "}
-
-// splitColumnLine splits a SHOW CREATE TABLE column line into its name and definition.
-func splitColumnLine(line string) (string, string, bool) {
-	if line == "" {
-		return "", "", false
-	}
-	if q := line[0]; q == '`' || q == '"' {
-		for i := 1; i < len(line); i++ {
-			if line[i] != q {
-				continue
-			}
-			if i+1 < len(line) && line[i+1] == q {
-				i++
-				continue
-			}
-			name := strings.ReplaceAll(line[1:i], string([]byte{q, q}), string(q))
-			return name, strings.TrimSpace(line[i+1:]), i+1 < len(line) && line[i+1] == ' '
-		}
-		return "", "", false
-	}
-	if line[0] == ')' || strings.HasPrefix(line, "CREATE ") {
-		return "", "", false
-	}
-	for _, k := range tableLineKeywords {
-		if strings.HasPrefix(strings.ToUpper(line), k) {
-			return "", "", false
-		}
-	}
-	name, def, ok := strings.Cut(line, " ")
-	return name, def, ok
-}
-
-// unquotedIndex is a case-insensitive strings.Index for text outside '...' and "..." literals (with doubled or backslash-escaped quotes).
-func unquotedIndex(s, sub string) int {
-	var quote byte
-	for i := 0; i < len(s); i++ {
-		switch c := s[i]; {
-		case quote != 0 && c == '\\':
-			i++
-		case quote != 0 && c == quote:
-			if i+1 < len(s) && s[i+1] == quote {
-				i++
-			} else {
-				quote = 0
-			}
-		case quote == 0 && (c == '\'' || c == '"'):
-			quote = c
-		case quote == 0 && len(s)-i >= len(sub) && strings.EqualFold(s[i:i+len(sub)], sub):
-			return i
-		}
-	}
-	return -1
 }

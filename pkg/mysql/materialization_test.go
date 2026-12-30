@@ -682,78 +682,77 @@ func TestAddColumnsSQL(t *testing.T) {
 func TestDropNotNullSQL(t *testing.T) {
 	t.Parallel()
 	got, err := (&Client{}).DropNotNullSQL(&pipeline.Asset{Name: "se.t"}, []sqlparser.Column{
-		{Name: "name", Definition: "varchar(20) CHARACTER SET latin1 COLLATE latin1_bin NOT NULL COMMENT 'not NOT NULL'"},
-		{Name: "n", Definition: "int NOT NULL"},
+		{Name: "name", Definition: "varchar(20) CHARACTER SET latin1 COLLATE latin1_bin NULL COMMENT 'not NOT NULL'"},
+		{Name: "hidden", Definition: "int NULL INVISIBLE"},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"ALTER TABLE se.t MODIFY COLUMN `name` varchar(20) CHARACTER SET latin1 COLLATE latin1_bin NULL COMMENT 'not NOT NULL', MODIFY COLUMN `n` int NULL"}, got,
-		"one ALTER for all, each column restated as SHOW CREATE TABLE writes it, made nullable")
+	assert.Equal(t, []string{"ALTER TABLE se.t MODIFY COLUMN `name` varchar(20) CHARACTER SET latin1 COLLATE latin1_bin NULL COMMENT 'not NOT NULL', MODIFY COLUMN `hidden` int NULL INVISIBLE"}, got,
+		"one ALTER for all, each column restated with NULL")
 
-	_, err = (&Client{}).DropNotNullSQL(&pipeline.Asset{Name: "se.t"}, []sqlparser.Column{{Name: "name"}})
-	require.ErrorContains(t, err, "MySQL needs the column name's definition")
+	_, err = (&Client{}).DropNotNullSQL(&pipeline.Asset{Name: "se.t"}, []sqlparser.Column{{Name: "geo"}})
+	require.ErrorContains(t, err, "can't make the column geo nullable: MySQL's MODIFY COLUMN restates the whole column, and Bruin can't restate this one")
 }
 
-func TestCreateTableColumns(t *testing.T) {
+func TestColumnFields(t *testing.T) {
 	t.Parallel()
-	create := "CREATE TABLE `t` (\n" +
-		"  `id` int NOT NULL AUTO_INCREMENT,\n" +
-		"  `k2` int unsigned NOT NULL,\n" +
-		"  `name` varchar(20) CHARACTER SET latin1 COLLATE latin1_bin NOT NULL COMMENT 'it''s \\\\ NOT NULL',\n" +
-		"  `kind` enum('a NOT NULL','b') NOT NULL,\n" +
-		"  `upd` timestamp NOT NULL ON UPDATE CURRENT_TIMESTAMP,\n" +
-		"  `created` varchar(5) NOT NULL DEFAULT 'x',\n" +
-		"  `note` text,\n" +
-		"  `gen` int GENERATED ALWAYS AS ((`k2` + 1)) VIRTUAL NOT NULL,\n" +
-		"  `geo` point NOT NULL /*!80003 SRID 4326 */,\n" +
-		"  `hidden` int NOT NULL /*!80023 INVISIBLE */,\n" +
-		"  `a`` b` int NOT NULL,\n" +
-		"  `c` int NOT NULL COMMENT 'requires /*!80003 SRID 4326 */',\n" +
-		"  PRIMARY KEY (`id`,`k2`),\n" +
-		"  KEY `ix` (`name`)\n" +
-		") ENGINE=InnoDB"
-	assert.Equal(t, []sqlparser.Column{
-		{Name: "id", Type: "int", Definition: "int NOT NULL AUTO_INCREMENT", PrimaryKey: true},
-		{Name: "k2", Type: "int unsigned", Definition: "int unsigned NOT NULL", Required: true, PrimaryKey: true},
-		{Name: "name", Type: "varchar(20)", Definition: `varchar(20) CHARACTER SET latin1 COLLATE latin1_bin NOT NULL COMMENT 'it''s \\ NOT NULL'`, Required: true},
-		{Name: "kind", Type: "enum('a NOT NULL','b')", Definition: "enum('a NOT NULL','b') NOT NULL", Required: true},
-		{Name: "upd", Type: "timestamp", Definition: "timestamp NOT NULL ON UPDATE CURRENT_TIMESTAMP", Required: true},
-		{Name: "created", Type: "varchar(5)", Definition: "varchar(5) NOT NULL DEFAULT 'x'"},
-		{Name: "note", Type: "text", Definition: "text"},
-		{Name: "gen", Type: "int", Definition: "int GENERATED ALWAYS AS ((`k2` + 1)) VIRTUAL NOT NULL"},
-		{Name: "geo", Type: "point", Definition: "point NOT NULL SRID 4326", Required: true},
-		{Name: "hidden", Type: "int", Definition: "int NOT NULL INVISIBLE", Required: true},
-		{Name: "a` b", Type: "int", Definition: "int NOT NULL", Required: true},
-		{Name: "c", Type: "int", Definition: "int NOT NULL COMMENT 'requires /*!80003 SRID 4326 */'", Required: true},
-	}, createTableColumns(create), "table order; required is NOT NULL outside quotes, without a default, auto-increment or generation")
-
-	ansi := "CREATE TABLE \"t\" (\n  \"id\" int NOT NULL,\n  \"say \"\"hi\"\"\" text NOT NULL,\n  PRIMARY KEY (\"id\")\n)"
-	assert.Equal(t, []sqlparser.Column{
-		{Name: "id", Type: "int", Definition: "int NOT NULL", Required: true, PrimaryKey: true},
-		{Name: `say "hi"`, Type: "text", Definition: "text NOT NULL", Required: true},
-	}, createTableColumns(ansi), "ANSI_QUOTES")
-
-	assert.Equal(t, []string{"a", "b,c", "d)e", "f"}, keyColumns("`a`,`b,c`(10),`d)e`,f) USING BTREE"), "names with commas and parens, prefix lengths")
-
-	unicode := "CREATE TABLE `t` (\n  `u` enum('ı','ß') not null COMMENT 'ı',\n  `v` varchar(3) NOT NULL DEFAULT 'ı'\n)"
-	assert.Equal(t, []sqlparser.Column{
-		{Name: "u", Type: "enum('ı','ß')", Definition: "enum('ı','ß') not null COMMENT 'ı'", Required: true},
-		{Name: "v", Type: "varchar(3)", Definition: "varchar(3) NOT NULL DEFAULT 'ı'"},
-	}, createTableColumns(unicode), "letters whose upper case has another length, lower-case keywords")
-	assert.Equal(t, "enum('ı','ß') NULL COMMENT 'ı'", nullableDefinition("enum('ı','ß') not null COMMENT 'ı'"))
-
-	bare := "CREATE TABLE t (\n  id int NOT NULL,\n  name text NOT NULL,\n  PRIMARY KEY (id),\n  KEY ix (name)\n)"
-	assert.Equal(t, []sqlparser.Column{
-		{Name: "id", Type: "int", Definition: "int NOT NULL", Required: true, PrimaryKey: true},
-		{Name: "name", Type: "text", Definition: "text NOT NULL", Required: true},
-	}, createTableColumns(bare), "sql_quote_show_create=0")
-}
-
-func TestDropNotNullSQLRefusesWhatTheDevRenameCantRead(t *testing.T) {
-	t.Parallel()
-	_, err := (&Client{}).DropNotNullSQL(&pipeline.Asset{Name: "se.t"}, []sqlparser.Column{{Name: "geo", Definition: "point NOT NULL SRID 4326"}})
-	require.ErrorContains(t, err, "the dev environment can't find the table in the ALTER that makes geo nullable (point NULL SRID 4326)")
-
-	got, err := (&Client{}).DropNotNullSQL(&pipeline.Asset{Name: "se.t"}, []sqlparser.Column{{Name: "hidden", Definition: "int NOT NULL INVISIBLE"}})
-	require.NoError(t, err)
-	assert.Equal(t, []string{"ALTER TABLE se.t MODIFY COLUMN `hidden` int NULL INVISIBLE"}, got)
+	tests := []struct {
+		name string
+		f    columnFields
+		want sqlparser.Column
+	}{
+		{
+			name: "string with charset, collation and a comment with quotes and a backslash",
+			f: columnFields{
+				name: "name", dataType: "varchar", columnType: "varchar(20)", charset: "latin1", collation: "latin1_bin",
+				comment: `it's \ NOT NULL`, backslashEscapes: true,
+			},
+			want: sqlparser.Column{
+				Name: "name", Type: "varchar(20)", Required: true,
+				Definition: `varchar(20) CHARACTER SET latin1 COLLATE latin1_bin NULL COMMENT 'it''s \\ NOT NULL'`,
+			},
+		},
+		{
+			name: "NO_BACKSLASH_ESCAPES keeps the backslash as it is",
+			f:    columnFields{name: "c", dataType: "int", columnType: "int", comment: `a\b`},
+			want: sqlparser.Column{Name: "c", Type: "int", Required: true, Definition: `int NULL COMMENT 'a\b'`},
+		},
+		{
+			name: "enum with letters whose upper case has another length",
+			f:    columnFields{name: "u", dataType: "enum", columnType: "enum('ı','ß')", charset: "utf8mb4", collation: "utf8mb4_0900_ai_ci", comment: "ı"},
+			want: sqlparser.Column{
+				Name: "u", Type: "enum('ı','ß')", Required: true,
+				Definition: "enum('ı','ß') CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL COMMENT 'ı'",
+			},
+		},
+		{
+			name: "on update and invisible",
+			f:    columnFields{name: "upd", dataType: "timestamp", columnType: "timestamp(3)", extra: "on update CURRENT_TIMESTAMP(3) INVISIBLE"},
+			want: sqlparser.Column{Name: "upd", Type: "timestamp(3)", Required: true, Definition: "timestamp(3) NULL ON UPDATE CURRENT_TIMESTAMP(3) INVISIBLE"},
+		},
+		{
+			name: "primary key column",
+			f:    columnFields{name: "id", dataType: "int", columnType: "int unsigned", primaryKey: true},
+			want: sqlparser.Column{Name: "id", Type: "int unsigned", Required: true, PrimaryKey: true, Definition: "int unsigned NULL"},
+		},
+		{
+			name: "spatial type: SRID isn't listed, so no definition",
+			f:    columnFields{name: "geo", dataType: "point", columnType: "point"},
+			want: sqlparser.Column{Name: "geo", Type: "point", Required: true},
+		},
+		{
+			name: "unknown EXTRA: no definition",
+			f:    columnFields{name: "x", dataType: "int", columnType: "int", extra: "SOMETHING NEW"},
+			want: sqlparser.Column{Name: "x", Type: "int", Required: true},
+		},
+		{name: "default", f: columnFields{name: "d", dataType: "varchar", columnType: "varchar(5)", hasDefault: true}, want: sqlparser.Column{Name: "d", Type: "varchar(5)"}},
+		{name: "auto-increment", f: columnFields{name: "a", dataType: "int", columnType: "int", extra: "auto_increment"}, want: sqlparser.Column{Name: "a", Type: "int"}},
+		{name: "generated", f: columnFields{name: "g", dataType: "int", columnType: "int", extra: "VIRTUAL GENERATED"}, want: sqlparser.Column{Name: "g", Type: "int"}},
+		{name: "nullable", f: columnFields{name: "n", dataType: "text", columnType: "text", nullable: true}, want: sqlparser.Column{Name: "n", Type: "text"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, tt.f.column())
+		})
+	}
 }
