@@ -153,6 +153,121 @@ FROM merge_composite_seed
 	}, rows)
 }
 
+// TestMergeMatchesNullKeys verifies that rows with NULL in a primary key column
+// are replaced on every run instead of failing the run or being inserted again.
+func TestMergeMatchesNullKeys(t *testing.T) {
+	host, port := startClickHouse(t)
+	configPath := writeClickHouseConfig(t, host, port)
+	binary := bruinBinary(t)
+	client := newClient(t, host, port)
+
+	const (
+		nullableKeys = "id Nullable(Int64), region Nullable(Int64), amount Int64"
+		notNullID    = "id Int64, region Nullable(Int64), amount Int64"
+		notNullKeys  = "id Int64, region Int64, amount Int64"
+	)
+	tests := []struct {
+		name          string
+		targetColumns string
+		seedColumns   string
+		idOptions     string
+		targetRows    string
+		seedRows      string
+		want          [][]interface{}
+	}{
+		{
+			name:          "composite",
+			targetColumns: nullableKeys,
+			seedColumns:   nullableKeys,
+			seedRows:      "(1, NULL, 100), (1, 2, 90)",
+			want:          [][]interface{}{{"1", "2", int64(90)}, {"1", "NULL", int64(100)}},
+		},
+		{
+			name:          "not_null_id",
+			targetColumns: notNullID,
+			seedColumns:   notNullID,
+			idOptions:     "\n    nullable: false",
+			seedRows:      "(1, NULL, 100), (1, 2, 90)",
+			want:          [][]interface{}{{"1", "2", int64(90)}, {"1", "NULL", int64(100)}},
+		},
+		{
+			// Only the fully NULL key is replaced, not 0 or a partly NULL key.
+			name:          "fully_null",
+			targetColumns: nullableKeys,
+			seedColumns:   nullableKeys,
+			targetRows:    "(NULL, NULL, 1), (0, 0, 2), (0, NULL, 3), (NULL, 0, 4)",
+			seedRows:      "(NULL, NULL, 50)",
+			want: [][]interface{}{
+				{"0", "0", int64(2)},
+				{"0", "NULL", int64(3)},
+				{"NULL", "0", int64(4)},
+				{"NULL", "NULL", int64(50)},
+			},
+		},
+		{
+			// The staged keys are not Nullable, so ClickHouse cannot convert the
+			// target's NULLs to their type.
+			name:          "nulls_only_in_target",
+			targetColumns: nullableKeys,
+			seedColumns:   notNullKeys,
+			targetRows:    "(NULL, NULL, 1), (1, NULL, 2), (NULL, 2, 3), (1, 2, 4)",
+			seedRows:      "(1, 2, 90)",
+			want: [][]interface{}{
+				{"1", "2", int64(90)},
+				{"1", "NULL", int64(2)},
+				{"NULL", "2", int64(3)},
+				{"NULL", "NULL", int64(1)},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			target := "merge_null_" + tt.name
+			seed := target + "_seed"
+			const engine = ") ENGINE = MergeTree ORDER BY (id, region) SETTINGS allow_nullable_key = 1"
+			runBruinQuery(t, binary, configPath, "CREATE TABLE "+target+" ("+tt.targetColumns+engine)
+			runBruinQuery(t, binary, configPath, "CREATE TABLE "+seed+" ("+tt.seedColumns+engine)
+			if tt.targetRows != "" {
+				runBruinQuery(t, binary, configPath, "INSERT INTO "+target+" VALUES "+tt.targetRows)
+			}
+			runBruinQuery(t, binary, configPath, "INSERT INTO "+seed+" VALUES "+tt.seedRows)
+
+			assetPath := writeMergePipeline(t, "clickhouse-merge-null-"+tt.name, fmt.Sprintf(`/* @bruin
+name: %s
+type: clickhouse.sql
+materialization:
+  type: table
+  strategy: merge
+columns:
+  - name: id
+    type: Int64
+    primary_key: true%s
+  - name: region
+    type: Int64
+    primary_key: true
+  - name: amount
+    type: Int64
+@bruin */
+
+SELECT id, region, amount
+FROM %s
+`, target, tt.idOptions, seed))
+
+			for range 4 {
+				runBruin(t, binary, configPath, "run", assetPath)
+			}
+
+			rows, err := client.Select(t.Context(), &query.Query{
+				Query: "SELECT ifNull(toString(id), 'NULL') AS i, ifNull(toString(region), 'NULL') AS r, amount FROM " + target + " ORDER BY i, r",
+			})
+			require.NoError(t, err)
+			require.Equal(t, tt.want, rows)
+		})
+	}
+
+	requireNoMergeStagingTables(t, client)
+}
+
 // TestMergeFullRefreshReplacesTable verifies that a full refresh of a merge
 // asset falls back to create+replace, so the table ends up holding exactly the
 // asset query result regardless of its previous contents.
