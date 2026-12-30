@@ -3,7 +3,7 @@ package sqlengine
 import "testing"
 
 // TestStarRocksShowCreateTable checks that StarRocks' own SHOW CREATE TABLE output parses and is written back unchanged:
-// bitmap and percentile columns, and range partitions, which it always writes as VALUES [(start), (end)).
+// bitmap and percentile columns, index options, and range partitions, which it always writes as VALUES [(start), (end)).
 func TestStarRocksShowCreateTable(t *testing.T) {
 	t.Parallel()
 	d, err := GetDialect("starrocks")
@@ -18,6 +18,18 @@ func TestStarRocksShowCreateTable(t *testing.T) {
 		{
 			sql:  "CREATE TABLE `rp` (\n  `dt` date NOT NULL COMMENT \"\",\n  `v` int(11) NULL COMMENT \"\"\n) ENGINE=OLAP \nDUPLICATE KEY(`dt`)\nPARTITION BY RANGE(`dt`)\n(PARTITION p1 VALUES [(\"0000-01-01\"), (\"2026-02-01\")),\nPARTITION p2 VALUES [(\"2026-02-01\"), (\"2026-03-01\")))\nDISTRIBUTED BY HASH(`dt`) BUCKETS 1",
 			want: "CREATE TABLE `rp` (`dt` DATE NOT NULL COMMENT '', `v` INT(11) NULL COMMENT '') ENGINE=OLAP DUPLICATE KEY (`dt`) PARTITION BY RANGE (`dt`) (PARTITION p1 VALUES [('0000-01-01'), ('2026-02-01')), PARTITION p2 VALUES [('2026-02-01'), ('2026-03-01'))) DISTRIBUTED BY HASH (`dt`) BUCKETS 1",
+		},
+		{
+			sql:  "CREATE TABLE `pkb` (\n  `id` int(11) NOT NULL COMMENT \"\",\n  `b` bitmap NULL COMMENT \"\",\n  `p` percentile NULL COMMENT \"\"\n) ENGINE=OLAP \nPRIMARY KEY(`id`)\nDISTRIBUTED BY HASH(`id`) BUCKETS 1",
+			want: "CREATE TABLE `pkb` (`id` INT(11) NOT NULL COMMENT '', `b` BITMAP NULL COMMENT '', `p` PERCENTILE NULL COMMENT '') ENGINE=OLAP PRIMARY KEY (`id`) DISTRIBUTED BY HASH (`id`) BUCKETS 1",
+		},
+		{
+			sql:  "CREATE TABLE `ix` (\n  `id` int(11) NOT NULL COMMENT \"\",\n  `name` varchar(50) NOT NULL COMMENT \"\",\n  INDEX idx_name (`name`) USING NGRAMBF(\"bloom_filter_fpp\" = \"0.05\", \"gram_num\" = \"4\") COMMENT 'ngram',\n  INDEX idx_id (`id`) USING BITMAP COMMENT 'bm'\n) ENGINE=OLAP \nDUPLICATE KEY(`id`)\nDISTRIBUTED BY HASH(`id`) BUCKETS 1",
+			want: "CREATE TABLE `ix` (`id` INT(11) NOT NULL COMMENT '', `name` VARCHAR(50) NOT NULL COMMENT '', INDEX idx_name (`name`) USING NGRAMBF('bloom_filter_fpp'='0.05', 'gram_num'='4') COMMENT 'ngram', INDEX idx_id (`id`) USING BITMAP COMMENT 'bm') ENGINE=OLAP DUPLICATE KEY (`id`) DISTRIBUTED BY HASH (`id`) BUCKETS 1",
+		},
+		{
+			sql:  "CREATE TABLE t (a INT, b INT) PARTITION BY RANGE (a, b) (PARTITION p1 VALUES LESS THAN ('10', '20'), PARTITION p2 VALUES [('10', '20'), ('30', '40')))",
+			want: "CREATE TABLE t (a INT, b INT) PARTITION BY RANGE (a, b) (PARTITION p1 VALUES LESS THAN ('10', '20'), PARTITION p2 VALUES [('10', '20'), ('30', '40')))",
 		},
 		{
 			sql:  "SELECT bitmap, percentile(x, 0.5) FROM t",

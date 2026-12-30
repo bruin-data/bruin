@@ -59,6 +59,7 @@ func customizeStarRocks(d *Dialect) {
 	}
 
 	P.h.parseTypes = starrocksParseTypes
+	P.CONSTRAINT_PARSERS["INDEX"] = starrocksParseIndexConstraint
 	P.h.parseCreate = starrocksParseCreate
 	P.h.parseUnnest = starrocksParseUnnest
 	P.h.parsePartitionedBy = starrocksParsePartitionedBy
@@ -68,10 +69,40 @@ func customizeStarRocks(d *Dialect) {
 	customizeStarRocksGenerator(d)
 }
 
+// starrocksParseIndexConstraint also reads the options after an index's USING type, as in
+// USING NGRAMBF("gram_num" = "4"), keeping them with the type.
+func starrocksParseIndexConstraint(p *Parser) *Expr {
+	index := mysqlParseIndexConstraint(p, "")
+	options := index.ArgL("options")
+	if len(options) == 0 || !p.matchNoAdvance(TK_L_PAREN) {
+		return index
+	}
+	last := options[len(options)-1]
+	using, ok := last.Arg("using").(string)
+	if !ok {
+		return index
+	}
+	last.Set("using", New(KAnonymous, "this", using, "expressions", p.parseWrappedProperties()))
+	index.Set("options", append(options, mysqlParseIndexConstraintOptions(p)...))
+	return index
+}
+
+// starrocksPartitionrangeSQL writes VALUES [(start), (end)), as SHOW CREATE TABLE gives it, the Doris way, and
+// VALUES LESS THAN (...) the MySQL way, so a bound of several columns stays one bound.
+func starrocksPartitionrangeSQL(g *Generator, e *Expr) string {
+	if v, ok := e.Arg("expressions").([]any); ok && len(v) > 0 {
+		if _, isList := v[0].([]*Expr); isList {
+			return dorisPartitionrangeSQL(g, e)
+		}
+	}
+	return mysqlPartitionrangeSQL(g, e)
+}
+
 // starrocksParseTypes also reads StarRocks' BITMAP and PERCENTILE column types, kept by name; a field named like
 // one (STRUCT<percentile STRING>) is followed by its type.
 func starrocksParseTypes(p *Parser, checkFunc bool, schema bool, allowIdentifiers bool, withCollation bool) *Expr {
-	if !checkFunc && (p.next == nil || !p.s.TYPE_TOKENS.Has(p.next.Type)) && p.matchTexts("BITMAP", "PERCENTILE") {
+	nextIsType := p.next != nil && p.next.Type != TK_NULL && p.s.TYPE_TOKENS.Has(p.next.Type)
+	if !checkFunc && !nextIsType && p.matchTexts("BITMAP", "PERCENTILE") {
 		return p.expression(New(KDataType, "this", DT_USERDEFINED, "kind", upperText(p.prev)))
 	}
 	return p.baseParseTypes(checkFunc, schema, allowIdentifiers, withCollation)
@@ -399,7 +430,7 @@ func starrocksTomapSQL(g *Generator, e *Expr) string {
 func customizeStarRocksGenerator(d *Dialect) {
 	G := d.G
 	T := G.TRANSFORMS
-	G.h.partitionrangeSQL = dorisPartitionrangeSQL
+	G.h.partitionrangeSQL = starrocksPartitionrangeSQL
 
 	// StarRocks uses the native TRIM(str, chars)/LTRIM/RTRIM function form, not
 	// MySQL's TRIM(chars FROM str) syntax, so it falls back to the base generator.
