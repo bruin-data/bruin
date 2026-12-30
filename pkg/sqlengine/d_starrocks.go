@@ -58,7 +58,7 @@ func customizeStarRocks(d *Dialect) {
 		P.CONSTRAINT_PARSERS[name] = func(p *Parser) *Expr { return VarExpr(upperText(p.prev)) }
 	}
 
-	P.h.parseTypes = starrocksParseTypes
+	P.h.parseTypes = parseNamedTypes("BITMAP", "PERCENTILE")
 	P.CONSTRAINT_PARSERS["INDEX"] = starrocksParseIndexConstraint
 	P.h.parseCreate = starrocksParseCreate
 	P.h.parseUnnest = starrocksParseUnnest
@@ -98,14 +98,16 @@ func starrocksPartitionrangeSQL(g *Generator, e *Expr) string {
 	return mysqlPartitionrangeSQL(g, e)
 }
 
-// starrocksParseTypes also reads StarRocks' BITMAP and PERCENTILE column types, kept by name; a field named like
-// one (STRUCT<percentile STRING>) is followed by its type.
-func starrocksParseTypes(p *Parser, checkFunc bool, schema bool, allowIdentifiers bool, withCollation bool) *Expr {
-	nextIsType := p.next != nil && p.next.Type != TK_NULL && p.s.TYPE_TOKENS.Has(p.next.Type)
-	if !checkFunc && !nextIsType && p.matchTexts("BITMAP", "PERCENTILE") {
-		return p.expression(New(KDataType, "this", DT_USERDEFINED, "kind", upperText(p.prev)))
+// parseNamedTypes is a parseTypes hook that also reads the given column types (StarRocks' and Doris' BITMAP), kept by
+// name; a field named like one (STRUCT<percentile STRING>) is followed by its type.
+func parseNamedTypes(names ...string) func(p *Parser, checkFunc bool, schema bool, allowIdentifiers bool, withCollation bool) *Expr {
+	return func(p *Parser, checkFunc bool, schema bool, allowIdentifiers bool, withCollation bool) *Expr {
+		nextIsType := p.next != nil && p.next.Type != TK_NULL && p.s.TYPE_TOKENS.Has(p.next.Type)
+		if !checkFunc && !nextIsType && p.matchTexts(names...) {
+			return p.expression(New(KDataType, "this", DT_USERDEFINED, "kind", upperText(p.prev)))
+		}
+		return p.baseParseTypes(checkFunc, schema, allowIdentifiers, withCollation)
 	}
-	return p.baseParseTypes(checkFunc, schema, allowIdentifiers, withCollation)
 }
 
 // starrocksParseBracket parses a map{key: value, ...} literal as a map rather than a struct; map
