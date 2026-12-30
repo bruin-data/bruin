@@ -97,6 +97,9 @@ func customizeDoris(d *Dialect) {
 		if !p.match(TK_PARTITION_BY) {
 			return anyExpr(p.parseAutoProperty())
 		}
+		if empty := dorisParseEmptyAutoPartition(p); empty != nil {
+			return empty
+		}
 		partition := mysqlCallParsePartitionProperty(p)
 		if e, ok := partition.(*Expr); ok && e.IsA(KPartitionByRangeProperty, KPartitionByListProperty) {
 			e.Set("auto", true)
@@ -222,6 +225,26 @@ func dorisParsePartitioningGranularityDynamic(p *Parser) *Expr {
 	unit := p.parseVar(true, nil, false)
 	every := p.expression(New(KInterval, "this", number, "unit", unit))
 	return p.expression(New(KPartitionByRangePropertyDynamic, "start", start, "end", end, "every", every))
+}
+
+// dorisParseEmptyAutoPartition reads RANGE|LIST (...) () of an auto partitioned table without partitions yet; nil,
+// with the position kept, when partitions follow.
+func dorisParseEmptyAutoPartition(p *Parser) *Expr {
+	index := p.index
+	kind := KPartitionByListProperty
+	if p.matchTextSeq("RANGE") {
+		kind = KPartitionByRangeProperty
+	} else if !p.matchTextSeq("LIST") {
+		return nil
+	}
+	expressions := p.parseWrappedCSV(func() *Expr { return p.parseAssignment() }, TK_COMMA, false)
+	if !p.match(TK_L_PAREN) || !p.match(TK_R_PAREN) {
+		p.retreat(index)
+		return nil
+	}
+	partition := New(kind, "partition_expressions", expressions, "create_expressions", []*Expr{})
+	partition.Set("auto", true)
+	return partition
 }
 
 // dorisAutoPrefix is AUTO for an auto partitioned table's PARTITION BY.

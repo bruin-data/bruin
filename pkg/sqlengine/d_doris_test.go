@@ -29,6 +29,14 @@ func TestDorisShowCreateTable(t *testing.T) {
 			want: "CREATE TABLE `al` (`city` VARCHAR(20) NOT NULL, `id` INT NOT NULL) ENGINE=OLAP DUPLICATE KEY (`city`) AUTO PARTITION BY LIST (`city`) (PARTITION pist3 VALUES IN ('ist')) DISTRIBUTED BY HASH (`id`) BUCKETS 1",
 		},
 		{
+			sql:  "CREATE TABLE `ae` (\n  `city` varchar(20) NOT NULL\n) ENGINE=OLAP\nDUPLICATE KEY(`city`)\nAUTO PARTITION BY LIST (`city`)\n()\nDISTRIBUTED BY HASH(`city`) BUCKETS 1",
+			want: "CREATE TABLE `ae` (`city` VARCHAR(20) NOT NULL) ENGINE=OLAP DUPLICATE KEY (`city`) AUTO PARTITION BY LIST (`city`) () DISTRIBUTED BY HASH (`city`) BUCKETS 1",
+		},
+		{
+			sql:  "CREATE TABLE `ar` (\n  `dt` datetime NOT NULL\n) ENGINE=OLAP\nDUPLICATE KEY(`dt`)\nAUTO PARTITION BY RANGE (date_trunc(`dt`, 'month'))\n()\nDISTRIBUTED BY HASH(`dt`) BUCKETS 1",
+			want: "CREATE TABLE `ar` (`dt` DATETIME NOT NULL) ENGINE=OLAP DUPLICATE KEY (`dt`) AUTO PARTITION BY RANGE (DATE_TRUNC(`dt`, 'MONTH')) () DISTRIBUTED BY HASH (`dt`) BUCKETS 1",
+		},
+		{
 			sql:  "ALTER TABLE se.ag MODIFY COLUMN `total` BIGINT SUM NULL COMMENT 'sum it', MODIFY COLUMN `mx` INT MAX NULL DEFAULT '0'",
 			want: "ALTER TABLE se.ag MODIFY COLUMN `total` BIGINT SUM NULL COMMENT 'sum it', MODIFY COLUMN `mx` INT MAX NULL DEFAULT '0'",
 		},
