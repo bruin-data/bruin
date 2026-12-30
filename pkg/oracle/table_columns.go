@@ -27,14 +27,15 @@ func (db *Client) readColumnNames(ctx context.Context, tableName string) ([]stri
 
 // tableSchemaQuery lists a table's columns with their type parts, whether each is NOT NULL without a default
 // (identity columns have one) and whether it is in the primary key, for the current schema or the one the name gives.
-const tableSchemaQuery = `SELECT c.column_name, c.data_type, c.data_precision, c.data_scale, c.char_length, c.char_used,
+const tableSchemaQuery = `WITH t AS (SELECT UPPER(:1) AS name, %s AS owner FROM dual)
+SELECT c.column_name, c.data_type, c.data_precision, c.data_scale, c.char_length, c.char_used,
   CASE WHEN c.nullable = 'N' AND c.data_default IS NULL AND c.identity_column = 'NO' THEN 1 ELSE 0 END,
-  CASE WHEN EXISTS (SELECT 1 FROM all_constraints k JOIN all_cons_columns kc
-      ON kc.owner = k.owner AND kc.constraint_name = k.constraint_name AND kc.table_name = k.table_name
-    WHERE k.constraint_type = 'P' AND k.owner = c.owner AND k.table_name = c.table_name AND kc.column_name = c.column_name)
-  THEN 1 ELSE 0 END
-FROM all_tab_columns c
-WHERE c.table_name = UPPER(:1) AND c.owner = %s
+  CASE WHEN pk.column_name IS NULL THEN 0 ELSE 1 END
+FROM t JOIN all_tab_columns c ON c.table_name = t.name AND c.owner = t.owner
+LEFT JOIN (SELECT kc.column_name FROM t
+    JOIN all_constraints k ON k.owner = t.owner AND k.table_name = t.name AND k.constraint_type = 'P'
+    JOIN all_cons_columns kc ON kc.owner = k.owner AND kc.constraint_name = k.constraint_name) pk
+  ON pk.column_name = c.column_name
 ORDER BY c.column_id`
 
 // TableSchema reads the table's columns with their types, NOT NULL and primary key in one catalog query, for schema
