@@ -6,6 +6,8 @@ import (
 
 type Config struct {
 	APIToken string
+	APIURL   string
+	Team     string
 }
 
 func (c *Config) GetIngestrURI() string {

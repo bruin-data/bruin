@@ -100,7 +100,7 @@ func cloudDataAppsGuide() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -132,7 +132,7 @@ func cloudDataAppsList() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -170,7 +170,7 @@ func cloudDataAppsSettings() *cli.Command {
 			defer RecoverFromPanic()
 			output := c.String("output")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -227,7 +227,7 @@ func cloudDataAppsCreate() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -271,7 +271,7 @@ func cloudDataAppsGet() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -335,7 +335,7 @@ func cloudDataAppsPull() *cli.Command {
 			}
 			dir := c.String("dir")
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -583,7 +583,7 @@ func cloudDataAppsPush() *cli.Command {
 				}
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -655,7 +655,7 @@ func cloudDataAppsUpdate() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)
@@ -691,7 +691,7 @@ func cloudDataAppsDelete() *cli.Command {
 				return cli.Exit("", 1)
 			}
 
-			client, err := newCloudClient(c)
+			client, err := newCloudClient(ctx, c)
 			if err != nil {
 				printError(err, output, "Failed to create API client")
 				return cli.Exit("", 1)

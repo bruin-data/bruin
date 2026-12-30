@@ -114,7 +114,7 @@ Lineage and `bruin render` read a few settings without opening the connection: `
 
 Each time Bruin reads an item, it remembers those settings, and only those, in `external_vault_previews.json` in Bruin's home folder (`~/.bruin`, or `BRUIN_HOME`). On macOS and Linux the file is readable only by you. Lineage and render use them from there, so they never contact 1Password. Until Bruin has read the item once, for example with `bruin connections test`, they go without them. After a change in 1Password, they use the old value until Bruin next reads the item. Settings are remembered per 1Password account only when `OP_ACCOUNT` picks the account.
 
-The Bruin Cloud connection (`bruin`) can't be linked yet: `bruin login` and the cloud commands read its token from `.bruin.yml`.
+The Bruin Cloud connection (`bruin`) can be linked too: the cloud commands read its `api_token`, and `api_url` or `team` if the item sets them, from the item. `bruin cloud login --repo` can't write a new token into a linked connection; sign in with `--global`, or save the new token in the item yourself.
 
 Connections read from a secrets backend with `--secrets-backend` can't be linked either.
 

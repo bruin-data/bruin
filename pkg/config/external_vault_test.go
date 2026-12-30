@@ -564,14 +564,14 @@ func TestTheInteractiveFormLeavesOutTheLink(t *testing.T) {
 	}
 }
 
-func TestAddConnectionRejectsALinkedBruinCloudConnection(t *testing.T) {
+func TestAddConnectionLinksABruinCloudConnection(t *testing.T) {
 	t.Parallel()
 
 	cfg, _ := loadForEditing(t)
-	err := cfg.AddConnection("default", "cloud", "bruin", map[string]interface{}{
+	require.NoError(t, cfg.AddConnection("default", "cloud", "bruin", map[string]interface{}{
 		"bruin_external_vault": "op://Private/bruin-cloud",
-	})
-	require.ErrorContains(t, err, "the Bruin Cloud connection can't use bruin_external_vault yet")
+	}))
+	assert.True(t, cfg.UsesExternalVault("cloud"))
 }
 
 func TestTheConfigAsJSONShowsEachLink(t *testing.T) {
@@ -1068,19 +1068,63 @@ environments:
 	assert.Equal(t, "analytics", ath.SelectedEnvironment.Connections.AthenaConnection[0].Profile)
 }
 
-func TestExternalVaultRefusesALinkedBruinCloudConnection(t *testing.T) {
-	t.Parallel()
-
-	var cfg Config
-	err := decodeConfigYAML([]byte(`
+const linkedBruinCloudConfig = `
+default_environment: default
 environments:
   default:
     connections:
       bruin:
         - name: cloud
+          api_token: default-token
+  prod:
+    connections:
+      bruin:
+        - name: cloud
+          team: acme
           bruin_external_vault: op://Private/bruin-cloud
-`), &cfg)
-	require.ErrorContains(t, err, "the Bruin Cloud connection can't use bruin_external_vault yet")
+`
+
+func TestWithExternalVaultReadsTheBruinCloudTokenFromTheItem(t *testing.T) {
+	t.Parallel()
+
+	providers, _ := fakeVaults(map[string]map[string]string{
+		"op://Private/bruin-cloud": {"API Token": "vault-token", "api_url": "https://cloud.example.com/api/v1"},
+	})
+	cfg := loadWithVault(t, linkedBruinCloudConfig, providers)
+
+	ref, err := cfg.ResolveCloudConnection("prod")
+	require.NoError(t, err)
+	require.NotNil(t, ref)
+	assert.Empty(t, ref.Connection.APIToken, "nothing is fetched until the token is needed")
+
+	resolved, err := cfg.WithExternalVault(t.Context(), *ref)
+	require.NoError(t, err)
+	assert.Equal(t, "prod", resolved.Environment)
+	assert.Equal(t, "vault-token", resolved.Connection.APIToken)
+	assert.Equal(t, "https://cloud.example.com/api/v1", resolved.Connection.APIURL)
+	assert.Equal(t, "acme", resolved.Connection.Team, "settings in the file are kept")
+	assert.Empty(t, cfg.Environments["prod"].Connections.BruinCloud[0].APIToken, "the config itself is not changed")
+	assert.Equal(t, "default", cfg.SelectedEnvironmentName)
+
+	plain, err := cfg.ResolveCloudConnection("default")
+	require.NoError(t, err)
+	unchanged, err := cfg.WithExternalVault(t.Context(), *plain)
+	require.NoError(t, err)
+	assert.Equal(t, "default-token", unchanged.Connection.APIToken)
+}
+
+func TestWithExternalVaultNeedsATokenInTheItem(t *testing.T) {
+	t.Parallel()
+
+	providers, _ := fakeVaults(map[string]map[string]string{
+		"op://Private/bruin-cloud": {"notes": "no token here"},
+	})
+	cfg := loadWithVault(t, linkedBruinCloudConfig, providers)
+
+	ref, err := cfg.ResolveCloudConnection("prod")
+	require.NoError(t, err)
+	_, err = cfg.WithExternalVault(t.Context(), *ref)
+	require.ErrorContains(t, err, "has no api_token in op://Private/bruin-cloud")
 }
 
 func TestExternalVaultDuckDBWithoutAPathTakesQuackFromTheItem(t *testing.T) {

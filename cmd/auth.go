@@ -15,8 +15,8 @@ import (
 
 func CloudAuth() *cli.Command {
 	return &cli.Command{Name: "auth", Usage: "Inspect Bruin Cloud authentication", Commands: []*cli.Command{
-		{Name: "status", Usage: "Show the active credential source without printing its token", Flags: []cli.Flag{apiKeyFlag()}, Action: func(_ context.Context, c *cli.Command) error {
-			auth, err := resolveCloudAuth(c)
+		{Name: "status", Usage: "Show the active credential source without printing its token", Flags: []cli.Flag{apiKeyFlag()}, Action: func(ctx context.Context, c *cli.Command) error {
+			auth, err := resolveCloudAuth(ctx, c)
 			if err != nil {
 				return err
 			}
@@ -69,7 +69,7 @@ func logoutCommand(deps logoutDependencies) *cli.Command {
 			if !deps.interactive() {
 				return errors.New("specify --repo or --global in a non-interactive terminal")
 			}
-			path, err := cloudConfigFilePath()
+			path, err := cloudConfigFilePath(c)
 			if err != nil && !errors.Is(err, git.ErrNoGitRepoFound) {
 				return err
 			}
@@ -91,7 +91,7 @@ func logoutCommand(deps logoutDependencies) *cli.Command {
 			if os.Getenv("BRUIN_CONFIG_FILE_CONTENT") != "" {
 				return errors.New("unset BRUIN_CONFIG_FILE_CONTENT before removing a repository login")
 			}
-			path, err := cloudConfigFilePath()
+			path, err := cloudConfigFilePath(c)
 			if err != nil {
 				return err
 			}
@@ -117,10 +117,14 @@ func logoutCommand(deps logoutDependencies) *cli.Command {
 				return errors.New("no repository login found")
 			}
 			if c.Bool("revoke") {
-				if err := cloudauth.CheckDestination(ref.Connection.APIURL, cloudauth.APIURL()); err != nil {
+				resolved, err := cm.WithExternalVault(ctx, *ref)
+				if err != nil {
 					return err
 				}
-				if err := cloudauth.Revoke(ctx, &cloudauth.Credential{Token: ref.Connection.APIToken, APIURL: cloudauth.APIURL()}); err != nil {
+				if err := cloudauth.CheckDestination(resolved.Connection.APIURL, cloudauth.APIURL()); err != nil {
+					return err
+				}
+				if err := cloudauth.Revoke(ctx, &cloudauth.Credential{Token: resolved.Connection.APIToken, APIURL: cloudauth.APIURL()}); err != nil {
 					return fmt.Errorf("repository login was not removed: %w", err)
 				}
 				_, _ = fmt.Fprintln(output, "Token revoked in Bruin Cloud. Other copies of this token are now invalid.")
