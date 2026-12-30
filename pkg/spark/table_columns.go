@@ -8,7 +8,6 @@ import (
 
 	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/query"
-	"github.com/bruin-data/bruin/pkg/sqlengine"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 )
 
@@ -57,59 +56,9 @@ func (c *Client) readTableSchema(ctx context.Context, tableName string) ([]sqlpa
 		return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
 	}
 	// Over Thrift the driver's strings point into buffers it reuses once the rows close.
-	cols, err := createTableColumns(strings.Clone(create))
+	cols, err := byname.CreateTableColumns(strings.Clone(create), "spark")
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
-	}
-	return cols, nil
-}
-
-// createTableColumns reads a CREATE TABLE's columns in table order. Required is a top-level NOT NULL without a
-// default, generation or identity, which the table fills in.
-func createTableColumns(create string) ([]sqlparser.Column, error) {
-	dialect, err := sqlengine.GetDialect("spark")
-	if err != nil {
-		return nil, err
-	}
-	parsed, err := dialect.ParseOne(create, nil)
-	if err != nil {
-		return nil, err
-	}
-	schema := parsed.This()
-	if !parsed.IsA(sqlengine.KCreate) || !strings.EqualFold(parsed.ArgS("kind"), "TABLE") || schema == nil || !schema.IsA(sqlengine.KSchema) {
-		return nil, errors.New("SHOW CREATE TABLE didn't return a table's columns")
-	}
-	keys := map[string]bool{}
-	for _, item := range schema.Expressions() {
-		if pk := item.Find(sqlengine.KPrimaryKey); pk != nil && !item.IsA(sqlengine.KColumnDef) {
-			for _, k := range pk.Expressions() {
-				keys[k.Name()] = true
-			}
-		}
-	}
-	var cols []sqlparser.Column
-	for _, item := range schema.Expressions() {
-		if !item.IsA(sqlengine.KColumnDef) {
-			continue
-		}
-		col := sqlparser.Column{Name: item.Name(), PrimaryKey: keys[item.Name()]}
-		if kind := item.ArgE("kind"); kind != nil {
-			col.Type, _ = kind.SQL("spark", nil)
-		}
-		notNull, filled := false, false
-		for _, constraint := range item.ArgL("constraints") {
-			switch constraint.ArgE("kind").Kind() {
-			case sqlengine.KNotNullColumnConstraint:
-				notNull = !constraint.ArgE("kind").ArgB("allow_null")
-			case sqlengine.KPrimaryKeyColumnConstraint:
-				col.PrimaryKey = true
-			case sqlengine.KDefaultColumnConstraint, sqlengine.KComputedColumnConstraint, sqlengine.KGeneratedAsIdentityColumnConstraint:
-				filled = true
-			default:
-			}
-		}
-		col.Required = notNull && !filled
-		cols = append(cols, col)
 	}
 	return cols, nil
 }
