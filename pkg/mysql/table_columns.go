@@ -65,11 +65,8 @@ func (c *Client) QueryColumns(ctx context.Context, q string) ([]sqlparser.Column
 	return cols, nil
 }
 
-// TableSchema reads the table's columns from information_schema in one query (two on MariaDB when a column could be
-// made nullable), for schema evolution: each column's
-// type, whether it's NOT NULL without a default, whether it's in the primary key, and the definition MODIFY COLUMN
-// makes it nullable with. A view, or Vitess and PlanetScale (whose catalog RelationExists doesn't trust either), read
-// names only.
+// TableSchema reads the table's columns with their type, NOT NULL, primary key and nullable definition, for schema
+// evolution. A view, Vitess and PlanetScale read names only.
 func (c *Client) TableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
 	return byname.ReadSchema(ctx, tableName, c.readTableSchema, c.TableColumnNames)
 }
@@ -205,9 +202,8 @@ func (f columnFields) column() sqlparser.Column {
 	return col
 }
 
-// nullableDefinition restates the column for MODIFY COLUMN with NULL: type, character set and collation, NULL, ON
-// UPDATE, INVISIBLE and comment. It's empty for what it can't restate: a spatial type (its SRID isn't listed) or
-// anything else in EXTRA.
+// nullableDefinition restates the column with NULL for MODIFY COLUMN; it's empty for a spatial type (no SRID listed) or
+// an unknown EXTRA.
 func (f columnFields) nullableDefinition() string {
 	m := onUpdate.FindStringSubmatch(strings.TrimSpace(f.extra))
 	if m == nil || slices.Contains(spatialTypes, strings.ToLower(f.dataType)) {

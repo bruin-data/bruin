@@ -641,10 +641,8 @@ func mysqlColumnType(t string) string {
 	}
 }
 
-// DropNotNullSQL makes all the columns nullable in one ALTER. MySQL's MODIFY COLUMN restates the whole column, so each
-// gets the definition TableSchema read from SHOW CREATE TABLE, made nullable, with all its other attributes. A
-// definition Bruin can't read back (SRID) fails: the dev environment finds the table to rename by reading the ALTER,
-// so an unread one could alter the production table.
+// DropNotNullSQL makes the columns nullable in one ALTER, each restated with the definition TableSchema built. It fails
+// when the dev environment's parser can't find the table in the ALTER, which could otherwise alter production.
 func (c *Client) DropNotNullSQL(asset *pipeline.Asset, columns []sqlparser.Column) ([]string, error) {
 	clauses := make([]string, len(columns))
 	for i, col := range columns {
