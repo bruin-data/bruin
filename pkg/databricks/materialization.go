@@ -996,3 +996,16 @@ func (db *DB) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) ([]s
 	}
 	return []string{fmt.Sprintf("ALTER TABLE %s ADD COLUMNS (%s)", asset.Name, strings.Join(defs, ", "))}, nil
 }
+
+// DropNotNullSQL drops NOT NULL from one column per ALTER, as Databricks takes one ALTER COLUMN per statement.
+func (db *DB) DropNotNullSQL(asset *pipeline.Asset, columns []sqlparser.Column) ([]string, error) {
+	stmts := make([]string, len(columns))
+	for i, col := range columns {
+		name, err := byname.QuoteColumn(col.Name, "databricks")
+		if err != nil {
+			return nil, err
+		}
+		stmts[i] = fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s DROP NOT NULL", asset.Name, name)
+	}
+	return stmts, nil
+}
