@@ -1611,3 +1611,16 @@ func (c *Client) AddColumnsSQL(asset *pipeline.Asset, cols []sqlparser.Column) (
 	}
 	return []string{alter + strings.Join(clauses, ", ")}, nil
 }
+
+// DropNotNullSQL drops NOT NULL from all the columns in one ALTER, the table quoted per part as the insert writes it.
+func (c *Client) DropNotNullSQL(asset *pipeline.Asset, columns []sqlparser.Column) ([]string, error) {
+	clauses := make([]string, len(columns))
+	for i, col := range columns {
+		name, err := byname.QuoteColumn(col.Name, "postgres")
+		if err != nil {
+			return nil, err
+		}
+		clauses[i] = "ALTER COLUMN " + name + " DROP NOT NULL"
+	}
+	return []string{"ALTER TABLE " + QuoteIdentifier(asset.Name) + " " + strings.Join(clauses, ", ")}, nil
+}

@@ -44,7 +44,11 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 		}
 	}()
 
-	dest, err := c.Columns(ctx, connection, a.Name)
+	readDest := c.Columns
+	if a.Materialization.SchemaEvolution.IsEnabled() {
+		readDest = c.fullColumns
+	}
+	dest, err := readDest(ctx, connection, a.Name)
 	if err != nil {
 		return nil, fail(&ProblemError{What: "Bruin couldn't read the table's columns to check this asset: " + err.Error(), Err: err})
 	}
@@ -128,7 +132,7 @@ func relaxLeftOut(ctx context.Context, c *Cache, connection string, a *pipeline.
 	if r == nil {
 		return nil
 	}
-	cols, err := c.Schema(ctx, connection, a.Name)
+	cols, err := c.FullSchema(ctx, connection, a.Name)
 	if err != nil {
 		return nil //nolint:nilerr // read just before; a failure here already failed the check
 	}
@@ -142,9 +146,13 @@ func relaxLeftOut(ctx context.Context, c *Cache, connection string, a *pipeline.
 	if s := a.Materialization.Strategy; s == pipeline.MaterializationStrategySCD2ByColumn || s == pipeline.MaterializationStrategySCD2ByTime {
 		own = scd2Columns(a)
 	}
+	leftOut := notInQuery(names, tableNames, exact, own...)
+	if len(leftOut) == 0 {
+		return nil
+	}
 	var keys []string
 	var relax []sqlparser.Column
-	for _, n := range notInQuery(names, tableNames, exact, own...) {
+	for _, n := range leftOut {
 		switch col := byName[n]; {
 		case col.Required && col.PrimaryKey:
 			keys = append(keys, n)

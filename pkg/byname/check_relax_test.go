@@ -100,3 +100,34 @@ func TestCheckRelaxesLeftOutColumns(t *testing.T) {
 		assert.Empty(t, relaxed(c))
 	})
 }
+
+func TestCheckReadsTheFullSchemaOnlyWithSchemaEvolution(t *testing.T) {
+	t.Parallel()
+	for _, evolving := range []bool{true, false} {
+		reads := map[string]int{}
+		c := NewTypedCache(func(_ context.Context, _, name string) ([]sqlparser.Column, error) {
+			reads["plain "+name]++
+			return []sqlparser.Column{{Name: "id"}, {Name: "name"}}, nil
+		})
+		c.Full = func(_ context.Context, _, name string) ([]sqlparser.Column, error) {
+			reads["full "+name]++
+			return []sqlparser.Column{{Name: "id"}, {Name: "name", Required: true}}, nil
+		}
+		c.Adder = func(string) ColumnAdder { return testRelaxer{} }
+		a := &pipeline.Asset{
+			Name: relaxTarget, Type: pipeline.AssetTypeBigqueryQuery,
+			Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend},
+		}
+		if evolving {
+			a.Materialization.SchemaEvolution = &pipeline.SchemaEvolution{Enabled: &evolving}
+		}
+		_, err := Check(WithCache(context.Background(), c), nil, Upstreams{}, "bq", a, func(context.Context) (string, error) { return "SELECT 1 AS id", nil })
+		require.NoError(t, err)
+		if evolving {
+			assert.Equal(t, map[string]int{"full " + relaxTarget: 1}, reads, "one full read of the table")
+			assert.Equal(t, []string{"name"}, columnNames(c.RelaxColumns("bq", relaxTarget)))
+		} else {
+			assert.Equal(t, map[string]int{"plain " + relaxTarget: 1}, reads, "schema evolution off keeps its own read")
+		}
+	}
+}

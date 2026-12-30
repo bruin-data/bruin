@@ -27,10 +27,13 @@ type Cache struct {
 	fetch    TypedFetcher
 	timeout  time.Duration
 	mu       sync.Mutex
-	entries  map[cacheKey][]sqlparser.Column
+	entries  map[readKey][]sqlparser.Column
 	inflight singleflight.Group
 	// versions counts the Forgets per table name: a read started before one is neither joined nor stored.
 	versions map[string]int
+	// Full reads a table with what schema evolution needs (types, NOT NULL without a default, the primary key where
+	// it comes free) in one request; nil when the client's read already gives what it has.
+	Full TypedFetcher
 	// Validating is set by bruin validate: a table another pipeline asset builds may not exist yet.
 	Validating bool
 	// Describe returns a query's output columns with their types from the database, without running it; for the
@@ -51,6 +54,12 @@ type Cache struct {
 
 type cacheKey struct{ connection, table string }
 
+// readKey is a read's cache entry: the full read (Full) is kept apart from the insert's own read.
+type readKey struct {
+	cacheKey
+	full bool
+}
+
 func NewCache(fetch Fetcher) *Cache {
 	return NewTypedCache(func(ctx context.Context, connection, table string) ([]sqlparser.Column, error) {
 		names, err := fetch(ctx, connection, table)
@@ -67,16 +76,21 @@ func NewCache(fetch Fetcher) *Cache {
 
 // NewTypedCache is NewCache for a client that also reads the columns' types, from the same request.
 func NewTypedCache(fetch TypedFetcher) *Cache {
-	return &Cache{fetch: fetch, timeout: requestTimeout, entries: map[cacheKey][]sqlparser.Column{}, versions: map[string]int{}}
+	return &Cache{fetch: fetch, timeout: requestTimeout, entries: map[readKey][]sqlparser.Column{}, versions: map[string]int{}}
 }
 
 // Prefetch starts reading all the tables at once and returns without waiting.
 func (c *Cache) Prefetch(ctx context.Context, connection string, tables []string) {
 	for _, t := range tables {
 		if t != "" {
-			c.read(ctx, connection, t)
+			c.read(ctx, connection, t, false)
 		}
 	}
+}
+
+// prefetchFull is Prefetch with the full read, for the table of an asset with schema evolution on.
+func (c *Cache) prefetchFull(ctx context.Context, connection, table string) {
+	c.read(ctx, connection, table, c.Full != nil)
 }
 
 // Columns returns the table's column names, waiting for a read in flight or reading it now.
@@ -94,7 +108,29 @@ func (c *Cache) Columns(ctx context.Context, connection, table string) ([]string
 
 // Schema is Columns with each column's type ("" when the client gives none).
 func (c *Cache) Schema(ctx context.Context, connection, table string) ([]sqlparser.Column, error) {
-	k := cacheKey{connection, table}
+	return c.schema(ctx, connection, table, false)
+}
+
+// FullSchema is Schema from the full read (Full), for the table of an asset with schema evolution on.
+func (c *Cache) FullSchema(ctx context.Context, connection, table string) ([]sqlparser.Column, error) {
+	return c.schema(ctx, connection, table, c.Full != nil)
+}
+
+// fullColumns is Columns from the full read.
+func (c *Cache) fullColumns(ctx context.Context, connection, table string) ([]string, error) {
+	cols, err := c.FullSchema(ctx, connection, table)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, len(cols))
+	for i, col := range cols {
+		names[i] = col.Name
+	}
+	return names, nil
+}
+
+func (c *Cache) schema(ctx context.Context, connection, table string, full bool) ([]sqlparser.Column, error) {
+	k := readKey{cacheKey{connection, table}, full}
 	c.mu.Lock()
 	cols, ok := c.entries[k]
 	c.mu.Unlock()
@@ -102,7 +138,7 @@ func (c *Cache) Schema(ctx context.Context, connection, table string) ([]sqlpars
 		return cols, nil
 	}
 	select {
-	case r := <-c.read(ctx, connection, table):
+	case r := <-c.read(ctx, connection, table, full):
 		cols, _ := r.Val.([]sqlparser.Column)
 		return cols, r.Err
 	case <-ctx.Done():
@@ -112,13 +148,13 @@ func (c *Cache) Schema(ctx context.Context, connection, table string) ([]sqlpars
 
 // read starts the table's read, or joins the one in flight for the table's current version. It is
 // detached from the caller's context, so one asset's cancel or timeout can't fail the read for the others.
-func (c *Cache) read(ctx context.Context, connection, table string) <-chan singleflight.Result {
-	k := cacheKey{connection, table}
+func (c *Cache) read(ctx context.Context, connection, table string, full bool) <-chan singleflight.Result {
+	k := readKey{cacheKey{connection, table}, full}
 	c.mu.Lock()
 	version := c.versions[lastPart(table)]
 	c.mu.Unlock()
 	fetchCtx := context.WithoutCancel(ctx)
-	key := fmt.Sprintf("%s\x00%s\x00%d", connection, table, version)
+	key := fmt.Sprintf("%s\x00%s\x00%d\x00%t", connection, table, version, full)
 	return c.inflight.DoChan(key, func() (any, error) {
 		// A read that finished just before this flight started may have stored the table already.
 		c.mu.Lock()
@@ -129,7 +165,11 @@ func (c *Cache) read(ctx context.Context, connection, table string) <-chan singl
 		}
 		reqCtx, cancel := context.WithTimeout(fetchCtx, c.timeout)
 		defer cancel()
-		cols, err := c.fetch(reqCtx, connection, table)
+		fetch := c.fetch
+		if full {
+			fetch = c.Full
+		}
+		cols, err := fetch(reqCtx, connection, table)
 		if err != nil {
 			return nil, err
 		}

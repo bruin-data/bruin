@@ -74,3 +74,37 @@ func (c *Client) inOtherRedshiftDatabase(tableName string) bool {
 	parts := strings.Split(tableName, ".")
 	return redshift && len(parts) == 3 && !strings.Contains(tableName, `"`) && !strings.EqualFold(parts[0], c.config.GetDatabase())
 }
+
+// tableSchemaQuery lists a table's columns with their types and whether each is NOT NULL without a default (identity
+// and generated columns have one); to_regclass finds the table as the insert does, through the search path.
+const tableSchemaQuery = `SELECT a.attname, format_type(a.atttypid, a.atttypmod),
+  a.attnotnull AND NOT a.atthasdef AND a.attidentity = '' AND a.attgenerated = ''
+FROM pg_attribute a
+WHERE a.attrelid = to_regclass($1) AND a.attnum > 0 AND NOT a.attisdropped
+ORDER BY a.attnum`
+
+// TableSchema reads the table's columns with their types and NOT NULL in one catalog query, for schema evolution.
+// Redshift reads names only. A primary key column comes back required: Postgres refuses to drop its NOT NULL.
+func (c *Client) TableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
+	return byname.ReadSchema(ctx, tableName, c.readTableSchema, c.TableColumnNames)
+}
+
+func (c *Client) readTableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
+	if _, redshift := c.config.(RedShiftConfig); redshift {
+		return nil, nil
+	}
+	rows, err := c.connection.Query(ctx, tableSchemaQuery, QuoteIdentifier(tableName))
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
+	}
+	defer rows.Close()
+	var cols []sqlparser.Column
+	for rows.Next() {
+		var col sqlparser.Column
+		if err := rows.Scan(&col.Name, &col.Type, &col.Required); err != nil {
+			return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
+		}
+		cols = append(cols, col)
+	}
+	return cols, rows.Err()
+}
