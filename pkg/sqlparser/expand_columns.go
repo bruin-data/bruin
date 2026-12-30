@@ -23,6 +23,8 @@ type Column struct {
 	// client reads it. PrimaryKey: it is in the table's primary key.
 	Required   bool
 	PrimaryKey bool
+	// Definition is the column as the table's DDL writes it, for an ALTER that restates the whole column (MySQL).
+	Definition string
 }
 
 // ExpandColumnNames returns the query's output names with each * expanded from tables, in table order.

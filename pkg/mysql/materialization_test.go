@@ -1,11 +1,13 @@
 package mysql
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"testing"
 	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/bruin-data/bruin/pkg/jinja"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
@@ -677,4 +679,123 @@ func TestAddColumnsSQL(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"ALTER TABLE ds.t ADD COLUMN `b` LONGBLOB NULL, ADD COLUMN `c` LONGTEXT NULL, ADD COLUMN `bin` LONGBLOB NULL, ADD COLUMN `v` VARCHAR(5) NULL"}, bare,
 		"a string or binary without a length takes any length; one with a length keeps it")
+}
+
+func TestDropNotNullSQL(t *testing.T) {
+	t.Parallel()
+	got, err := (&Client{}).DropNotNullSQL(&pipeline.Asset{Name: "se.t"}, []sqlparser.Column{
+		{Name: "name", Definition: "varchar(20) CHARACTER SET latin1 COLLATE latin1_bin NULL COMMENT 'not NOT NULL'"},
+		{Name: "hidden", Definition: "int NULL INVISIBLE"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ALTER TABLE se.t MODIFY COLUMN `name` varchar(20) CHARACTER SET latin1 COLLATE latin1_bin NULL COMMENT 'not NOT NULL', MODIFY COLUMN `hidden` int NULL INVISIBLE"}, got,
+		"one ALTER for all, each column restated with NULL")
+
+	_, err = (&Client{}).DropNotNullSQL(&pipeline.Asset{Name: "se.t"}, []sqlparser.Column{{Name: "geo"}})
+	require.ErrorContains(t, err, "can't make the column geo nullable: MySQL's MODIFY COLUMN restates the whole column, and Bruin can't restate this one")
+}
+
+func TestColumnFields(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		f    columnFields
+		want sqlparser.Column
+	}{
+		{
+			name: "string with charset, collation and a comment with quotes and a backslash",
+			f: columnFields{
+				name: "name", dataType: "varchar", columnType: "varchar(20)", charset: "latin1", collation: "latin1_bin",
+				comment: `it's \ NOT NULL`, backslashEscapes: true,
+			},
+			want: sqlparser.Column{
+				Name: "name", Type: "varchar(20)", Required: true,
+				Definition: `varchar(20) CHARACTER SET latin1 COLLATE latin1_bin NULL COMMENT 'it''s \\ NOT NULL'`,
+			},
+		},
+		{
+			name: "NO_BACKSLASH_ESCAPES keeps the backslash as it is",
+			f:    columnFields{name: "c", dataType: "int", columnType: "int", comment: `a\b`},
+			want: sqlparser.Column{Name: "c", Type: "int", Required: true, Definition: `int NULL COMMENT 'a\b'`},
+		},
+		{
+			name: "enum with letters whose upper case has another length",
+			f:    columnFields{name: "u", dataType: "enum", columnType: "enum('ı','ß')", charset: "utf8mb4", collation: "utf8mb4_0900_ai_ci", comment: "ı"},
+			want: sqlparser.Column{
+				Name: "u", Type: "enum('ı','ß')", Required: true,
+				Definition: "enum('ı','ß') CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL COMMENT 'ı'",
+			},
+		},
+		{
+			name: "on update and invisible",
+			f:    columnFields{name: "upd", dataType: "timestamp", columnType: "timestamp(3)", extra: "on update CURRENT_TIMESTAMP(3) INVISIBLE"},
+			want: sqlparser.Column{Name: "upd", Type: "timestamp(3)", Required: true, Definition: "timestamp(3) NULL ON UPDATE CURRENT_TIMESTAMP(3) INVISIBLE"},
+		},
+		{
+			name: "primary key column",
+			f:    columnFields{name: "id", dataType: "int", columnType: "int unsigned", primaryKey: true},
+			want: sqlparser.Column{Name: "id", Type: "int unsigned", Required: true, PrimaryKey: true, Definition: "int unsigned NULL"},
+		},
+		{
+			name: "spatial type: SRID isn't listed, so no definition",
+			f:    columnFields{name: "geo", dataType: "point", columnType: "point"},
+			want: sqlparser.Column{Name: "geo", Type: "point", Required: true},
+		},
+		{
+			name: "unknown EXTRA: no definition",
+			f:    columnFields{name: "x", dataType: "int", columnType: "int", extra: "SOMETHING NEW"},
+			want: sqlparser.Column{Name: "x", Type: "int", Required: true},
+		},
+		{name: "default", f: columnFields{name: "d", dataType: "varchar", columnType: "varchar(5)", hasDefault: true}, want: sqlparser.Column{Name: "d", Type: "varchar(5)"}},
+		{name: "auto-increment", f: columnFields{name: "a", dataType: "int", columnType: "int", extra: "auto_increment"}, want: sqlparser.Column{Name: "a", Type: "int"}},
+		{name: "generated", f: columnFields{name: "g", dataType: "int", columnType: "int", extra: "VIRTUAL GENERATED"}, want: sqlparser.Column{Name: "g", Type: "int"}},
+		{name: "nullable", f: columnFields{name: "n", dataType: "text", columnType: "text", nullable: true}, want: sqlparser.Column{Name: "n", Type: "text"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, tt.f.column())
+		})
+	}
+}
+
+func TestAddColumnChecks(t *testing.T) {
+	t.Parallel()
+	cols := func() []sqlparser.Column {
+		return []sqlparser.Column{
+			{Name: "j", Required: true, Definition: "longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL"},
+			{Name: "n", Required: true, Definition: "int NULL"},
+			{Name: "geo", Required: true},
+			{Name: "id"},
+		}
+	}
+	q := fmt.Sprintf(columnChecksQuery, "?")
+
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+	mock.ExpectQuery(q).WithArgs("se", "t").WillReturnRows(sqlmock.NewRows([]string{"CONSTRAINT_NAME", "CHECK_CLAUSE"}).
+		AddRow("J", "json_valid(`j`)").AddRow("other", "`other` > 0"))
+	got := cols()
+	addColumnChecks(t.Context(), db, q, []any{"se", "t"}, got)
+	assert.Equal(t, "longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL CHECK (json_valid(`j`))", got[0].Definition)
+	assert.Equal(t, "int NULL", got[1].Definition, "no check")
+	assert.Empty(t, got[2].Definition, "still nothing to restate")
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	failing, fmock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer failing.Close()
+	fmock.ExpectQuery(q).WithArgs("se", "t").WillReturnError(errors.New("unknown column LEVEL"))
+	got = cols()
+	addColumnChecks(t.Context(), failing, q, []any{"se", "t"}, got)
+	assert.Empty(t, got[0].Definition, "checks unknown: making it nullable fails instead of dropping a check")
+	assert.Empty(t, got[1].Definition)
+	require.NoError(t, fmock.ExpectationsWereMet())
+
+	unused, umock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer unused.Close()
+	addColumnChecks(t.Context(), unused, q, nil, []sqlparser.Column{{Name: "id"}, {Name: "geo", Required: true}})
+	require.NoError(t, umock.ExpectationsWereMet(), "nothing to relax: no query")
 }
