@@ -73,16 +73,16 @@ func (c *Client) TableSchema(ctx context.Context, tableName string) ([]sqlparser
 	return byname.ReadSchema(ctx, tableName, c.readTableSchema, c.TableColumnNames)
 }
 
-// tableSchemaQuery reads the base table's columns in table order, with the primary key from KEY_COLUMN_USAGE
-// (COLUMN_KEY also says PRI for a UNIQUE NOT NULL index when there's no primary key).
+// tableSchemaQuery reads the base table's columns in table order, with the primary key from STATISTICS' PRIMARY index
+// (COLUMN_KEY also says PRI for a UNIQUE NOT NULL index when there's no primary key; KEY_COLUMN_USAGE is slow to join).
 const tableSchemaQuery = `SELECT c.COLUMN_NAME, c.DATA_TYPE, c.COLUMN_TYPE, c.IS_NULLABLE = 'YES', c.COLUMN_DEFAULT IS NOT NULL,
   c.EXTRA, c.CHARACTER_SET_NAME, c.COLLATION_NAME, c.COLUMN_COMMENT, k.COLUMN_NAME IS NOT NULL, @@SESSION.sql_mode
 FROM information_schema.COLUMNS c
 JOIN information_schema.TABLES t
   ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME AND t.TABLE_TYPE = 'BASE TABLE'
-LEFT JOIN information_schema.KEY_COLUMN_USAGE k
+LEFT JOIN information_schema.STATISTICS k
   ON k.TABLE_SCHEMA = c.TABLE_SCHEMA AND k.TABLE_NAME = c.TABLE_NAME AND k.COLUMN_NAME = c.COLUMN_NAME
-  AND k.CONSTRAINT_NAME = 'PRIMARY'
+  AND k.INDEX_NAME = 'PRIMARY'
 WHERE c.TABLE_SCHEMA = %s AND c.TABLE_NAME = ?
 ORDER BY c.ORDINAL_POSITION`
 
