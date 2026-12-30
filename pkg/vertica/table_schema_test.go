@@ -24,17 +24,17 @@ func TestReadTableSchema(t *testing.T) {
 	}{
 		{
 			table: "ds.t", filter: " AND LOWER(c.table_schema) = LOWER(?)", args: []driver.Value{"t", "ds"},
-			rows: [][]driver.Value{{"id", "int", true, "ds"}, {"name", "varchar(20)", true, "ds"}, {"note", "varchar(20)", false, "ds"}},
-			want: []sqlparser.Column{{Name: "id", Type: "int", Required: true}, {Name: "name", Type: "varchar(20)", Required: true}, {Name: "note", Type: "varchar(20)"}},
+			rows: [][]driver.Value{{"id", "int", true, true, "ds"}, {"name", "varchar(20)", true, false, "ds"}, {"note", "varchar(20)", false, false, "ds"}},
+			want: []sqlparser.Column{{Name: "id", Type: "int", Required: true, PrimaryKey: true}, {Name: "name", Type: "varchar(20)", Required: true}, {Name: "note", Type: "varchar(20)"}},
 		},
 		{
 			table: "t", args: []driver.Value{"t"},
-			rows: [][]driver.Value{{"name", "varchar(20)", true, "public"}},
+			rows: [][]driver.Value{{"name", "varchar(20)", true, false, "public"}},
 			want: []sqlparser.Column{{Name: "name", Type: "varchar(20)", Required: true}},
 		},
 		{
 			table: "t", args: []driver.Value{"t"},
-			rows: [][]driver.Value{{"name", "varchar(20)", true, "public"}, {"note", "int", false, "staging"}},
+			rows: [][]driver.Value{{"name", "varchar(20)", true, false, "public"}, {"note", "int", false, false, "staging"}},
 			err:  "table 't' is in more than one schema; name it with its schema",
 		},
 	}
@@ -44,7 +44,7 @@ func TestReadTableSchema(t *testing.T) {
 			mockDB, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 			require.NoError(t, err)
 			defer mockDB.Close()
-			rows := sqlmock.NewRows([]string{"column_name", "data_type", "required", "table_schema"})
+			rows := sqlmock.NewRows([]string{"column_name", "data_type", "required", "primary_key", "table_schema"})
 			for _, r := range tt.rows {
 				rows.AddRow(r...)
 			}
