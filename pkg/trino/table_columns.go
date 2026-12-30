@@ -3,12 +3,14 @@ package trino
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/query"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
+	"github.com/bruin-data/bruin/pkg/tablename"
 )
 
 // TableColumnNames reads a table's column names in table order for the by-name insert. Only a failed read asks
@@ -72,4 +74,39 @@ func outputColumns(plan string) ([]sqlparser.Column, error) {
 		cols[i] = sqlparser.Column{Name: name, Type: root.Outputs[i].Type}
 	}
 	return cols, nil
+}
+
+// TableSchema reads the table's columns with their types and NOT NULL in one information_schema query, for schema
+// evolution, finding the table as RelationExists does. A quoted name, or one without a catalog and schema, is read by
+// name only. Trino has no primary keys.
+func (c *Client) TableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
+	return byname.ReadSchema(ctx, tableName, c.readTableSchema, c.TableColumnNames)
+}
+
+func (c *Client) readTableSchema(ctx context.Context, tableName string) ([]sqlparser.Column, error) {
+	capability, ok := tablename.For("trino")
+	if !ok {
+		return nil, errors.New("trino table-name capability not found")
+	}
+	name, err := capability.Parse(tableName, tablename.Defaults{Catalog: c.config.Catalog, Schema: c.config.Schema})
+	if err != nil || strings.ContainsAny(tableName, "\"`") || name.Catalog == "" || name.Schema == "" {
+		return nil, nil //nolint:nilerr // read by name only
+	}
+	q := fmt.Sprintf("SELECT column_name, data_type, is_nullable = 'NO' AND COALESCE(column_default, '') = '' "+
+		"FROM %s.information_schema.columns WHERE table_schema IN (?, ?) AND table_name IN (?, ?) "+
+		"ORDER BY ordinal_position", quoteTrinoIdentifier(name.Catalog))
+	rows, err := c.connection.QueryContext(ctx, q, name.Schema, strings.ToLower(name.Schema), name.Table, strings.ToLower(name.Table))
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
+	}
+	defer rows.Close()
+	var cols []sqlparser.Column
+	for rows.Next() {
+		var col sqlparser.Column
+		if err := rows.Scan(&col.Name, &col.Type, &col.Required); err != nil {
+			return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
+		}
+		cols = append(cols, col)
+	}
+	return cols, rows.Err()
 }
