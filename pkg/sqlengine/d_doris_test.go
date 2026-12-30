@@ -3,7 +3,8 @@ package sqlengine
 import "testing"
 
 // TestDorisShowCreateTable checks that Doris' own SHOW CREATE TABLE output parses as a CREATE TABLE and is written back:
-// aggregate tables with their aggregations and BITMAP, HLL and QUANTILE_STATE columns, and index PROPERTIES.
+// aggregate tables with their aggregations and BITMAP, HLL and QUANTILE_STATE columns, index PROPERTIES, and auto
+// partitioned tables.
 func TestDorisShowCreateTable(t *testing.T) {
 	t.Parallel()
 	d, err := GetDialect("doris")
@@ -18,6 +19,14 @@ func TestDorisShowCreateTable(t *testing.T) {
 		{
 			sql:  "CREATE TABLE `ix` (\n  `id` int NOT NULL,\n  `name` varchar(50) NOT NULL,\n  INDEX idx_name (`name`) USING INVERTED PROPERTIES(\"parser\" = \"english\") COMMENT \"inv\",\n  INDEX idx_ng (`name`) USING NGRAM_BF PROPERTIES(\"bf_size\" = \"256\", \"gram_size\" = \"3\")\n) ENGINE=OLAP\nDUPLICATE KEY(`id`)\nDISTRIBUTED BY HASH(`id`) BUCKETS 1",
 			want: "CREATE TABLE `ix` (`id` INT NOT NULL, `name` VARCHAR(50) NOT NULL, INDEX idx_name (`name`) USING INVERTED PROPERTIES ('parser'='english') COMMENT 'inv', INDEX idx_ng (`name`) USING NGRAM_BF PROPERTIES ('bf_size'='256', 'gram_size'='3')) ENGINE=OLAP DUPLICATE KEY (`id`) DISTRIBUTED BY HASH (`id`) BUCKETS 1",
+		},
+		{
+			sql:  "CREATE TABLE `ap` (\n  `dt` datetime NOT NULL,\n  `id` int NOT NULL\n) ENGINE=OLAP\nDUPLICATE KEY(`dt`)\nAUTO PARTITION BY RANGE (date_trunc(`dt`, 'month'))\n(PARTITION p20260101000000 VALUES [('2026-01-01 00:00:00'), ('2026-02-01 00:00:00')))\nDISTRIBUTED BY HASH(`id`) BUCKETS 1",
+			want: "CREATE TABLE `ap` (`dt` DATETIME NOT NULL, `id` INT NOT NULL) ENGINE=OLAP DUPLICATE KEY (`dt`) AUTO PARTITION BY RANGE (DATE_TRUNC(`dt`, 'MONTH')) (PARTITION p20260101000000 VALUES [('2026-01-01 00:00:00'), ('2026-02-01 00:00:00'))) DISTRIBUTED BY HASH (`id`) BUCKETS 1",
+		},
+		{
+			sql:  "CREATE TABLE `al` (\n  `city` varchar(20) NOT NULL,\n  `id` int NOT NULL\n) ENGINE=OLAP\nDUPLICATE KEY(`city`)\nAUTO PARTITION BY LIST (`city`)\n(PARTITION pist3 VALUES IN (\"ist\"))\nDISTRIBUTED BY HASH(`id`) BUCKETS 1",
+			want: "CREATE TABLE `al` (`city` VARCHAR(20) NOT NULL, `id` INT NOT NULL) ENGINE=OLAP DUPLICATE KEY (`city`) AUTO PARTITION BY LIST (`city`) (PARTITION pist3 VALUES IN ('ist')) DISTRIBUTED BY HASH (`id`) BUCKETS 1",
 		},
 		{
 			sql:  "ALTER TABLE se.ag MODIFY COLUMN `total` BIGINT SUM NULL COMMENT 'sum it', MODIFY COLUMN `mx` INT MAX NULL DEFAULT '0'",

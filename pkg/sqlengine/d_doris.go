@@ -92,6 +92,17 @@ func customizeDoris(d *Dialect) {
 	P.PROPERTY_PARSERS["PROPERTIES"] = noKwargs(func(p *Parser) any {
 		return p.parseWrappedProperties()
 	})
+	// AUTO PARTITION BY RANGE|LIST (...), as SHOW CREATE TABLE writes an auto partitioned table
+	P.PROPERTY_PARSERS["AUTO"] = noKwargs(func(p *Parser) any {
+		if !p.match(TK_PARTITION_BY) {
+			return anyExpr(p.parseAutoProperty())
+		}
+		partition := mysqlCallParsePartitionProperty(p)
+		if e, ok := partition.(*Expr); ok && e.IsA(KPartitionByRangeProperty, KPartitionByListProperty) {
+			e.Set("auto", true)
+		}
+		return partition
+	})
 	P.PROPERTY_PARSERS["AGGREGATE"] = noKwargs(func(p *Parser) any {
 		return anyExpr(p.parseCompositeKeyProperty(KAggregateKeyProperty))
 	})
@@ -211,6 +222,14 @@ func dorisParsePartitioningGranularityDynamic(p *Parser) *Expr {
 	unit := p.parseVar(true, nil, false)
 	every := p.expression(New(KInterval, "this", number, "unit", unit))
 	return p.expression(New(KPartitionByRangePropertyDynamic, "start", start, "end", end, "every", every))
+}
+
+// dorisAutoPrefix is AUTO for an auto partitioned table's PARTITION BY.
+func dorisAutoPrefix(e *Expr) string {
+	if e.ArgB("auto") {
+		return "AUTO "
+	}
+	return ""
 }
 
 // dorisParseIndexConstraint also reads the PROPERTIES (...) after an index's USING type, as in
@@ -343,6 +362,9 @@ func customizeDorisGenerator(d *Dialect) {
 
 	G.h.uniquekeypropertySQL = dorisUniquekeypropertySQL
 	G.h.partitionrangeSQL = dorisPartitionrangeSQL
+	rangeSQL, listSQL := G.h.partitionbyrangepropertySQL, G.methods[KPartitionByListProperty]
+	G.h.partitionbyrangepropertySQL = func(g *Generator, e *Expr) string { return dorisAutoPrefix(e) + rangeSQL(g, e) }
+	G.methods[KPartitionByListProperty] = func(g *Generator, e *Expr) string { return dorisAutoPrefix(e) + listSQL(g, e) }
 	G.h.partitionbyrangepropertydynamicSQL = dorisPartitionbyrangepropertydynamicSQL
 	G.h.tableSQL = dorisTableSQL
 	G.methods[KMatch] = dorisMatchSQL
