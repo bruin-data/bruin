@@ -171,12 +171,17 @@ func buildMergeQuery(task *pipeline.Asset, query string) ([]string, error) {
 	queries := []string{
 		fmt.Sprintf("CREATE TABLE %s ENGINE = MergeTree() PRIMARY KEY (%s)%s AS %s", tempTableName, keys, stagingSettings, query),
 		probe,
-		fmt.Sprintf("DELETE FROM %s WHERE %s", task.Name, deleteCondition),
-		insert,
-		"DROP TABLE IF EXISTS " + tempTableName,
+	}
+	if hasNullableKey {
+		queries = append(queries, mergeNullKeyCheck(task, tempTableName))
 	}
 
-	return queries, nil
+	return append(
+		queries,
+		fmt.Sprintf("DELETE FROM %s WHERE %s", task.Name, deleteCondition),
+		insert,
+		"DROP TABLE IF EXISTS "+tempTableName,
+	), nil
 }
 
 // mergeDeleteCondition matches target rows whose key is staged, and reports
@@ -217,6 +222,33 @@ func mergeDeleteCondition(task *pipeline.Asset, stagingTable string) (string, bo
 
 	hasNull := strings.Join(nullChecks, " OR ")
 	return fmt.Sprintf("(%s OR ((%s) AND %s WHERE %s)))", condition, hasNull, in(nullSafeKeys), hasNull), true
+}
+
+// mergeNullKeyCheck fails the merge when a staged key is NULL but its target
+// column is not Nullable, or the key is declared `nullable: false`. ClickHouse
+// would store the column's default instead of the NULL, or the delete would not
+// match it, and the row would be inserted again on every run.
+func mergeNullKeyCheck(task *pipeline.Asset, stagingTable string) string {
+	escape := strings.NewReplacer(`\`, `\\`, `'`, `\'`)
+	var checks []string
+	for i := range task.Columns {
+		col := &task.Columns[i]
+		if !col.PrimaryKey {
+			continue
+		}
+		condition := fmt.Sprintf("countIf(%s IS NULL) > 0", col.Name)
+		reason := "it is declared nullable: false"
+		if col.Nullable.Bool() {
+			// any() returns one row with the column's type even from an empty table.
+			condition += fmt.Sprintf(" AND (SELECT isNullable(any(%s)) FROM (SELECT %s FROM %s LIMIT 0)) = 0", col.Name, col.Name, task.Name)
+			reason = "the column is not Nullable in " + task.Name
+		}
+		message := fmt.Sprintf("merge key %s is NULL in the query result, but %s", col.Name, reason)
+		checks = append(checks, fmt.Sprintf("throwIf(%s, '%s')", condition, escape.Replace(message)))
+	}
+
+	// With aggregate_functions_null_for_empty, any() is always Nullable.
+	return fmt.Sprintf("SELECT %s FROM %s SETTINGS aggregate_functions_null_for_empty = 0", strings.Join(checks, ", "), stagingTable)
 }
 
 func buildTruncateInsertQuery(task *pipeline.Asset, query string) ([]string, error) {

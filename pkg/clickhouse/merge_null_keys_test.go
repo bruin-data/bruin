@@ -25,12 +25,20 @@ func TestBuildMergeQuery_NullKeys(t *testing.T) {
 		"(SELECT arrayFilter(x -> x IS NOT NULL, [id]), arrayFilter(x -> x IS NOT NULL, [region]) FROM " + stage +
 		" WHERE id IS NULL OR region IS NULL)))"
 
+	nullableCheck := func(key string) string {
+		return "throwIf(countIf(" + key + " IS NULL) > 0 AND (SELECT isNullable(any(" + key + ")) FROM (SELECT " + key +
+			" FROM my.asset LIMIT 0)) = 0, 'merge key " + key + " is NULL in the query result, but the column is not Nullable in my.asset')"
+	}
+	const checkFrom = " FROM " + stage + " SETTINGS aggregate_functions_null_for_empty = 0"
+	bothNullableCheck := "SELECT " + nullableCheck("id") + ", " + nullableCheck("region") + checkFrom
+
 	tests := []struct {
 		name            string
 		columns         []pipeline.Column
 		predicate       string
 		stagingSettings string
 		wantKeys        string
+		wantCheck       string
 		wantCondition   string
 	}{
 		{
@@ -38,6 +46,7 @@ func TestBuildMergeQuery_NullKeys(t *testing.T) {
 			columns:         []pipeline.Column{{Name: "id", PrimaryKey: true}, {Name: "region", PrimaryKey: true}, {Name: "amount"}},
 			stagingSettings: " SETTINGS allow_nullable_key = 1",
 			wantKeys:        "id, region",
+			wantCheck:       bothNullableCheck,
 			wantCondition:   bothNullable,
 		},
 		{
@@ -45,6 +54,7 @@ func TestBuildMergeQuery_NullKeys(t *testing.T) {
 			columns:         []pipeline.Column{{Name: "id", PrimaryKey: true, Nullable: nullable}, {Name: "region", PrimaryKey: true, Nullable: nullable}, {Name: "amount"}},
 			stagingSettings: " SETTINGS allow_nullable_key = 1",
 			wantKeys:        "id, region",
+			wantCheck:       bothNullableCheck,
 			wantCondition:   bothNullable,
 		},
 		{
@@ -53,6 +63,7 @@ func TestBuildMergeQuery_NullKeys(t *testing.T) {
 			predicate:       "amount > 0 OR amount < -5",
 			stagingSettings: " SETTINGS allow_nullable_key = 1",
 			wantKeys:        "id, region",
+			wantCheck:       bothNullableCheck,
 			wantCondition:   bothNullable + " AND (amount > 0 OR amount < -5)",
 		},
 		{
@@ -60,6 +71,8 @@ func TestBuildMergeQuery_NullKeys(t *testing.T) {
 			columns:         []pipeline.Column{{Name: "id", PrimaryKey: true, Nullable: notNull}, {Name: "region", PrimaryKey: true}, {Name: "amount"}},
 			stagingSettings: " SETTINGS allow_nullable_key = 1",
 			wantKeys:        "id, region",
+			wantCheck: "SELECT throwIf(countIf(id IS NULL) > 0, 'merge key id is NULL in the query result, but it is declared nullable: false'), " +
+				nullableCheck("region") + checkFrom,
 			wantCondition: "(" + plainMatch + " OR ((region IS NULL) AND (id, arrayFilter(x -> x IS NOT NULL, [region])) IN " +
 				"(SELECT id, arrayFilter(x -> x IS NOT NULL, [region]) FROM " + stage + " WHERE region IS NULL)))",
 		},
@@ -92,13 +105,31 @@ func TestBuildMergeQuery_NullKeys(t *testing.T) {
 
 			got, err := NewMaterializer(false).Render(asset, query)
 			require.NoError(t, err)
-			assert.Equal(t, []string{
+			want := []string{
 				"CREATE TABLE " + stage + " ENGINE = MergeTree() PRIMARY KEY (" + tt.wantKeys + ")" + tt.stagingSettings + " AS " + query,
 				"INSERT INTO my.asset SELECT * FROM " + stage + " LIMIT 0",
-				"DELETE FROM my.asset WHERE " + tt.wantCondition,
-				"INSERT INTO my.asset SETTINGS insert_deduplicate = 0 SELECT * FROM " + stage,
-				"DROP TABLE IF EXISTS " + stage,
-			}, got)
+			}
+			if tt.wantCheck != "" {
+				want = append(want, tt.wantCheck)
+			}
+			want = append(
+				want,
+				"DELETE FROM my.asset WHERE "+tt.wantCondition,
+				"INSERT INTO my.asset SETTINGS insert_deduplicate = 0 SELECT * FROM "+stage,
+				"DROP TABLE IF EXISTS "+stage,
+			)
+			assert.Equal(t, want, got)
 		})
 	}
+}
+
+func TestMergeNullKeyCheck_EscapesNames(t *testing.T) {
+	t.Parallel()
+
+	got := mergeNullKeyCheck(&pipeline.Asset{
+		Name:    "my.asset",
+		Columns: []pipeline.Column{{Name: "`it's\\id`", PrimaryKey: true}},
+	}, "my.stage")
+	assert.Contains(t, got, "countIf(`it's\\id` IS NULL)")
+	assert.Contains(t, got, `'merge key `+"`"+`it\'s\\id`+"`"+` is NULL in the query result, but the column is not Nullable in my.asset'`)
 }

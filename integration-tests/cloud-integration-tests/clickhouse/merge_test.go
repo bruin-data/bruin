@@ -232,7 +232,99 @@ func TestMergeMatchesNullKeys(t *testing.T) {
 			}
 			runBruinQuery(t, binary, configPath, "INSERT INTO "+seed+" VALUES "+tt.seedRows)
 
-			assetPath := writeMergePipeline(t, "clickhouse-merge-null-"+tt.name, fmt.Sprintf(`/* @bruin
+			assetPath := writeMergePipeline(t, "clickhouse-merge-null-"+tt.name, nullKeyMergeAsset(target, seed, tt.idOptions))
+
+			for range 4 {
+				runBruin(t, binary, configPath, "run", assetPath)
+			}
+
+			require.Equal(t, tt.want, selectNullKeyRows(t, client, target))
+		})
+	}
+
+	requireNoMergeStagingTables(t, client)
+}
+
+// TestMergeRejectsNullKeysItCannotStore verifies that a NULL key fails the merge
+// before anything is deleted when the target cannot hold it. ClickHouse would
+// store 0 instead, and the row would be inserted again on every run. NULLs in
+// other columns still become the column's default.
+func TestMergeRejectsNullKeysItCannotStore(t *testing.T) {
+	host, port := startClickHouse(t)
+	configPath := writeClickHouseConfig(t, host, port)
+	binary := bruinBinary(t)
+	client := newClient(t, host, port)
+
+	tests := []struct {
+		name       string
+		targetKeys string
+		idOptions  string
+		targetRows string
+		seedRows   string
+		wantError  string
+		want       [][]interface{}
+	}{
+		{
+			name:       "null_key",
+			targetKeys: "id Int64, region Nullable(Int64)",
+			targetRows: "(0, 1, 10), (1, 1, 20)",
+			seedRows:   "(NULL, 1, 100), (1, 1, 200)",
+			wantError:  "merge key id is NULL in the query result, but the column is not Nullable in merge_reject_null_key",
+			want:       [][]interface{}{{"0", "1", int64(10)}, {"1", "1", int64(20)}},
+		},
+		{
+			name:       "null_key_empty_target",
+			targetKeys: "id Int64, region Nullable(Int64)",
+			seedRows:   "(NULL, 1, 100)",
+			wantError:  "merge key id is NULL in the query result",
+			want:       [][]interface{}{},
+		},
+		{
+			name:       "null_in_key_declared_not_null",
+			targetKeys: "id Nullable(Int64), region Nullable(Int64)",
+			idOptions:  "\n    nullable: false",
+			targetRows: "(1, 1, 20)",
+			seedRows:   "(NULL, 1, 100), (1, 1, 200)",
+			wantError:  "merge key id is NULL in the query result, but it is declared nullable: false",
+			want:       [][]interface{}{{"1", "1", int64(20)}},
+		},
+		{
+			name:       "null_in_other_column",
+			targetKeys: "id Int64, region Int64",
+			targetRows: "(1, 1, 20)",
+			seedRows:   "(1, 1, NULL), (2, 1, 5)",
+			want:       [][]interface{}{{"1", "1", int64(0)}, {"2", "1", int64(5)}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			target := "merge_reject_" + tt.name
+			seed := target + "_seed"
+			const engine = ") ENGINE = MergeTree ORDER BY (id, region) SETTINGS allow_nullable_key = 1"
+			runBruinQuery(t, binary, configPath, "CREATE TABLE "+target+" ("+tt.targetKeys+", amount Int64"+engine)
+			runBruinQuery(t, binary, configPath, "CREATE TABLE "+seed+" (id Nullable(Int64), region Nullable(Int64), amount Nullable(Int64)"+engine)
+			if tt.targetRows != "" {
+				runBruinQuery(t, binary, configPath, "INSERT INTO "+target+" VALUES "+tt.targetRows)
+			}
+			runBruinQuery(t, binary, configPath, "INSERT INTO "+seed+" VALUES "+tt.seedRows)
+
+			assetPath := writeMergePipeline(t, "clickhouse-merge-reject-"+tt.name, nullKeyMergeAsset(target, seed, tt.idOptions))
+			for range 2 {
+				if tt.wantError == "" {
+					runBruin(t, binary, configPath, "run", assetPath)
+					continue
+				}
+				require.Contains(t, runBruinExpectFailure(t, binary, configPath, "run", assetPath), tt.wantError)
+			}
+
+			require.Equal(t, tt.want, selectNullKeyRows(t, client, target))
+			requireNoMergeStagingTables(t, client)
+		})
+	}
+}
+
+func nullKeyMergeAsset(target, seed, idOptions string) string {
+	return fmt.Sprintf(`/* @bruin
 name: %s
 type: clickhouse.sql
 materialization:
@@ -251,21 +343,17 @@ columns:
 
 SELECT id, region, amount
 FROM %s
-`, target, tt.idOptions, seed))
+`, target, idOptions, seed)
+}
 
-			for range 4 {
-				runBruin(t, binary, configPath, "run", assetPath)
-			}
+func selectNullKeyRows(t *testing.T, client *clickhouse.Client, table string) [][]interface{} {
+	t.Helper()
 
-			rows, err := client.Select(t.Context(), &query.Query{
-				Query: "SELECT ifNull(toString(id), 'NULL') AS i, ifNull(toString(region), 'NULL') AS r, amount FROM " + target + " ORDER BY i, r",
-			})
-			require.NoError(t, err)
-			require.Equal(t, tt.want, rows)
-		})
-	}
-
-	requireNoMergeStagingTables(t, client)
+	rows, err := client.Select(t.Context(), &query.Query{
+		Query: "SELECT ifNull(toString(id), 'NULL') AS i, ifNull(toString(region), 'NULL') AS r, amount FROM " + table + " ORDER BY i, r",
+	})
+	require.NoError(t, err)
+	return rows
 }
 
 // TestMergeFullRefreshReplacesTable verifies that a full refresh of a merge
