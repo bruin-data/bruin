@@ -602,7 +602,8 @@ func buildSCD2ByColumnQuery(asset *pipeline.Asset, query string) (string, error)
 
 	changeConditions := make([]string, 0, len(nonPKCols))
 	for _, col := range nonPKCols {
-		changeConditions = append(changeConditions, fmt.Sprintf("t.%s != s.%s", col, col))
+		// != is NULL when either side is NULL, so changes to or from NULL would be missed.
+		changeConditions = append(changeConditions, fmt.Sprintf("t.%s IS DISTINCT FROM s.%s", col, col))
 	}
 	changeCondition := ""
 	if len(changeConditions) > 0 {
