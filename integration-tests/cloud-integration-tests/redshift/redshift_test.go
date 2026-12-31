@@ -23,6 +23,21 @@ func TestRedshiftWorkflows(t *testing.T) {
 
 	tempDir := t.TempDir()
 
+	mergeNullKeys := e2e.Task{
+		Name:    "merge-null-keys: run merge strategy",
+		Command: binary,
+		Args:    append(append([]string{"run"}, configFlags...), "--env", "default", filepath.Join(currentFolder, "test-pipelines/merge-null-keys-pipeline/assets/null_keys.sql")),
+		Env:     []string{},
+		Expected: e2e.Output{
+			ExitCode: 0,
+			Contains: []string{"Finished: public.merge_null_keys"},
+		},
+		Asserts: []func(*e2e.Task) error{
+			e2e.AssertByExitCode,
+			e2e.AssertByContains,
+		},
+	}
+
 	tests := []struct {
 		name     string
 		workflow e2e.Workflow
@@ -817,6 +832,58 @@ func TestRedshiftWorkflows(t *testing.T) {
 						Name:    "merge: drop table",
 						Command: binary,
 						Args:    append(append([]string{"query"}, configFlags...), "--connection", "redshift-default", "--query", "DROP TABLE IF EXISTS public.products_merge;"),
+						Env:     []string{},
+						Expected: e2e.Output{
+							ExitCode: 1,
+						},
+						Asserts: []func(*e2e.Task) error{
+							e2e.AssertByExitCode,
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "merge-null-keys",
+			workflow: e2e.Workflow{
+				Name: "merge-null-keys",
+				Steps: []e2e.Task{
+					{
+						Name:    "merge-null-keys: create the table",
+						Command: binary,
+						Args:    append(append([]string{"run"}, configFlags...), "--full-refresh", "--env", "default", filepath.Join(currentFolder, "test-pipelines/merge-null-keys-pipeline/assets/null_keys.sql")),
+						Env:     []string{},
+						Expected: e2e.Output{
+							ExitCode: 0,
+							Contains: []string{"Finished: public.merge_null_keys"},
+						},
+						Asserts: []func(*e2e.Task) error{
+							e2e.AssertByExitCode,
+							e2e.AssertByContains,
+						},
+					},
+					mergeNullKeys,
+					mergeNullKeys,
+					mergeNullKeys,
+					mergeNullKeys,
+					{
+						Name:    "merge-null-keys: rows with a NULL key are not inserted again",
+						Command: binary,
+						Args:    append(append([]string{"query"}, configFlags...), "--connection", "redshift-default", "--query", "SELECT COUNT(*) AS row_count, SUM(v) AS total FROM public.merge_null_keys;", "--output", "csv"),
+						Env:     []string{},
+						Expected: e2e.Output{
+							ExitCode: 0,
+							CSVFile:  filepath.Join(currentFolder, "test-pipelines/merge-null-keys-pipeline/expectations/merged_expected.csv"),
+						},
+						Asserts: []func(*e2e.Task) error{
+							e2e.AssertByExitCode,
+							e2e.AssertByCSV,
+						},
+					},
+					{
+						Name:    "merge-null-keys: drop table",
+						Command: binary,
+						Args:    append(append([]string{"query"}, configFlags...), "--connection", "redshift-default", "--query", "DROP TABLE IF EXISTS public.merge_null_keys;"),
 						Env:     []string{},
 						Expected: e2e.Output{
 							ExitCode: 1,
