@@ -341,15 +341,55 @@ func (r *Renderer) CloneForAsset(ctx context.Context, pipe *pipeline.Pipeline, a
 	return r.cloneForAsset(ctx, pipe, asset, false)
 }
 
+// ModifyInterval shifts the start and end dates by the asset's interval modifiers.
+// Templated modifiers are rendered against the unmodified interval first, the
+// same way the SQL renderer does it, so non-SQL assets get the same window.
+func ModifyInterval(pipe *pipeline.Pipeline, asset *pipeline.Asset, startDate, endDate, executionDate time.Time, runID string, fullRefresh bool) (time.Time, time.Time, error) {
+	return modifyInterval(pipe, asset, startDate, endDate, executionDate, runID, fullRefresh, pipelineMacroContent(pipe), pipelineRepositoryRoot(pipe))
+}
+
+// pipelineRepositoryRoot returns the repository of the pipeline; only it grants file access.
+func pipelineRepositoryRoot(pipe *pipeline.Pipeline) string {
+	if pipe.DefinitionFile.Path == "" {
+		return ""
+	}
+	repo, err := git.FindRepoFromPath(filepath.Dir(pipe.DefinitionFile.Path))
+	if err != nil {
+		return ""
+	}
+	return repo.Path
+}
+
+func modifyInterval(pipe *pipeline.Pipeline, asset *pipeline.Asset, startDate, endDate, executionDate time.Time, runID string, fullRefresh bool, macroContent, repositoryRoot string) (time.Time, time.Time, error) {
+	tempContext := defaultContext(&startDate, &endDate, &executionDate, pipe.Name, runID, fullRefresh)
+	tempContext["this"] = asset.Name
+	tempContext["var"] = pipe.Variables.Value()
+	if pipe.SelectedVariant != "" {
+		tempContext["variant"] = pipe.SelectedVariant
+	}
+	tempRenderer := &Renderer{
+		context:         exec.NewContext(tempContext),
+		queryRenderLock: &sync.Mutex{},
+		macroContent:    macroContent,
+		repositoryRoot:  repositoryRoot,
+	}
+	// Use non-mutating template resolution to avoid modifying the original asset
+	resolvedStartModifier, err := asset.IntervalModifiers.Start.ResolveTemplateToNew(tempRenderer)
+	if err != nil {
+		return startDate, endDate, errors.Wrapf(err, "failed to resolve start interval modifier template for asset %s", asset.Name)
+	}
+	resolvedEndModifier, err := asset.IntervalModifiers.End.ResolveTemplateToNew(tempRenderer)
+	if err != nil {
+		return startDate, endDate, errors.Wrapf(err, "failed to resolve end interval modifier template for asset %s", asset.Name)
+	}
+
+	return pipeline.ModifyDate(startDate, resolvedStartModifier), pipeline.ModifyDate(endDate, resolvedEndModifier), nil
+}
+
 //nolint:ireturn
 func (r *Renderer) cloneForAsset(ctx context.Context, pipe *pipeline.Pipeline, asset *pipeline.Asset, defaultInterval bool) (RendererInterface, error) {
 	// Only the current pipeline grants file access, never a reused clone's prior repository.
-	repositoryRoot := ""
-	if pipe.DefinitionFile.Path != "" {
-		if repo, err := git.FindRepoFromPath(filepath.Dir(pipe.DefinitionFile.Path)); err == nil {
-			repositoryRoot = repo.Path
-		}
-	}
+	repositoryRoot := pipelineRepositoryRoot(pipe)
 
 	startDate, hasStart := ctx.Value(pipeline.RunConfigStartDate).(time.Time)
 	endDate, hasEnd := ctx.Value(pipeline.RunConfigEndDate).(time.Time)
@@ -372,30 +412,11 @@ func (r *Renderer) cloneForAsset(ctx context.Context, pipe *pipeline.Pipeline, a
 
 	applyModifiers, ok := ctx.Value(pipeline.RunConfigApplyIntervalModifiers).(bool)
 	if ok && applyModifiers {
-		tempContext := defaultContext(&startDate, &endDate, &executionDate, pipe.Name, runID, fullRefresh)
-		tempContext["this"] = asset.Name
-		tempContext["var"] = pipe.Variables.Value()
-		if pipe.SelectedVariant != "" {
-			tempContext["variant"] = pipe.SelectedVariant
-		}
-		tempRenderer := &Renderer{
-			context:         exec.NewContext(tempContext),
-			queryRenderLock: &sync.Mutex{},
-			macroContent:    macroContent,
-			repositoryRoot:  repositoryRoot,
-		}
-		// Use non-mutating template resolution to avoid modifying the original asset
-		resolvedStartModifier, err := asset.IntervalModifiers.Start.ResolveTemplateToNew(tempRenderer)
+		var err error
+		startDate, endDate, err = modifyInterval(pipe, asset, startDate, endDate, executionDate, runID, fullRefresh, macroContent, repositoryRoot)
 		if err != nil {
-			return nil, errors.Wrapf(err, "failed to resolve start interval modifier template for asset %s", asset.Name)
+			return nil, err
 		}
-		startDate = pipeline.ModifyDate(startDate, resolvedStartModifier)
-
-		resolvedEndModifier, err := asset.IntervalModifiers.End.ResolveTemplateToNew(tempRenderer)
-		if err != nil {
-			return nil, errors.Wrapf(err, "failed to resolve end interval modifier template for asset %s", asset.Name)
-		}
-		endDate = pipeline.ModifyDate(endDate, resolvedEndModifier)
 	}
 
 	jinjaContext := defaultContext(&startDate, &endDate, &executionDate, pipe.Name, runID, fullRefresh)
