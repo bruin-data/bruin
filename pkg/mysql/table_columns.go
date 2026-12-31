@@ -194,7 +194,7 @@ func (f columnFields) column() sqlparser.Column {
 	generated := strings.Contains(extra, "auto_increment") || strings.Contains(extra, "generated")
 	col := sqlparser.Column{
 		Name: f.name, Type: f.columnType, PrimaryKey: f.primaryKey,
-		Required: !f.nullable && !f.hasDefault && !generated,
+		Required: !f.nullable && !f.hasDefault && !generated, Hidden: strings.Contains(extra, "invisible"),
 	}
 	if col.Required {
 		col.Definition = f.nullableDefinition()

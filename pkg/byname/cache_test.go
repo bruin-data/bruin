@@ -325,7 +325,8 @@ func TestCache_FullReadIsKeptApart(t *testing.T) {
 	assert.Equal(t, []sqlparser.Column{{Name: "id", Type: "INT64", Required: true}}, got, "without Full, the client's read is the full one")
 }
 
-// TestCache_ColumnsReuseTheFullRead: a SELECT * of the destination asks for the columns its full read already has.
+// TestCache_ColumnsReuseTheFullRead: a SELECT * of the destination asks for the columns its full read already has,
+// apart from INVISIBLE ones.
 func TestCache_ColumnsReuseTheFullRead(t *testing.T) {
 	t.Parallel()
 	f := newFetcher()
@@ -334,14 +335,14 @@ func TestCache_ColumnsReuseTheFullRead(t *testing.T) {
 	fullReads := 0
 	c.Full = func(context.Context, string, string) ([]sqlparser.Column, error) {
 		fullReads++
-		return []sqlparser.Column{{Name: "id", Type: "INT64"}, {Name: "name", Type: "STRING"}}, nil
+		return []sqlparser.Column{{Name: "id", Type: "INT64"}, {Name: "name", Type: "STRING"}, {Name: "secret", Hidden: true}}, nil
 	}
 
 	_, err := c.FullSchema(context.Background(), "bq", "s.t")
 	require.NoError(t, err)
 	got, err := c.Columns(context.Background(), "bq", "s.t")
 	require.NoError(t, err)
-	assert.Equal(t, []string{"id", "name"}, got)
+	assert.Equal(t, []string{"id", "name"}, got, "an INVISIBLE column isn't in SELECT *")
 	assert.Equal(t, 1, fullReads)
 	assert.Equal(t, 0, f.calls["bq/s.t"], "the names read isn't run")
 

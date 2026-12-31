@@ -26,11 +26,12 @@ func (db *Client) readColumnNames(ctx context.Context, tableName string) ([]stri
 }
 
 // tableSchemaQuery lists a table's columns with their type parts, whether each is NOT NULL without a default
-// (identity columns have one) and whether it is in the primary key, for the current schema or the one the name gives.
+// (identity columns have one), whether it is in the primary key and whether it is INVISIBLE (no column_id), for the
+// current schema or the one the name gives.
 const tableSchemaQuery = `WITH t AS (SELECT UPPER(:1) AS name, %s AS owner FROM dual)
 SELECT c.column_name, c.data_type, c.data_precision, c.data_scale, c.char_length, c.char_used,
   CASE WHEN c.nullable = 'N' AND c.data_default IS NULL AND c.identity_column = 'NO' THEN 1 ELSE 0 END,
-  CASE WHEN pk.column_name IS NULL THEN 0 ELSE 1 END
+  CASE WHEN pk.column_name IS NULL THEN 0 ELSE 1 END, CASE WHEN c.column_id IS NULL THEN 1 ELSE 0 END
 FROM t JOIN all_tab_columns c ON c.table_name = t.name AND c.owner = t.owner
 LEFT JOIN (SELECT kc.column_name FROM t
     JOIN all_constraints k ON k.owner = t.owner AND k.table_name = t.name AND k.constraint_type = 'P'
@@ -59,11 +60,11 @@ func (db *Client) readTableSchema(ctx context.Context, tableName string) ([]sqlp
 		var name, dataType string
 		var precision, scale, charLength sql.NullInt64
 		var charUsed sql.NullString
-		var required, primaryKey int
-		if err := rows.Scan(&name, &dataType, &precision, &scale, &charLength, &charUsed, &required, &primaryKey); err != nil {
+		var required, primaryKey, hidden int
+		if err := rows.Scan(&name, &dataType, &precision, &scale, &charLength, &charUsed, &required, &primaryKey, &hidden); err != nil {
 			return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
 		}
-		cols = append(cols, sqlparser.Column{Name: name, Type: oracleType(dataType, precision, scale, charLength, charUsed), Required: required == 1, PrimaryKey: primaryKey == 1})
+		cols = append(cols, sqlparser.Column{Name: name, Type: oracleType(dataType, precision, scale, charLength, charUsed), Required: required == 1, PrimaryKey: primaryKey == 1, Hidden: hidden == 1})
 	}
 	return cols, rows.Err()
 }
