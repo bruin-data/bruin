@@ -25,7 +25,7 @@ type Column struct {
 	PrimaryKey bool
 	// Definition is the column as the table's DDL writes it, for an ALTER that restates the whole column (MySQL).
 	Definition string
-	// Hidden: an INVISIBLE column (MySQL, Oracle), which SELECT * leaves out.
+	// Hidden: a column SELECT * leaves out (MySQL and Oracle INVISIBLE, SQL Server HIDDEN).
 	Hidden bool
 }
 

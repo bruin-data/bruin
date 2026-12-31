@@ -58,11 +58,12 @@ func DescribeQuery(ctx context.Context, conn *sqlx.DB, q string) ([]sqlparser.Co
 }
 
 // tableSchemaQuery lists a table's columns with type parts, collation, NOT NULL without a default (server-filled
-// columns have one) and primary key; {db} is a three-part name's database, the table found as ObjectExists finds it.
+// columns have one), primary key and whether SELECT * leaves it out (HIDDEN, or sparse behind a column set); {db} is a
+// three-part name's database, the table found as ObjectExists finds it.
 const tableSchemaQuery = `SELECT c.name, t.name, c.max_length, c.precision, c.scale, COALESCE(c.collation_name, ''),
   CASE WHEN c.is_nullable = 0 AND c.default_object_id = 0 AND c.is_identity = 0 AND c.is_computed = 0
     AND c.system_type_id <> 189{generated} THEN 1 ELSE 0 END,
-  CASE WHEN pk.column_id IS NULL THEN 0 ELSE 1 END
+  CASE WHEN pk.column_id IS NULL THEN 0 ELSE 1 END, {hidden}
 FROM {db}sys.columns c JOIN {db}sys.types t ON t.user_type_id = c.user_type_id
 LEFT JOIN (SELECT ic.object_id, ic.column_id FROM {db}sys.indexes i
     JOIN {db}sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id
@@ -83,11 +84,13 @@ func (db *DB) readTableSchema(ctx context.Context, tableName string) ([]sqlparse
 		catalog = parts[0] + "."
 	}
 	generated := " AND c.generated_always_type = 0" // read from the table's own database, as {db}sys.columns is
+	hidden := "CASE WHEN c.is_hidden = 1 OR c.is_sparse = 1 AND EXISTS (SELECT 1 FROM " + catalog +
+		"sys.columns s WHERE s.object_id = c.object_id AND s.is_column_set = 1) THEN 1 ELSE 0 END"
 	if db.config != nil && db.config.Synapse {
-		generated = "" // a dedicated SQL pool has no GENERATED ALWAYS columns
+		generated, hidden = "", "0" // a dedicated SQL pool has no GENERATED ALWAYS, hidden or sparse columns
 	}
 	q := strings.NewReplacer("{db}", catalog, "{name}", sqlStringLiteral(tableName), "{quoted}", sqlStringLiteral(quoted),
-		"{generated}", generated).Replace(tableSchemaQuery)
+		"{generated}", generated, "{hidden}", hidden).Replace(tableSchemaQuery)
 	rows, err := db.conn.QueryContext(ctx, q)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
@@ -95,12 +98,12 @@ func (db *DB) readTableSchema(ctx context.Context, tableName string) ([]sqlparse
 	defer rows.Close()
 	var cols []sqlparser.Column
 	for rows.Next() {
-		var required, primaryKey, length, precision, scale int
+		var required, primaryKey, hidden, length, precision, scale int
 		var name, typ, collation string
-		if err := rows.Scan(&name, &typ, &length, &precision, &scale, &collation, &required, &primaryKey); err != nil {
+		if err := rows.Scan(&name, &typ, &length, &precision, &scale, &collation, &required, &primaryKey, &hidden); err != nil {
 			return nil, fmt.Errorf("failed to read the columns of table '%s': %w", tableName, err)
 		}
-		col := sqlparser.Column{Name: name, Type: tsqlType(typ, length, precision, scale), Required: required == 1, PrimaryKey: primaryKey == 1}
+		col := sqlparser.Column{Name: name, Type: tsqlType(typ, length, precision, scale), Required: required == 1, PrimaryKey: primaryKey == 1, Hidden: hidden == 1}
 		col.Definition = col.Type
 		if collation != "" {
 			col.Definition += " COLLATE " + collation
