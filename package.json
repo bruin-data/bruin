@@ -22,7 +22,7 @@
   "overrides": {
     "dompurify": "^3.5.0",
     "esbuild": "^0.28.1",
-    "js-yaml": "^4.3.2",
+    "js-yaml": "^4.3.3",
     "katex": "0.18.2",
     "linkify-it": "^5.0.2",
     "markdown-it": "^14.3.2",
