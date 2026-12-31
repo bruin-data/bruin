@@ -270,6 +270,82 @@ func Test_uvPythonRunner_RunWithMaterialization_RejectsIncrementalPredicate(t *t
 	require.ErrorContains(t, err, "incremental_predicate is not supported for Python assets")
 }
 
+func Test_uvPythonRunner_RunWithMaterialization_PassesTableSettings(t *testing.T) {
+	t.Parallel()
+
+	mat := pipeline.Materialization{
+		Type: "table", Strategy: pipeline.MaterializationStrategyDeleteInsert,
+		IncrementalKey: "day", PartitionBy: "day", ClusterBy: []string{"app", "country"},
+	}
+	columns := []pipeline.Column{
+		{Name: "day"},
+		{Name: "app", Type: "varchar(20)", PrimaryKey: true},
+		{Name: "installs", Type: "integer", SourceColumn: "n"},
+		{Name: "revenue", Type: "numeric"},
+		{Name: "untyped"},
+	}
+	tests := []struct {
+		name       string
+		parameters pipeline.ParameterMap
+		partition  string
+		cluster    string
+		columns    string
+	}{
+		{
+			name: "materialization values are applied", partition: "day", cluster: "app,country",
+			columns: `[["day","text"],["app","text"],["installs","bigint"],["revenue","double"]]`,
+		},
+		{
+			name:       "parameters win",
+			parameters: pipeline.ParameterMap{"partition_by": "month", "cluster_by": "country", "enforce_schema": "true"},
+			partition:  "month", cluster: "country",
+			columns: `[["day","text"],["app","text"],["n","bigint"],["revenue","double"]]`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			repo := &git.Repo{Path: "/repo"}
+			var script string
+			var ingestrArgs []string
+			cmd := new(mockCmd)
+			cmd.On("Run", mock.Anything, repo, mock.Anything).Run(func(args mock.Arguments) {
+				command := args.Get(2).(*CommandInstance)
+				if command.Args[0] == "ingest" {
+					ingestrArgs = command.Args
+					return
+				}
+				content, err := os.ReadFile(command.Args[len(command.Args)-1])
+				require.NoError(t, err)
+				script = string(content)
+				require.NoError(t, os.WriteFile(extractArrowPathFromScript(t, script), []byte("arrow"), 0o600))
+			}).Return(nil)
+			inst := new(mockUvInstaller)
+			inst.On("EnsureUvInstalled", mock.Anything).Return("~/.bruin/uv", nil)
+			ingestrInst := new(mockIngestrInstaller)
+			ingestrInst.On("EnsureIngestrInstalled", mock.Anything, IngestrVersionV1).Return("ingestr", nil)
+			runner := &UvPythonRunner{
+				Cmd: cmd, UvInstaller: inst, IngestrInstaller: ingestrInst,
+				conn: fakeConnectionGetter{"dest": fakeIngestrConnection{uri: "postgres://user:pass@localhost:5432/db"}},
+			}
+
+			require.NoError(t, runner.Run(t.Context(), &executionContext{
+				repo: repo, module: "path.to.module", pipeline: &pipeline.Pipeline{},
+				asset: &pipeline.Asset{
+					Name: "public.asset_data", Type: pipeline.AssetTypePython, Connection: "dest",
+					Materialization: mat, Parameters: tt.parameters, Columns: columns,
+				},
+			}))
+
+			flags := strings.Join(ingestrArgs, " ")
+			assert.Contains(t, flags, "--partition-by "+tt.partition+" ")
+			assert.Contains(t, flags, "--cluster-by "+tt.cluster+" ")
+			assert.Contains(t, script, "for name, kind in "+tt.columns+"}")
+		})
+	}
+}
+
 func extractArrowPathFromScript(t *testing.T, script string) string {
 	t.Helper()
 
@@ -310,7 +386,7 @@ func TestPythonArrowTemplate_UsesNativePolarsIPC(t *testing.T) {
 	assert.Less(t, polarsCheckIndex, polarsWriteIndex)
 	assert.Less(t, polarsWriteIndex, pandasCheckIndex)
 	assert.Less(t, pandasCheckIndex, arrowTableIndex)
-	assert.NotContains(t, PythonArrowTemplate, "df.to_arrow()")
+	assert.Equal(t, 1, strings.Count(PythonArrowTemplate, "df.to_arrow()"), "only an empty polars DataFrame may go through PyArrow")
 	assert.Contains(t, PythonArrowTemplate, "write_arrow_tables(rows_to_tables(df))")
 }
 
@@ -319,7 +395,7 @@ func TestPythonArrowTemplate_PreservesNoDataAndIterableHandling(t *testing.T) {
 
 	assert.Contains(t, PythonArrowTemplate, "if df is None:")
 	assert.Contains(t, PythonArrowTemplate, "if not df:")
-	assert.Contains(t, PythonArrowTemplate, "except StopIteration:")
+	assert.Contains(t, PythonArrowTemplate, "if not leading:")
 
 	// Generators are streamed: each yielded value becomes its own Arrow batch
 	// without buffering the whole dataset first.

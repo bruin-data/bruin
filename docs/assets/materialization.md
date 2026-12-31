@@ -947,6 +947,7 @@ Some platforms do this differently. See [platform notes](#platform-notes).
 - Because the batch is deleted and reinserted, rows that disappeared from the source within a batch are removed from the target. `merge` cannot do that.
 - On DuckDB, BigQuery, Snowflake, Postgres, Databricks, MySQL, MS SQL and Oracle, `incremental_predicate` narrows the delete. See [`incremental_predicate` with `delete+insert`](#incremental-predicate-delete-insert).
 - On Fabric, `delete+insert` matches on the primary key columns. `incremental_key` is still required by validation but is not used.
+- Python assets work differently: with a date or timestamp key, only the run's dates are replaced and rows outside them are skipped. See [`delete+insert` in Python assets](./python.md#delete-insert).
 
 #### `merge`
 
@@ -1760,4 +1761,4 @@ The `materialization` block is shared by other asset types, with a smaller set o
 | [Ingestr](./ingestr.md) | `table` only | `create+replace`, `append`, `merge`, `delete+insert`, `truncate+insert` |
 | [Seed](./seed.md) | Not supported | — |
 
-`incremental_predicate` is not supported for Python or ingestr assets. For Python assets, `partition_by` and `cluster_by` are read from `parameters`, not from `materialization`.
+`incremental_predicate` is not supported for Python or ingestr assets. Python and ingestr assets accept `partition_by` and `cluster_by`. For Python assets, a value under `parameters` takes precedence over the one under `materialization`. See [Partitioning in Python assets](./python.md#partitioning-and-clustering).

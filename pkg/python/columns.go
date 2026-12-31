@@ -350,6 +350,36 @@ func ColumnHints(cols []pipeline.Column, normaliseNames bool, overlay map[string
 	return strings.Join(hints, ",")
 }
 
+// emptyResultColumns lists the name and type of each declared column, for a result without rows.
+// Sizes are left out, integers are 64-bit and decimals are doubles, because that is how Python
+// values usually arrive. A narrower column would have to change with the first real rows, and a
+// decimal one would become text. enforce_schema still applies the exact type. Columns without a
+// known type are left for the first real rows, except the ones the load itself needs.
+func emptyResultColumns(asset *pipeline.Asset, overlay map[string]string, wrappers map[string]bool) [][2]string {
+	mapping := MergeTypeHints(TypeHintMapping, overlay)
+	enforceSchema, _ := asset.Parameters.GetString("enforce_schema")
+	columns := make([][2]string, 0, len(asset.Columns))
+	for _, col := range asset.Columns {
+		hint, known, _ := resolveColumnTypeHint(col.Type, mapping, wrappers)
+		switch {
+		case !known && !col.PrimaryKey && col.Name != asset.Materialization.IncrementalKey:
+			continue
+		case !known:
+			hint = "text"
+		case hint == "tinyint" || hint == "smallint" || hint == "int" || hint == "int32":
+			hint = "bigint"
+		case hint == decimalHint:
+			hint = "double"
+		}
+		name := col.Name
+		if enforceSchema == "true" && col.SourceColumn != "" {
+			name = col.SourceColumn
+		}
+		columns = append(columns, [2]string{name, hint})
+	}
+	return columns
+}
+
 // splitParenType splits a type such as "varchar(100)" into base ("varchar") and inner
 // ("100"), returning ok=false when there is no trailing parenthesised section.
 func splitParenType(typ string) (base, inner string, ok bool) {

@@ -4617,6 +4617,7 @@ func TestWorkflowTasks(t *testing.T) {
 								"Finished: mat.none_return",
 								"Finished: mat.empty_generator",
 								"Finished: mat.empty_list",
+								"Finished: mat.empty_df",
 							},
 						},
 						Asserts: []func(*e2e.Task) error{
@@ -4641,6 +4642,26 @@ func TestWorkflowTasks(t *testing.T) {
 						Asserts: []func(*e2e.Task) error{
 							e2e.AssertByExitCode,
 							e2e.AssertByOutputString,
+						},
+					},
+					{
+						Name:    "python_mat: verify empty_df uses the declared types",
+						Command: binary,
+						Args: []string{
+							"query",
+							"--env", "env-python-mat",
+							"--connection", "duckdb-python-mat",
+							"--query", "SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = 'mat' AND table_name = 'empty_df' AND column_name IN ('day', 'total') ORDER BY column_name",
+							"--output", "csv",
+						},
+						WorkingDir: currentFolder,
+						Expected: e2e.Output{
+							ExitCode: 0,
+							Contains: []string{"day,DATE", "total,BIGINT"},
+						},
+						Asserts: []func(*e2e.Task) error{
+							e2e.AssertByExitCode,
+							e2e.AssertByContains,
 						},
 					},
 					{

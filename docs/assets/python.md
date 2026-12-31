@@ -465,7 +465,49 @@ def materialize():
 
 Each yielded value is written to disk as its own Arrow batch as it is produced, so a generator never has to hold the full dataset in memory at once. The batch granularity is exactly what you yield: yielding individual dicts produces one row per batch, while yielding a list of dicts writes that whole page as a single batch. This makes generators the recommended way to materialize large datasets that would otherwise exhaust memory. All yielded rows must share the same schema, just like yielded PyArrow tables.
 
-If `materialize()` returns `None`, Bruin will skip materialization with a warning instead of failing the pipeline. This is useful when there is no data to materialize for a given run.
+### Empty results
+
+If `materialize()` returns `None`, an empty list, or a generator that yields nothing, Bruin skips the load with a warning and leaves the destination as it is.
+
+A dataframe or PyArrow table without rows, including a bare `pd.DataFrame()`, is loaded as an empty result:
+
+- If the table does not exist, it is created. Columns that have a type in the dataframe keep it, and the others get the type declared under `columns`. Integers are created as 64-bit and `numeric` columns as floating point, the types Python values usually load as. Set [`enforce_schema`](#enforcing-column-types) to get the exact declared types, or if Python returns a column as text that you declare as another type, such as a date.
+- If the table exists, `append` and `merge` leave its rows and column types unchanged, `create+replace` empties it, and `delete+insert` deletes the rows in [the run's dates](#delete-insert). Return `None` instead if you want to keep them.
+
+Declare types for your columns if the first run can be empty. A column with no type in either place is created as text if the dataframe names it or it is a key, and text columns stay text when real rows arrive.
+
+### `delete+insert` {#delete-insert}
+
+When `incremental_key` is a date or timestamp, `delete+insert` replaces the run's date range, from the start date to the end date:
+
+1. Rows in the result whose key is outside the range are skipped. The run prints a warning such as `skipped 29 rows`.
+2. Existing rows inside the range are deleted, including dates that the result does not contain.
+3. The remaining rows are inserted.
+
+For example, if `materialize()` returns the last 30 days but the run covers one day, only that day is written. To write all of them, run the asset with a matching `--start-date` and `--end-date`, extend the range with [`interval_modifiers`](./interval-modifiers.md) and `--apply-interval-modifiers`, or use `merge` with a primary key. A `--full-refresh` run rebuilds the table from the whole result.
+
+With other key types, such as text or integers, no rows are skipped, and the existing rows between the lowest and highest key in the result are replaced.
+
+### Partitioning and clustering
+
+`materialization.partition_by` and `materialization.cluster_by` are applied on destinations where [ingestr](https://getbruin.com/docs/ingestr/) supports them, such as BigQuery:
+
+```yaml
+materialization:
+  type: table
+  strategy: delete+insert
+  incremental_key: day
+  partition_by: day
+  cluster_by: [app]
+
+columns:
+  - name: day
+    type: date
+```
+
+BigQuery cannot change the partitioning of an existing table in place. If the table already exists with a different layout, `append`, `merge`, and `delete+insert` keep loading into it and print a warning. `create+replace` and `--full-refresh` rebuild it with the new layout from the rows that `materialize()` returns in that run.
+
+BigQuery needs a date or timestamp column to partition by time. If Python returns the column as text, set [`enforce_schema`](#enforcing-column-types) and declare its type.
 
 ### Under the hood
 
@@ -521,6 +563,8 @@ def materialize():
 ```
 
 When `enforce_schema: true` is set, Bruin passes the column type hints to ingestr, ensuring the destination table schema matches your definition rather than relying on type inference.
+
+This also repairs a table whose date or number columns were created as text by an earlier empty run. Add the types and `enforce_schema: true`, then run the asset once with `--full-refresh`. A full refresh keeps only the rows that `materialize()` returns in that run, so make sure it returns the full history, for example with a wider `--start-date`.
 
 ## Column-level lineage
 

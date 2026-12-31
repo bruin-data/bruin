@@ -156,6 +156,12 @@ func ConsolidatedParameters(ctx context.Context, asset *pipeline.Asset, cmdArgs 
 	return cmdArgs, nil
 }
 
+func setParameterIfEmpty(params pipeline.ParameterMap, key, value string) {
+	if current, _ := params.GetString(key); strings.TrimSpace(current) == "" && strings.TrimSpace(value) != "" {
+		params[key] = value
+	}
+}
+
 func appendIngestrMaskFlags(params pipeline.ParameterMap, cols []pipeline.Column, cmdArgs []string, normalizeColumnNames bool) []string {
 	seen := make(map[string]struct{})
 	if mask, exists := params.GetString("mask"); exists {
