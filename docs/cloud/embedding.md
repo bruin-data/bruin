@@ -402,7 +402,18 @@ A filter you send is locked, and the visitor doesn't see it. A filter you don't 
 Without the filter, every visitor can see every customer's data. Take its value from the signed-in user on your server, never from the browser.
 :::
 
-Every chart has to use the locked filter in its query. If one doesn't, you get an error that names the chart instead of a link. Before you go live, open the embed as one customer and check every chart.
+Every chart should use the locked filter in its query. A chart that doesn't still loads, with the same rows for every visitor, and the embed marks it **Not fully filtered**. The token response lists these charts in `warnings`, so your server can catch them:
+
+```json
+{
+  "embed_url": "https://embed.getbruin.app/?token=...",
+  "warnings": [
+    "The chart 'Revenue by region' doesn't filter every table it reads by 'customer_id', so it may show data outside that filter."
+  ]
+}
+```
+
+`warnings` is empty when every chart narrows its rows by the locked filters. Before you go live, read it and open the embed as one customer to check every chart.
 
 Data apps can't lock filters.
 
