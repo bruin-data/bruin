@@ -402,7 +402,24 @@ A filter you send is locked, and the visitor doesn't see it. A filter you don't 
 Without the filter, every visitor can see every customer's data. Take its value from the signed-in user on your server, never from the browser.
 :::
 
-Every chart has to use the locked filter in its query. If one doesn't, you get an error that names the chart instead of a link. Before you go live, open the embed as one customer and check every chart.
+Every chart should use the locked filter in its query. A chart that doesn't still loads, with the same rows for every visitor, and the embed marks it **Not fully filtered**. The token response lists these charts in `warnings`, so your server can catch them:
+
+```json
+{
+  "embed_url": "https://embed.getbruin.app/?token=...",
+  "warnings": [
+    "The chart 'Revenue by region' doesn't filter every table it reads by 'customer_id', so it may show data outside that filter."
+  ]
+}
+```
+
+`warnings` is empty when every chart narrows its rows by the locked filters.
+
+::: danger
+When you lock a filter to keep one customer's data apart, a non-empty `warnings` means a chart on that dashboard may show **other customers' data**. The link is still returned, so your server has to check `warnings` itself: if it isn't empty, don't serve the embed — log it and fix the chart or the dashboard first. Checking the HTTP status is not enough.
+:::
+
+Before you go live, open the embed as one customer and check every chart.
 
 Data apps can't lock filters.
 
@@ -442,6 +459,7 @@ Rules:
 - Answer the iframe's "bruin-embed:expired" message with a new link, as in the docs. Don't change the iframe's src, that would reset the visitor's filters.
 - If the site sends a Content-Security-Policy, allow https://embed.getbruin.app in frame-src.
 - If the request fails, show a short message instead of the iframe, and log only the error and hint.
+- If you locked a filter to separate customers, treat a non-empty "warnings" in the token response as a failure: don't show the embed, log the warnings. An empty "warnings" is fine.
 ```
 
 :::
