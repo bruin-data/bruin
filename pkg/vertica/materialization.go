@@ -117,8 +117,15 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 	}
 
 	on := make([]string, 0, len(primaryKeys))
-	for _, key := range primaryKeys {
-		on = append(on, fmt.Sprintf("target.%s = source.%s", key, key))
+	for _, col := range asset.Columns {
+		if !col.PrimaryKey {
+			continue
+		}
+		operator := "<=>" // matches NULL with NULL, and Vertica can still use a hash or merge join
+		if !col.Nullable.Bool() {
+			operator = "="
+		}
+		on = append(on, fmt.Sprintf("target.%s %s source.%s", col.Name, operator, col.Name))
 	}
 	on = ansisql.AddIncrementalPredicate(on, asset.Materialization.IncrementalPredicate)
 	onQuery := strings.Join(on, " AND ")
@@ -135,11 +142,11 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 
 	if len(mergeColumns) > 0 {
 		matchedUpdateStatements := make([]string, 0, len(mergeColumns))
-		for _, col := range mergeColumns {
+		for _, col := range mergeColumns { // Vertica rejects a table alias on the column being set
 			if col.MergeSQL != "" {
-				matchedUpdateStatements = append(matchedUpdateStatements, fmt.Sprintf("target.%s = %s", col.Name, col.MergeSQL))
+				matchedUpdateStatements = append(matchedUpdateStatements, fmt.Sprintf("%s = %s", col.Name, col.MergeSQL))
 			} else {
-				matchedUpdateStatements = append(matchedUpdateStatements, fmt.Sprintf("target.%s = source.%s", col.Name, col.Name))
+				matchedUpdateStatements = append(matchedUpdateStatements, fmt.Sprintf("%s = source.%s", col.Name, col.Name))
 			}
 		}
 
