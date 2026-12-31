@@ -95,9 +95,15 @@ func (c *Cache) prefetchFull(ctx context.Context, connection, table string) {
 
 // Columns returns the table's column names, waiting for a read in flight or reading it now.
 func (c *Cache) Columns(ctx context.Context, connection, table string) ([]string, error) {
-	cols, err := c.Schema(ctx, connection, table)
-	if err != nil {
-		return nil, err
+	// the full read has the same names, so a SELECT * of the destination doesn't read it again
+	c.mu.Lock()
+	cols, ok := c.entries[readKey{cacheKey{connection, table}, true}]
+	c.mu.Unlock()
+	if !ok || c.Full == nil {
+		var err error
+		if cols, err = c.Schema(ctx, connection, table); err != nil {
+			return nil, err
+		}
 	}
 	names := make([]string, len(cols))
 	for i, col := range cols {

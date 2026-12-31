@@ -324,3 +324,30 @@ func TestCache_FullReadIsKeptApart(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []sqlparser.Column{{Name: "id", Type: "INT64", Required: true}}, got, "without Full, the client's read is the full one")
 }
+
+// TestCache_ColumnsReuseTheFullRead: a SELECT * of the destination asks for the columns its full read already has.
+func TestCache_ColumnsReuseTheFullRead(t *testing.T) {
+	t.Parallel()
+	f := newFetcher()
+	f.results["bq/s.t"] = []string{"a"}
+	c := NewCache(f.fetch)
+	fullReads := 0
+	c.Full = func(context.Context, string, string) ([]sqlparser.Column, error) {
+		fullReads++
+		return []sqlparser.Column{{Name: "id", Type: "INT64"}, {Name: "name", Type: "STRING"}}, nil
+	}
+
+	_, err := c.FullSchema(context.Background(), "bq", "s.t")
+	require.NoError(t, err)
+	got, err := c.Columns(context.Background(), "bq", "s.t")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"id", "name"}, got)
+	assert.Equal(t, 1, fullReads)
+	assert.Equal(t, 0, f.calls["bq/s.t"], "the names read isn't run")
+
+	// without a full read first, the names read runs as before
+	got, err = c.Columns(context.Background(), "bq", "s.u")
+	require.NoError(t, err)
+	assert.Empty(t, got)
+	assert.Equal(t, 1, f.calls["bq/s.u"])
+}
