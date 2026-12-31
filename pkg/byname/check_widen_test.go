@@ -65,6 +65,11 @@ func TestCheckWidensColumns(t *testing.T) {
 			query: "SELECT id, CAST(amount AS FLOAT64) AS amount, signup FROM raw.src",
 		},
 		{
+			name:  "type_changes unset is off",
+			widen: "unset",
+			query: "SELECT id, CAST(amount AS FLOAT64) AS amount, signup FROM raw.src",
+		},
+		{
 			name:         "a change the platform can't make fails in the check",
 			query:        "SELECT id, amount, CAST(signup AS DATETIME) AS signup FROM raw.src",
 			describe:     []sqlparser.Column{{Name: "signup", Type: "DATETIME"}},
@@ -93,12 +98,19 @@ func TestCheckWidensColumns(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+			widen := tt.widen
+			switch widen {
+			case "":
+				widen = "safe"
+			case "unset":
+				widen = ""
+			}
 			asset := &pipeline.Asset{
 				Name: relaxTarget,
 				Type: pipeline.AssetTypeBigqueryQuery,
 				Materialization: pipeline.Materialization{
 					Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend,
-					SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on, TypeChanges: tt.widen},
+					SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on, TypeChanges: widen},
 				},
 			}
 			c := NewTypedCache(func(_ context.Context, _, table string) ([]sqlparser.Column, error) {
@@ -163,7 +175,7 @@ func TestCheckWidensFromTheFullRead(t *testing.T) {
 		Type: pipeline.AssetTypeBigqueryQuery,
 		Materialization: pipeline.Materialization{
 			Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend,
-			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on},
+			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on, TypeChanges: pipeline.TypeChangesSafe},
 		},
 	}
 	dest := []sqlparser.Column{{Name: "id", Type: "INT64"}, {Name: "amount", Type: "INT64"}}

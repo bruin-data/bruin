@@ -157,7 +157,7 @@ func TestEvolveTableWidens(t *testing.T) {
 	asset := &pipeline.Asset{
 		Name:            "ds.target",
 		Type:            pipeline.AssetTypeDuckDBQuery,
-		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on, TypeChanges: pipeline.TypeChangesSafe}},
 	}
 	reads := 0
 	c := byname.NewTypedCache(func(context.Context, string, string) ([]sqlparser.Column, error) {

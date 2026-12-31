@@ -1182,7 +1182,7 @@ func TestQueryValidatorRule_ReportsTypeChanges(t *testing.T) {
 	asset := &pipeline.Asset{
 		Name:            "ds.t",
 		Type:            pipeline.AssetTypeBigqueryQuery,
-		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on}},
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on, TypeChanges: pipeline.TypeChangesSafe}},
 		ExecutableFile:  pipeline.ExecutableFile{Content: q},
 	}
 	c := byname.NewTypedCache(func(context.Context, string, string) ([]sqlparser.Column, error) {

@@ -1875,7 +1875,7 @@ func (a *Asset) FullRefreshEnabled(runFullRefresh bool) bool {
 // SchemaEvolution is the materialization's schema evolution setting; when enabled, rows are inserted by column name.
 type SchemaEvolution struct {
 	Enabled *bool `json:"enabled,omitempty" yaml:"enabled,omitempty" mapstructure:"enabled"`
-	// TypeChanges is how far an existing column's type may be widened to the query's: safe (default), all or off.
+	// TypeChanges is how far an existing column's type may be widened to the query's: off (default), safe or all.
 	TypeChanges string `json:"type_changes,omitempty" yaml:"type_changes,omitempty" mapstructure:"type_changes"`
 }
 
@@ -1890,10 +1890,10 @@ func (s *SchemaEvolution) IsEnabled() bool {
 	return s != nil && s.Enabled != nil && *s.Enabled
 }
 
-// Widening is the type_changes setting, safe when unset.
+// Widening is the type_changes setting, off when unset.
 func (s *SchemaEvolution) Widening() string {
 	if s == nil || s.TypeChanges == "" {
-		return TypeChangesSafe
+		return TypeChangesOff
 	}
 	return s.TypeChanges
 }

@@ -21,7 +21,8 @@ func TestSchemaEvolutionParsing(t *testing.T) {
 		isNil   bool
 		widen   string
 	}{
-		{name: "enabled", yaml: "  schema_evolution:\n    enabled: true\n", enabled: true, widen: "safe"},
+		{name: "enabled", yaml: "  schema_evolution:\n    enabled: true\n", enabled: true, widen: "off"},
+		{name: "safe type changes", yaml: "  schema_evolution:\n    enabled: true\n    type_changes: safe\n", enabled: true, widen: "safe"},
 		{name: "all type changes", yaml: "  schema_evolution:\n    enabled: true\n    type_changes: all\n", enabled: true, widen: "all"},
 		{name: "disabled", yaml: "  schema_evolution:\n    enabled: false\n"},
 		{name: "empty object", yaml: "  schema_evolution: {}\n"},
@@ -86,15 +87,15 @@ func TestPipelineSchemaEvolutionDefault(t *testing.T) {
 	assert.True(t, empty.Materialization.SchemaEvolution.IsEnabled(), "an empty schema_evolution inherits the default")
 
 	var widening pipeline.Pipeline
-	require.NoError(t, yaml.Unmarshal([]byte("name: p\ndefault:\n  materialization:\n    schema_evolution:\n      enabled: true\n      type_changes: off\n"), &widening))
+	require.NoError(t, yaml.Unmarshal([]byte("name: p\ndefault:\n  materialization:\n    schema_evolution:\n      enabled: true\n      type_changes: safe\n"), &widening))
 	lossy, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{Name: "g", Materialization: pipeline.Materialization{SchemaEvolution: &pipeline.SchemaEvolution{TypeChanges: "all"}}}, &widening)
 	require.NoError(t, err)
 	assert.True(t, lossy.Materialization.SchemaEvolution.IsEnabled(), "enabled comes from the default")
 	assert.Equal(t, "all", lossy.Materialization.SchemaEvolution.Widening(), "the asset's own type_changes wins")
-	inheritedOff, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{Name: "h"}, &widening)
+	inheritedSafe, err := builder.SetupDefaultsFromPipeline(t.Context(), &pipeline.Asset{Name: "h"}, &widening)
 	require.NoError(t, err)
-	assert.Equal(t, "off", inheritedOff.Materialization.SchemaEvolution.Widening(), "type_changes comes from the default")
-	assert.Equal(t, "safe", (*pipeline.SchemaEvolution)(nil).Widening(), "safe when unset")
+	assert.Equal(t, "safe", inheritedSafe.Materialization.SchemaEvolution.Widening(), "type_changes comes from the default")
+	assert.Equal(t, "off", (*pipeline.SchemaEvolution)(nil).Widening(), "off when unset")
 
 	var none pipeline.Pipeline
 	require.NoError(t, yaml.Unmarshal([]byte("name: p\n"), &none))
