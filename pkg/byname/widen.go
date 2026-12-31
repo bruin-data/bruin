@@ -64,6 +64,9 @@ func WidenedType(table, query, dialect string) (string, Widening) {
 		return "", WidenNone
 	}
 	if a.kind == b.kind {
+		if unknownBound(a, b) {
+			return "", WidenNone // the insert checks the values; BigQuery never gives a query's length or precision
+		}
 		return widenedWithin(a, b, dialect)
 	}
 	if (a.kind == kindFloat && b.kind == kindDecimal) || (a.kind == kindDecimal && b.kind == kindFloat) {
@@ -79,7 +82,7 @@ func WidenedType(table, query, dialect string) (string, Widening) {
 		return widenedWithin(a, shape{kind: kindDecimal, digits: b.digits}, dialect) // the decimal needs its digits
 	}
 	switch {
-	case canWiden(b, a) && order(a) >= order(b):
+	case canWiden(b, a):
 		return "", WidenNone // the column already holds the query's values
 	case canWiden(a, b):
 		if a.kind == kindInt && b.kind == kindDecimal {
@@ -88,6 +91,23 @@ func WidenedType(table, query, dialect string) (string, Widening) {
 		return b.rendered, lossiness(a, b)
 	}
 	return fallback(a, b, dialect)
+}
+
+// unknownBound: the column has a length or precision and the query's type states none, so it isn't known to be wider.
+func unknownBound(a, b shape) bool {
+	switch a.kind {
+	case kindText, kindBinary:
+		return a.length != 0 && b.length == 0
+	case kindDecimal:
+		return a.sized && !b.sized && a.big == b.big
+	default:
+		return false
+	}
+}
+
+// sameBaseType: the same type apart from a length or precision, which BigQuery checks per value, not per array.
+func sameBaseType(a, b shape) bool {
+	return a.kind == b.kind && a.bits == b.bits && a.big == b.big
 }
 
 // fallback is the type for two types without a path between them: a string when both widen to one, else JSON.
@@ -150,37 +170,10 @@ type shape struct {
 	digits   int    // integers and decimals: digits before the point
 	scale    int    // decimals: digits after the point
 	big      bool   // decimals: the dialect's BIGDECIMAL, which never narrows back to DECIMAL
+	sized    bool   // decimals: the precision is written, not the dialect's default
 	bits     int    // integers and floats
 	length   int    // text and binary: 0 is unbounded
 	element  string // arrays: the element type
-}
-
-// order is ingestr's widening order: a higher one is the wider type.
-func order(s shape) int {
-	switch s.kind {
-	case kindBool:
-		return 0
-	case kindInt:
-		return map[int]int{8: 1, 16: 2, 32: 3, 64: 4}[s.bits]
-	case kindFloat:
-		return map[int]int{32: 5, 64: 6}[s.bits]
-	case kindDecimal:
-		return 7
-	case kindDate:
-		return 8
-	case kindTime:
-		return 9
-	case kindTimestamp:
-		return 10
-	case kindTimestampTZ, kindBinary, kindUUID, kindInterval, kindArray:
-		return 11
-	case kindText:
-		return 12
-	case kindJSON:
-		return 13
-	default:
-		return -1
-	}
 }
 
 // canWiden reports whether ingestr widens type x to type y. Integers widen to a float only with 64 bits.
@@ -232,7 +225,7 @@ func widenedWithin(a, b shape, dialect string) (string, Widening) {
 	case kindArray:
 		elem, w := WidenedType(a.element, b.element, dialect)
 		// BigQuery takes an array only with the same element type: one the column's elements would hold isn't enough
-		if ea, eb := shapeOf(a.element, dialect), shapeOf(b.element, dialect); elem == "" && exactArrays[dialect] && ea.rendered != eb.rendered {
+		if ea, eb := shapeOf(a.element, dialect), shapeOf(b.element, dialect); elem == "" && exactArrays[dialect] && !sameBaseType(ea, eb) {
 			elem, w = fallback(ea, eb, dialect)
 		}
 		if elem == "" {
@@ -321,7 +314,7 @@ func shapeOf(t, dialect string) shape {
 	case d == sqlengine.DT_DECIMAL || d == sqlengine.DT_BIGDECIMAL:
 		p, sc, ok := 0, 0, false
 		if len(params) > 0 {
-			p, ok = params[0], true
+			p, ok, s.sized = params[0], true, true
 			if len(params) > 1 {
 				sc = params[1]
 			}

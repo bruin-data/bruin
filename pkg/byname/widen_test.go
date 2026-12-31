@@ -29,11 +29,12 @@ func TestWidenedType(t *testing.T) {
 		{"INT64", "NUMERIC", "NUMERIC", WidenLossless},
 		{"INT64", "BIGNUMERIC", "BIGNUMERIC", WidenLossless},
 		{"NUMERIC", "BIGNUMERIC", "BIGNUMERIC", WidenLossless},
-		{"NUMERIC(10, 2)", "NUMERIC", "NUMERIC", WidenLossless},
+		// a query type without a length or precision isn't known to be wider (BigQuery never states one): the insert checks it
+		{"NUMERIC(10, 2)", "NUMERIC", "", WidenNone},
 		{"NUMERIC(10, 2)", "NUMERIC(12, 4)", "NUMERIC(12, 4)", WidenLossless},
-		{"STRING(10)", "STRING", "STRING", WidenLossless},
+		{"STRING(10)", "STRING", "", WidenNone},
 		{"STRING(10)", "STRING(20)", "STRING(20)", WidenLossless},
-		{"BYTES(5)", "BYTES", "BYTES", WidenLossless},
+		{"BYTES(5)", "BYTES", "", WidenNone},
 		{"DATE", "DATETIME", "DATETIME", WidenLossless},
 		{"DATE", "TIMESTAMP", "TIMESTAMP", WidenLossless},
 		// neither holds the other: a decimal with the most digits on both sides
@@ -46,7 +47,8 @@ func TestWidenedType(t *testing.T) {
 		{"NUMERIC(29, 0)", "NUMERIC(10, 9)", "NUMERIC", WidenLossless},
 		// arrays widen their element
 		{"ARRAY<INT64>", "ARRAY<NUMERIC>", "ARRAY<NUMERIC>", WidenLossless},
-		{"ARRAY<STRING(5)>", "ARRAY<STRING>", "ARRAY<STRING>", WidenLossless},
+		{"ARRAY<STRING(5)>", "ARRAY<STRING>", "", WidenNone},
+		{"ARRAY<STRING(5)>", "ARRAY<STRING(10)>", "ARRAY<STRING(10)>", WidenLossless},
 		// BigQuery inserts an array only with the same element type
 		{"ARRAY<NUMERIC>", "ARRAY<INT64>", "ARRAY<STRING>", WidenLossy},
 		{"ARRAY<FLOAT64>", "ARRAY<INT64>", "ARRAY<STRING>", WidenLossy},

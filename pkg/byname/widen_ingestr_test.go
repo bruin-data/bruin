@@ -113,4 +113,11 @@ func TestWidenedTypeDiffersFromIngestr(t *testing.T) {
 		assert.Empty(t, got, pair[0])
 		assert.Equal(t, WidenNone, w, pair[0])
 	}
+	// ingestr widens VARCHAR(10) to an unbounded string; Bruin keeps a column's length or precision when the query's
+	// type states none, as BigQuery's never do, and leaves the values to the insert
+	for _, pair := range [][2]string{{"STRING(10)", "STRING"}, {"NUMERIC(10, 2)", "NUMERIC"}} {
+		got, w := WidenedType(pair[0], pair[1], "bigquery")
+		assert.Empty(t, got, pair[0])
+		assert.Equal(t, WidenNone, w, pair[0])
+	}
 }

@@ -118,15 +118,18 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 		if p := relaxLeftOut(ctx, c, connection, a, names, exactNamesFor(dialect)); p != nil {
 			return nil, fail(p)
 		}
-		changes, p := typeChanges(ctx, c, connection, a.Name, q, dialect, widening, compared, types)
+		changes, p := typeChanges(ctx, c, connection, a.Name, q, dialect, compared, types)
 		if p != nil {
 			return nil, fail(p)
 		}
 		if len(changes) > 0 {
-			// the platform's own limits fail here, so validate reports them before a run
+			// the platform's own limits first, so a change it can't make never asks for type_changes: all
 			if _, err := c.widener(connection).WidenColumnsSQL(a, changes); err != nil {
 				return nil, fail(&ProblemError{What: err.Error(), Err: err})
 			}
+		}
+		if p := lossyChange(changes, widening, dialect); p != nil {
+			return nil, fail(p)
 		}
 		c.setTypeChanges(connection, a.Name, changes)
 		if !switching {
@@ -326,7 +329,7 @@ func inBoth(names, dest []string, exact bool) []string {
 // typeChanges finds the existing columns whose type has to widen to hold the query's values. An ALTER isn't undone,
 // so where the database can describe the query, its types decide over the SQL's. A lossy change needs type_changes:
 // all. A column whose type isn't known isn't widened: the database checks the insert as it does today.
-func typeChanges(ctx context.Context, c *Cache, connection, table, q, dialect, widening string, compared []string, types map[string]string) ([]TypeChange, *ProblemError) {
+func typeChanges(ctx context.Context, c *Cache, connection, table, q, dialect string, compared []string, types map[string]string) ([]TypeChange, *ProblemError) {
 	if len(compared) == 0 {
 		return nil, nil
 	}
@@ -373,20 +376,21 @@ func typeChanges(ctx context.Context, c *Cache, connection, table, q, dialect, w
 		}
 		changes, _ = find()
 	}
+	return changes, nil
+}
+
+// lossyChange is the type_changes: safe failure for a change that can alter values.
+func lossyChange(changes []TypeChange, widening, dialect string) *ProblemError {
 	if widening == pipeline.TypeChangesAll {
-		return changes, nil
+		return nil
 	}
 	for _, ch := range changes {
 		if ch.Lossy {
-			e := &ProblemError{
+			return &ProblemError{
 				What: fmt.Sprintf("the query's column %s doesn't fit the table's type %s, and widening it to %s can change its values", ch.Column, ch.From, ch.To),
 				Todo: "Set materialization.schema_evolution.type_changes: all to allow it, or CAST it in the query: " + ConvertHint(ch.Column, ch.From, dialect) + ".",
 			}
-			if exactArrays[dialect] && shapeOf(ch.From, dialect).kind == kindArray {
-				e.Todo = "Convert it in the query: " + ConvertHint(ch.Column, ch.From, dialect) + ", or run a full refresh."
-			}
-			return nil, e
 		}
 	}
-	return changes, nil
+	return nil
 }
