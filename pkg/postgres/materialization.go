@@ -127,6 +127,24 @@ func getColumnsWithMergeLogic(asset *pipeline.Asset) []pipeline.Column {
 	return columns
 }
 
+// mergeKeyCondition matches a merge key, with NULL matching NULL unless the column is declared `nullable: false`.
+func mergeKeyCondition(col pipeline.Column) string {
+	name := QuoteIdentifier(col.Name)
+	target, source := "target."+name, "source."+name
+	if !col.Nullable.Bool() {
+		return fmt.Sprintf("%s = %s", target, source)
+	}
+
+	// The arrays treat NULLs as equal and, unlike IS NOT DISTINCT FROM, can be hashed or sorted. The constant CASEs give
+	// both the same type; keep the target in ELSE, or padded varchar sources never match char(n) targets.
+	// The second line keeps the exact meaning of `=` and allows index use.
+	return fmt.Sprintf(
+		"ARRAY[CASE WHEN FALSE THEN %[2]s ELSE %[1]s END] = ARRAY[CASE WHEN TRUE THEN %[2]s ELSE %[1]s END]"+
+			" AND (%[1]s = %[2]s OR (%[1]s IS NULL AND %[2]s IS NULL))",
+		target, source,
+	)
+}
+
 func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 	if asset.Type == pipeline.AssetTypeRedshiftQuery {
 		return buildRedshiftMergeQuery(asset, query)
@@ -144,8 +162,10 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 	mergeColumns := getColumnsWithMergeLogic(asset)
 
 	on := make([]string, 0, len(primaryKeys))
-	for _, key := range primaryKeys {
-		on = append(on, fmt.Sprintf("target.%s = source.%s", QuoteIdentifier(key), QuoteIdentifier(key)))
+	for _, col := range asset.Columns {
+		if col.PrimaryKey {
+			on = append(on, mergeKeyCondition(col))
+		}
 	}
 	on = ansisql.AddIncrementalPredicate(on, asset.Materialization.IncrementalPredicate)
 	onQuery := strings.Join(on, " AND ")
