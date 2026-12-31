@@ -398,3 +398,34 @@ func TestSetupVariables(t *testing.T) {
 		assert.Equal(t, "1", result["BRUIN_FULL_REFRESH"])
 	})
 }
+
+func TestSetupVariablesRendersTemplatedIntervalModifiers(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	ctx = context.WithValue(ctx, pipeline.RunConfigStartDate, time.Date(2024, 1, 10, 0, 0, 0, 0, time.UTC))
+	ctx = context.WithValue(ctx, pipeline.RunConfigEndDate, time.Date(2024, 1, 10, 23, 59, 59, 0, time.UTC))
+	ctx = context.WithValue(ctx, pipeline.RunConfigExecutionDate, time.Date(2024, 1, 11, 0, 0, 0, 0, time.UTC))
+	ctx = context.WithValue(ctx, pipeline.RunConfigRunID, "test-run")
+	ctx = context.WithValue(ctx, pipeline.RunConfigFullRefresh, false)
+	ctx = context.WithValue(ctx, pipeline.RunConfigApplyIntervalModifiers, true)
+
+	p := &pipeline.Pipeline{
+		Name:      "test-pipeline",
+		Variables: pipeline.Variables{"lookback_days": {"type": "integer", "default": 3}},
+	}
+	asset := &pipeline.Asset{
+		Name: "my.asset",
+		IntervalModifiers: pipeline.IntervalModifiers{
+			Start: pipeline.TimeModifier{Template: "-{{ var.lookback_days }}d"},
+			End:   pipeline.TimeModifier{Template: `{% if start_timestamp|date_format("%H") == "00" %}2h{% else %}0h{% endif %}`},
+		},
+	}
+
+	result, err := env.SetupVariables(ctx, p, asset, map[string]string{})
+	require.NoError(t, err)
+
+	assert.Equal(t, "2024-01-07T00:00:00", result["BRUIN_START_DATETIME"])
+	assert.Equal(t, "2024-01-11T01:59:59", result["BRUIN_END_DATETIME"])
+	assert.Equal(t, "-{{ var.lookback_days }}d", asset.IntervalModifiers.Start.Template, "the asset must not be changed")
+}

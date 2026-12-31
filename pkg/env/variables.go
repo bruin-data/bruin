@@ -74,8 +74,10 @@ func envMutateIntervals(ctx context.Context, p *pipeline.Pipeline, t *pipeline.A
 	}
 	fullRefresh := t.FullRefreshEnabled(runFullRefresh)
 
-	modifiedStartDate := pipeline.ModifyDate(startDate, t.IntervalModifiers.Start)
-	modifiedEndDate := pipeline.ModifyDate(endDate, t.IntervalModifiers.End)
+	modifiedStartDate, modifiedEndDate, err := jinja.ModifyInterval(p, t, startDate, endDate, executionDate, runID, fullRefresh)
+	if err != nil {
+		return nil, err
+	}
 
 	environmentName, _ := ctx.Value(config.EnvironmentNameContextKey).(string)
 
