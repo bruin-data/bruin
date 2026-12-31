@@ -711,6 +711,7 @@ Some strategies also read column-level settings from the asset's [`columns`](./c
 | `primary_key: true` | `merge`, SCD2, Data Vault, `ddl` | Identifies a row. Required by `merge` and both SCD2 strategies. |
 | `update_on_merge: true` | `merge` | When a row matches, overwrite this column with the new value. |
 | `merge_sql: <expression>` | `merge` | When a row matches, set this column to a custom expression such as `GREATEST(target.score, source.score)`. Takes precedence over `update_on_merge`. |
+| `nullable: false` | `merge`, Data Vault, `ddl` | Declares that the column never holds `NULL`. On a `merge` key, it allows a faster match; see [`NULL` keys](#merge-null-keys). |
 | `meta.datavault_role` | Data Vault | Marks a column's [Data Vault role](#data-vault-column-roles). |
 
 ### Pipeline defaults
@@ -992,6 +993,7 @@ FROM raw.player_scores
 MERGE analytics.players AS target
 USING (<query>) AS source
 ON source.player_id = target.player_id
+  OR (source.player_id IS NULL AND target.player_id IS NULL)
 WHEN MATCHED THEN UPDATE SET
   target.username = source.username,
   target.high_score = GREATEST(target.high_score, source.high_score)
@@ -1006,6 +1008,43 @@ WHEN NOT MATCHED THEN INSERT (player_id, username, high_score)
 - `incremental_key` cannot be combined with `merge`. To limit the rows read from the source, filter the query. To limit the destination rows scanned, use `incremental_predicate`.
 - `merge_sql` is supported on BigQuery, Snowflake, PostgreSQL, Redshift, MySQL, MSSQL, Oracle, Athena (Iceberg), DuckDB, Spark, Doris, and Vertica. Databricks, Synapse, ClickHouse, and Fabric ignore it, and StarRocks rejects it.
 - Spark `merge` needs a catalog and table format that implement row-level `MERGE INTO`, such as Iceberg with the Spark SQL extensions enabled.
+
+##### `NULL` keys {#merge-null-keys}
+
+`NULL` key values match each other. A row with the key `(1, NULL)` matches the existing `(1, NULL)` row instead of being inserted again on every run. This is the default for every key column, because `primary_key: true` alone does not mean that a column is never `NULL`.
+
+If a key column never holds `NULL`, declare it with `nullable: false`:
+
+```yaml
+columns:
+  - name: order_id
+    type: integer
+    primary_key: true
+    nullable: false # [!code focus]
+  - name: region
+    type: string
+    primary_key: true
+```
+
+Bruin then compares that column with plain `=`, the cheapest join. The gain depends on the platform and the data. On Athena, Databricks, and Snowflake, it can also reduce how much of the target is scanned.
+
+> [!WARNING]
+> Only set `nullable: false` on a key column that never holds `NULL`. Plain `=` does not match `NULL`, so rows with a `NULL` in that column can be inserted again on every run.
+
+**Existing duplicates:** earlier Bruin versions inserted rows with `NULL` keys again on every run on several platforms. Upgrading does not remove those duplicates. Run a [full refresh](#full-refresh-and-full-refresh-restricted) if the query can rebuild the whole table, or remove them manually. On MySQL and Fabric, the duplicates of a key are also replaced the next time the query returns that key.
+
+**Repeated keys:** return each key only once, including keys with `NULL`. As with other keys, many platforms fail the merge when two source rows match the same target row.
+
+Some platforms differ:
+
+- **BigQuery, DuckDB, MotherDuck, Oracle, and Spark** always match `NULL` keys, so `nullable: false` does not change the comparison.
+- **ClickHouse** can only store a `NULL` key in a `Nullable` column. If the query returns a `NULL` key and the target column is not `Nullable`, the merge fails before it changes the table. To let Bruin create a table with `Nullable` keys, set `allow_nullable_key: "1"` under [`clickhouse.settings`](#clickhouse-table-options).
+- **Doris and StarRocks** tables created by Bruin have `NOT NULL` keys, so a `NULL` key fails the run. On Doris, `NULL` keys work if you create the `UNIQUE KEY` table yourself with nullable key columns.
+- **MSSQL** tables created by Bruin have `NOT NULL` keys when every column declares a `type`, so a `NULL` key fails the run, including a full refresh. To store `NULL` keys, leave out the `type` of at least one column.
+- **MySQL** needs an index on all the key columns to merge large tables quickly. An index on only some of them can be slow when many rows have `NULL` keys.
+- **Redshift** uses its native `MERGE` alone only when every key is `nullable: false`. Otherwise, Bruin stages the result and handles rows with `NULL` keys separately in the same transaction, which needs permission to create temporary tables.
+
+These rules apply to SQL assets. [Python](./python.md#materialization) and [ingestr](./ingestr.md) assets are merged by ingestr, which matches keys by its own rules.
 
 ##### `incremental_predicate` {#incremental-predicate}
 
