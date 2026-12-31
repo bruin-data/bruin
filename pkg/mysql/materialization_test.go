@@ -164,8 +164,8 @@ COMMIT;$`,
 DROP TEMPORARY TABLE IF EXISTS __bruin_merge_tmp_[^;\n]+;
 CREATE TEMPORARY TABLE __bruin_merge_tmp_[^;\n]+ AS
 SELECT id, value FROM source;
-UPDATE __bruin_merge_tmp_[^;\n]+ AS source JOIN analytics\.orders AS target ON target\.id = source\.id SET source\.value = source\.value;
-DELETE target FROM analytics\.orders AS target JOIN __bruin_merge_tmp_[^;\n]+ AS source ON target\.id = source\.id;
+UPDATE __bruin_merge_tmp_[^;\n]+ AS source JOIN analytics\.orders AS target ON target\.id <=> source\.id SET source\.value = source\.value;
+DELETE target FROM analytics\.orders AS target JOIN __bruin_merge_tmp_[^;\n]+ AS source ON target\.id <=> source\.id;
 INSERT INTO analytics\.orders \(id, value\)
 SELECT source\.id, source\.value
 FROM __bruin_merge_tmp_[^;\n]+ AS source;
@@ -192,8 +192,8 @@ COMMIT;$`,
 DROP TEMPORARY TABLE IF EXISTS __bruin_merge_tmp_[^;\n]+;
 CREATE TEMPORARY TABLE __bruin_merge_tmp_[^;\n]+ AS
 SELECT id, value FROM source;
-UPDATE __bruin_merge_tmp_[^;\n]+ AS source JOIN analytics\.orders AS target ON target\.id = source\.id SET source\.value = GREATEST\(target\.value, source\.value\);
-DELETE target FROM analytics\.orders AS target JOIN __bruin_merge_tmp_[^;\n]+ AS source ON target\.id = source\.id;
+UPDATE __bruin_merge_tmp_[^;\n]+ AS source JOIN analytics\.orders AS target ON target\.id <=> source\.id SET source\.value = GREATEST\(target\.value, source\.value\);
+DELETE target FROM analytics\.orders AS target JOIN __bruin_merge_tmp_[^;\n]+ AS source ON target\.id <=> source\.id;
 INSERT INTO analytics\.orders \(id, value\)
 SELECT source\.id, source\.value
 FROM __bruin_merge_tmp_[^;\n]+ AS source;
@@ -220,7 +220,7 @@ COMMIT;$`,
 DROP TEMPORARY TABLE IF EXISTS __bruin_merge_tmp_[^;\n]+;
 CREATE TEMPORARY TABLE __bruin_merge_tmp_[^;\n]+ AS
 SELECT id, value FROM source;
-DELETE target FROM analytics\.orders AS target JOIN __bruin_merge_tmp_[^;\n]+ AS source ON target\.id = source\.id;
+DELETE target FROM analytics\.orders AS target JOIN __bruin_merge_tmp_[^;\n]+ AS source ON target\.id <=> source\.id;
 INSERT INTO analytics\.orders \(id, value\)
 SELECT source\.id, source\.value
 FROM __bruin_merge_tmp_[^;\n]+ AS source;
