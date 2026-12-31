@@ -310,8 +310,13 @@ func (q *QueryValidatorRule) byName(ctx context.Context, p *pipeline.Pipeline, a
 		// still rendered, for its errors; the table has the columns and types only once the run changes them, so
 		// the dry run checks the query alone
 		issue := addIssue
-		if issue == nil || issue.warning != nil && widenIssue != nil && widenIssue.warning == nil {
-			issue = widenIssue
+		switch {
+		case issue == nil || issue.warning != nil && widenIssue != nil && widenIssue.warning == nil:
+			issue = widenIssue // an error wins over a warning
+		case issue.warning != nil && widenIssue != nil && widenIssue.warning != nil:
+			both := *issue // both run warnings: report the added columns and the widened ones
+			both.Description += " " + widenIssue.Description
+			issue = &both
 		}
 		if issue != nil && issue.warning != nil && q.ExcludeWarnings {
 			issue = nil

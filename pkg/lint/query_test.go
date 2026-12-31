@@ -1177,8 +1177,20 @@ func (testAdder) AddColumnsSQL(a *pipeline.Asset, cols []sqlparser.Column) ([]st
 
 func TestQueryValidatorRule_ReportsTypeChanges(t *testing.T) {
 	t.Parallel()
+	for _, tt := range []struct{ name, q, insert, added string }{
+		{"widened only", "SELECT id, CAST(amount AS NUMERIC) AS amount FROM raw.src", "INSERT INTO ds.t (`id`, `amount`) ", ""},
+		{"added and widened", "SELECT id, CAST(amount AS NUMERIC) AS amount, 'x' AS note FROM raw.src", "INSERT INTO ds.t (`id`, `amount`, `note`) ", `"note"`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			testReportsTypeChanges(t, tt.q, tt.insert, tt.added)
+		})
+	}
+}
+
+func testReportsTypeChanges(t *testing.T, q, insert, added string) {
+	t.Helper()
 	on := true
-	q := "SELECT id, CAST(amount AS NUMERIC) AS amount FROM raw.src"
 	asset := &pipeline.Asset{
 		Name:            "ds.t",
 		Type:            pipeline.AssetTypeBigqueryQuery,
@@ -1198,7 +1210,7 @@ func TestQueryValidatorRule_ReportsTypeChanges(t *testing.T) {
 	connections := new(mockConnectionManager)
 	connections.On("GetConnection", "gcp").Return(validator)
 	mat := new(mockMaterializer)
-	mat.On("Render", mock.Anything, q).Return("INSERT INTO ds.t (`id`, `amount`) "+q, nil)
+	mat.On("Render", mock.Anything, q).Return(insert+q, nil)
 	rule := &QueryValidatorRule{
 		TaskType:     pipeline.AssetTypeBigqueryQuery,
 		Connections:  connections,
@@ -1211,6 +1223,9 @@ func TestQueryValidatorRule_ReportsTypeChanges(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, issues, 1)
 	assert.Contains(t, issues[0].Description, `The run will widen the table's columns (schema evolution): "amount" INT64 to NUMERIC.`)
+	if added != "" {
+		assert.Contains(t, issues[0].Description, added, "both run warnings are reported")
+	}
 	assert.NotNil(t, issues[0].warning)
 	validator.AssertExpectations(t)
 }

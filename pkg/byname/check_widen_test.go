@@ -205,3 +205,21 @@ func TestCheckWidensFromTheFullRead(t *testing.T) {
 	assert.Equal(t, int32(1), full.Load(), "the table is read once, with schema evolution's full read")
 	assert.Equal(t, int32(0), plain.Load(), "widening reuses that read")
 }
+
+// TestCheckRejectsUnknownTypeChangesOnFirstRun: a typo fails before the table exists, not from the second run on.
+func TestCheckRejectsUnknownTypeChangesOnFirstRun(t *testing.T) {
+	t.Parallel()
+	on := true
+	asset := &pipeline.Asset{
+		Name: relaxTarget,
+		Type: pipeline.AssetTypeBigqueryQuery,
+		Materialization: pipeline.Materialization{
+			Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend,
+			SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on, TypeChanges: "Safe"},
+		},
+	}
+	c := NewTypedCache(func(context.Context, string, string) ([]sqlparser.Column, error) { return nil, nil })
+	up := Upstreams{Pipeline: &pipeline.Pipeline{Assets: []*pipeline.Asset{asset}}}
+	_, err := Check(WithCache(context.Background(), c), nil, up, "bq", asset, func(context.Context) (string, error) { return "SELECT 1 AS id", nil })
+	require.ErrorContains(t, err, `schema_evolution.type_changes is "Safe". Set it to safe, all or off.`)
+}

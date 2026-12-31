@@ -46,6 +46,12 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 		}
 	}()
 
+	widening := a.Materialization.SchemaEvolution.Widening()
+	switch widening {
+	case pipeline.TypeChangesSafe, pipeline.TypeChangesAll, pipeline.TypeChangesOff:
+	default: // checked before the table is read, so a first run reports it too
+		return nil, fail(&ProblemError{What: fmt.Sprintf("schema_evolution.type_changes is %q", widening), Todo: "Set it to safe, all or off."})
+	}
 	readDest := c.Columns
 	if a.Materialization.SchemaEvolution.IsEnabled() {
 		readDest = c.fullColumns
@@ -91,12 +97,6 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 					quoteList(dropped)),
 				Todo: fmt.Sprintf("Keep it in the query, for example CAST(NULL AS <its type>) AS %s.", dropped[0]),
 			})
-		}
-		widening := a.Materialization.SchemaEvolution.Widening()
-		switch widening {
-		case pipeline.TypeChangesSafe, pipeline.TypeChangesAll, pipeline.TypeChangesOff:
-		default:
-			return nil, fail(&ProblemError{What: fmt.Sprintf("schema_evolution.type_changes is %q", widening), Todo: "Set it to safe, all or off."})
 		}
 		var added, compared []string
 		if m != nil {
