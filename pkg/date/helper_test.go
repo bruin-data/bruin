@@ -95,7 +95,7 @@ func TestFormatTimeWithPythonFormat(t *testing.T) {
 		},
 		{
 			input:    "%a, %d %b %Y %H:%M:%S %z",
-			expected: "Mon, 02 Jan 2006 15:04:05 Z",
+			expected: "Mon, 02 Jan 2006 15:04:05 +0000",
 		},
 		{
 			input:    "%I:%M %p",
@@ -110,4 +110,12 @@ func TestFormatTimeWithPythonFormat(t *testing.T) {
 			assert.Equal(t, tt.expected, actual)
 		})
 	}
+}
+
+func TestFormatTimeWithPythonFormatZone(t *testing.T) {
+	t.Parallel()
+	loc := time.FixedZone("CST", 8*60*60)
+	reference := time.Date(2026, 12, 30, 17, 0, 0, 0, loc)
+	assert.Equal(t, "2026-12-30 17:00 +0800 CST", FormatTimeWithPythonFormat(reference, "%Y-%m-%d %H:%M %z %Z"))
+	assert.Equal(t, "+0000 UTC", FormatTimeWithPythonFormat(reference.UTC(), "%z %Z"))
 }
