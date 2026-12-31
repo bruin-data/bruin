@@ -29,18 +29,20 @@ func TestReadTableSchema(t *testing.T) {
 	mockDB, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	defer mockDB.Close()
-	cols := []string{"column_name", "data_type", "data_precision", "data_scale", "char_length", "char_used", "required", "pk"}
+	cols := []string{"column_name", "data_type", "data_precision", "data_scale", "char_length", "char_used", "required", "pk", "hidden"}
 	mock.ExpectQuery(`WITH t AS \(SELECT UPPER\(:1\) AS name, UPPER\(:2\) AS owner FROM dual\)`).
 		WithArgs("orders", "sales").
 		WillReturnRows(sqlmock.NewRows(cols).
-			AddRow("ID", "NUMBER", 10, 0, nil, nil, 1, 1).
-			AddRow("NOTE", "VARCHAR2", nil, nil, 20, "C", 0, 0))
+			AddRow("ID", "NUMBER", 10, 0, nil, nil, 1, 1, 0).
+			AddRow("NOTE", "VARCHAR2", nil, nil, 20, "C", 0, 0, 0).
+			AddRow("SECRET", "NUMBER", nil, nil, nil, nil, 0, 0, 1))
 
 	got, err := (&Client{conn: mockDB}).readTableSchema(context.Background(), "sales.orders")
 	require.NoError(t, err)
 	assert.Equal(t, []sqlparser.Column{
 		{Name: "ID", Type: "NUMBER(10,0)", Required: true, PrimaryKey: true},
 		{Name: "NOTE", Type: "VARCHAR2(20 CHAR)"},
+		{Name: "SECRET", Type: "NUMBER", Hidden: true}, // INVISIBLE: no column_id
 	}, got)
 	require.NoError(t, mock.ExpectationsWereMet())
 }

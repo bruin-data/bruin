@@ -729,7 +729,7 @@ func TestColumnFields(t *testing.T) {
 		{
 			name: "on update and invisible",
 			f:    columnFields{name: "upd", dataType: "timestamp", columnType: "timestamp(3)", extra: "on update CURRENT_TIMESTAMP(3) INVISIBLE"},
-			want: sqlparser.Column{Name: "upd", Type: "timestamp(3)", Required: true, Definition: "timestamp(3) NULL ON UPDATE CURRENT_TIMESTAMP(3) INVISIBLE"},
+			want: sqlparser.Column{Name: "upd", Type: "timestamp(3)", Required: true, Definition: "timestamp(3) NULL ON UPDATE CURRENT_TIMESTAMP(3) INVISIBLE", Hidden: true},
 		},
 		{
 			name: "primary key column",
