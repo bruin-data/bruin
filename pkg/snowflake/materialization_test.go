@@ -204,7 +204,7 @@ func TestMaterializer_Render(t *testing.T) {
 			},
 			query: "SELECT 1 as id, 'abc' as name",
 			want: "^MERGE INTO my\\.asset target\n" +
-				"USING \\(SELECT 1 as id, 'abc' as name\\) source ON target\\.id = source.id\n" +
+				"USING \\(SELECT 1 as id, 'abc' as name\\) source ON target\\.id IS NOT DISTINCT FROM source\\.id\n" +
 				"WHEN MATCHED THEN UPDATE SET target\\.name = source\\.name\n" +
 				"WHEN NOT MATCHED THEN INSERT\\(id, name\\) VALUES\\(id, name\\);$",
 		},
@@ -225,7 +225,7 @@ func TestMaterializer_Render(t *testing.T) {
 			},
 			query: "SELECT 1 as id, 15 as col_a, 50 as col_b, 'updated' as col_c",
 			want: "^MERGE INTO my\\.asset target\n" +
-				"USING \\(SELECT 1 as id, 15 as col_a, 50 as col_b, 'updated' as col_c\\) source ON target\\.id = source.id\n" +
+				"USING \\(SELECT 1 as id, 15 as col_a, 50 as col_b, 'updated' as col_c\\) source ON target\\.id IS NOT DISTINCT FROM source\\.id\n" +
 				"WHEN MATCHED THEN UPDATE SET target\\.col_a = GREATEST\\(target\\.col_a, source\\.col_a\\), target\\.col_b = target\\.col_b \\+ source\\.col_b, target\\.col_c = source\\.col_c\n" +
 				"WHEN NOT MATCHED THEN INSERT\\(id, col_a, col_b, col_c\\) VALUES\\(id, col_a, col_b, col_c\\);$",
 		},
@@ -244,7 +244,7 @@ func TestMaterializer_Render(t *testing.T) {
 			},
 			query: "SELECT 1 as id, 15 as col_a",
 			want: "^MERGE INTO my\\.asset target\n" +
-				"USING \\(SELECT 1 as id, 15 as col_a\\) source ON target\\.id = source.id\n" +
+				"USING \\(SELECT 1 as id, 15 as col_a\\) source ON target\\.id IS NOT DISTINCT FROM source\\.id\n" +
 				"WHEN MATCHED THEN UPDATE SET target\\.col_a = LEAST\\(target\\.col_a, source\\.col_a\\)\n" +
 				"WHEN NOT MATCHED THEN INSERT\\(id, col_a\\) VALUES\\(id, col_a\\);$",
 		},
@@ -263,7 +263,7 @@ func TestMaterializer_Render(t *testing.T) {
 			},
 			query: "SELECT 1 as id, 15 as col_a",
 			want: "^MERGE INTO my\\.asset target\n" +
-				"USING \\(SELECT 1 as id, 15 as col_a\\) source ON target\\.id = source.id\n" +
+				"USING \\(SELECT 1 as id, 15 as col_a\\) source ON target\\.id IS NOT DISTINCT FROM source\\.id\n" +
 				"WHEN MATCHED THEN UPDATE SET target\\.col_a = COALESCE\\(source\\.col_a, target\\.col_a\\)\n" +
 				"WHEN NOT MATCHED THEN INSERT\\(id, col_a\\) VALUES\\(id, col_a\\);$",
 		},
@@ -1156,7 +1156,7 @@ func TestMaterializer_RenderIceberg(t *testing.T) {
 		{
 			name:  "merge writes into the existing table unchanged",
 			asset: icebergAsset(pipeline.MaterializationStrategyMerge, pipeline.SnowflakeConfig{}),
-			want: "MERGE INTO my.asset target\nUSING (SELECT 1) source ON target.id = source.id\n\n" +
+			want: "MERGE INTO my.asset target\nUSING (SELECT 1) source ON target.id IS NOT DISTINCT FROM source.id\n\n" +
 				"WHEN NOT MATCHED THEN INSERT(id, name) VALUES(id, name);",
 		},
 		{
