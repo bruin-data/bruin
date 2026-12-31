@@ -79,6 +79,9 @@ func WidenedType(table, query, dialect string) (string, Widening) {
 		return fallback(a, b, dialect) // neither holds the other's values exactly
 	}
 	if a.kind == kindDecimal && b.kind == kindInt {
+		if a.sized {
+			return "", WidenNone // like a query type without a precision: the insert checks the values
+		}
 		return widenedWithin(a, shape{kind: kindDecimal, digits: b.digits}, dialect) // the decimal needs its digits
 	}
 	switch {
@@ -99,7 +102,7 @@ func unknownBound(a, b shape) bool {
 	case kindText, kindBinary:
 		return a.length != 0 && b.length == 0
 	case kindDecimal:
-		return a.sized && !b.sized && a.big == b.big
+		return a.sized && !b.sized && (a.big || !b.big) // a BIGDECIMAL query still needs a BIGDECIMAL column
 	default:
 		return false
 	}
@@ -224,8 +227,9 @@ func widenedWithin(a, b shape, dialect string) (string, Widening) {
 		}
 	case kindArray:
 		elem, w := WidenedType(a.element, b.element, dialect)
-		// BigQuery takes an array only with the same element type: one the column's elements would hold isn't enough
-		if ea, eb := shapeOf(a.element, dialect), shapeOf(b.element, dialect); elem == "" && exactArrays[dialect] && !sameBaseType(ea, eb) {
+		// BigQuery inserts an array only with the same element type, so the column's must become the query's
+		if ea, eb := shapeOf(a.element, dialect), shapeOf(b.element, dialect); exactArrays[dialect] && !sameBaseType(ea, eb) &&
+			(elem == "" || !sameBaseType(shapeOf(elem, dialect), eb)) {
 			elem, w = fallback(ea, eb, dialect)
 		}
 		if elem == "" {

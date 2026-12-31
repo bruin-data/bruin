@@ -39,7 +39,11 @@ func TestWidenedType(t *testing.T) {
 		{"DATE", "TIMESTAMP", "TIMESTAMP", WidenLossless},
 		// neither holds the other: a decimal with the most digits on both sides
 		{"NUMERIC(10, 4)", "NUMERIC(12, 2)", "NUMERIC(14, 4)", WidenLossless},
-		{"NUMERIC(5, 2)", "INT64", "NUMERIC(21, 2)", WidenLossless},
+		{"NUMERIC(5, 2)", "INT64", "", WidenNone}, // a sized column: the insert checks the values
+		{"NUMERIC", "INT64", "", WidenNone},
+		{"BIGNUMERIC(40, 2)", "NUMERIC", "", WidenNone},
+		{"NUMERIC(10, 2)", "BIGNUMERIC", "BIGNUMERIC", WidenLossless},
+		{"ARRAY<NUMERIC(10, 2)>", "ARRAY<INT64>", "ARRAY<STRING>", WidenLossy}, // element types must match: stopped before any change
 		{"INT64", "NUMERIC(10, 2)", "NUMERIC(21, 2)", WidenLossless},
 		// BigQuery's NUMERIC has at most 29 integer digits and a scale of 9; more is a BIGNUMERIC, bare at its default
 		{"NUMERIC(10, 2)", "BIGNUMERIC(20, 12)", "BIGNUMERIC(20, 12)", WidenLossless},
@@ -64,7 +68,7 @@ func TestWidenedType(t *testing.T) {
 		{"ARRAY<NUMERIC>", "ARRAY<FLOAT64>", "ARRAY<FLOAT64>", WidenLossy},
 		{"ARRAY<FLOAT64>", "ARRAY<NUMERIC>", "ARRAY<STRING>", WidenLossy},
 		// a BIGNUMERIC never narrows to NUMERIC, and NUMERIC(P, S) has at most 29 integer digits
-		{"BIGNUMERIC(10, 2)", "NUMERIC", "BIGNUMERIC(38, 9)", WidenLossless},
+		{"BIGNUMERIC(10, 2)", "NUMERIC", "", WidenNone}, // a sized column: the insert checks the values
 		{"BIGNUMERIC(10, 2)", "NUMERIC(12, 6)", "BIGNUMERIC(14, 6)", WidenLossless},
 		{"NUMERIC(30, 0)", "NUMERIC(10, 5)", "BIGNUMERIC(35, 5)", WidenLossless},
 		{"DATETIME", "TIMESTAMP", "TIMESTAMP", WidenLossy},
