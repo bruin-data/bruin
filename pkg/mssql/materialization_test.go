@@ -43,7 +43,7 @@ func TestMaterializer_Render(t *testing.T) {
 			},
 			query: "SELECT pk, col1, col2, col3, col4 from input_table",
 			want: "^MERGE INTO my\\.asset target\n" +
-				"USING \\(SELECT pk, col1, col2, col3, col4 from input_table\\) source ON target\\.pk = source.pk\n" +
+				"USING \\(SELECT pk, col1, col2, col3, col4 from input_table\\) source ON CHECKSUM\\(CASE WHEN 1 = 0 THEN source\\.pk ELSE target\\.pk END\\) = CHECKSUM\\(CASE WHEN 1 = 0 THEN target\\.pk ELSE source\\.pk END\\) AND \\(target\\.pk = source\\.pk OR \\(target\\.pk IS NULL AND source\\.pk IS NULL\\)\\)\n" +
 				"WHEN MATCHED THEN UPDATE SET target\\.col1 = min\\(target\\.col1, source\\.col1\\), target\\.col2 = target\\.col1 - source\\.col1, target\\.col3 = source\\.col3\n" +
 				"WHEN NOT MATCHED THEN INSERT\\(pk, col1, col2, col3, col4\\) VALUES\\(pk, col1, col2, col3, col4\\);$",
 		},
@@ -64,7 +64,7 @@ func TestMaterializer_Render(t *testing.T) {
 			},
 			query: "SELECT id, value, count, status FROM source",
 			want: "^MERGE INTO my\\.asset target\n" +
-				"USING \\(SELECT id, value, count, status FROM source\\) source ON target\\.id = source.id\n" +
+				"USING \\(SELECT id, value, count, status FROM source\\) source ON CHECKSUM\\(CASE WHEN 1 = 0 THEN source\\.id ELSE target\\.id END\\) = CHECKSUM\\(CASE WHEN 1 = 0 THEN target\\.id ELSE source\\.id END\\) AND \\(target\\.id = source\\.id OR \\(target\\.id IS NULL AND source\\.id IS NULL\\)\\)\n" +
 				"WHEN MATCHED THEN UPDATE SET target\\.value = GREATEST\\(target\\.value, source\\.value\\), target\\.count = target\\.count \\+ source\\.count\n" +
 				"WHEN NOT MATCHED THEN INSERT\\(id, value, count, status\\) VALUES\\(id, value, count, status\\);$",
 		},
@@ -85,7 +85,7 @@ func TestMaterializer_Render(t *testing.T) {
 			},
 			query: "SELECT id, col1, col2, col3 FROM source",
 			want: "^MERGE INTO my\\.asset target\n" +
-				"USING \\(SELECT id, col1, col2, col3 FROM source\\) source ON target\\.id = source.id\n" +
+				"USING \\(SELECT id, col1, col2, col3 FROM source\\) source ON CHECKSUM\\(CASE WHEN 1 = 0 THEN source\\.id ELSE target\\.id END\\) = CHECKSUM\\(CASE WHEN 1 = 0 THEN target\\.id ELSE source\\.id END\\) AND \\(target\\.id = source\\.id OR \\(target\\.id IS NULL AND source\\.id IS NULL\\)\\)\n" +
 				"WHEN MATCHED THEN UPDATE SET target\\.col1 = COALESCE\\(source\\.col1, target\\.col1\\), target\\.col2 = source\\.col2\n" +
 				"WHEN NOT MATCHED THEN INSERT\\(id, col1, col2, col3\\) VALUES\\(id, col1, col2, col3\\);$",
 		},
@@ -272,7 +272,7 @@ func TestMaterializer_Render(t *testing.T) {
 			},
 			query: "SELECT 1 as id, 'abc' as name",
 			want: "^MERGE INTO my\\.asset target\n" +
-				"USING \\(SELECT 1 as id, 'abc' as name\\) source ON target\\.id = source.id\n" +
+				"USING \\(SELECT 1 as id, 'abc' as name\\) source ON CHECKSUM\\(CASE WHEN 1 = 0 THEN source\\.id ELSE target\\.id END\\) = CHECKSUM\\(CASE WHEN 1 = 0 THEN target\\.id ELSE source\\.id END\\) AND \\(target\\.id = source\\.id OR \\(target\\.id IS NULL AND source\\.id IS NULL\\)\\)\n" +
 				"WHEN MATCHED THEN UPDATE SET target\\.name = source\\.name\n" +
 				"WHEN NOT MATCHED THEN INSERT\\(id, name\\) VALUES\\(id, name\\);$",
 		},

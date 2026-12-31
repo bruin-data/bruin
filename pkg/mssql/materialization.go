@@ -161,8 +161,10 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 	}
 
 	on := make([]string, 0, len(primaryKeys))
-	for _, key := range primaryKeys {
-		on = append(on, fmt.Sprintf("target.%s = source.%s", key, key))
+	for _, col := range asset.Columns {
+		if col.PrimaryKey {
+			on = append(on, mergeKeyCondition(col))
+		}
 	}
 	on = ansisql.AddIncrementalPredicate(on, asset.Materialization.IncrementalPredicate)
 	onQuery := strings.Join(on, " AND ")
@@ -193,6 +195,21 @@ func buildMergeQuery(asset *pipeline.Asset, query string) (string, error) {
 	}
 
 	return strings.Join(mergeLines, "\n") + ";", nil
+}
+
+// mergeKeyCondition matches one merge key, NULL to NULL unless declared `nullable: false`. The OR decides the match but can force
+// an all-pairs join, so CHECKSUM adds an equality to hash on. The constant CASE gives both sides one type, as equal
+// values of different types can have different checksums.
+func mergeKeyCondition(col pipeline.Column) string {
+	target, source := "target."+col.Name, "source."+col.Name
+	if !col.Nullable.Bool() {
+		return fmt.Sprintf("%s = %s", target, source)
+	}
+
+	return fmt.Sprintf(
+		"CHECKSUM(CASE WHEN 1 = 0 THEN %[2]s ELSE %[1]s END) = CHECKSUM(CASE WHEN 1 = 0 THEN %[1]s ELSE %[2]s END) AND (%[1]s = %[2]s OR (%[1]s IS NULL AND %[2]s IS NULL))",
+		target, source,
+	)
 }
 
 func buildTimeIntervalQuery(asset *pipeline.Asset, query string) (string, error) {

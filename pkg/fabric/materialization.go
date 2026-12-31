@@ -102,6 +102,9 @@ func buildDeleteInsertQuery(asset *pipeline.Asset, query string) (string, error)
 	tempName := QuoteIdentifier(asset.Name + "__bruin_tmp")
 
 	deleteCondition := buildDeleteCondition(pkCols, tableName, tempName)
+	if asset.Materialization.Strategy == pipeline.MaterializationStrategyMerge {
+		deleteCondition = buildMergeDeleteCondition(asset, tableName, tempName)
+	}
 	query = strings.TrimSuffix(query, ";")
 	insert, err := insertInto(asset, "SELECT * FROM "+tempName)
 	if err != nil {
@@ -201,6 +204,29 @@ func buildDeleteCondition(pkCols []string, targetAlias, sourceAlias string) stri
 	conditions := make([]string, len(pkCols))
 	for i, col := range pkCols {
 		conditions[i] = fmt.Sprintf("%s.%s = %s.%s", targetAlias, QuoteIdentifier(col), sourceAlias, QuoteIdentifier(col))
+	}
+	return strings.Join(conditions, " AND ")
+}
+
+// buildMergeDeleteCondition matches the merge keys, NULL to NULL unless declared `nullable: false`. The OR decides the match but can force
+// an all-pairs join, so CHECKSUM adds an equality to hash on. The constant CASE gives both sides one type, as equal
+// values of different types can have different checksums.
+func buildMergeDeleteCondition(asset *pipeline.Asset, targetName, sourceName string) string {
+	conditions := make([]string, 0, len(asset.Columns))
+	for _, col := range asset.Columns {
+		if !col.PrimaryKey {
+			continue
+		}
+
+		target, source := targetName+"."+QuoteIdentifier(col.Name), sourceName+"."+QuoteIdentifier(col.Name)
+		if !col.Nullable.Bool() {
+			conditions = append(conditions, fmt.Sprintf("%s = %s", target, source))
+			continue
+		}
+		conditions = append(conditions, fmt.Sprintf(
+			"CHECKSUM(CASE WHEN 1 = 0 THEN %[2]s ELSE %[1]s END) = CHECKSUM(CASE WHEN 1 = 0 THEN %[1]s ELSE %[2]s END) AND (%[1]s = %[2]s OR (%[1]s IS NULL AND %[2]s IS NULL))",
+			target, source,
+		))
 	}
 	return strings.Join(conditions, " AND ")
 }
