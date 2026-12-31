@@ -465,8 +465,10 @@ func buildMergeQuery(asset *pipeline.Asset, query, location string) ([]string, e
 	}
 
 	on := make([]string, 0, len(primaryKeys))
-	for _, key := range primaryKeys {
-		on = append(on, fmt.Sprintf("target.%s = source.%s", key, key))
+	for _, col := range asset.Columns {
+		if col.PrimaryKey {
+			on = append(on, mergeKeyCondition(col))
+		}
 	}
 	on = ansisql.AddIncrementalPredicate(on, asset.Materialization.IncrementalPredicate)
 	onQuery := strings.Join(on, " AND ")
@@ -481,12 +483,13 @@ func buildMergeQuery(asset *pipeline.Asset, query, location string) ([]string, e
 	whenMatchedThenQuery := ""
 
 	if len(mergeColumns) > 0 {
+		// Trino's MERGE grammar takes only a bare column name on the left of SET, as do Athena's docs.
 		matchedUpdateStatements := make([]string, 0, len(mergeColumns))
 		for _, col := range mergeColumns {
 			if col.MergeSQL != "" {
-				matchedUpdateStatements = append(matchedUpdateStatements, fmt.Sprintf("target.%s = %s", col.Name, col.MergeSQL))
+				matchedUpdateStatements = append(matchedUpdateStatements, fmt.Sprintf("%s = %s", col.Name, col.MergeSQL))
 			} else {
-				matchedUpdateStatements = append(matchedUpdateStatements, fmt.Sprintf("target.%s = source.%s", col.Name, col.Name))
+				matchedUpdateStatements = append(matchedUpdateStatements, fmt.Sprintf("%s = source.%s", col.Name, col.Name))
 			}
 		}
 
@@ -502,6 +505,19 @@ func buildMergeQuery(asset *pipeline.Asset, query, location string) ([]string, e
 	}
 
 	return withAthenaMaintenance(asset, strings.Join(queries, " ")), nil
+}
+
+// mergeKeyCondition matches a merge key so that NULL equals NULL, unless the column is declared `nullable: false`.
+// It compares arrays, empty for NULL, because that is still an equality Trino can hash join on. IS NOT DISTINCT FROM
+// compares every pair of rows and can miss matches: https://github.com/trinodb/trino/issues/26257.
+func mergeKeyCondition(col pipeline.Column) string {
+	if !col.Nullable.Bool() {
+		return fmt.Sprintf("target.%s = source.%s", col.Name, col.Name)
+	}
+	return fmt.Sprintf(
+		"IF(target.%[1]s IS NULL, ARRAY[], ARRAY[target.%[1]s]) = IF(source.%[1]s IS NULL, ARRAY[], ARRAY[source.%[1]s])",
+		col.Name,
+	)
 }
 
 func buildCreateReplaceQuery(task *pipeline.Asset, query, location string) ([]string, error) {
