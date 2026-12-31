@@ -123,6 +123,13 @@ func GetRules(fs afero.Fs, finder repoFinder, excludeWarnings bool, parser sqlpa
 			ApplicableLevels: []Level{LevelAsset},
 		},
 		&SimpleRule{
+			Identifier:       "time-granularity-matches-column-type",
+			Fast:             true,
+			Severity:         ValidatorSeverityWarning,
+			AssetValidator:   WarnTimeGranularityColumnTypeMismatch,
+			ApplicableLevels: []Level{LevelAsset},
+		},
+		&SimpleRule{
 			Identifier:       "bigquery-table-options",
 			Fast:             true,
 			Severity:         ValidatorSeverityCritical,
