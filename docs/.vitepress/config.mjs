@@ -136,6 +136,7 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
                     {text: "Catalog", link: "/cloud/catalog"},
                     {text: "Insights", link: "/cloud/insights"},
                     {text: "Dashboards", link: "/cloud/dashboards"},
+                    {text: "Embedding", link: "/cloud/embedding"},
                     {text: "Semantic Layers", link: "/cloud/semantic-layers"},
                     {
                         text: "Streams",
@@ -698,6 +699,7 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
             level: [2, 3, 4],
         },
         languages: ["sql", "yaml", "shell", "python", "json", jinja2Grammar, bruinSqlGrammar, bruinPythonGrammar],
+        languageAlias: {blood: "rust"},
     },
 
     mermaid: {
