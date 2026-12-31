@@ -32,12 +32,14 @@ The dashboard ID is the number in its address: `/dashboards/42`. Try it with cur
 ```bash [curl]
 curl https://cloud.getbruin.com/oauth/token \
   -H "Content-Type: application/json" \
-  -d '{
-    "grant_type": "client_credentials",
-    "client_id": "'"$BRUIN_EMBED_CLIENT_ID"'",
-    "client_secret": "'"$BRUIN_EMBED_CLIENT_SECRET"'",
-    "dashboard_id": 42
-  }'
+  -d @- <<JSON
+{
+  "grant_type": "client_credentials",
+  "client_id": "$BRUIN_EMBED_CLIENT_ID",
+  "client_secret": "$BRUIN_EMBED_CLIENT_SECRET",
+  "dashboard_id": 42
+}
+JSON
 
 # {"embed_url": "https://embed.getbruin.app/?token=...", ...}
 ```
@@ -48,7 +50,7 @@ import os
 import requests
 
 @app.get("/api/bruin-embed")
-@login_required  # your own login check
+@can_see_report  # your own check: signed in, and may see this dashboard
 def bruin_embed():
     response = requests.post("https://cloud.getbruin.com/oauth/token", json={
         "grant_type": "client_credentials",
@@ -66,8 +68,8 @@ def bruin_embed():
 ```
 
 ```js [Node.js]
-// Express. requireLogin is your own login check.
-app.get('/api/bruin-embed', requireLogin, async (req, res) => {
+// Express. canSeeReport is your own check: signed in, and may see this dashboard.
+app.get('/api/bruin-embed', canSeeReport, async (req, res) => {
   const response = await fetch('https://cloud.getbruin.com/oauth/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -106,7 +108,7 @@ Route::get('/api/bruin-embed', function () {
 
     return response()->json(['url' => $response['embed_url']])
         ->header('Cache-Control', 'no-store');
-})->middleware('auth'); // your own login check
+})->middleware(['auth', 'can:see-report']); // your own check: may see this dashboard
 ```
 
 ```ruby [Ruby]
@@ -114,7 +116,7 @@ Route::get('/api/bruin-embed', function () {
 require "net/http"
 
 class BruinEmbedsController < ApplicationController
-  before_action :authenticate_user! # your own login check
+  before_action :authenticate_user!, :check_report_access! # your own check: may see this dashboard
 
   def show
     bruin = Net::HTTP.post(URI("https://cloud.getbruin.com/oauth/token"), {
@@ -136,8 +138,8 @@ end
 ```
 
 ```go [Go]
-// http.HandleFunc("GET /api/bruin-embed", requireLogin(bruinEmbed))
-// requireLogin is your own login check.
+// http.HandleFunc("GET /api/bruin-embed", canSeeReport(bruinEmbed))
+// canSeeReport is your own check: signed in, and may see this dashboard.
 func bruinEmbed(w http.ResponseWriter, r *http.Request) {
     payload, _ := json.Marshal(map[string]any{
         "grant_type":    "client_credentials",
@@ -180,7 +182,8 @@ class BruinEmbedController {
 
     @GetMapping("/api/bruin-embed")
     ResponseEntity<?> embed(Principal user) {
-        if (user == null) return ResponseEntity.status(401).build(); // your own login check
+        // your own check: signed in, and may see this dashboard
+        if (user == null || !canSeeReport(user)) return ResponseEntity.status(403).build();
 
         try {
             var body = bruin.post().uri("/oauth/token")
@@ -225,12 +228,12 @@ app.MapGet("/api/bruin-embed", async (IHttpClientFactory clients, HttpContext co
     var body = await response.Content.ReadFromJsonAsync<JsonElement>();
     context.Response.Headers.CacheControl = "no-store";
     return Results.Ok(new { url = body.GetProperty("embed_url").GetString() });
-}).RequireAuthorization(); // your own login check
+}).RequireAuthorization("CanSeeReport"); // your own policy: may see this dashboard
 ```
 
 ```rust [Rust]
-// Axum. User is your own login check: an extractor that refuses visitors who aren't signed in.
-async fn bruin_embed(_user: User) -> Result<impl IntoResponse, StatusCode> {
+// Axum. ReportViewer is your own check: an extractor that refuses visitors who may not see this dashboard.
+async fn bruin_embed(user: ReportViewer) -> Result<impl IntoResponse, StatusCode> {
     let response = reqwest::Client::new()
         .post("https://cloud.getbruin.com/oauth/token")
         .timeout(Duration::from_secs(30))
@@ -255,7 +258,8 @@ async fn bruin_embed(_user: User) -> Result<impl IntoResponse, StatusCode> {
 ```
 
 ```elixir [Elixir]
-# Phoenix, with the Req package. Put the route behind your own login check:
+# Phoenix, with the Req package. Put the route behind your own check that the visitor
+# is signed in and may see this dashboard:
 # get "/api/bruin-embed", BruinEmbedController, :show
 defmodule MyAppWeb.BruinEmbedController do
   use MyAppWeb, :controller
@@ -288,7 +292,7 @@ end
 
 ```blood [Blood]
 // Blood is pre-alpha, so this may need changes in newer versions. Written for 0.0.28.
-// signed_in is your own login check. Add the packages http and tls.awslc.
+// can_see_report is your own check: signed in, and may see this dashboard. Add the packages http and tls.awslc.
 namespace app
 
 @derive(std.Json)
@@ -319,7 +323,7 @@ layer Site: http.App needs { http.Client, std.sys.Env, std.sys.Stdio } {
 
     fn handle(mut req: http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(answer) { return answer }
-        if !signed_in(req) { return http.Response.empty(401) }
+        if !can_see_report(req) { return http.Response.empty(403) }
 
         try {
             let url = embed_url()?
@@ -344,7 +348,7 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict } {
 
 For a data app, send `data_app_id` instead of `dashboard_id`. Its ID is in its address too: `/data-apps/42/build`.
 
-Anyone who has the link can open it until it expires, so check who the visitor is before you ask for one. Don't store, log, or email links.
+Bruin doesn't know who your visitors are, and anyone who has the link can open it until it expires. Before you ask for a link, check that the visitor is signed in **and may see this dashboard**. Don't store, log, or email links.
 
 ## 3. Show it on your page
 
@@ -354,12 +358,17 @@ Anyone who has the link can open it until it expires, so check who the visitor i
 <script type="module">
   const frame = document.getElementById('report');
   const getUrl = async () => {
-    const response = await fetch('/api/bruin-embed');
-    return response.ok ? (await response.json()).url : null;
+    try {
+      const response = await fetch('/api/bruin-embed');
+      return response.ok ? (await response.json()).url : null;
+    } catch {
+      return null;
+    }
   };
 
   const url = await getUrl();
   if (url) frame.src = url;
+  else frame.replaceWith('The report could not be loaded.');
 
   // After 20 minutes the embed asks for a new link. The visitor keeps their filters.
   window.addEventListener('message', async (event) => {
@@ -428,7 +437,7 @@ Before you write code, ask me:
 
 Rules:
 - BRUIN_EMBED_CLIENT_ID and BRUIN_EMBED_CLIENT_SECRET are already set in the environment. Read them only in server code. Never print them, log them, write them into a file, or send them to the browser.
-- The server endpoint checks that the visitor is signed in and may see this dashboard before it asks Bruin for a link. It returns only embed_url.
+- The server endpoint checks that the visitor is signed in and may see this dashboard before it asks Bruin for a link. It returns only { "url": embed_url }.
 - Ask for a new link on every page load. Don't store or log links.
 - Answer the iframe's "bruin-embed:expired" message with a new link, as in the docs. Don't change the iframe's src, that would reset the visitor's filters.
 - If the site sends a Content-Security-Policy, allow https://embed.getbruin.app in frame-src.
