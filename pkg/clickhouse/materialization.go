@@ -147,11 +147,12 @@ func buildMergeQuery(task *pipeline.Asset, query string) ([]string, error) {
 	}
 
 	keys := strings.Join(primaryKeys, ", ")
-	deleteCondition := keys
-	if len(primaryKeys) > 1 {
-		deleteCondition = "(" + deleteCondition + ")"
+	deleteCondition, hasNullableKey := mergeDeleteCondition(task, tempTableName)
+	stagingSettings := ""
+	if hasNullableKey {
+		// Without it MergeTree rejects a staging key the query returns as Nullable.
+		stagingSettings = " SETTINGS allow_nullable_key = 1"
 	}
-	deleteCondition += fmt.Sprintf(" IN (SELECT %s FROM %s)", keys, tempTableName)
 
 	if pred := strings.TrimSpace(task.Materialization.IncrementalPredicate); pred != "" {
 		deleteCondition += " AND (" + pred + ")"
@@ -168,14 +169,82 @@ func buildMergeQuery(task *pipeline.Asset, query string) ([]string, error) {
 		return nil, err
 	}
 	queries := []string{
-		fmt.Sprintf("CREATE TABLE %s ENGINE = MergeTree() PRIMARY KEY (%s) AS %s", tempTableName, keys, query),
+		fmt.Sprintf("CREATE TABLE %s ENGINE = MergeTree() PRIMARY KEY (%s)%s AS %s", tempTableName, keys, stagingSettings, query),
 		probe,
-		fmt.Sprintf("DELETE FROM %s WHERE %s", task.Name, deleteCondition),
-		insert,
-		"DROP TABLE IF EXISTS " + tempTableName,
+	}
+	if hasNullableKey {
+		queries = append(queries, mergeNullKeyCheck(task, tempTableName))
 	}
 
-	return queries, nil
+	return append(
+		queries,
+		fmt.Sprintf("DELETE FROM %s WHERE %s", task.Name, deleteCondition),
+		insert,
+		"DROP TABLE IF EXISTS "+tempTableName,
+	), nil
+}
+
+// mergeDeleteCondition matches target rows whose key is staged, and reports
+// whether any key may be NULL. Those need their own branch: IN never matches NULL.
+func mergeDeleteCondition(task *pipeline.Asset, stagingTable string) (string, bool) {
+	var keys, nullSafeKeys, nullChecks []string
+	for i := range task.Columns {
+		col := &task.Columns[i]
+		if !col.PrimaryKey {
+			continue
+		}
+		keys = append(keys, col.Name)
+		if !col.Nullable.Bool() {
+			nullSafeKeys = append(nullSafeKeys, col.Name)
+			continue
+		}
+		// [] for NULL, [value] otherwise. Plain [key] fails if only the target has NULLs.
+		nullSafeKeys = append(nullSafeKeys, fmt.Sprintf("arrayFilter(x -> x IS NOT NULL, [%s])", col.Name))
+		nullChecks = append(nullChecks, col.Name+" IS NULL")
+	}
+
+	in := func(columns []string) string {
+		list := strings.Join(columns, ", ")
+		left := list
+		if len(columns) > 1 {
+			left = "(" + list + ")"
+		}
+		return fmt.Sprintf("%s IN (SELECT %s FROM %s", left, list, stagingTable)
+	}
+
+	condition := in(keys) + ")"
+	if len(nullChecks) == 0 {
+		return condition, false
+	}
+
+	hasNull := strings.Join(nullChecks, " OR ")
+	return fmt.Sprintf("(%s OR ((%s) AND %s WHERE %s)))", condition, hasNull, in(nullSafeKeys), hasNull), true
+}
+
+// mergeNullKeyCheck fails the merge when a staged key is NULL but its target column
+// cannot store NULL: the row would be inserted again on every run.
+func mergeNullKeyCheck(task *pipeline.Asset, stagingTable string) string {
+	escape := strings.NewReplacer(`\`, `\\`, `'`, `\'`)
+	var checks []string
+	for i := range task.Columns {
+		col := &task.Columns[i]
+		if !col.PrimaryKey {
+			continue
+		}
+		condition := fmt.Sprintf("countIf(%s IS NULL) > 0", col.Name)
+		reason := "it is declared nullable: false"
+		if col.Nullable.Bool() {
+			// any() returns one row with the column's type even from an empty table.
+			condition += fmt.Sprintf(" AND (SELECT isNullable(any(%s)) FROM (SELECT %s FROM %s LIMIT 0)) = 0", col.Name, col.Name, task.Name)
+			reason = "the column is not Nullable in " + task.Name
+		}
+		message := fmt.Sprintf("merge key %s is NULL in the query result, but %s", col.Name, reason)
+		checks = append(checks, fmt.Sprintf("throwIf(%s, '%s')", condition, escape.Replace(message)))
+	}
+
+	// A user profile can turn these on. any() on no rows would then always be
+	// Nullable, or return no row at all, and the check would never fail.
+	return fmt.Sprintf("SELECT %s FROM %s SETTINGS aggregate_functions_null_for_empty = 0, empty_result_for_aggregation_by_empty_set = 0", strings.Join(checks, ", "), stagingTable)
 }
 
 func buildTruncateInsertQuery(task *pipeline.Asset, query string) ([]string, error) {
