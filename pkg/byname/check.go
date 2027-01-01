@@ -384,13 +384,13 @@ func typeChanges(ctx context.Context, c *Cache, connection, table, q, dialect st
 	return changes, nil
 }
 
-// notYetMade fails on the changes Bruin doesn't make yet: converting the query's value, a struct's new fields and a
-// rebuild of the table.
+// notYetMade fails on the changes Bruin doesn't make yet: a conversion the platform gives no expression for, a
+// struct's new fields and a rebuild of the table.
 func notYetMade(changes []TypeChange, dialect string) *ProblemError {
 	for _, ch := range changes {
 		what := ""
 		switch {
-		case ch.Action == ChangeCast || ch.Action == ChangeAlter && ch.Convert:
+		case (ch.Action == ChangeCast || ch.Action == ChangeAlter && ch.Convert) && ch.Value == "":
 			what = "converting the query's value to " + ch.To
 		case ch.Action == ChangeAddFields:
 			what = "adding the query's new struct fields to it"

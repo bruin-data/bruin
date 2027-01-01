@@ -1222,7 +1222,7 @@ func testReportsTypeChanges(t *testing.T, q, insert, added string) {
 	issues, err := rule.ValidateAsset(ctx, p, asset)
 	require.NoError(t, err)
 	require.Len(t, issues, 1)
-	assert.Contains(t, issues[0].Description, `The run will widen the table's columns (schema evolution): "amount" INT64 to NUMERIC.`)
+	assert.Contains(t, issues[0].Description, `The run will change the table's column types (schema evolution): "amount" INT64 to NUMERIC.`)
 	if added != "" {
 		assert.Contains(t, issues[0].Description, added, "both run warnings are reported")
 	}

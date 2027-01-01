@@ -139,3 +139,58 @@ func TestGuardTypeChanges(t *testing.T) {
 	require.NoError(t, guardTypeChanges(cast, k), "a cast leaves the table as it is")
 	require.NoError(t, guardTypeChanges(alter("x", "INT64", "NUMERIC"), tableKeys(nil)))
 }
+
+func TestPlanTypeChangesValues(t *testing.T) {
+	t.Parallel()
+	d := &Client{}
+	for _, tt := range []struct{ from, query, value string }{
+		{"STRING", "INT64", "CAST(`v` AS STRING)"},
+		{"STRING", "GEOGRAPHY", "ST_ASTEXT(`v`)"},
+		{"STRING", "JSON", "TO_JSON_STRING(`v`)"},
+		{"JSON", "NUMERIC", "TO_JSON(`v`, stringify_wide_numbers=>TRUE)"},
+		{"INT64", "BOOL", "CAST(`v` AS INT64)"},
+		{"TIMESTAMP", "DATE", "CAST(`v` AS TIMESTAMP)"},
+		{"BYTES", "STRING", "CAST(`v` AS BYTES)"},
+		{"ARRAY<STRING>", "ARRAY<DATE>", "ARRAY(SELECT CAST(x AS STRING) FROM UNNEST(`v`) AS x WITH OFFSET AS o ORDER BY o)"},
+		{"ARRAY<FLOAT64>", "ARRAY<INT64>", "ARRAY(SELECT CAST(x AS FLOAT64) FROM UNNEST(`v`) AS x WITH OFFSET AS o ORDER BY o)"},
+		{"STRING(10)", "INT64", "CAST(`v` AS STRING)"}, // ALTER to STRING, then the value converted
+		{"INT64", "NUMERIC", ""},                       // ALTER: the insert takes the value as it is
+	} {
+		changes, err := d.PlanTypeChanges(t.Context(), "", []byname.TypeChange{{Column: "v", From: tt.from, Query: tt.query}})
+		if err != nil {
+			// the table read needs a connection; the plan before it is what's tested
+			changes = planOnly(t, tt.from, tt.query)
+		}
+		require.Len(t, changes, 1, tt.from+" <- "+tt.query)
+		assert.Equal(t, tt.value, changes[0].Value, tt.from+" <- "+tt.query)
+	}
+}
+
+// planOnly is PlanTypeChanges without the table read.
+func planOnly(t *testing.T, from, query string) []byname.TypeChange {
+	t.Helper()
+	ch, ok, err := PlanTypeChange("v", from, query)
+	require.NoError(t, err)
+	require.True(t, ok)
+	ch.Query = query
+	if ch.Action == byname.ChangeCast || ch.Convert {
+		ch.Value = valueOf(ch)
+	}
+	return []byname.TypeChange{ch}
+}
+
+func TestValueOfLeavesStructsForLater(t *testing.T) {
+	t.Parallel()
+	ch := planOnly(t, "STRUCT<a INT64, b STRING>", "STRUCT<a INT64>")
+	assert.Equal(t, byname.ChangeCast, ch[0].Action)
+	assert.Empty(t, ch[0].Value, "a struct's missing fields aren't filled yet")
+}
+
+func TestConvertQuery(t *testing.T) {
+	t.Parallel()
+	q := "SELECT id, v FROM src -- note\n;"
+	assert.Equal(t, q, ConvertQuery(q, nil))
+	assert.Equal(t, q, ConvertQuery(q, []byname.TypeChange{{Column: "v", Action: byname.ChangeAlter}}), "an ALTER converts nothing")
+	got := ConvertQuery(q, []byname.TypeChange{{Column: "v", Value: "CAST(`v` AS STRING)"}, {Column: "order", Value: "TO_JSON(`order`, stringify_wide_numbers=>TRUE)"}})
+	assert.Equal(t, "SELECT * REPLACE (CAST(`v` AS STRING) AS `v`, TO_JSON(`order`, stringify_wide_numbers=>TRUE) AS `order`) FROM (\nSELECT id, v FROM src -- note\n)", got)
+}

@@ -34,6 +34,22 @@ type TypeChange struct {
 	Action ChangeAction
 	// Convert: the query's value is converted to To on insert, as the platform doesn't take it as it is.
 	Convert bool
+	// Value is that conversion, an expression of the quoted column; empty when the platform doesn't make it yet.
+	Value string
+}
+
+// ValueConversions are the changes the last check found whose query value the run converts.
+func ValueConversions(c *Cache, connection string, a *pipeline.Asset) []TypeChange {
+	if c == nil {
+		return nil
+	}
+	var out []TypeChange
+	for _, ch := range c.TypeChanges(connection, a.Name) {
+		if ch.Value != "" {
+			out = append(out, ch)
+		}
+	}
+	return out
 }
 
 // ColumnWidener plans and writes the changes that let existing columns take the query's types, by the platform's
