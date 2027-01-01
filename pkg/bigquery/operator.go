@@ -37,6 +37,13 @@ type queryLimitChecker interface {
 	CheckQueryLimits(ctx context.Context, q *query.Query) error
 }
 
+// rebuilder rebuilds a table through a staging table, to give its columns types ALTER doesn't make.
+type rebuilder interface {
+	RebuildStaging(ctx context.Context, table, staging string, changes []byname.TypeChange) error
+	SwapRebuildStaging(ctx context.Context, table, staging string) error
+	DropRebuildStaging(ctx context.Context, staging string) error
+}
+
 type BasicOperator struct {
 	connection   config.ConnectionGetter
 	extractor    query.QueryExtractor
@@ -112,6 +119,22 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	}
 	// the query with the values a type change converts, as the table takes them
 	source := ConvertQuery(q.String(), byname.ValueConversions(byname.CacheFromContext(ctx), connName, t))
+	rebuild := byname.RebuildChanges(byname.CacheFromContext(ctx), connName, t)
+	var rb rebuilder
+	var rebuilt, staging string
+	if len(rebuild) > 0 && !t.FullRefreshEnabled(o.materializer.IsFullRefresh()) {
+		if rb, ok = conn.(rebuilder); !ok {
+			return errors.Errorf("connection '%s' can't rebuild a table to change its column types", connName)
+		}
+		// the insert writes the staging table, which then replaces the table
+		if rebuilt, err = query.DevTable(ctx, o.devEnv, p, t); err != nil {
+			return err
+		}
+		staging = RebuildStaging(rebuilt)
+		staged := *renderAsset
+		staged.Name = staging
+		renderAsset = &staged
+	}
 	materialized, err := o.materializer.Render(renderAsset.WithInsertColumns(insertNames), source)
 	if err != nil {
 		return err
@@ -152,7 +175,7 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	if checker, ok := conn.(queryLimitChecker); ok {
 		limited := annotatedQuery
 		adds, _ := byname.AddColumns(byname.CacheFromContext(ctx), connName, t)
-		if len(adds) > 0 {
+		if len(adds) > 0 || staging != "" {
 			// the insert names columns the table gets just before it: estimate the query it reads now, and the
 			// whole statement (a merge also reads the table) when it runs, after the ALTER
 			if limited, err = o.plainQuery(ctx, p, t, plain); err != nil {
@@ -162,7 +185,7 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 		if err := checker.CheckQueryLimits(ctx, limited); err != nil {
 			return err
 		}
-		if len(adds) == 0 {
+		if len(adds) == 0 && staging == "" {
 			ctx = context.WithValue(ctx, queryLimitsCheckedContextKey{}, true)
 		}
 	}
@@ -199,9 +222,23 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	if err := query.EvolveTable(ctx, o.devEnv, p, t, connName, conn.RunQueryWithoutResult); err != nil {
 		return err
 	}
+	if staging != "" {
+		if err := rb.RebuildStaging(ctx, rebuilt, staging, rebuild); err != nil {
+			return err
+		}
+	}
 	err = conn.RunQueryWithoutResult(ctx, annotatedQuery)
 	if err != nil {
+		if staging != "" {
+			_ = rb.DropRebuildStaging(ctx, staging) // the table is unchanged
+		}
 		return err
+	}
+	if staging != "" {
+		if err := rb.SwapRebuildStaging(ctx, rebuilt, staging); err != nil {
+			_ = rb.DropRebuildStaging(ctx, staging) // the table is unchanged, without the run's rows
+			return err
+		}
 	}
 
 	if o.devEnv != nil {

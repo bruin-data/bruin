@@ -41,6 +41,20 @@ type TypeChange struct {
 	Fields bool
 }
 
+// RebuildChanges are the changes the last check found that rebuild the asset's table.
+func RebuildChanges(c *Cache, connection string, a *pipeline.Asset) []TypeChange {
+	if c == nil {
+		return nil
+	}
+	var out []TypeChange
+	for _, ch := range c.TypeChanges(connection, a.Name) {
+		if ch.Action == ChangeRebuild {
+			out = append(out, ch)
+		}
+	}
+	return out
+}
+
 // StructFieldChanger changes struct columns' fields with the platform's API, where its SQL can't: it adds a
 // change's new fields and drops NOT NULL from the fields the query leaves out.
 type StructFieldChanger interface {
