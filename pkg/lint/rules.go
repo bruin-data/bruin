@@ -938,7 +938,7 @@ func ValidateAssetSeedValidation(ctx context.Context, p *pipeline.Pipeline, asse
 		columnMap := make(map[string]bool)
 		defer file.Close()
 		if file != nil {
-			reader := csv.NewReader(file)
+			reader := csv.NewReader(helpers.SkipUTF8BOM(file))
 			headers, err := reader.Read()
 			if err != nil {
 				issues = append(issues, &Issue{

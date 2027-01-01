@@ -15,6 +15,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	arrowcsv "github.com/apache/arrow-go/v18/arrow/csv"
 	"github.com/bruin-data/bruin/pkg/config"
+	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/jinja"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/scheduler"
@@ -116,6 +117,7 @@ func validateSparkSeedFileType(fileType string) error {
 // cell, which would discard the trimming done by sparkSeedFields and create
 // columns such as " name" for a header written as "id, name".
 func newSeedRecordReader(columns []pipeline.Column, data []byte) (*arrowcsv.Reader, error) {
+	data = bytes.TrimPrefix(data, []byte(helpers.UTF8BOM))
 	headerReader := csv.NewReader(bytes.NewReader(data))
 	header, err := headerReader.Read()
 	if err != nil {
