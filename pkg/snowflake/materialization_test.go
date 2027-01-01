@@ -565,7 +565,7 @@ func TestBuildSCD2ByColumnQuery(t *testing.T) {
 				"WHERE target._is_current = TRUE\n" +
 				"  AND EXISTS (\n" +
 				"    SELECT 1 FROM (SELECT id, col1, col2, col3, col4 from source_table) AS source\n" +
-				"    WHERE target.id = source.id AND (target.col1 != source.col1 OR target.col2 != source.col2 OR target.col3 != source.col3 OR target.col4 != source.col4)\n" +
+				"    WHERE target.id = source.id AND (target.col1 IS DISTINCT FROM source.col1 OR target.col2 IS DISTINCT FROM source.col2 OR target.col3 IS DISTINCT FROM source.col3 OR target.col4 IS DISTINCT FROM source.col4)\n" +
 				"  );\n\n" +
 				"-- Step 3: Insert new records and new versions of changed records\n" +
 				"INSERT INTO my.asset (id, col1, col2, col3, col4, _valid_from, _valid_until, _is_current)\n" +
@@ -614,7 +614,7 @@ func TestBuildSCD2ByColumnQuery(t *testing.T) {
 				"WHERE target._is_current = TRUE\n" +
 				"  AND EXISTS (\n" +
 				"    SELECT 1 FROM (SELECT id, category, name, price from source_table) AS source\n" +
-				"    WHERE target.id = source.id AND target.category = source.category AND (target.name != source.name OR target.price != source.price)\n" +
+				"    WHERE target.id = source.id AND target.category = source.category AND (target.name IS DISTINCT FROM source.name OR target.price IS DISTINCT FROM source.price)\n" +
 				"  );\n\n" +
 				"-- Step 3: Insert new records and new versions of changed records\n" +
 				"INSERT INTO my.asset (id, category, name, price, _valid_from, _valid_until, _is_current)\n" +
@@ -715,7 +715,7 @@ func TestBuildSCD2ByColumnQuery(t *testing.T) {
 				"WHERE target._is_current = TRUE\n" +
 				"  AND EXISTS (\n" +
 				"    SELECT 1 FROM (SELECT id, col1, col2, updated_at from source_table) AS source\n" +
-				"    WHERE target.id = source.id AND (target.col1 != source.col1 OR target.col2 != source.col2 OR target.updated_at != source.updated_at)\n" +
+				"    WHERE target.id = source.id AND (target.col1 IS DISTINCT FROM source.col1 OR target.col2 IS DISTINCT FROM source.col2 OR target.updated_at IS DISTINCT FROM source.updated_at)\n" +
 				"  );\n\n" +
 				"-- Step 3: Insert new records and new versions of changed records\n" +
 				"INSERT INTO my.asset (id, col1, col2, updated_at, _valid_from, _valid_until, _is_current)\n" +

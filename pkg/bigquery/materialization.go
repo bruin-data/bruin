@@ -1158,9 +1158,9 @@ func buildSCD2ByColumnQuery(asset *pipeline.Asset, query string) (string, error)
 		}
 		if !col.PrimaryKey {
 			compareConds = append(compareConds,
-				fmt.Sprintf("target.%[1]s != source.%[1]s", col.Name))
+				fmt.Sprintf("target.%[1]s IS DISTINCT FROM source.%[1]s", col.Name))
 			compareCondsS1T1 = append(compareCondsS1T1,
-				fmt.Sprintf("t1.%[1]s != s1.%[1]s", col.Name))
+				fmt.Sprintf("t1.%[1]s IS DISTINCT FROM s1.%[1]s", col.Name))
 		}
 	}
 

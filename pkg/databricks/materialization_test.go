@@ -499,7 +499,7 @@ func TestMaterializer_Render(t *testing.T) {
 				"JOIN   test\\.menu AS t1 USING \\(ID, Name\\)",
 				"ON  target\\.ID = source\\.ID AND target\\.Name = source\\.Name AND target\\._is_current AND source\\._is_current",
 				"WHEN MATCHED AND",
-				"target\\.Price != source\\.Price",
+				"target\\.Price IS DISTINCT FROM source\\.Price",
 				"UPDATE SET",
 				"_valid_until = CURRENT_TIMESTAMP\\(\\)",
 				"_is_current  = FALSE",
@@ -690,7 +690,7 @@ func TestMaterializer_Render(t *testing.T) {
 				"JOIN   test\\.menu AS t1 USING \\(ID\\)",
 				"ON  target\\.ID = source\\.ID AND target\\._is_current AND source\\._is_current",
 				"WHEN MATCHED AND",
-				"target\\.Name != source\\.Name OR target\\.updated_at != source\\.updated_at",
+				"target\\.Name IS DISTINCT FROM source\\.Name OR target\\.updated_at IS DISTINCT FROM source\\.updated_at",
 				"UPDATE SET",
 				"_valid_until = source\\.updated_at",
 				"_is_current  = FALSE",
@@ -807,7 +807,7 @@ func TestMergeAndSCD2WriteTheQuerysColumnsWithSchemaEvolution(t *testing.T) {
 			got, err := build(asset(strategy).WithInsertColumns(names), query)
 			require.NoError(t, err)
 			assert.Contains(t, strings.Join(got, "\n"), "(`id`, `name`, `ts`, `signup_date`, _valid_from, _valid_until, _is_current)")
-			assert.NotContains(t, strings.Join(got, "\n"), "target.signup_date !=", "a new column isn't a change until it's declared")
+			assert.NotContains(t, strings.Join(got, "\n"), "target.signup_date IS DISTINCT", "a new column isn't a change until it's declared")
 			before, err := build(asset(strategy), query)
 			require.NoError(t, err)
 			assert.Contains(t, strings.Join(before, "\n"), "(id, name, ts, _valid_from, _valid_until, _is_current)", "without the check's names: the declared columns")

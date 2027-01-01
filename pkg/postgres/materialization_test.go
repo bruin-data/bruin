@@ -1111,12 +1111,12 @@ func TestBuildSCD2ByColumnQuery(t *testing.T) {
 				"  SELECT s1.*, FALSE AS _is_current\n" +
 				"  FROM   s1\n" +
 				"  JOIN   \"my\".\"asset\" AS t1 USING (id)\n" +
-				"  WHERE  (t1.col1 != s1.col1 OR t1.col2 != s1.col2 OR t1.col3 != s1.col3 OR t1.col4 != s1.col4) AND t1._is_current\n" +
+				"  WHERE  (t1.col1 IS DISTINCT FROM s1.col1 OR t1.col2 IS DISTINCT FROM s1.col2 OR t1.col3 IS DISTINCT FROM s1.col3 OR t1.col4 IS DISTINCT FROM s1.col4) AND t1._is_current\n" +
 				") AS source\n" +
 				"ON  target.id = source.id AND target._is_current AND source._is_current\n" +
 				"\n" +
 				"WHEN MATCHED AND (\n" +
-				"    target.col1 != source.col1 OR target.col2 != source.col2 OR target.col3 != source.col3 OR target.col4 != source.col4\n" +
+				"    target.col1 IS DISTINCT FROM source.col1 OR target.col2 IS DISTINCT FROM source.col2 OR target.col3 IS DISTINCT FROM source.col3 OR target.col4 IS DISTINCT FROM source.col4\n" +
 				") THEN\n" +
 				"  UPDATE SET\n" +
 				"    _valid_until = CURRENT_TIMESTAMP,\n" +
@@ -1158,12 +1158,12 @@ func TestBuildSCD2ByColumnQuery(t *testing.T) {
 				"  SELECT s1.*, FALSE AS _is_current\n" +
 				"  FROM   s1\n" +
 				"  JOIN   \"my\".\"asset\" AS t1 USING (id, category)\n" +
-				"  WHERE  (t1.name != s1.name OR t1.price != s1.price) AND t1._is_current\n" +
+				"  WHERE  (t1.name IS DISTINCT FROM s1.name OR t1.price IS DISTINCT FROM s1.price) AND t1._is_current\n" +
 				") AS source\n" +
 				"ON  target.id = source.id AND target.category = source.category AND target._is_current AND source._is_current\n" +
 				"\n" +
 				"WHEN MATCHED AND (\n" +
-				"    target.name != source.name OR target.price != source.price\n" +
+				"    target.name IS DISTINCT FROM source.name OR target.price IS DISTINCT FROM source.price\n" +
 				") THEN\n" +
 				"  UPDATE SET\n" +
 				"    _valid_until = CURRENT_TIMESTAMP,\n" +
@@ -1235,12 +1235,12 @@ func TestBuildSCD2ByColumnQuery(t *testing.T) {
 				"  SELECT s1.*, FALSE AS _is_current\n" +
 				"  FROM   s1\n" +
 				"  JOIN   \"my\".\"asset\" AS t1 USING (id)\n" +
-				"  WHERE  (t1.col1 != s1.col1 OR t1.col2 != s1.col2 OR t1.updated_at != s1.updated_at) AND t1._is_current\n" +
+				"  WHERE  (t1.col1 IS DISTINCT FROM s1.col1 OR t1.col2 IS DISTINCT FROM s1.col2 OR t1.updated_at IS DISTINCT FROM s1.updated_at) AND t1._is_current\n" +
 				") AS source\n" +
 				"ON  target.id = source.id AND target._is_current AND source._is_current\n" +
 				"\n" +
 				"WHEN MATCHED AND (\n" +
-				"    target.col1 != source.col1 OR target.col2 != source.col2 OR target.updated_at != source.updated_at\n" +
+				"    target.col1 IS DISTINCT FROM source.col1 OR target.col2 IS DISTINCT FROM source.col2 OR target.updated_at IS DISTINCT FROM source.updated_at\n" +
 				") THEN\n" +
 				"  UPDATE SET\n" +
 				"    _valid_until = source.updated_at,\n" +
@@ -1690,7 +1690,7 @@ func TestBuildRedshiftSCD2ByColumnQuery(t *testing.T) {
 				"WHERE target\\._is_current = TRUE\n" +
 				"  AND EXISTS \\(\n" +
 				"    SELECT 1 FROM __bruin_scd2_tmp_.+ AS source\n" +
-				"    WHERE target\\.\"id\" = source\\.\"id\" AND \\(target\\.\"col1\" != source\\.\"col1\" OR target\\.\"col2\" != source\\.\"col2\" OR target\\.\"col3\" != source\\.\"col3\" OR target\\.\"col4\" != source\\.\"col4\"\\)\n" +
+				"    WHERE target\\.\"id\" = source\\.\"id\" AND \\(\\(target\\.\"col1\" != source\\.\"col1\" OR \\(target\\.\"col1\" IS NULL\\) != \\(source\\.\"col1\" IS NULL\\)\\) OR \\(target\\.\"col2\" != source\\.\"col2\" OR \\(target\\.\"col2\" IS NULL\\) != \\(source\\.\"col2\" IS NULL\\)\\) OR \\(target\\.\"col3\" != source\\.\"col3\" OR \\(target\\.\"col3\" IS NULL\\) != \\(source\\.\"col3\" IS NULL\\)\\) OR \\(target\\.\"col4\" != source\\.\"col4\" OR \\(target\\.\"col4\" IS NULL\\) != \\(source\\.\"col4\" IS NULL\\)\\)\\)\n" +
 				"  \\);\n\n" +
 				"-- Update records that are no longer in source \\(expired\\)\n" +
 				"UPDATE \"my\"\\.\"asset\" AS target\n" +
@@ -1741,7 +1741,7 @@ func TestBuildRedshiftSCD2ByColumnQuery(t *testing.T) {
 				"WHERE target\\._is_current = TRUE\n" +
 				"  AND EXISTS \\(\n" +
 				"    SELECT 1 FROM __bruin_scd2_tmp_.+ AS source\n" +
-				"    WHERE target\\.\"id\" = source\\.\"id\" AND target\\.\"category\" = source\\.\"category\" AND \\(target\\.\"name\" != source\\.\"name\" OR target\\.\"price\" != source\\.\"price\"\\)\n" +
+				"    WHERE target\\.\"id\" = source\\.\"id\" AND target\\.\"category\" = source\\.\"category\" AND \\(\\(target\\.\"name\" != source\\.\"name\" OR \\(target\\.\"name\" IS NULL\\) != \\(source\\.\"name\" IS NULL\\)\\) OR \\(target\\.\"price\" != source\\.\"price\" OR \\(target\\.\"price\" IS NULL\\) != \\(source\\.\"price\" IS NULL\\)\\)\\)\n" +
 				"  \\);\n\n" +
 				"-- Update records that are no longer in source \\(expired\\)\n" +
 				"UPDATE \"my\"\\.\"asset\" AS target\n" +
@@ -1823,7 +1823,7 @@ func TestBuildRedshiftSCD2ByColumnQuery(t *testing.T) {
 				"WHERE target\\._is_current = TRUE\n" +
 				"  AND EXISTS \\(\n" +
 				"    SELECT 1 FROM __bruin_scd2_tmp_.+ AS source\n" +
-				"    WHERE target\\.\"id\" = source\\.\"id\" AND \\(target\\.\"col1\" != source\\.\"col1\" OR target\\.\"col2\" != source\\.\"col2\" OR target\\.\"updated_at\" != source\\.\"updated_at\"\\)\n" +
+				"    WHERE target\\.\"id\" = source\\.\"id\" AND \\(\\(target\\.\"col1\" != source\\.\"col1\" OR \\(target\\.\"col1\" IS NULL\\) != \\(source\\.\"col1\" IS NULL\\)\\) OR \\(target\\.\"col2\" != source\\.\"col2\" OR \\(target\\.\"col2\" IS NULL\\) != \\(source\\.\"col2\" IS NULL\\)\\) OR \\(target\\.\"updated_at\" != source\\.\"updated_at\" OR \\(target\\.\"updated_at\" IS NULL\\) != \\(source\\.\"updated_at\" IS NULL\\)\\)\\)\n" +
 				"  \\);\n\n" +
 				"-- Update records that are no longer in source \\(expired\\)\n" +
 				"UPDATE \"my\"\\.\"asset\" AS target\n" +
