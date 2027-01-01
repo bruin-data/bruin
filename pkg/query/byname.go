@@ -44,7 +44,7 @@ func CheckByName(ctx context.Context, writer any, extractor AssetCloner, dev Mod
 }
 
 // EvolveTable runs the ALTER statements the last check found for the asset, each through the dev rewrite: it adds
-// the query's new columns, then drops NOT NULL from the columns the query leaves out.
+// the query's new columns, drops NOT NULL from the columns the query leaves out, then widens column types.
 func EvolveTable(ctx context.Context, dev Modifier, p *pipeline.Pipeline, t *pipeline.Asset, connName string, run func(context.Context, *Query) error) error {
 	c := byname.CacheFromContext(ctx)
 	adds, err := byname.AddColumns(c, connName, t)
@@ -55,13 +55,21 @@ func EvolveTable(ctx context.Context, dev Modifier, p *pipeline.Pipeline, t *pip
 	if err != nil {
 		return err
 	}
-	if len(adds) == 0 && len(relaxes) == 0 {
+	widens, err := byname.WidenColumns(c, connName, t)
+	if err != nil {
+		return err
+	}
+	if len(adds) == 0 && len(relaxes) == 0 && len(widens) == 0 {
 		return nil
 	}
 	for _, step := range []struct {
 		stmts []string
 		what  string
-	}{{adds, "adding the query's new columns to the table"}, {relaxes, "dropping NOT NULL from the columns the query leaves out"}} {
+	}{
+		{adds, "adding the query's new columns to the table"},
+		{relaxes, "dropping NOT NULL from the columns the query leaves out"},
+		{widens, "widening the table's columns to the query's types"},
+	} {
 		for _, s := range step.stmts {
 			q := &Query{Query: s}
 			if dev != nil {
@@ -74,7 +82,7 @@ func EvolveTable(ctx context.Context, dev Modifier, p *pipeline.Pipeline, t *pip
 			}
 		}
 	}
-	c.Forget(t.Name) // later reads see the new columns
+	c.Forget(t.Name) // later reads see the new columns and types
 	return nil
 }
 

@@ -24,8 +24,10 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 		return nil, nil
 	}
 	if a.Materialization.SchemaEvolution.IsEnabled() {
-		c.setNewColumns(connection, a.Name, nil, nil) // only this check's result is kept, never an earlier one's
+		// only this check's result is kept, never an earlier one's
+		c.setNewColumns(connection, a.Name, nil, nil)
 		c.setRelaxColumns(connection, a.Name, nil)
+		c.setTypeChanges(connection, a.Name, nil)
 	}
 	dialect, _ := sqlparser.AssetTypeToDialect(a.Type)
 	fail := func(p *ProblemError) error {
@@ -44,6 +46,12 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 		}
 	}()
 
+	widening := a.Materialization.SchemaEvolution.Widening()
+	switch widening {
+	case pipeline.TypeChangesSafe, pipeline.TypeChangesAll, pipeline.TypeChangesOff:
+	default: // checked before the table is read, so a first run reports it too
+		return nil, fail(&ProblemError{What: fmt.Sprintf("schema_evolution.type_changes is %q", widening), Todo: "Set it to safe, all or off."})
+	}
 	readDest := c.Columns
 	if a.Materialization.SchemaEvolution.IsEnabled() {
 		readDest = c.fullColumns
@@ -90,22 +98,38 @@ func Check(ctx context.Context, w io.Writer, up Upstreams, connection string, a 
 				Todo: fmt.Sprintf("Keep it in the query, for example CAST(NULL AS <its type>) AS %s.", dropped[0]),
 			})
 		}
-		var added []string
+		var added, compared []string
 		if m != nil {
 			added = m.NotInTable
 		}
+		if widening != pipeline.TypeChangesOff && c.widener(connection) != nil {
+			compared = inBoth(names, dest, exactNamesFor(dialect))
+		}
+		var types map[string]string
+		if want := append(append([]string{}, added...), compared...); len(want) > 0 {
+			types = up.Types(ctx, a, q, dialect, want)
+		}
 		var newCols []sqlparser.Column
-		if len(added) > 0 {
-			types := up.Types(ctx, a, q, dialect, added)
-			for _, n := range added {
-				newCols = append(newCols, sqlparser.Column{Name: n, Type: types[n]})
-			}
+		for _, n := range added {
+			newCols = append(newCols, sqlparser.Column{Name: n, Type: types[n]})
 		}
 		untyped := describeUntyped(ctx, c, connection, q, dialect, newCols)
 		c.setNewColumns(connection, a.Name, newCols, untyped)
 		if p := relaxLeftOut(ctx, c, connection, a, names, exactNamesFor(dialect)); p != nil {
 			return nil, fail(p)
 		}
+		// the platform's own limits first, so a change it can't make never asks for type_changes: all
+		changes, p := typeChanges(ctx, c, connection, a.Name, q, dialect, compared, types)
+		if p != nil {
+			return nil, fail(p)
+		}
+		if p := notYetMade(changes, dialect); p != nil {
+			return nil, fail(p)
+		}
+		if p := lossyChange(changes, widening, dialect); p != nil {
+			return nil, fail(p)
+		}
+		c.setTypeChanges(connection, a.Name, changes)
 		if !switching {
 			if c.AddsColumns(connection) {
 				return names, nil // merge and SCD2 write the query's columns, new ones included (WriteColumns)
@@ -284,4 +308,121 @@ func useKind(stmt *sqlengine.Expr) string {
 		return strings.ToUpper(k.Name())
 	}
 	return ""
+}
+
+// inBoth are the query's columns the table has too.
+func inBoth(names, dest []string, exact bool) []string {
+	var out []string
+	for _, n := range names {
+		for _, d := range dest {
+			if sameName(n, d, exact) {
+				out = append(out, n)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// typeChanges finds the existing columns whose type differs from the query's and asks the platform how each takes
+// it. A change isn't undone, so where the database can describe the query, its types decide over the SQL's. A column
+// whose type isn't known is left to the insert, which the database checks as it does today.
+func typeChanges(ctx context.Context, c *Cache, connection, table, q, dialect string, compared []string, types map[string]string) ([]TypeChange, *ProblemError) {
+	if len(compared) == 0 {
+		return nil, nil
+	}
+	cols, err := c.FullSchema(ctx, connection, table) // the read Check just made
+	if err != nil {
+		return nil, &ProblemError{What: "Bruin couldn't read the table's column types: " + err.Error(), Err: err}
+	}
+	exact := exactNamesFor(dialect)
+	differ := func() (pairs []TypeChange, unknown bool) {
+		for _, n := range compared {
+			if types[n] == "" {
+				unknown = true
+				continue
+			}
+			for _, col := range cols {
+				if !sameName(col.Name, n, exact) {
+					continue
+				}
+				if col.Type != "" && !sameType(col.Type, types[n]) {
+					pairs = append(pairs, TypeChange{Column: col.Name, From: col.Type, Query: types[n]})
+				}
+				break
+			}
+		}
+		return pairs, unknown
+	}
+	pairs, unknown := differ()
+	if (len(pairs) > 0 || unknown) && c.Describe != nil {
+		body, err := withoutTerminator(q, dialect)
+		if err != nil {
+			body = q
+		}
+		described, err := c.Describe(ctx, connection, body)
+		if err != nil {
+			if len(pairs) == 0 {
+				return nil, nil //nolint:nilerr // only unknown types: left to the insert, as above
+			}
+			return nil, &ProblemError{What: "asking the database for the query's column types, to compare " + pairs[0].Column + ", failed: " + err.Error(), Err: err}
+		}
+		for _, n := range compared {
+			if t := typeOf(described, n, exact); t != "" {
+				types[n] = t
+			}
+		}
+		pairs, _ = differ()
+	}
+	if len(pairs) == 0 {
+		return nil, nil
+	}
+	changes, err := c.widener(connection).PlanTypeChanges(ctx, table, pairs)
+	if err != nil {
+		return nil, &ProblemError{What: err.Error(), Err: err}
+	}
+	return changes, nil
+}
+
+// notYetMade fails on the changes Bruin doesn't make yet: converting the query's value, a struct's new fields and a
+// rebuild of the table.
+func notYetMade(changes []TypeChange, dialect string) *ProblemError {
+	for _, ch := range changes {
+		what := ""
+		switch {
+		case ch.Action == ChangeCast || ch.Action == ChangeAlter && ch.Convert:
+			what = "converting the query's value to " + ch.To
+		case ch.Action == ChangeAddFields:
+			what = "adding the query's new struct fields to it"
+		case ch.Action == ChangeRebuild:
+			what = "rebuilding the table with it as " + ch.To
+		}
+		if what != "" {
+			return &ProblemError{
+				What: fmt.Sprintf("the query's column %s (%s) doesn't fit the table's type %s, and taking it needs %s, which Bruin doesn't do yet", ch.Column, ch.Query, ch.From, what),
+				Todo: "CAST it in the query: " + ConvertHint(ch.Column, ch.From, dialect) + ", or run a full refresh.",
+			}
+		}
+	}
+	return nil
+}
+
+// lossyChange is the type_changes: safe failure for a change that can alter values.
+func lossyChange(changes []TypeChange, widening, dialect string) *ProblemError {
+	if widening == pipeline.TypeChangesAll {
+		return nil
+	}
+	for _, ch := range changes {
+		if ch.Lossy || ch.Action == ChangeRebuild {
+			how := "can change its values"
+			if ch.Action == ChangeRebuild {
+				how = "means rebuilding the table"
+			}
+			return &ProblemError{
+				What: fmt.Sprintf("the query's column %s doesn't fit the table's type %s, and changing it to %s %s", ch.Column, ch.From, ch.To, how),
+				Todo: "Set materialization.schema_evolution.type_changes: all to allow it, or CAST it in the query: " + ConvertHint(ch.Column, ch.From, dialect) + ".",
+			}
+		}
+	}
+	return nil
 }

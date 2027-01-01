@@ -1400,3 +1400,23 @@ func (d *Client) DropNotNullSQL(asset *pipeline.Asset, columns []sqlparser.Colum
 	}
 	return []string{fmt.Sprintf("ALTER TABLE %s %s", asset.Name, strings.Join(clauses, ", "))}, nil
 }
+
+// WidenColumnsSQL changes all the columns made with ALTER in one statement, as AddColumnsSQL adds them; PlanTypeChange
+// gives only the changes BigQuery's ALTER makes.
+func (d *Client) WidenColumnsSQL(asset *pipeline.Asset, changes []byname.TypeChange) ([]string, error) {
+	var clauses []string
+	for _, ch := range changes {
+		if ch.Action != byname.ChangeAlter {
+			continue
+		}
+		name, err := byname.QuoteColumn(ch.Column, "bigquery")
+		if err != nil {
+			return nil, err
+		}
+		clauses = append(clauses, fmt.Sprintf("ALTER COLUMN %s SET DATA TYPE %s", name, ch.To))
+	}
+	if len(clauses) == 0 {
+		return nil, nil
+	}
+	return []string{fmt.Sprintf("ALTER TABLE %s %s", asset.Name, strings.Join(clauses, ", "))}, nil
+}

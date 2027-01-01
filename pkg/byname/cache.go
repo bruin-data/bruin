@@ -50,6 +50,8 @@ type Cache struct {
 	untyped map[cacheKey]error
 	// relaxed holds, per destination, the table's NOT NULL columns the query leaves out, which get NULL.
 	relaxed map[cacheKey][]sqlparser.Column
+	// widened holds, per destination, the existing columns whose type the query needs widened (schema evolution on).
+	widened map[cacheKey][]TypeChange
 }
 
 type cacheKey struct{ connection, table string }
@@ -231,6 +233,27 @@ func (c *Cache) RelaxColumns(connection, table string) []sqlparser.Column {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.relaxed[cacheKey{connection, table}]
+}
+
+func (c *Cache) setTypeChanges(connection, table string, changes []TypeChange) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.widened == nil {
+		c.widened = map[cacheKey][]TypeChange{}
+	}
+	k := cacheKey{connection, table}
+	if len(changes) == 0 {
+		delete(c.widened, k)
+		return
+	}
+	c.widened[k] = changes
+}
+
+// TypeChanges returns the asset's existing columns whose type the query needs widened, as the last check found them.
+func (c *Cache) TypeChanges(connection, table string) []TypeChange {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.widened[cacheKey{connection, table}]
 }
 
 // NewColumns returns the query's columns the asset's table doesn't have, with their types, as the last check found

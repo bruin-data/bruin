@@ -140,6 +140,68 @@ func (testAdder) AddColumnsSQL(a *pipeline.Asset, cols []sqlparser.Column) ([]st
 	return stmts, nil
 }
 
+// testWidener stands in for a platform client that also widens columns, one ALTER each.
+type testWidener struct{ testAdder }
+
+// PlanTypeChanges changes each column to the query's type with ALTER.
+func (testWidener) PlanTypeChanges(_ context.Context, _ string, cols []byname.TypeChange) ([]byname.TypeChange, error) {
+	for i := range cols {
+		cols[i].To = cols[i].Query
+	}
+	return cols, nil
+}
+
+func (testWidener) WidenColumnsSQL(a *pipeline.Asset, changes []byname.TypeChange) ([]string, error) {
+	stmts := make([]string, len(changes))
+	for i, ch := range changes {
+		stmts[i] = fmt.Sprintf("ALTER TABLE %s ALTER %s TYPE %s", a.Name, ch.Column, ch.To)
+	}
+	return stmts, nil
+}
+
+func TestEvolveTableWidens(t *testing.T) {
+	t.Parallel()
+	on := true
+	asset := &pipeline.Asset{
+		Name:            "ds.target",
+		Type:            pipeline.AssetTypeDuckDBQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on, TypeChanges: pipeline.TypeChangesSafe}},
+	}
+	reads := 0
+	c := byname.NewTypedCache(func(context.Context, string, string) ([]sqlparser.Column, error) {
+		reads++
+		return []sqlparser.Column{{Name: "id", Type: "INTEGER"}}, nil
+	})
+	c.Adder = func(string) byname.ColumnAdder { return testWidener{} }
+	ctx := byname.WithCache(context.Background(), c)
+	_, err := byname.Check(ctx, nil, byname.Upstreams{}, "duck", asset, func(context.Context) (string, error) {
+		return "SELECT CAST(id AS BIGINT) AS id, DATE '2024-01-01' AS signup_date FROM raw.src", nil
+	})
+	require.NoError(t, err)
+
+	var ran []string
+	require.NoError(t, EvolveTable(ctx, prefixDev{}, nil, asset, "duck", func(_ context.Context, q *Query) error {
+		ran = append(ran, q.Query)
+		return nil
+	}))
+	assert.Equal(t, []string{
+		`ALTER TABLE dev_ds.target ADD COLUMN "signup_date" DATE`,
+		`ALTER TABLE dev_ds.target ALTER id TYPE BIGINT`,
+	}, ran, "new columns first, then widenings, each through the dev rewrite")
+	before := reads
+	_, err = c.Columns(ctx, "duck", "ds.target")
+	require.NoError(t, err)
+	assert.Equal(t, before+1, reads, "the cached columns are dropped after the ALTERs")
+
+	err = EvolveTable(ctx, nil, nil, asset, "duck", func(_ context.Context, q *Query) error {
+		if strings.Contains(q.Query, " TYPE ") {
+			return errors.New("permission denied")
+		}
+		return nil
+	})
+	require.EqualError(t, err, "widening the table's columns to the query's types: permission denied")
+}
+
 func TestRunSchemaChange(t *testing.T) {
 	t.Parallel()
 	alter := &Query{Query: "ALTER TABLE `db`.`t` ADD COLUMN `c` INT NULL"}

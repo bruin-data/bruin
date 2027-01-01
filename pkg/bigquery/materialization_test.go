@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/stretchr/testify/assert"
@@ -1976,4 +1977,29 @@ func TestDropNotNullSQL(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"ALTER TABLE ds.target ALTER COLUMN `name` DROP NOT NULL, ALTER COLUMN `event.name` DROP NOT NULL"}, got,
 		"one ALTER for all, apart from ADD COLUMN, which BigQuery doesn't mix with it")
+}
+
+func TestWidenColumnsSQL(t *testing.T) {
+	t.Parallel()
+	d := &Client{}
+	asset := &pipeline.Asset{Name: "ds.target"}
+	got, err := d.WidenColumnsSQL(asset, []byname.TypeChange{
+		{Column: "amount", From: "INT64", To: "NUMERIC"},
+		{Column: "event.name", From: "STRING(10)", To: "STRING"},
+		{Column: "price", From: "NUMERIC(10, 2)", To: "NUMERIC(12, 4)"},
+		{Column: "ratio", From: "NUMERIC", To: "FLOAT64", Lossy: true},
+		{Column: "big", From: "INT64", To: "BIGNUMERIC"},
+		{Column: "tags", From: "ARRAY<STRING(5)>", To: "ARRAY<STRING>"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ALTER TABLE ds.target ALTER COLUMN `amount` SET DATA TYPE NUMERIC, ALTER COLUMN `event.name` SET DATA TYPE STRING, " +
+		"ALTER COLUMN `price` SET DATA TYPE NUMERIC(12, 4), ALTER COLUMN `ratio` SET DATA TYPE FLOAT64, ALTER COLUMN `big` SET DATA TYPE BIGNUMERIC, ALTER COLUMN `tags` SET DATA TYPE ARRAY<STRING>"}, got,
+		"one ALTER for all, each name quoted as the insert quotes it")
+
+	got, err = d.WidenColumnsSQL(asset, []byname.TypeChange{
+		{Column: "id", From: "INT64", To: "STRING", Action: byname.ChangeRebuild},
+		{Column: "at", From: "TIMESTAMP", To: "TIMESTAMP", Action: byname.ChangeCast},
+	})
+	require.NoError(t, err)
+	assert.Empty(t, got, "only the changes made with ALTER")
 }
