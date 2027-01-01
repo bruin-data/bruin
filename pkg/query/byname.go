@@ -84,7 +84,7 @@ func EvolveTable(ctx context.Context, dev Modifier, p *pipeline.Pipeline, t *pip
 		}
 	}
 	if len(fields) > 0 {
-		table, err := devTable(ctx, dev, p, t)
+		table, err := DevTable(ctx, dev, p, t)
 		if err != nil {
 			return err
 		}
@@ -96,8 +96,8 @@ func EvolveTable(ctx context.Context, dev Modifier, p *pipeline.Pipeline, t *pip
 	return nil
 }
 
-// devTable is the asset's table as a dev run names it, for a change made with the platform's API rather than SQL.
-func devTable(ctx context.Context, dev Modifier, p *pipeline.Pipeline, t *pipeline.Asset) (string, error) {
+// DevTable is the asset's table as a dev run names it, for a change made with the platform's API rather than SQL.
+func DevTable(ctx context.Context, dev Modifier, p *pipeline.Pipeline, t *pipeline.Asset) (string, error) {
 	if dev == nil {
 		return t.Name, nil
 	}

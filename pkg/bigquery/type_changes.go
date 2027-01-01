@@ -481,7 +481,24 @@ func (d *Client) PlanTypeChanges(ctx context.Context, table string, columns []by
 	for i := range changes {
 		changes[i].Fields = changes[i].Action == byname.ChangeAddFields || leavesOutRequired(changes[i], meta)
 	}
-	return changes, guardTypeChanges(changes, tableKeys(meta))
+	if err := guardTypeChanges(changes, tableKeys(meta)); err != nil {
+		return nil, err
+	}
+	for _, ch := range changes {
+		if ch.Action != byname.ChangeRebuild {
+			continue
+		}
+		why, err := d.rebuildProblem(ctx, table, meta)
+		if err != nil {
+			return nil, err
+		}
+		if why != "" {
+			return nil, fmt.Errorf("the query's column %s (%s) doesn't fit the table's type %s, and taking it means rebuilding the table as %s, which Bruin doesn't do for this table: %s. CAST it in the query: %s, or run a full refresh",
+				ch.Column, ch.Query, ch.From, ch.To, why, byname.ConvertHint(ch.Column, ch.From, "bigquery"))
+		}
+		break
+	}
+	return changes, nil
 }
 
 // leavesOutRequired: the change fills a struct's missing fields with NULL and one of them is NOT NULL.
