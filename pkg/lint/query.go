@@ -357,27 +357,32 @@ func newColumns(ctx context.Context, asset *pipeline.Asset, connName string) (bo
 // typeChangesReport lists the column types a run widens (schema evolution on); validate never changes them.
 var typeChangesReport = &SimpleRule{Identifier: "schema-evolution-type-changes", Severity: ValidatorSeverityWarning}
 
-// widenedColumns reports the table's columns whose type the run would widen, or why it can't.
+// widenedColumns reports the table's columns whose type the run would change, or whose values it converts, or why
+// it can't.
 func widenedColumns(ctx context.Context, asset *pipeline.Asset, connName string) (bool, *Issue) {
 	if !asset.Materialization.SchemaEvolution.IsEnabled() {
 		return false, nil
 	}
 	c := byname.CacheFromContext(ctx)
-	stmts, err := byname.WidenColumns(c, connName, asset)
-	if err != nil {
+	if _, err := byname.WidenColumns(c, connName, asset); err != nil {
 		return true, &Issue{Task: asset, Description: err.Error()}
 	}
-	if len(stmts) == 0 {
+	changes := c.TypeChanges(connName, asset.Name)
+	if len(changes) == 0 {
 		return false, nil
 	}
-	changes := c.TypeChanges(connName, asset.Name)
 	list := make([]string, len(changes))
 	for i, ch := range changes {
-		list[i] = fmt.Sprintf("%q %s to %s", ch.Column, ch.From, ch.To)
+		switch ch.Action {
+		case byname.ChangeCast:
+			list[i] = fmt.Sprintf("%q converted from %s to %s", ch.Column, ch.Query, ch.To)
+		default:
+			list[i] = fmt.Sprintf("%q %s to %s", ch.Column, ch.From, ch.To)
+		}
 	}
 	return true, &Issue{
 		Task:        asset,
-		Description: "The run will widen the table's columns (schema evolution): " + strings.Join(list, ", ") + ".",
+		Description: "The run will change the table's column types (schema evolution): " + strings.Join(list, ", ") + ".",
 		warning:     typeChangesReport,
 	}
 }

@@ -110,7 +110,9 @@ func (o BasicOperator) RunTask(ctx context.Context, p *pipeline.Pipeline, t *pip
 	if err != nil {
 		return err
 	}
-	materialized, err := o.materializer.Render(renderAsset.WithInsertColumns(insertNames), q.String())
+	// the query with the values a type change converts, as the table takes them
+	source := ConvertQuery(q.String(), byname.ValueConversions(byname.CacheFromContext(ctx), connName, t))
+	materialized, err := o.materializer.Render(renderAsset.WithInsertColumns(insertNames), source)
 	if err != nil {
 		return err
 	}

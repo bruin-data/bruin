@@ -465,6 +465,9 @@ func (d *Client) PlanTypeChanges(ctx context.Context, table string, columns []by
 		}
 		if ok {
 			ch.Query = col.Query
+			if ch.Action == byname.ChangeCast || ch.Convert {
+				ch.Value = valueOf(ch)
+			}
 			changes = append(changes, ch)
 		}
 	}
@@ -537,4 +540,58 @@ func guardTypeChanges(changes []byname.TypeChange, k keyColumns) error {
 		}
 	}
 	return nil
+}
+
+// convertValue writes the expression that turns e, of the query's type q, into type t with the conversions the
+// tested matrix used: TO_JSON keeping every digit, an array element by element in order, a geography as WKT text.
+func convertValue(e string, q, t *bqType) string {
+	switch {
+	case q.unsized().equal(t.unsized()):
+		return e
+	case t.name == "JSON":
+		return "TO_JSON(" + e + ", stringify_wide_numbers=>TRUE)"
+	case t.name == "STRING" && q.nested():
+		return "TO_JSON_STRING(" + e + ")"
+	case t.name == "STRING" && q.name == "GEOGRAPHY":
+		return "ST_ASTEXT(" + e + ")"
+	case t.isArray() && q.isArray():
+		return "ARRAY(SELECT " + convertValue("x", q.elem, t.elem) + " FROM UNNEST(" + e + ") AS x WITH OFFSET AS o ORDER BY o)"
+	}
+	return "CAST(" + e + " AS " + t.unsized().String() + ")"
+}
+
+// ConvertQuery gives the query with the values the planned changes convert, each column in its place:
+// SELECT * REPLACE (…) FROM (query). The query is unchanged when none is converted.
+func ConvertQuery(query string, changes []byname.TypeChange) string {
+	var replaced []string
+	for _, ch := range changes {
+		if ch.Value == "" {
+			continue
+		}
+		name, err := byname.QuoteColumn(ch.Column, "bigquery")
+		if err != nil {
+			name = "`" + ch.Column + "`"
+		}
+		replaced = append(replaced, ch.Value+" AS "+name)
+	}
+	if len(replaced) == 0 {
+		return query
+	}
+	body := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(query), ";"))
+	// the ")" goes on its own line so a trailing "--" comment in the query can't hide it
+	return "SELECT * REPLACE (" + strings.Join(replaced, ", ") + ") FROM (\n" + body + "\n)"
+}
+
+// valueOf is the change's conversion of the quoted column, or empty for one Bruin doesn't make yet (a struct's
+// missing fields).
+func valueOf(ch byname.TypeChange) string {
+	q, t := parseBQType(ch.Query), parseBQType(ch.To)
+	if q == nil || t == nil || q.isStruct() && t.isStruct() {
+		return ""
+	}
+	name, err := byname.QuoteColumn(ch.Column, "bigquery")
+	if err != nil {
+		return ""
+	}
+	return convertValue(name, q, t)
 }
