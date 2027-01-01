@@ -1981,6 +1981,7 @@ func TestDropNotNullSQL(t *testing.T) {
 
 func TestWidenColumnsSQL(t *testing.T) {
 	t.Parallel()
+	var _ byname.ColumnWidener = (*Client)(nil)
 	d := &Client{}
 	asset := &pipeline.Asset{Name: "ds.target"}
 	got, err := d.WidenColumnsSQL(asset, []byname.TypeChange{
