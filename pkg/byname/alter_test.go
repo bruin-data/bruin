@@ -94,3 +94,15 @@ func TestIsUnsizedText(t *testing.T) {
 		assert.Equal(t, want, IsUnsizedText(typ, "starrocks"), typ)
 	}
 }
+
+func TestAlterTable(t *testing.T) {
+	t.Parallel()
+	got, err := AlterTable("ALTER TABLE `proj.dev_ds.t` ADD COLUMN x INT64", "bigquery")
+	require.NoError(t, err)
+	assert.Equal(t, "proj.dev_ds.t", got)
+	got, err = AlterTable("ALTER TABLE dev_ds.t ADD COLUMN x INT64", "bigquery")
+	require.NoError(t, err)
+	assert.Equal(t, "dev_ds.t", got)
+	_, err = AlterTable("SELECT 1", "bigquery")
+	require.Error(t, err)
+}

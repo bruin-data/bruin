@@ -59,7 +59,8 @@ func EvolveTable(ctx context.Context, dev Modifier, p *pipeline.Pipeline, t *pip
 	if err != nil {
 		return err
 	}
-	if len(adds) == 0 && len(relaxes) == 0 && len(widens) == 0 {
+	fields, changer := byname.StructFieldChanges(c, connName, t)
+	if len(adds) == 0 && len(relaxes) == 0 && len(widens) == 0 && len(fields) == 0 {
 		return nil
 	}
 	for _, step := range []struct {
@@ -82,8 +83,33 @@ func EvolveTable(ctx context.Context, dev Modifier, p *pipeline.Pipeline, t *pip
 			}
 		}
 	}
+	if len(fields) > 0 {
+		table, err := devTable(ctx, dev, p, t)
+		if err != nil {
+			return err
+		}
+		if err := changer.ChangeStructFields(ctx, table, fields); err != nil {
+			return fmt.Errorf("changing the table's struct fields to the query's: %w", err)
+		}
+	}
 	c.Forget(t.Name) // later reads see the new columns and types
 	return nil
+}
+
+// devTable is the asset's table as a dev run names it, for a change made with the platform's API rather than SQL.
+func devTable(ctx context.Context, dev Modifier, p *pipeline.Pipeline, t *pipeline.Asset) (string, error) {
+	if dev == nil {
+		return t.Name, nil
+	}
+	dialect, err := sqlparser.AssetTypeToDialect(t.Type)
+	if err != nil {
+		return "", err
+	}
+	q, err := dev.Modify(ctx, p, t, &Query{Query: "ALTER TABLE " + t.Name + " ADD COLUMN bruin_dev_name INT64"})
+	if err != nil {
+		return "", err
+	}
+	return byname.AlterTable(q.Query, dialect)
 }
 
 // RunSchemaChange runs an ALTER that StarRocks and Doris may finish as a background job, and waits for that job, as

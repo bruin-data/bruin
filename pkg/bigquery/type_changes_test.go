@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"cloud.google.com/go/bigquery"
 	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -179,13 +180,6 @@ func planOnly(t *testing.T, from, query string) []byname.TypeChange {
 	return []byname.TypeChange{ch}
 }
 
-func TestValueOfLeavesStructsForLater(t *testing.T) {
-	t.Parallel()
-	ch := planOnly(t, "STRUCT<a INT64, b STRING>", "STRUCT<a INT64>")
-	assert.Equal(t, byname.ChangeCast, ch[0].Action)
-	assert.Empty(t, ch[0].Value, "a struct's missing fields aren't filled yet")
-}
-
 func TestConvertQuery(t *testing.T) {
 	t.Parallel()
 	q := "SELECT id, v FROM src -- note\n;"
@@ -193,4 +187,51 @@ func TestConvertQuery(t *testing.T) {
 	assert.Equal(t, q, ConvertQuery(q, []byname.TypeChange{{Column: "v", Action: byname.ChangeAlter}}), "an ALTER converts nothing")
 	got := ConvertQuery(q, []byname.TypeChange{{Column: "v", Value: "CAST(`v` AS STRING)"}, {Column: "order", Value: "TO_JSON(`order`, stringify_wide_numbers=>TRUE)"}})
 	assert.Equal(t, "SELECT * REPLACE (CAST(`v` AS STRING) AS `v`, TO_JSON(`order`, stringify_wide_numbers=>TRUE) AS `order`) FROM (\nSELECT id, v FROM src -- note\n)", got)
+}
+
+func TestFillFields(t *testing.T) {
+	t.Parallel()
+	ch := planOnly(t, "STRUCT<a INT64, b STRING, c DATE>", "STRUCT<a INT64, c DATE>")
+	assert.Equal(t, "IF(`v` IS NULL, NULL, STRUCT(`v`.`a` AS `a`, CAST(NULL AS STRING) AS `b`, `v`.`c` AS `c`))", ch[0].Value)
+}
+
+func TestWithStructFields(t *testing.T) {
+	t.Parallel()
+	schema := bigquery.Schema{
+		{Name: "id", Type: bigquery.IntegerFieldType, Required: true},
+		{Name: "s", Type: bigquery.RecordFieldType, Schema: bigquery.Schema{
+			{Name: "a", Type: bigquery.IntegerFieldType, Required: true},
+			{Name: "b", Type: bigquery.StringFieldType, Required: true},
+		}},
+	}
+	got, err := withStructFields(schema, []byname.TypeChange{{Column: "S", Query: "STRUCT<a INT64, b STRING, c ARRAY<NUMERIC(10, 2)>, d STRUCT<x DATE>>", Action: byname.ChangeAddFields, Fields: true}})
+	require.NoError(t, err)
+	s := got[1].Schema
+	require.Len(t, s, 4)
+	assert.True(t, s[0].Required && s[1].Required, "the fields the query has keep NOT NULL")
+	assert.Equal(t, &bigquery.FieldSchema{Name: "c", Type: bigquery.NumericFieldType, Repeated: true, Precision: 10, Scale: 2}, s[2])
+	assert.Equal(t, bigquery.RecordFieldType, s[3].Type)
+	assert.Equal(t, "x", s[3].Schema[0].Name)
+	assert.Len(t, schema[1].Schema, 2, "the table's schema itself is left as it is")
+
+	got, err = withStructFields(schema, []byname.TypeChange{{Column: "s", Query: "STRUCT<a INT64>", Action: byname.ChangeCast, Fields: true}})
+	require.NoError(t, err)
+	assert.True(t, got[1].Schema[0].Required)
+	assert.False(t, got[1].Schema[1].Required, "the field the query leaves out drops NOT NULL")
+
+	_, err = withStructFields(schema, []byname.TypeChange{{Column: "id", Query: "STRUCT<a INT64>", Action: byname.ChangeAddFields, Fields: true}})
+	require.ErrorContains(t, err, "it isn't a struct in the table")
+}
+
+func TestLeavesOutRequired(t *testing.T) {
+	t.Parallel()
+	meta := &bigquery.TableMetadata{Schema: bigquery.Schema{{Name: "s", Type: bigquery.RecordFieldType, Schema: bigquery.Schema{
+		{Name: "a", Type: bigquery.IntegerFieldType}, {Name: "b", Type: bigquery.StringFieldType, Required: true},
+	}}}}
+	cast := func(q string) byname.TypeChange {
+		return byname.TypeChange{Column: "s", Query: q, Action: byname.ChangeCast}
+	}
+	assert.True(t, leavesOutRequired(cast("STRUCT<a INT64>"), meta))
+	assert.False(t, leavesOutRequired(cast("STRUCT<b STRING>"), meta), "the NOT NULL field is in the query")
+	assert.False(t, leavesOutRequired(cast("STRUCT<a INT64>"), nil))
 }

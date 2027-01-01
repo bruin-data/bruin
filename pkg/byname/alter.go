@@ -3,6 +3,7 @@ package byname
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/sqlengine"
@@ -124,6 +125,32 @@ func AlterTarget(stmt, dialect string) (db, table string, err error) {
 		db = p.Name()
 	}
 	return db, t.Name(), nil
+}
+
+// AlterTable is the full table name an ALTER TABLE statement names, unquoted, its parts joined with dots.
+func AlterTable(stmt, dialect string) (string, error) {
+	d, err := sqlengine.GetDialect(dialect)
+	if err != nil {
+		return "", err
+	}
+	parsed, err := d.Parse(stmt, nil)
+	if err != nil {
+		return "", err
+	}
+	if len(parsed) != 1 || parsed[0] == nil || !parsed[0].IsA(sqlengine.KAlter) {
+		return "", errors.New("not one ALTER TABLE statement")
+	}
+	t := parsed[0].ArgE("this")
+	if t == nil || !t.IsA(sqlengine.KTable) {
+		return "", errors.New("the ALTER names no table")
+	}
+	var parts []string
+	for _, k := range []string{"catalog", "db"} {
+		if p := t.ArgE(k); p != nil && p.Name() != "" {
+			parts = append(parts, p.Name())
+		}
+	}
+	return strings.Join(append(parts, t.Name()), "."), nil
 }
 
 // IsUnsizedText reports whether t is a string type without a length, as the SQL types give a literal's (a bare
