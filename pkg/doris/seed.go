@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/bruin-data/bruin/pkg/config"
+	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/jinja"
 	"github.com/bruin-data/bruin/pkg/pipeline"
 	"github.com/bruin-data/bruin/pkg/query"
@@ -132,7 +133,7 @@ func readCSV(path string) ([]string, [][]string, error) {
 	}
 	defer file.Close()
 
-	reader := csv.NewReader(file)
+	reader := csv.NewReader(helpers.SkipUTF8BOM(file))
 	header, err := reader.Read()
 	if err != nil {
 		return nil, nil, errors.Wrapf(err, "failed to read seed file header %s", path)

@@ -6547,6 +6547,46 @@ func TestValidateAssetSeedValidation_CaseInsensitive(t *testing.T) {
 	}
 }
 
+func TestValidateAssetSeedValidation_ByteOrderMark(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		csvData string
+		want    []string
+	}{
+		{name: "plain header", csvData: "\xef\xbb\xbfid,name\n1,Ada\n"},
+		{name: "quoted header", csvData: "\xef\xbb\xbf\"id\",\"name\"\n1,Ada\n"},
+		{
+			name:    "missing column is still reported",
+			csvData: "\xef\xbb\xbfid,email\n1,ada@test.com\n",
+			want:    []string{"Column 'name' is defined in the asset but does not exist in the CSV"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "seed.csv"), []byte(tt.csvData), 0o600))
+
+			issues, err := ValidateAssetSeedValidation(t.Context(), &pipeline.Pipeline{}, &pipeline.Asset{
+				Type:           "duckdb.seed",
+				Parameters:     pipeline.ParameterMap{"path": "./seed.csv"},
+				Columns:        []pipeline.Column{{Name: "id"}, {Name: "name"}},
+				DefinitionFile: pipeline.TaskDefinitionFile{Path: filepath.Join(dir, "seed.asset.yml")},
+			})
+			require.NoError(t, err)
+
+			got := make([]string, 0, len(issues))
+			for _, issue := range issues {
+				got = append(got, issue.Description)
+			}
+			assert.ElementsMatch(t, tt.want, got)
+		})
+	}
+}
+
 func TestValidateAssetSeedValidation_URLSupport(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

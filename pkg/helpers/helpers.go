@@ -1,10 +1,12 @@
 package helpers
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"math"
 	"math/rand"
 	"os"
@@ -269,6 +271,19 @@ func ReadFile(path string) string {
 		panic(err)
 	}
 	return string(content)
+}
+
+// UTF8BOM is the byte order mark that Excel and other tools write at the start of a CSV file.
+const UTF8BOM = "\xef\xbb\xbf"
+
+// SkipUTF8BOM returns a reader that leaves out a byte order mark at the start of r.
+// Without this the mark becomes part of the first CSV column name.
+func SkipUTF8BOM(r io.Reader) io.Reader {
+	buffered := bufio.NewReader(r)
+	if head, err := buffered.Peek(len(UTF8BOM)); err == nil && string(head) == UTF8BOM {
+		_, _ = buffered.Discard(len(UTF8BOM))
+	}
+	return buffered
 }
 
 func GetExitCode(err error) int {

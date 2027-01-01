@@ -61,6 +61,23 @@ func TestNewSeedRecordReaderTrimsHeaderNames(t *testing.T) {
 	require.Equal(t, 2, rows)
 }
 
+func TestNewSeedRecordReaderSkipsByteOrderMark(t *testing.T) {
+	t.Parallel()
+
+	reader, err := newSeedRecordReader(
+		[]pipeline.Column{{Name: "id", Type: "INT"}, {Name: "name", Type: "STRING"}},
+		[]byte("\xef\xbb\xbf\"id\",name\n42,Ada\n"),
+	)
+	require.NoError(t, err)
+	defer reader.Release()
+
+	require.Equal(t, "id", reader.Schema().Field(0).Name)
+	require.Equal(t, arrow.PrimitiveTypes.Int32, reader.Schema().Field(0).Type)
+	require.True(t, reader.Next())
+	require.Equal(t, int64(1), reader.RecordBatch().NumRows())
+	require.NoError(t, reader.Err())
+}
+
 func TestSparkArrowTypeWidensTinyInt(t *testing.T) {
 	t.Parallel()
 
