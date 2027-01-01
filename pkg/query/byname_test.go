@@ -280,3 +280,56 @@ func TestSchemaChangeShow(t *testing.T) {
 	_, err = schemaChangeShow("SELECT 1", "starrocks", "JobId")
 	require.Error(t, err)
 }
+
+// testStructs adds struct fields through the platform's API; it records the table it was given.
+type testStructs struct {
+	testWidener
+	tables *[]string
+}
+
+func (testStructs) PlanTypeChanges(_ context.Context, _ string, cols []byname.TypeChange) ([]byname.TypeChange, error) {
+	for i := range cols {
+		cols[i].To, cols[i].Action, cols[i].Fields = cols[i].Query, byname.ChangeAddFields, true
+	}
+	return cols, nil
+}
+
+func (s testStructs) ChangeStructFields(_ context.Context, table string, changes []byname.TypeChange) error {
+	if changes[0].Column == "broken" {
+		return errors.New("permission denied")
+	}
+	*s.tables = append(*s.tables, table)
+	return nil
+}
+
+func TestEvolveTableChangesStructFields(t *testing.T) {
+	t.Parallel()
+	on := true
+	asset := &pipeline.Asset{
+		Name:            "ds.target",
+		Type:            pipeline.AssetTypeBigqueryQuery,
+		Materialization: pipeline.Materialization{Type: pipeline.MaterializationTypeTable, Strategy: pipeline.MaterializationStrategyAppend, SchemaEvolution: &pipeline.SchemaEvolution{Enabled: &on, TypeChanges: pipeline.TypeChangesSafe}},
+	}
+	for _, col := range []string{"s", "broken"} {
+		c := byname.NewTypedCache(func(context.Context, string, string) ([]sqlparser.Column, error) {
+			return []sqlparser.Column{{Name: col, Type: "STRUCT<a INT64>"}}, nil
+		})
+		var tables []string
+		c.Adder = func(string) byname.ColumnAdder { return testStructs{tables: &tables} }
+		c.Describe = func(context.Context, string, string) ([]sqlparser.Column, error) {
+			return []sqlparser.Column{{Name: col, Type: "STRUCT<a INT64, b STRING>"}}, nil
+		}
+		ctx := byname.WithCache(context.Background(), c)
+		_, err := byname.Check(ctx, nil, byname.Upstreams{}, "bq", asset, func(context.Context) (string, error) {
+			return "SELECT STRUCT(1 AS a, 'x' AS b) AS " + col + " FROM raw.src", nil
+		})
+		require.NoError(t, err)
+		err = EvolveTable(ctx, prefixDev{}, nil, asset, "bq", func(context.Context, *Query) error { return nil })
+		if col == "broken" {
+			require.EqualError(t, err, "changing the table's struct fields to the query's: permission denied")
+			continue
+		}
+		require.NoError(t, err)
+		assert.Equal(t, []string{"dev_ds.target"}, tables, "the API change gets the dev run's table")
+	}
+}

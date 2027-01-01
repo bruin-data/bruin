@@ -478,7 +478,167 @@ func (d *Client) PlanTypeChanges(ctx context.Context, table string, columns []by
 	if err != nil {
 		return nil, err
 	}
+	for i := range changes {
+		changes[i].Fields = changes[i].Action == byname.ChangeAddFields || leavesOutRequired(changes[i], meta)
+	}
 	return changes, guardTypeChanges(changes, tableKeys(meta))
+}
+
+// leavesOutRequired: the change fills a struct's missing fields with NULL and one of them is NOT NULL.
+func leavesOutRequired(ch byname.TypeChange, meta *bigquery.TableMetadata) bool {
+	f := topField(meta, ch.Column)
+	q := parseBQType(ch.Query)
+	if f == nil || q == nil || ch.Action != byname.ChangeCast || !q.isStruct() || f.Type != bigquery.RecordFieldType {
+		return false
+	}
+	for _, sub := range f.Schema {
+		if sub.Required && !hasField(q, sub.Name) {
+			return true
+		}
+	}
+	return false
+}
+
+func topField(meta *bigquery.TableMetadata, name string) *bigquery.FieldSchema {
+	if meta == nil {
+		return nil
+	}
+	for _, f := range meta.Schema {
+		if strings.EqualFold(f.Name, name) {
+			return f
+		}
+	}
+	return nil
+}
+
+func hasField(t *bqType, name string) bool {
+	for _, f := range t.fields {
+		if strings.EqualFold(f.name, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// ChangeStructFields adds each change's new struct fields and drops NOT NULL from the struct fields the query leaves
+// out, in one schema update of the table: BigQuery's SQL changes no field inside a struct. The update names the
+// table's version it read, so a concurrent change fails it rather than being overwritten.
+func (d *Client) ChangeStructFields(ctx context.Context, table string, changes []byname.TypeChange) error {
+	projectID, datasetID, tableID, err := d.relationRef(table)
+	if err != nil {
+		return err
+	}
+	if err := d.ensureClientInitialized(ctx); err != nil {
+		return err
+	}
+	ref := d.client.DatasetInProject(projectID, datasetID).Table(tableID)
+	meta, err := ref.Metadata(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to read table '%s' to change its struct fields: %w", table, err)
+	}
+	schema, err := withStructFields(meta.Schema, changes)
+	if err != nil {
+		return err
+	}
+	if _, err := ref.Update(ctx, bigquery.TableMetadataToUpdate{Schema: schema}, meta.ETag); err != nil {
+		return fmt.Errorf("failed to change the struct fields of table '%s': %w", table, err)
+	}
+	return nil
+}
+
+// withStructFields is the schema with the changes' struct fields added or made nullable; the rest is copied.
+func withStructFields(schema bigquery.Schema, changes []byname.TypeChange) (bigquery.Schema, error) {
+	out := make(bigquery.Schema, len(schema))
+	for i, f := range schema {
+		c := *f
+		out[i] = &c
+	}
+	for _, ch := range changes {
+		if !ch.Fields {
+			continue
+		}
+		q := parseBQType(ch.Query)
+		var f *bigquery.FieldSchema
+		for _, o := range out {
+			if strings.EqualFold(o.Name, ch.Column) {
+				f = o
+			}
+		}
+		if q == nil || !q.isStruct() || f == nil || f.Type != bigquery.RecordFieldType {
+			return nil, fmt.Errorf("Bruin can't change the struct fields of column %s: it isn't a struct in the table", ch.Column)
+		}
+		subs := make(bigquery.Schema, len(f.Schema))
+		for i, sub := range f.Schema {
+			c := *sub
+			if c.Required && !hasField(q, c.Name) {
+				c.Required = false
+			}
+			subs[i] = &c
+		}
+		if ch.Action == byname.ChangeAddFields {
+			for _, nf := range q.fields[len(subs):] {
+				fs, err := schemaField(nf.name, nf.typ)
+				if err != nil {
+					return nil, err
+				}
+				subs = append(subs, fs)
+			}
+		}
+		f.Schema = subs
+	}
+	return out, nil
+}
+
+// bqFieldTypes are the API's field types for GoogleSQL's scalar types.
+var bqFieldTypes = map[string]bigquery.FieldType{
+	"INT64": bigquery.IntegerFieldType, "FLOAT64": bigquery.FloatFieldType, "BOOL": bigquery.BooleanFieldType,
+	"STRING": bigquery.StringFieldType, "BYTES": bigquery.BytesFieldType, "NUMERIC": bigquery.NumericFieldType,
+	"BIGNUMERIC": bigquery.BigNumericFieldType, "DATE": bigquery.DateFieldType, "DATETIME": bigquery.DateTimeFieldType,
+	"TIME": bigquery.TimeFieldType, "TIMESTAMP": bigquery.TimestampFieldType, "GEOGRAPHY": bigquery.GeographyFieldType,
+	"INTERVAL": bigquery.IntervalFieldType, "JSON": bigquery.JSONFieldType,
+}
+
+// schemaField is the API's schema field, nullable, for a column or struct field of type t.
+func schemaField(name string, t *bqType) (*bigquery.FieldSchema, error) {
+	f := &bigquery.FieldSchema{Name: name}
+	if t.isArray() {
+		if t.elem.isArray() {
+			return nil, fmt.Errorf("BigQuery has no array of arrays (%s)", t)
+		}
+		el, err := schemaField(name, t.elem)
+		if err != nil {
+			return nil, err
+		}
+		el.Repeated = true
+		return el, nil
+	}
+	switch t.name {
+	case "STRUCT":
+		f.Type = bigquery.RecordFieldType
+		for _, sub := range t.fields {
+			fs, err := schemaField(sub.name, sub.typ)
+			if err != nil {
+				return nil, err
+			}
+			f.Schema = append(f.Schema, fs)
+		}
+	case "RANGE":
+		f.Type = bigquery.RangeFieldType
+		f.RangeElementType = &bigquery.RangeElementType{Type: bqFieldTypes[t.elem.name]}
+	default:
+		ft, ok := bqFieldTypes[t.name]
+		if !ok {
+			return nil, fmt.Errorf("Bruin can't write the BigQuery type %s", t)
+		}
+		f.Type = ft
+		switch {
+		case (t.name == "STRING" || t.name == "BYTES") && len(t.params) > 0:
+			f.MaxLength = int64(t.params[0])
+		case (t.name == "NUMERIC" || t.name == "BIGNUMERIC") && len(t.params) > 0:
+			f.Precision, f.Scale = int64(t.params[0]), int64(param(t.params, 1))
+		}
+	}
+	return f, nil
 }
 
 // keyColumns are a table's columns whose type BigQuery won't change, and those it clusters on.
@@ -582,16 +742,30 @@ func ConvertQuery(query string, changes []byname.TypeChange) string {
 	return "SELECT * REPLACE (" + strings.Join(replaced, ", ") + ") FROM (\n" + body + "\n)"
 }
 
-// valueOf is the change's conversion of the quoted column, or empty for one Bruin doesn't make yet (a struct's
-// missing fields).
+// valueOf is the change's conversion of the quoted column, or empty for one Bruin can't write.
 func valueOf(ch byname.TypeChange) string {
 	q, t := parseBQType(ch.Query), parseBQType(ch.To)
-	if q == nil || t == nil || q.isStruct() && t.isStruct() {
+	name, err := byname.QuoteColumn(ch.Column, "bigquery")
+	if q == nil || t == nil || err != nil {
 		return ""
 	}
-	name, err := byname.QuoteColumn(ch.Column, "bigquery")
-	if err != nil {
-		return ""
+	if q.isStruct() && t.isStruct() {
+		return fillFields(name, q, t)
 	}
 	return convertValue(name, q, t)
+}
+
+// fillFields gives struct e, of the query's struct q, the column's struct t: its fields in t's order, those q leaves
+// out as NULL. A NULL struct stays NULL.
+func fillFields(e string, q, t *bqType) string {
+	parts := make([]string, len(t.fields))
+	for i, f := range t.fields {
+		name := "`" + f.name + "`"
+		if hasField(q, f.name) {
+			parts[i] = e + "." + name + " AS " + name
+		} else {
+			parts[i] = "CAST(NULL AS " + f.typ.String() + ") AS " + name
+		}
+	}
+	return "IF(" + e + " IS NULL, NULL, STRUCT(" + strings.Join(parts, ", ") + "))"
 }

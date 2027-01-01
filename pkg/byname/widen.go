@@ -36,6 +36,34 @@ type TypeChange struct {
 	Convert bool
 	// Value is that conversion, an expression of the quoted column; empty when the platform doesn't make it yet.
 	Value string
+	// Fields: the column's struct fields change through the platform's API before the insert (new fields added, or
+	// NOT NULL dropped from the fields the query leaves out), as its SQL can't change them.
+	Fields bool
+}
+
+// StructFieldChanger changes struct columns' fields with the platform's API, where its SQL can't: it adds a
+// change's new fields and drops NOT NULL from the fields the query leaves out.
+type StructFieldChanger interface {
+	ChangeStructFields(ctx context.Context, table string, changes []TypeChange) error
+}
+
+// StructFieldChanges are the changes the last check found whose struct fields change through the platform's API,
+// and the platform's client that changes them (nil when none).
+func StructFieldChanges(c *Cache, connection string, a *pipeline.Asset) ([]TypeChange, StructFieldChanger) {
+	if c == nil {
+		return nil, nil
+	}
+	sc, _ := c.adder(connection).(StructFieldChanger)
+	if sc == nil {
+		return nil, nil
+	}
+	var out []TypeChange
+	for _, ch := range c.TypeChanges(connection, a.Name) {
+		if ch.Fields {
+			out = append(out, ch)
+		}
+	}
+	return out, sc
 }
 
 // ValueConversions are the changes the last check found whose query value the run converts.
