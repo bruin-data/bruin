@@ -143,6 +143,14 @@ func (testAdder) AddColumnsSQL(a *pipeline.Asset, cols []sqlparser.Column) ([]st
 // testWidener stands in for a platform client that also widens columns, one ALTER each.
 type testWidener struct{ testAdder }
 
+// PlanTypeChanges changes each column to the query's type with ALTER.
+func (testWidener) PlanTypeChanges(_ context.Context, _ string, cols []byname.TypeChange) ([]byname.TypeChange, error) {
+	for i := range cols {
+		cols[i].To = cols[i].Query
+	}
+	return cols, nil
+}
+
 func (testWidener) WidenColumnsSQL(a *pipeline.Asset, changes []byname.TypeChange) ([]string, error) {
 	stmts := make([]string, len(changes))
 	for i, ch := range changes {

@@ -1981,7 +1981,6 @@ func TestDropNotNullSQL(t *testing.T) {
 
 func TestWidenColumnsSQL(t *testing.T) {
 	t.Parallel()
-	var _ byname.ColumnWidener = (*Client)(nil)
 	d := &Client{}
 	asset := &pipeline.Asset{Name: "ds.target"}
 	got, err := d.WidenColumnsSQL(asset, []byname.TypeChange{
@@ -1997,14 +1996,10 @@ func TestWidenColumnsSQL(t *testing.T) {
 		"ALTER COLUMN `price` SET DATA TYPE NUMERIC(12, 4), ALTER COLUMN `ratio` SET DATA TYPE FLOAT64, ALTER COLUMN `big` SET DATA TYPE BIGNUMERIC, ALTER COLUMN `tags` SET DATA TYPE ARRAY<STRING>"}, got,
 		"one ALTER for all, each name quoted as the insert quotes it")
 
-	for _, ch := range []byname.TypeChange{
-		{Column: "signup", From: "DATE", To: "DATETIME"},
-		{Column: "id", From: "INT64", To: "STRING", Lossy: true},
-		{Column: "at", From: "DATETIME", To: "TIMESTAMP", Lossy: true},
-		{Column: "ids", From: "ARRAY<INT64>", To: "ARRAY<NUMERIC>"},
-		{Column: "ids", From: "ARRAY<INT64>", To: "JSON", Lossy: true},
-	} {
-		_, err := d.WidenColumnsSQL(asset, []byname.TypeChange{ch})
-		require.ErrorContains(t, err, "BigQuery can't change the column "+ch.Column+" from "+ch.From+" to "+ch.To, "ALTER COLUMN SET DATA TYPE can't")
-	}
+	got, err = d.WidenColumnsSQL(asset, []byname.TypeChange{
+		{Column: "id", From: "INT64", To: "STRING", Action: byname.ChangeRebuild},
+		{Column: "at", From: "TIMESTAMP", To: "TIMESTAMP", Action: byname.ChangeCast},
+	})
+	require.NoError(t, err)
+	assert.Empty(t, got, "only the changes made with ALTER")
 }

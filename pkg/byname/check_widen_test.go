@@ -31,7 +31,7 @@ func TestCheckWidensColumns(t *testing.T) {
 			name:         "a lossless widening, confirmed by the database",
 			query:        "SELECT id, CAST(amount AS NUMERIC) AS amount, signup FROM raw.src",
 			describe:     []sqlparser.Column{{Name: "id", Type: "INT64"}, {Name: "amount", Type: "NUMERIC"}, {Name: "signup", Type: "DATE"}},
-			want:         []TypeChange{{Column: "amount", From: "INT64", To: "NUMERIC"}},
+			want:         []TypeChange{{Column: "amount", From: "INT64", Query: "NUMERIC", To: "NUMERIC"}},
 			wantDescribe: true,
 		},
 		{
@@ -48,7 +48,7 @@ func TestCheckWidensColumns(t *testing.T) {
 			name:         "a lossy widening fails by default, with what to do",
 			query:        "SELECT id, CAST(amount AS FLOAT64) AS amount, signup FROM raw.src",
 			describe:     []sqlparser.Column{{Name: "amount", Type: "FLOAT64"}},
-			wantErr:      "cannot insert by column name: the query's column amount doesn't fit the table's type INT64, and widening it to FLOAT64 can change its values. Set materialization.schema_evolution.type_changes: all to allow it, or CAST it in the query: CAST(amount AS INT64) AS amount.",
+			wantErr:      "cannot insert by column name: the query's column amount doesn't fit the table's type INT64, and changing it to FLOAT64 can change its values. Set materialization.schema_evolution.type_changes: all to allow it, or CAST it in the query: CAST(amount AS INT64) AS amount.",
 			wantDescribe: true,
 		},
 		{
@@ -56,7 +56,7 @@ func TestCheckWidensColumns(t *testing.T) {
 			widen:        "all",
 			query:        "SELECT id, CAST(amount AS FLOAT64) AS amount, signup FROM raw.src",
 			describe:     []sqlparser.Column{{Name: "amount", Type: "FLOAT64"}},
-			want:         []TypeChange{{Column: "amount", From: "INT64", To: "FLOAT64", Lossy: true}},
+			want:         []TypeChange{{Column: "amount", From: "INT64", Query: "FLOAT64", To: "FLOAT64", Lossy: true}},
 			wantDescribe: true,
 		},
 		{
@@ -80,7 +80,14 @@ func TestCheckWidensColumns(t *testing.T) {
 			name:         "the describe fails while a change is found: the asset fails",
 			query:        "SELECT id, CAST(amount AS NUMERIC) AS amount, signup FROM raw.src",
 			describeErr:  errors.New("dry run: permission denied"),
-			wantErr:      "asking the database for the query's column types, to widen amount, failed: dry run: permission denied",
+			wantErr:      "asking the database for the query's column types, to compare amount, failed: dry run: permission denied",
+			wantDescribe: true,
+		},
+		{
+			name:         "a change Bruin doesn't make yet fails, with what to do",
+			query:        "SELECT CAST(id AS STRING) AS id, amount, signup FROM raw.src",
+			describe:     []sqlparser.Column{{Name: "id", Type: "STRING"}},
+			wantErr:      "the query's column id (STRING) doesn't fit the table's type INT64, and taking it needs converting the query's value to INT64, which Bruin doesn't do yet. CAST it in the query: CAST(id AS INT64) AS id, or run a full refresh.",
 			wantDescribe: true,
 		},
 		{
@@ -201,7 +208,7 @@ func TestCheckWidensFromTheFullRead(t *testing.T) {
 		return "SELECT id, CAST(amount AS NUMERIC) AS amount FROM raw.src", nil
 	})
 	require.NoError(t, err)
-	assert.Equal(t, []TypeChange{{Column: "amount", From: "INT64", To: "NUMERIC"}}, c.TypeChanges("bq", relaxTarget))
+	assert.Equal(t, []TypeChange{{Column: "amount", From: "INT64", Query: "NUMERIC", To: "NUMERIC"}}, c.TypeChanges("bq", relaxTarget))
 	assert.Equal(t, int32(1), full.Load(), "the table is read once, with schema evolution's full read")
 	assert.Equal(t, int32(0), plain.Load(), "widening reuses that read")
 }

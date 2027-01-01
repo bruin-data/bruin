@@ -12,7 +12,6 @@ import (
 	"github.com/bruin-data/bruin/pkg/byname"
 	"github.com/bruin-data/bruin/pkg/helpers"
 	"github.com/bruin-data/bruin/pkg/pipeline"
-	"github.com/bruin-data/bruin/pkg/sqlengine"
 	"github.com/bruin-data/bruin/pkg/sqlparser"
 	"github.com/pkg/errors"
 )
@@ -1402,40 +1401,22 @@ func (d *Client) DropNotNullSQL(asset *pipeline.Asset, columns []sqlparser.Colum
 	return []string{fmt.Sprintf("ALTER TABLE %s %s", asset.Name, strings.Join(clauses, ", "))}, nil
 }
 
-// bigQueryWidens are the type changes ALTER COLUMN SET DATA TYPE makes, besides a longer or more precise type of the
-// same kind (STRING(10) to STRING, NUMERIC(10, 2) to NUMERIC(20, 4)).
-var bigQueryWidens = map[sqlengine.DType][]sqlengine.DType{
-	sqlengine.DT_BIGINT:  {sqlengine.DT_DECIMAL, sqlengine.DT_BIGDECIMAL, sqlengine.DT_DOUBLE},
-	sqlengine.DT_DECIMAL: {sqlengine.DT_BIGDECIMAL, sqlengine.DT_DOUBLE},
-}
-
-// bigQueryWidensType reports whether BigQuery can ALTER a column from one type to the other. An array's element can
-// only get a larger length or precision.
-func bigQueryWidensType(from, to *sqlengine.Expr) bool {
-	if from == nil || to == nil {
-		return false
-	}
-	if from.DTypeOf() == sqlengine.DT_ARRAY && to.DTypeOf() == sqlengine.DT_ARRAY {
-		a, b := from.Expressions(), to.Expressions()
-		return len(a) == 1 && len(b) == 1 && a[0].DTypeOf() == b[0].DTypeOf()
-	}
-	return from.DTypeOf() == to.DTypeOf() || slices.Contains(bigQueryWidens[from.DTypeOf()], to.DTypeOf())
-}
-
-// WidenColumnsSQL widens all the columns in one ALTER, as AddColumnsSQL adds them. BigQuery changes a column's type
-// only to a wider number or a larger length or precision; any other change fails here.
+// WidenColumnsSQL changes all the columns made with ALTER in one statement, as AddColumnsSQL adds them; PlanTypeChange
+// gives only the changes BigQuery's ALTER makes.
 func (d *Client) WidenColumnsSQL(asset *pipeline.Asset, changes []byname.TypeChange) ([]string, error) {
-	clauses := make([]string, len(changes))
-	for i, ch := range changes {
-		if !bigQueryWidensType(byname.ParseColumnType(ch.From, "bigquery"), byname.ParseColumnType(ch.To, "bigquery")) {
-			return nil, fmt.Errorf("BigQuery can't change the column %s from %s to %s: it only widens INT64 and NUMERIC to a wider number and makes a length or precision larger, and can't change an array's element type. Convert it in the query: %s, or run a full refresh",
-				ch.Column, ch.From, ch.To, byname.ConvertHint(ch.Column, ch.From, "bigquery"))
+	var clauses []string
+	for _, ch := range changes {
+		if ch.Action != byname.ChangeAlter {
+			continue
 		}
 		name, err := byname.QuoteColumn(ch.Column, "bigquery")
 		if err != nil {
 			return nil, err
 		}
-		clauses[i] = fmt.Sprintf("ALTER COLUMN %s SET DATA TYPE %s", name, ch.To)
+		clauses = append(clauses, fmt.Sprintf("ALTER COLUMN %s SET DATA TYPE %s", name, ch.To))
+	}
+	if len(clauses) == 0 {
+		return nil, nil
 	}
 	return []string{fmt.Sprintf("ALTER TABLE %s %s", asset.Name, strings.Join(clauses, ", "))}, nil
 }

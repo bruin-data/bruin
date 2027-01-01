@@ -1,6 +1,7 @@
 package byname
 
 import (
+	"context"
 	"errors"
 	"strings"
 
@@ -42,15 +43,29 @@ func (testRelaxer) DropNotNullSQL(a *pipeline.Asset, columns []sqlparser.Column)
 	return []string{"ALTER TABLE " + a.Name + " " + strings.Join(drops, ", ")}, nil
 }
 
-// testWidener stands in for a platform client that also widens columns, all in one ALTER; it can't change a DATE.
+// testWidener stands in for a platform client that also changes column types: a number widens with ALTER (to FLOAT64
+// lossy), a DATE can't change, anything else is a cast; all ALTERs in one statement.
 type testWidener struct{ testAdder }
+
+func (testWidener) PlanTypeChanges(_ context.Context, _ string, cols []TypeChange) ([]TypeChange, error) {
+	var out []TypeChange
+	for _, ch := range cols {
+		switch {
+		case ch.From == "DATE":
+			return nil, errors.New("this platform can't change the column " + ch.Column + " from DATE")
+		case ch.From == "INT64" && (ch.Query == "NUMERIC" || ch.Query == "FLOAT64"):
+			ch.To, ch.Lossy = ch.Query, ch.Query == "FLOAT64"
+		default:
+			ch.To, ch.Action = ch.From, ChangeCast
+		}
+		out = append(out, ch)
+	}
+	return out, nil
+}
 
 func (testWidener) WidenColumnsSQL(a *pipeline.Asset, changes []TypeChange) ([]string, error) {
 	alters := make([]string, len(changes))
 	for i, ch := range changes {
-		if ch.From == "DATE" {
-			return nil, errors.New("this platform can't change the column " + ch.Column + " from DATE")
-		}
 		alters[i] = "ALTER COLUMN " + ch.Column + " SET DATA TYPE " + ch.To
 	}
 	return []string{"ALTER TABLE " + a.Name + " " + strings.Join(alters, ", ")}, nil
